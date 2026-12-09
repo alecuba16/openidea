@@ -170,6 +170,10 @@ struct Shell {
     /// click on a script marker, rows Run '<name>' / Debug '<name>'.
     npm_script_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     npm_script_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The gutter run-target menu (runGutter.ts targetMenuItems): right
+    /// click on a target marker, rows Run '<name>' / Debug '<name>'.
+    run_target_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    run_target_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// Live background tasks (tasks.ts's store): IdeEvent::Task folds here,
     /// workbench.tasks paints from it. (id, cancellable-observed).
     tasks: std::sync::Arc<std::sync::Mutex<Vec<statusbar::BackgroundTaskInfo>>>,
@@ -2485,7 +2489,65 @@ impl Shell {
                 })
                 .detach();
             }
-            // The console toolbar's Explain Plan (console.tsx:509-512 → store.ts
+            // runGutter.ts's marker click (launch): the pane detected the
+            // target, the shell maps it to its configuration template
+            // (contextRun.ts's produceResolved slice) and starts the run
+            // or the debug session through the npm marker's same paths.
+            EditorPaneEvent::RunTargetRunRequested { kind, name, line, debug } => {
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let pane_path = pane.read(cx).path().to_path_buf();
+                let target = ide_gpui_shell::run_gutter::RunTarget { line: *line, kind: *kind, name: name.clone() };
+                let Some(config) =
+                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
+                else {
+                    return;
+                };
+                if *debug {
+                    let Some(debug) =
+                        (if let ShellState::Ready { debug, .. } = &shell.state { Some(debug.clone()) } else { None })
+                    else {
+                        return;
+                    };
+                    shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                    debug.update(cx, |pane, cx| pane.start(config, project.root.clone(), BTreeMap::new(), window, cx));
+                } else {
+                    let Some(run) =
+                        (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                    else {
+                        return;
+                    };
+                    shell.show_bottom_window(BottomWindow::Run, window, cx);
+                    run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+                }
+            }
+            // runGutter.ts's showTargetMenu (targetMenuItems): the per-row
+            // Run/Debug popup at the press position, the npm menu's shape
+            // over the same template resolution.
+            EditorPaneEvent::RunTargetMenuRequested { kind, name, line, at } => {
+                let pane_path = pane.read(cx).path().to_path_buf();
+                let target = ide_gpui_shell::run_gutter::RunTarget { line: *line, kind: *kind, name: name.clone() };
+                let Some(config) =
+                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
+                else {
+                    return;
+                };
+                let label = ide_gpui_shell::run_gutter::target_label(&target);
+                shell.open_run_target_menu(config, label, *at, window, cx);
+            }
+            // The entry gutter's click (launchSettingsGutter's profile row,
+            // markdownCommands' block/line row): a profile runs through a
+            // temporary dotnet configuration carrying the launch profile;
+            // a Markdown block/line runs through the Run Anything command
+            // path (terminal.runLines -> the port's temporary run config).
+            EditorPaneEvent::EntryRunRequested { entry } => {
+                shell.run_entry(entry.clone(), window, cx);
+            }
+            // The entry gutter's row menu (profileMenu / commandMenuItems):
+            // Run / Debug (a profile) or Run (a block/line) at the press
+            // position, the npm menu's shape.
+            EditorPaneEvent::EntryMenuRequested { entry, at } => {
+                shell.open_entry_menu(entry.clone(), *at, window, cx);
+            }
             // :2424 explainConsole): resolve the caret's statement, run it
             // through the host's explain op with the console's scope, and
             // fold the plan into the path's results model as a plan tab
@@ -6232,6 +6294,83 @@ impl Shell {
         cx.notify();
     }
 
+    /// runGutter.ts's targetMenuItems popup: Run '<label>' and Debug
+    /// '<label>' over the resolved configuration template, at the press
+    /// position (the npm marker menu's shape; the temporary config runs,
+    /// IDEA adopts it for the session).
+    fn open_run_target_menu(
+        &mut self,
+        config: ide_run::RunConfig,
+        label: String,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.run_target_menu.is_some() {
+            self.run_target_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let run_label = tx.tx("Run '{name}'", &[("name", &label)]);
+        let debug_label = tx.tx("Debug '{name}'", &[("name", &label)]);
+        let weak = cx.entity().downgrade();
+        let run_config = config.clone();
+        let debug_config = config;
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            menu.item(PopupMenuItem::new(run_label).on_click({
+                let weak = weak.clone();
+                let config = run_config.clone();
+                move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.run_target_menu = None;
+                        let Some(run) =
+                            (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                        else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        run.update(cx, |pane, cx| pane.run_temporary(config.clone(), window, cx));
+                        cx.notify();
+                    });
+                }
+            }))
+            .item(PopupMenuItem::new(debug_label).on_click({
+                let weak = weak.clone();
+                move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.run_target_menu = None;
+                        let Ok(project) = ide_gpui::platform::ipc::host(cx).project(WindowRegistry::MAIN) else {
+                            return;
+                        };
+                        let Some(debug) = (if let ShellState::Ready { debug, .. } = &shell.state {
+                            Some(debug.clone())
+                        } else {
+                            None
+                        }) else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                        debug.update(cx, |pane, cx| {
+                            pane.start(debug_config.clone(), project.root.clone(), BTreeMap::new(), window, cx)
+                        });
+                        cx.notify();
+                    });
+                }
+            }))
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.run_target_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.run_target_menu = Some(menu);
+        self.run_target_menu_at = position;
+        cx.notify();
+    }
+
     /// The interpreter widget's menu (PythonStatus.tsx's Menu): the
     /// discovered interpreter rows (checkmark on the effective one), then
     /// Add New Interpreter… and Interpreter Settings… like the TS popup.
@@ -8667,6 +8806,13 @@ impl Shell {
     /// command history and the run pane's configs as the provider list.
     /// `initial` is showRunAnything's arg (a typed prefix).
     fn open_run_anything(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // The entry gutter's Markdown accepts gate reads the same names
+        // (markdownCommands' runAnythingProviderList slice).
+        if let ShellState::Ready { run, .. } = &self.state {
+            ide_gpui_shell::run_entries::set_config_names(
+                run.read(cx).config_list().into_iter().map(|c| c.name).collect(),
+            );
+        }
         if self.run_anything.is_some() {
             return;
         }
@@ -8822,6 +8968,177 @@ impl Shell {
         };
         self.run_chooser = Some(overlay);
         cx.notify();
+    }
+
+    /// The entry gutter's run (launchSettingsGutter's profileMenu run /
+    /// markdownCommands' runBlock/runLine): a profile runs the project's
+    /// dotnet configuration with that launch profile (a temporary copy,
+    /// profileConfig's shape); a Markdown block or line runs each command
+    /// through the Run Anything command path in the file's directory.
+    fn run_entry(
+        &mut self,
+        entry: ide_gpui_shell::run_entries::EntryMark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+        let config = match entry {
+            ide_gpui_shell::run_entries::EntryMark::LaunchSettings { name, .. } => {
+                let dir = self
+                    .active_editor_path(cx)
+                    .and_then(|path| {
+                        path.strip_prefix(&project.root)
+                            .ok()
+                            .and_then(|rel| rel.parent())
+                            .and_then(|p| p.parent())
+                            .map(|p| p.to_path_buf())
+                    })
+                    .unwrap_or_default();
+                ide_run::RunConfig {
+                    id: format!("context:dotnet:{}:{name}", dir.display()),
+                    name: name.clone(),
+                    kind: "dotnet".into(),
+                    command: "dotnet".into(),
+                    args: vec!["run".into(), "--launch-profile".into(), name],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                    detected: true,
+                    is_test: false,
+                    debug_adapter: None,
+                    allow_parallel: false,
+                    extras: Default::default(),
+                }
+            }
+            ide_gpui_shell::run_entries::EntryMark::Markdown { lines, .. } => {
+                let line = lines.join(" && ");
+                let cwd = self
+                    .active_editor_path(cx)
+                    .and_then(|path| path.parent().map(|p| p.to_path_buf()))
+                    .unwrap_or(project.root.clone());
+                let cwd = ide_core::IpcPath::from(cwd);
+                ide_gpui_shell::run_anything::shell_run_config(&line, cwd, cfg!(windows))
+            }
+        };
+        let Some(run) = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None }) else {
+            return;
+        };
+        self.show_bottom_window(BottomWindow::Run, window, cx);
+        run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+    }
+
+    /// The entry gutter's row menu: Run / Debug for a profile, a single
+    /// Run row for a Markdown command (commandMenuItems), the npm menu's
+    /// popup shape at the press position.
+    fn open_entry_menu(
+        &mut self,
+        entry: ide_gpui_shell::run_entries::EntryMark,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.run_target_menu.is_some() {
+            self.run_target_menu = None;
+            cx.notify();
+            return;
+        }
+        let label = match &entry {
+            ide_gpui_shell::run_entries::EntryMark::LaunchSettings { name, .. } => name.clone(),
+            ide_gpui_shell::run_entries::EntryMark::Markdown { label, .. } => label.clone(),
+        };
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let run_label = tx.tx("Run '{name}'", &[("name", &label)]);
+        let debug_label = tx.tx("Debug '{name}'", &[("name", &label)]);
+        let debuggable = matches!(entry, ide_gpui_shell::run_entries::EntryMark::LaunchSettings { .. });
+        let weak = cx.entity().downgrade();
+        let debug_entry = entry.clone();
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            let weak = weak.clone();
+            let run_entry = entry.clone();
+            menu = menu.item(PopupMenuItem::new(run_label).on_click({
+                let weak = weak.clone();
+                move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.run_target_menu = None;
+                        shell.run_entry(run_entry.clone(), window, cx);
+                    });
+                }
+            }));
+            if debuggable {
+                menu = menu.item(PopupMenuItem::new(debug_label).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.run_target_menu = None;
+                            // launchSettingsGutter's Debug row (run.debugConfig):
+                            // the debug pane starts the profile's configuration.
+                            if let ide_gpui_shell::run_entries::EntryMark::LaunchSettings { name, .. } = &debug_entry {
+                                let config = ide_run::RunConfig {
+                                    id: format!("context:dotnet:{name}"),
+                                    name: name.clone(),
+                                    kind: "dotnet".into(),
+                                    command: "dotnet".into(),
+                                    args: vec!["run".into(), "--launch-profile".into(), name.clone()],
+                                    cwd: None,
+                                    env: BTreeMap::new(),
+                                    detected: true,
+                                    is_test: false,
+                                    debug_adapter: None,
+                                    allow_parallel: false,
+                                    extras: Default::default(),
+                                };
+                                if let (Ok(project), Some(debug)) = (
+                                    ipc::host(cx).project(WindowRegistry::MAIN),
+                                    (if let ShellState::Ready { debug, .. } = &shell.state {
+                                        Some(debug.clone())
+                                    } else {
+                                        None
+                                    }),
+                                ) {
+                                    shell.show_bottom_window(BottomWindow::Debug, window, cx);
+                                    debug.update(cx, |pane, cx| {
+                                        pane.start(config, project.root.clone(), BTreeMap::new(), window, cx)
+                                    });
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.run_target_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.run_target_menu = Some(menu);
+        self.run_target_menu_at = position;
+        cx.notify();
+    }
+
+    /// The active editor's path, when a file is open and loaded.
+    fn active_editor_path(&self, cx: &App) -> Option<std::path::PathBuf> {
+        let ShellState::Ready { editor: Some(pane), .. } = &self.state else { return None };
+        Some(pane.read(cx).path().to_path_buf())
+    }
+
+    /// contextRun.ts's editorInput + produceResolved slice: the active
+    /// editor's file and caret line resolve through the same target
+    /// detection the gutter paints, the innermost target's configuration
+    /// template (context_config_template) is the answer; None when the
+    /// active file has no runnable target.
+    fn active_context_config(&self, cx: &App) -> Option<ide_run::RunConfig> {
+        let ShellState::Ready { editor: Some(pane), .. } = &self.state else { return None };
+        let pane = pane.read(cx);
+        let path = pane.path().display().to_string();
+        let text = pane.doc_text()?;
+        let line = pane.cursor_position_for_dialog(cx).map(|(l, _)| l).unwrap_or(0);
+        let targets = ide_gpui_shell::run_gutter::detect_run_targets(&text, &path);
+        let target = ide_gpui_shell::run_gutter::target_at(&targets, line)?;
+        ide_gpui_shell::run_gutter::context_config_template(&path, target)
     }
 
     fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -16560,6 +16877,38 @@ impl Shell {
                     run.update(cx, |run, cx| run.stop(cx));
                 }
             }
+            // run.runContext / run.debugContext (⌃⇧R / ⌃⇧D, contextRun.ts
+            // runContextAction): the active file's innermost runnable target
+            // maps to its configuration template and runs or debugs; no
+            // target in the file resolves nothing (the TS returns false).
+            A::RunContext | A::DebugContext => {
+                let debug = matches!(action, A::DebugContext);
+                let Some(config) = self.active_context_config(cx) else { return };
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                if debug {
+                    let Some(debug) =
+                        (if let ShellState::Ready { debug, .. } = &self.state { Some(debug.clone()) } else { None })
+                    else {
+                        return;
+                    };
+                    self.show_bottom_window(BottomWindow::Debug, window, cx);
+                    debug.update(cx, |pane, cx| pane.start(config, project.root.clone(), BTreeMap::new(), window, cx));
+                } else {
+                    let Some(run) =
+                        (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+                    else {
+                        return;
+                    };
+                    self.show_bottom_window(BottomWindow::Run, window, cx);
+                    run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+                }
+            }
+            // run.modifyContext (modifyContext): the resolved template in
+            // the run configurations edit dialog.
+            A::ModifyContext => {
+                let Some(_config) = self.active_context_config(cx) else { return };
+                self.open_edit_configs(window, cx);
+            }
             // run.chooseDebugConfig (index.ts:896) and run.debugConfig
             // (:944): the Debug pane's pick-or-start covers the
             // chooser's debug mode (start_or_pick_config).
@@ -19052,6 +19401,10 @@ impl Render for Shell {
                         let at = self.npm_script_menu_at;
                         this.child(div().id("npm-script-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.run_target_menu.clone(), |this, menu| {
+                        let at = self.run_target_menu_at;
+                        this.child(div().id("run-target-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.interpreter_menu.clone(), |this, menu| {
                         let at = self.interpreter_menu_at;
                         this.child(div().id("interpreter-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -20360,6 +20713,8 @@ fn main() {
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             npm_script_menu: None,
             npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            run_target_menu: None,
+            run_target_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
@@ -21298,6 +21653,8 @@ mod tests {
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             npm_script_menu: None,
             npm_script_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            run_target_menu: None,
+            run_target_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,

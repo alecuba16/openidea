@@ -441,7 +441,7 @@ pub fn script_config_for(
 
 /// The keys of the top-level object `section` of JSON text with their 0-based
 /// lines, in document order.
-fn object_entries(text: &str, section: &str) -> Vec<(String, usize)> {
+pub(crate) fn object_entries(text: &str, section: &str) -> Vec<(String, usize)> {
     let mut entries = Vec::new();
     let mut lines = Scanner::new(text);
     let _ = (|| -> Result<(), ()> {

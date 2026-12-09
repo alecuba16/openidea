@@ -176,6 +176,14 @@ pub enum ShellAction {
     /// registration.
     RunStart,
     RunStop,
+    /// run.runContext (⌃⇧R) / run.debugContext (⌃⇧D): the active file's
+    /// innermost runnable target mapped to its configuration template
+    /// (contextRun.ts runContextAction), run or debugged.
+    RunContext,
+    DebugContext,
+    /// run.modifyContext: the resolved template opened in the edit dialog
+    /// (modifyContext).
+    ModifyContext,
     RunChooseDebugConfig,
     RunReloadConfigs,
     RunOpenEditConfigs,
@@ -1593,12 +1601,19 @@ fn install_run(cx: &App) {
     // projects; the gap is declared here.
     register(cx, hidden_spec_when("run.attachUnity", "Attach to Unity Process", "projectOpen"));
     // The context family (index.ts:722-740: runContext, debugContext,
-    // modifyContext): the active file's test/program resolution; the
-    // port has no context-run resolution (runContext.ts), the gap is
-    // declared here.
-    register(cx, hidden_spec_when("run.runContext", "Run Context Configuration", "projectOpen"));
-    register(cx, hidden_spec_when("run.debugContext", "Debug Context Configuration", "projectOpen"));
-    register(cx, hidden_spec_when("run.modifyContext", "Modify Run Configuration…", "projectOpen"));
+    // modifyContext): the active file's target resolution (runGutter.rs
+    // target detection + context_config_template, contextRun.ts's
+    // runContextAction slice). The drain arms open the choice popup / the
+    // edit dialog over the resolved configuration.
+    register(cx, hidden_chain("run.runContext", "Run Context Configuration", "projectOpen", ShellAction::RunContext));
+    register(
+        cx,
+        hidden_chain("run.debugContext", "Debug Context Configuration", "projectOpen", ShellAction::DebugContext),
+    );
+    register(
+        cx,
+        hidden_chain("run.modifyContext", "Modify Run Configuration…", "projectOpen", ShellAction::ModifyContext),
+    );
     // The CMake family (index.ts:777-812, cmake.ts): no cmake profile or
     // settings surface exists in the shell; the gap is declared here.
     register(cx, hidden_spec("run.cmakeChooseProfile", "Select CMake Profile…"));

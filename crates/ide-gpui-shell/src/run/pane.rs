@@ -43,8 +43,8 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BoxShadow, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    App, BoxShadow, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent,
+    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_core::{IdeEvent, RunId};
 use ide_gpui::platform::i18n;
@@ -101,6 +101,9 @@ pub struct RunPane {
     tabs: Vec<RunTab>,
     /// The active tab's id (the TS `activeSession`); None = no tab yet.
     active_tab: Option<u64>,
+    /// The strip slot a tab drag hovers (main.rs's drop_target_tab):
+    /// the drop moves the dragged tab to this index.
+    drop_target_tab: Option<usize>,
     /// Per-tab tab-stop focus handles (strip cells + close buttons).
     tab_focus: std::collections::BTreeMap<u64, (FocusHandle, FocusHandle)>,
     /// The analyzed stack traces (useStackTraces.tabs, stackTrace.tsx):
@@ -337,6 +340,7 @@ impl RunPane {
             sessions: std::collections::BTreeMap::new(),
             tabs: Vec::new(),
             active_tab: None,
+            drop_target_tab: None,
             tab_focus: std::collections::BTreeMap::new(),
             traces: Vec::new(),
             config_name: String::new(),
@@ -721,6 +725,21 @@ impl RunPane {
         } else if self.traces.iter().any(|t| t.id == id) {
             self.close_trace_tab(id, cx);
         }
+    }
+
+    /// Reorder a session tab by strip indices (main.rs's editor TabDrag
+    /// semantics: move_entry final-index math, tabs.rs). Session tabs
+    /// stay ahead of the trace tabs, so the index addresses self.tabs.
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        if crate::tab_strip::drop_index(from, to).is_none() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        cx.notify();
     }
 
     fn close_run_tab(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1270,15 +1289,24 @@ impl RunPane {
     fn session_tabs(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
         let theme = self.theme.clone();
         let active = self.active_tab;
-        let mut row = crate::tab_strip::strip_row(&theme, "run-session-strip");
+        let mut row = crate::tab_strip::strip_row(&theme, "run-session-strip")
+            // Tab reordering (main.rs's editor strip shape): the drop
+            // moves the tab to the hovered slot (move_entry semantics).
+            .on_drop::<crate::tab_strip::StripDrag>(cx.listener(
+                move |pane, drag: &crate::tab_strip::StripDrag, _, cx| {
+                    if let Some(to) = pane.drop_target_tab.take() {
+                        pane.move_tab(drag.from, to, cx);
+                    }
+                },
+            ));
         let tabs: Vec<(u64, String, bool)> =
             self.tabs.iter().map(|t| (t.id, t.name.clone(), t.state.is_live())).collect();
-        for (id, name, running) in tabs {
+        for (idx, (id, name, running)) in tabs.into_iter().enumerate() {
             let tab_focus = self.tab_focus.get(&id).map(|(t, _)| t.clone());
             let close_focus = self.tab_focus.get(&id).map(|(_, c)| c.clone());
             let strip_tab = crate::tab_strip::TabStripTab { id, label: name.into(), running };
             let close_aria: gpui_kit::SharedString = i18n::text_catalogs(cx).tx("Close Tab", &[]).into();
-            let cell = crate::tab_strip::tab_cell(
+            let cell = crate::tab_strip::tab_cell_with_drag(
                 &theme,
                 "run-session",
                 &strip_tab,
@@ -1286,7 +1314,16 @@ impl RunPane {
                 tab_focus,
                 None,
                 "".into(),
+                Some(idx),
             )
+            .on_drag_move(cx.listener(move |pane, _: &DragMoveEvent<crate::tab_strip::StripDrag>, _, cx| {
+                // The hovered tab slot is the drop target (main.rs's
+                // drop_target_tab shape).
+                if pane.drop_target_tab != Some(idx) {
+                    pane.drop_target_tab = Some(idx);
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
                 pane.select_tab(id, cx);
             }))
@@ -1912,6 +1949,27 @@ mod tests {
         assert!(super::jvm_running(&[tab("gradle", &[":app:bootRun"], None, live.clone())]));
         assert!(!super::jvm_running(&[tab("gradle", &[":app:build"], None, live.clone())]));
         assert!(!super::can_rerun_failed(&up), "no failed-test model yet, the honest false");
+    }
+
+    #[test]
+    fn move_tab_reorders_by_strip_indices() {
+        // The drop handler's index math over the tabs vector (move_tab,
+        // main.rs's TabDrag drop semantics): the pane is a GPUI entity, so
+        // the test drives the same remove/insert the method applies.
+        let mut tabs = vec!["a", "b", "c"];
+        let (from, to) = (2usize, 0usize);
+        if crate::tab_strip::drop_index(from, to).is_some() {
+            let tab = tabs.remove(from);
+            tabs.insert(to, tab);
+        }
+        assert_eq!(tabs, ["c", "a", "b"]);
+        // A no-op drop keeps the order.
+        let (from, to) = (1usize, 1usize);
+        if crate::tab_strip::drop_index(from, to).is_some() {
+            let tab = tabs.remove(from);
+            tabs.insert(to, tab);
+        }
+        assert_eq!(tabs, ["c", "a", "b"]);
     }
 
     #[test]

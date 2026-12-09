@@ -707,6 +707,37 @@ pub enum EditorPaneEvent {
         name: String,
         at: gpui_kit::Point<gpui_kit::Pixels>,
     },
+    /// runGutter.ts's RunMarker click on a runnable target row: the pane
+    /// detected the target, the shell resolves its configuration and
+    /// starts the run (the npm marker's seam, `debug` picks the Debug row).
+    RunTargetRunRequested {
+        kind: crate::run_gutter::TargetKind,
+        name: String,
+        line: usize,
+        debug: bool,
+    },
+    /// runGutter.ts's showTargetMenu (targetMenuItems): a right-click on
+    /// a runnable target row wants the Run/Debug popup at the press
+    /// position in window space.
+    RunTargetMenuRequested {
+        kind: crate::run_gutter::TargetKind,
+        name: String,
+        line: usize,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+    },
+    /// The entry gutter's click (launchSettingsGutter's profile row,
+    /// markdownCommands' block/line row): the pane resolved the entry,
+    /// the shell runs it (a profile: its configuration; a Markdown block:
+    /// the lines in a terminal; a line: the Run Anything path).
+    EntryRunRequested {
+        entry: crate::run_entries::EntryMark,
+    },
+    /// The entry gutter's right-click (profileMenu / commandMenuItems):
+    /// the per-row Run/Debug popup at the press position.
+    EntryMenuRequested {
+        entry: crate::run_entries::EntryMark,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+    },
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -1039,6 +1070,18 @@ pub struct EditorPane {
     /// own-slot shape); registered for every pane, the marks vector stays
     /// empty outside package.json.
     npm_script_collection: Option<LineDecorationCollection>,
+    /// The runnable-target marks the run-gutter provider paints
+    /// (runGutter.ts's RunMarker rows), re-detected after every edit.
+    run_target_marks: Rc<RefCell<Vec<crate::run_gutter::RunGutterMark>>>,
+    /// The run-gutter provider's collection (the npm provider's shape);
+    /// the marks vector stays empty for files without runnable targets.
+    run_target_collection: Option<LineDecorationCollection>,
+    /// The entry-gutter marks (launchSettingsGutter + markdownCommands):
+    /// .NET launch-profile rows and Markdown command rows, re-parsed
+    /// after every edit (npmGutter's entryGutter shape).
+    entry_marks: Rc<RefCell<Vec<crate::run_entries::EntryMark>>>,
+    /// The entry-gutter provider's collection (the npm provider's shape).
+    entry_collection: Option<LineDecorationCollection>,
     /// The washes and wavy underlines (executionMarks.ts:110-129
     /// `EditorView.decorations`): the executing span's accent-soft
     /// background, the error marks' wavy danger line, the ask's wavy
@@ -1317,6 +1360,10 @@ impl EditorPane {
             execution_collection: None,
             npm_script_marks: Rc::new(RefCell::new(Vec::new())),
             npm_script_collection: None,
+            run_target_marks: Rc::new(RefCell::new(Vec::new())),
+            run_target_collection: None,
+            entry_marks: Rc::new(RefCell::new(Vec::new())),
+            entry_collection: None,
             execution_washes: None,
             execution_frames: None,
             execution_choice: None,
@@ -1463,6 +1510,23 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // runGutter.ts's run icons: their own provider on their own
+                // slot (the npm provider's shape), over the pane's target
+                // marks vector.
+                let run_target_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(crate::run_gutter::RunGutterLineDecorations::new(self.run_target_marks.clone())),
+                        cx,
+                    )
+                });
+                // launchSettingsGutter.ts / markdownCommands.ts over the
+                // same entry-gutter shape (npmGutter's entryGutter).
+                let entry_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(crate::run_entries::EntryLineDecorations::new(self.entry_marks.clone())),
+                        cx,
+                    )
+                });
                 // Sticky scroll's pinned rows (C2): the kit asks the overlay
                 // renderer at prepaint with the frame's layout; the pane's
                 // sticky_lines reads decide what pins (the config's enabled
@@ -1536,6 +1600,8 @@ impl EditorPane {
                 self.change_collection = Some(change_collection);
                 self.execution_collection = Some(execution_collection);
                 self.npm_script_collection = Some(npm_script_collection);
+                self.run_target_collection = Some(run_target_collection);
+                self.entry_collection = Some(entry_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
                 self.diagnostics_collection = Some(diagnostics_collection);
@@ -1553,6 +1619,8 @@ impl EditorPane {
                 // npmGutter.ts's create-time scan: the first entries parse
                 // straight out of the loaded text.
                 self.refresh_npm_script_marks(cx);
+                self.refresh_run_target_marks(cx);
+                self.refresh_entry_marks(cx);
                 // The first line-hunks fetch (gutter.ts schedules 30ms after
                 // create; the shell fetches immediately, the async answers
                 // whenever the host returns).
@@ -1637,6 +1705,8 @@ impl EditorPane {
         // npmGutter.ts's detector update: every edit batch re-parses the
         // script entries (the marks follow the buffer, no host hop).
         self.refresh_npm_script_marks(cx);
+        self.refresh_run_target_marks(cx);
+        self.refresh_entry_marks(cx);
         // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
         // the shell re-fetches immediately (the fetch is async and the
         // generation guard drops stale answers).
@@ -2161,6 +2231,39 @@ impl EditorPane {
             Vec::new()
         };
         *self.npm_script_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// Re-detects the runnable targets from the current text and swaps
+    /// the run-gutter provider's vector (runGutter.ts's debounced
+    /// detector, without the debounce - the npm provider's same one-pass
+    /// shape). Files without gutter targets keep the vector empty.
+    fn refresh_run_target_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = match self.doc_text() {
+            Some(text) => {
+                let rel = self.path.display().to_string();
+                crate::run_gutter::run_gutter_marks(&text, &rel)
+            }
+            None => Vec::new(),
+        };
+        *self.run_target_marks.borrow_mut() = marks;
+        cx.notify();
+    }
+
+    /// Re-parses the entry-gutter marks (launchSettings profiles,
+    /// Markdown commands) from the current text. The Run Anything
+    /// accepts gate reads the run pane's configuration names; the pane
+    /// holds no run pane reference, so the names arrive through a global
+    /// snapshot the shell refreshes (empty when no run pane yet).
+    fn refresh_entry_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = match self.doc_text() {
+            Some(text) => {
+                let rel = self.path.display().to_string();
+                crate::run_entries::entry_marks(&text, &rel, &crate::run_entries::config_names())
+            }
+            None => Vec::new(),
+        };
+        *self.entry_marks.borrow_mut() = marks;
         cx.notify();
     }
 
@@ -3228,6 +3331,58 @@ impl EditorPane {
         Some(i18n::text_catalogs(cx).tx("Run '{name}'", &[("name", &mark.name)]))
     }
 
+    /// runGutter.ts's RunMarker title: `Run '<label>'` (targetTitle)
+    /// over a runnable target row's gutter icon, the npm tooltip's shape.
+    fn show_run_target_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let position = window.mouse_position();
+        let row = {
+            let editor = match &self.state {
+                PaneState::Ready { editor, .. } => editor.clone(),
+                _ => return None,
+            };
+            let hit = editor.read(cx).hit_test(position)?;
+            let InputHitArea::Gutter { column, .. } = hit.area else { return None };
+            if !matches!(column, Some(GutterColumn::Icons)) {
+                return None;
+            }
+            hit.row?
+        };
+        let mark = self.run_target_marks.borrow().iter().find(|mark| mark.row == row).cloned()?;
+        let target = crate::run_gutter::RunTarget { line: mark.row, kind: mark.kind, name: mark.name };
+        let tx = i18n::text_catalogs(cx);
+        Some(format!(
+            "{} '{}'",
+            tx.tx(crate::run_gutter::target_title(&target), &[]),
+            crate::run_gutter::target_label(&target)
+        ))
+    }
+
+    /// The entry gutter's hover title (entryGutter's `title` callback):
+    /// `Run in Terminal` for a Markdown block, `Run '<command>'` for a
+    /// line, `Run '<profile>'` for a launchSettings profile.
+    fn show_entry_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let position = window.mouse_position();
+        let row = {
+            let editor = match &self.state {
+                PaneState::Ready { editor, .. } => editor.clone(),
+                _ => return None,
+            };
+            let hit = editor.read(cx).hit_test(position)?;
+            let InputHitArea::Gutter { column, .. } = hit.area else { return None };
+            if !matches!(column, Some(GutterColumn::Icons)) {
+                return None;
+            }
+            hit.row?
+        };
+        let mark = self.entry_marks.borrow().iter().find(|mark| mark.row() == row).cloned()?;
+        let tx = i18n::text_catalogs(cx);
+        Some(match mark {
+            crate::run_entries::EntryMark::LaunchSettings { name, .. } => tx.tx("Run '{name}'", &[("name", &name)]),
+            crate::run_entries::EntryMark::Markdown { kind: "block", .. } => tx.tx("Run in Terminal", &[]),
+            crate::run_entries::EntryMark::Markdown { label, .. } => tx.tx("Run '{name}'", &[("name", &label)]),
+        })
+    }
+
     /// Sets GPUI's window tooltip for a resolved gutter-mark title, the
     /// surface every gutter mark's hover shares (the npm pattern).
     fn show_gutter_tooltip(&mut self, title: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -3366,6 +3521,52 @@ impl EditorPane {
         {
             cx.emit(EditorPaneEvent::NpmScriptMenuRequested { name: mark.name, at: event.position });
             return;
+        }
+        // runGutter.ts's RunMarker click: a plain left click on a
+        // runnable target row emits the run ask (⌥-click the Debug row,
+        // the npm marker's modifier shape). Only on a row that carries
+        // a target mark, else the click falls through.
+        if button == GutterClickButton::Left
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && let Some(mark) = self.run_target_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            let debug = event.modifiers.alt;
+            cx.emit(EditorPaneEvent::RunTargetRunRequested { kind: mark.kind, name: mark.name, line: mark.row, debug });
+            return;
+        }
+        // runGutter.ts's showTargetMenu (targetMenuItems): a plain
+        // right-click on a runnable target row opens the Run/Debug popup.
+        if button == GutterClickButton::Right
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && !event.modifiers.alt
+            && let Some(mark) = self.run_target_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            cx.emit(EditorPaneEvent::RunTargetMenuRequested {
+                kind: mark.kind,
+                name: mark.name,
+                line: mark.row,
+                at: event.position,
+            });
+            return;
+        }
+        // The entry gutter's click (entryGutter's mousedown): a plain left
+        // click on a launchSettings profile or Markdown command row emits
+        // the run ask; the right-click opens the row menu.
+        if let Some(mark) = self.entry_marks.borrow().iter().find(|mark| mark.row() == row).cloned() {
+            if button == GutterClickButton::Left && !event.modifiers.shift && !event.modifiers.platform {
+                cx.emit(EditorPaneEvent::EntryRunRequested { entry: mark });
+                return;
+            }
+            if button == GutterClickButton::Right
+                && !event.modifiers.shift
+                && !event.modifiers.platform
+                && !event.modifiers.alt
+            {
+                cx.emit(EditorPaneEvent::EntryMenuRequested { entry: mark, at: event.position });
+                return;
+            }
         }
         // gutter.ts laneMouseDown (VCS slice 1): a plain left click on a
         // change-marker row opens the show-diff popup; modifier clicks keep
@@ -5207,7 +5408,11 @@ impl Render for EditorPane {
             if !*hovered {
                 return;
             }
-            let title = pane.show_npm_script_tooltip(window, cx).or_else(|| pane.gutter_mark_tooltip_text(window, cx));
+            let title = pane
+                .show_npm_script_tooltip(window, cx)
+                .or_else(|| pane.show_run_target_tooltip(window, cx))
+                .or_else(|| pane.show_entry_tooltip(window, cx))
+                .or_else(|| pane.gutter_mark_tooltip_text(window, cx));
             if let Some(title) = title {
                 pane.show_gutter_tooltip(title, window, cx);
             }

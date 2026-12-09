@@ -23,6 +23,8 @@ pub mod problems;
 pub mod project_trust;
 pub mod run;
 pub mod run_anything;
+pub mod run_entries;
+pub mod run_gutter;
 pub mod scratch;
 pub mod search_everywhere;
 pub mod settings;

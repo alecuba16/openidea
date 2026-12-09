@@ -22,9 +22,9 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{ElementInputHandler, EntityInputHandler, UTF16Selection};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent,
-    StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
+    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, InteractiveElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    ScrollEvent, StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, Window, canvas, div, font, point, px,
 };
 use ide_core::{IdeEvent, TerminalId};
 use ide_gpui::platform::context::ContextValue;
@@ -99,6 +99,8 @@ pub struct TerminalPane {
     tabs: Vec<TerminalTab>,
     /// The active tab, `None` while empty.
     active_tab: Option<usize>,
+    /// The strip slot a tab drag hovers (main.rs's drop_target_tab).
+    drop_target_tab: Option<usize>,
     /// The `TerminalExited` EventBus subscription (RAII: dropping it with
     /// the pane unsubscribes; the problems pane's pattern). One subscription
     /// per session id; the handler matches its own id.
@@ -202,6 +204,7 @@ impl TerminalPane {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             tabs: Vec::new(),
             active_tab: None,
+            drop_target_tab: None,
             _exit_watch: exit_watch,
             scroll: 0.0,
             selection: None,
@@ -521,6 +524,21 @@ impl TerminalPane {
         self.sel_mode = SelMode::Normal;
         self.hovered_link = None;
         self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Reorder a session tab by strip indices (main.rs's editor TabDrag
+    /// semantics, tabs.rs move_entry).
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        if crate::tab_strip::drop_index(from, to).is_none() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active_tab = self.active_idx();
         cx.notify();
     }
 
@@ -1111,7 +1129,17 @@ impl TerminalPane {
         let theme = self.theme.clone();
         let tx = i18n::text_catalogs(cx);
         let close_aria = tx.tx("Close tab", &[]);
-        let mut row = crate::tab_strip::strip_row(&theme, "terminal-session-strip");
+        let mut row = crate::tab_strip::strip_row(&theme, "terminal-session-strip")
+            // Tab reordering (main.rs's editor strip shape): the drop moves
+            // the session to the hovered slot.
+            .on_drop::<crate::tab_strip::StripDrag>(cx.listener(
+                move |pane, drag: &crate::tab_strip::StripDrag, window, cx| {
+                    if let Some(to) = pane.drop_target_tab.take() {
+                        pane.move_tab(drag.from, to, cx);
+                        pane.focus_handle.focus(window, cx);
+                    }
+                },
+            ));
         for (idx, tab) in self.tabs.iter().enumerate() {
             let label = tab.custom_name.clone().unwrap_or_else(|| default_tab_label(tab, tx.tx("Terminal", &[])));
             let running = tab.running();
@@ -1124,7 +1152,7 @@ impl TerminalPane {
             let focus = self.tab_focus.get(idx).cloned();
             let close_focus = self.tab_close_focus.get(idx).cloned();
             let close_aria: gpui_kit::SharedString = close_aria.clone().into();
-            let cell = crate::tab_strip::tab_cell(
+            let cell = crate::tab_strip::tab_cell_with_drag(
                 &theme,
                 "terminal-session",
                 &strip_tab,
@@ -1132,7 +1160,14 @@ impl TerminalPane {
                 focus,
                 close_focus,
                 close_aria,
+                Some(idx),
             )
+            .on_drag_move(cx.listener(move |pane, _: &DragMoveEvent<crate::tab_strip::StripDrag>, _, cx| {
+                if pane.drop_target_tab != Some(idx) {
+                    pane.drop_target_tab = Some(idx);
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |pane, event: &ClickEvent, window, cx| {
                 // Double-click opens the rename (TerminalView.tsx:481-488).
                 if event.click_count() >= 2 {
