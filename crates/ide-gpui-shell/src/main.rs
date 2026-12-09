@@ -172,6 +172,12 @@ struct Shell {
     /// The interpreter widget's menu (PythonStatus.tsx's Menu).
     interpreter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     interpreter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The line-separator widget's menu (StatusItems.tsx LineEndingStatus).
+    line_ending_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    line_ending_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The file-encoding widget's menu (StatusItems.tsx EncodingPicker).
+    encoding_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    encoding_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// The overflow pass's current hidden right widgets (id, localized
     /// title), the more popup's rows.
     statusbar_more_hidden: Vec<(&'static str, String)>,
@@ -2742,14 +2748,13 @@ impl Shell {
     }
 
     /// analyze.stackTrace (stackTrace.tsx:150-207): the Analyze Stack
-    /// Trace dialog. The TS overlay's textarea is a declared gap here:
-    /// the shell's PromptDialog has a single-line input, newlines can
-    /// only arrive prefill or paste-free; the OK button reads Analyze
-    /// (:165), an empty value keeps the dialog (openTab's trim check).
+    /// Trace dialog over a multi-line prompt (the spec's `text_area`
+    /// variant renders the kit Textarea, plain Enter edits, Ctrl/Meta+Enter
+    /// confirms); OK reads Analyze (:165), an empty value keeps the dialog.
     fn open_stack_trace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let run = if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None };
         let Some(run) = run else { return };
-        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text_area(
             "Analyze Stack Trace",
             Some("Put a stack trace or a complete thread dump here:".into()),
             "",
@@ -3395,6 +3400,9 @@ impl Shell {
             WorkspaceDialogEvent::Save { name, location, projects } => {
                 shell.save_workspace(name.clone(), location.clone(), projects.clone(), window, cx);
             }
+            WorkspaceDialogEvent::AddProjects => {
+                shell.discover_workspace_projects(window, cx);
+            }
             WorkspaceDialogEvent::Cancelled => {
                 shell.workspace_dialog = None;
                 shell.focus_editor_after_overlay(window, cx);
@@ -3406,6 +3414,67 @@ impl Shell {
         self.workspace_dialog = Some(dialog);
         dialog_ref.update(cx, |dialog, cx| dialog.focus_first(window, cx));
         cx.notify();
+    }
+
+    /// Add Projects… (`browse("project")`, WorkspaceDialog.tsx:61-86): the
+    /// OS folder picker (multiple), then `workspace_discover_projects`,
+    /// here the same `project_discovery::discover` the desktop command
+    /// and `openidea-server` both serve (the GPUI shell always talks to
+    /// an in-process host). `found.direct` links right away; real
+    /// discoveries land in the dialog's discovery step through
+    /// `show_discovery`. Cancel keeps the dialog as it was.
+    fn discover_workspace_projects(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::workspace_dialog::DiscoveredProjectView;
+        let host = ide_gpui::platform::ipc::host(cx);
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let request = ide_core::RequestId::next();
+            let cancel = host.begin_request(request);
+            let result = host
+                .blocking(move || {
+                    let found = ide_workspace::project_discovery::discover(paths, &cancel)?;
+                    Ok::<_, ide_core::IdeError>(found)
+                })
+                .await;
+            host.end_request(request);
+            let _ = this.update(cx, |shell, cx| {
+                let Some(dialog) = shell.workspace_dialog.clone() else { return };
+                match result {
+                    Ok(found) => {
+                        // ProjectDiscovery (project_discovery.rs:20): direct
+                        // paths link now, real findings feed the picker.
+                        let direct = found.direct.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+                        let views = found
+                            .projects
+                            .into_iter()
+                            .map(|p| DiscoveredProjectView {
+                                path: p.path.0.clone(),
+                                relative_path: p.relative_path.clone(),
+                                root: p.root.0.clone(),
+                            })
+                            .collect::<Vec<_>>();
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.add_direct(direct, cx);
+                            if views.is_empty() {
+                                dialog.set_error(None, cx);
+                            } else {
+                                dialog.show_discovery(views, found.truncated, cx);
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        dialog.update(cx, |dialog, cx| dialog.set_error(Some(e.message), cx));
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// The Save arm of the workspace dialog (`save`, WorkspaceDialog.tsx:82):
@@ -4158,11 +4227,29 @@ impl Shell {
                 shell.open_interpreter_menu(at, window, cx);
             });
         });
+        // editor.lineEnding click (StatusItems.tsx LineEndingStatus's Menu).
+        let shell_for_eol = cx.entity().downgrade();
+        let line_ending: statusbar::StatusbarClick = std::rc::Rc::new(move |event, window, cx| {
+            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+            let _ = shell_for_eol.update(cx, |shell: &mut Shell, cx| {
+                shell.open_line_ending_menu(at, window, cx);
+            });
+        });
+        // editor.encoding click (StatusItems.tsx EncodingPicker's Popup).
+        let shell_for_encoding = cx.entity().downgrade();
+        let encoding: statusbar::StatusbarClick = std::rc::Rc::new(move |event, window, cx| {
+            let at = gpui_kit::Point { x: event.position().x, y: event.position().y };
+            let _ = shell_for_encoding.update(cx, |shell: &mut Shell, cx| {
+                shell.open_encoding_menu(at, window, cx);
+            });
+        });
         [
             ("vcs.statusBranch", branch),
             ("editor.indent", indent),
             ("workbench.tasks", tasks),
             ("python.interpreter", interpreter),
+            ("editor.lineEnding", line_ending),
+            ("editor.encoding", encoding),
         ]
         .into()
     }
@@ -5716,6 +5803,325 @@ impl Shell {
             );
         });
         cx.notify();
+    }
+
+    /// The line-separator widget's menu (StatusItems.tsx LineEndingStatus:
+    /// EOL_CHOICES with a checkmark on the document's current ending).
+    /// The same `setLineSeparators` both shells run writes it on save
+    /// (doc_set_line_ending); rows other than the current one are the
+    /// pick, a read-only document disables them (the TS BarButton).
+    fn open_line_ending_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.line_ending_menu.is_some() {
+            self.line_ending_menu = None;
+            cx.notify();
+            return;
+        }
+        let Some(pane) = self.ready_editor() else { return };
+        let Some((_, current, _, read_only)) = pane.read(cx).doc_meta() else { return };
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        // EOL_CHOICES (StatusItems.tsx:475-479).
+        let choices: [(ide_text::LineEnding, &str); 3] = [
+            (ide_text::LineEnding::CrLf, "Windows (\\r\\n)"),
+            (ide_text::LineEnding::Lf, "Unix and macOS (\\n)"),
+            (ide_text::LineEnding::Cr, "Classic Mac OS (\\r)"),
+        ];
+        let mut rows: Vec<(String, ide_text::LineEnding)> = Vec::new();
+        for (le, label) in choices {
+            rows.push((tx.tx(label, &[]), le));
+        }
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (label, le) in rows {
+                let weak = weak.clone();
+                let checked = le == current;
+                let disabled = read_only || checked;
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).disabled(disabled).on_click(
+                    move |_, _window, cx| {
+                        let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.line_ending_menu = None;
+                            shell.apply_line_ending(le, window, cx);
+                        });
+                    },
+                ));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.line_ending_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.line_ending_menu = Some(menu);
+        self.line_ending_menu_at = position;
+        cx.notify();
+    }
+
+    /// setLineSeparators (fileAttributes.ts:68): converts the document's
+    /// line separators host-side; the pane reopens so the buffer, the
+    /// dirty state and the widget all read the converted document back.
+    /// A failure reports like the TS notifications().notify error.
+    fn apply_line_ending(&mut self, le: ide_text::LineEnding, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let Some(doc) = pane.read(cx).doc_id() else { return };
+        let path = pane.read(cx).path().to_path_buf();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(
+                    async move { ide_host::ops::doc::doc_set_line_ending(&host, WindowRegistry::MAIN, doc, le).await },
+                )
+                .await;
+            let Ok(result) = result else { return };
+            let _ = this.update_in(cx, move |shell: &mut Shell, window: &mut Window, cx| match result {
+                Ok(()) => {
+                    shell.open_editor(path.clone(), window, cx);
+                    cx.notify();
+                }
+                Err(e) => {
+                    let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &tx.tx("Cannot change line separators", &[]),
+                        Some(e.message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The file-encoding widget's menu (StatusItems.tsx EncodingPicker:
+    /// ENCODING_CHOICES plus the UTF-8 BOM toggle; reload with encoding
+    /// is the Dialog branch, opened through choose_encoding).
+    fn open_encoding_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.encoding_menu.is_some() {
+            self.encoding_menu = None;
+            cx.notify();
+            return;
+        }
+        let Some(pane) = self.ready_editor() else { return };
+        let Some((_, _, encoding, _)) = pane.read(cx).doc_meta() else { return };
+        let has_bom = pane.read(cx).doc_bom().unwrap_or(false);
+        let current = encoding.to_lowercase();
+        let native_to_ascii = settings_get_global(&ide_gpui::platform::ipc::host(cx)).editor.encodings.native_to_ascii;
+        let path = pane.read(cx).path().to_path_buf();
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        // ENCODING_CHOICES (editorSettings.ts:442).
+        const CHOICES: [(&str, &str); 12] = [
+            ("utf-8", "UTF-8"),
+            ("utf-16le", "UTF-16LE"),
+            ("utf-16be", "UTF-16BE"),
+            ("gbk", "GBK"),
+            ("gb18030", "GB18030"),
+            ("big5", "Big5"),
+            ("shift_jis", "Shift_JIS"),
+            ("euc-kr", "EUC-KR"),
+            ("windows-1252", "windows-1252"),
+            ("iso-8859-1", "ISO-8859-1"),
+            ("iso-8859-15", "ISO-8859-15"),
+            ("koi8-r", "KOI8-R"),
+        ];
+        let rows: Vec<(String, String)> =
+            CHOICES.iter().map(|(value, label)| (label.to_string(), value.to_string())).collect();
+        let bom_label = if has_bom { tx.tx("Remove UTF-8 BOM", &[]) } else { tx.tx("Add UTF-8 BOM", &[]) };
+        let settings_label = tx.tx("File Encodings Settings…", &[]);
+        let can_toggle_bom =
+            current == "utf-8" && !(native_to_ascii && path.extension().is_some_and(|e| e == "properties"));
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (label, value) in rows {
+                let weak = weak.clone();
+                let checked = value == current;
+                let disabled = checked;
+                menu = menu.item(PopupMenuItem::new(label).checked(checked).disabled(disabled).on_click(
+                    move |_, _window, cx| {
+                        let value = value.clone();
+                        let _ = weak.update_in(cx, move |shell: &mut Shell, window, cx| {
+                            shell.encoding_menu = None;
+                            shell.choose_encoding(value, window, cx);
+                        });
+                    },
+                ));
+            }
+            let weak_for_bom = weak.clone();
+            menu = menu.item(PopupMenuItem::separator());
+            menu =
+                menu.item(PopupMenuItem::new(bom_label).disabled(!can_toggle_bom).on_click(move |_, _window, cx| {
+                    let _ = weak_for_bom.update(cx, |shell: &mut Shell, cx| {
+                        shell.encoding_menu = None;
+                        shell.toggle_bom(!has_bom, cx);
+                    });
+                }));
+            let weak_for_settings = weak.clone();
+            menu = menu.item(PopupMenuItem::new(settings_label).on_click(move |_, _window, cx| {
+                let _ = weak_for_settings.update_in(cx, |shell: &mut Shell, window, cx| {
+                    shell.encoding_menu = None;
+                    shell.open_settings_page(ide_gpui_shell::settings::model::PageId::Editor, window, cx);
+                    cx.notify();
+                });
+            }));
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.encoding_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.encoding_menu = Some(menu);
+        self.encoding_menu_at = position;
+        cx.notify();
+    }
+
+    /// The EncodingPicker's target Dialog (StatusItems.tsx:653-667):
+    /// Reload reads the file again (the pane reopens and picks the new
+    /// encoding up), Convert keeps the text and re-tags it on save
+    /// (doc_set_encoding with reload=false marks the doc dirty).
+    fn choose_encoding(&mut self, encoding: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let Some((_, _, _, read_only)) = pane.read(cx).doc_meta() else { return };
+        let dirty = pane.read(cx).is_dirty();
+        let can_reload = !dirty;
+        let can_convert = !read_only;
+        let label = encoding.to_uppercase();
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let encoding_for_prompt = encoding.clone();
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+            tx.tx("Change File Encoding", &[]),
+            format!(
+                "{}\n{}",
+                tx.tx("Use {label} for this file?", &[("label", &label)]),
+                tx.tx(
+                    "Reload reads the file again. Convert keeps the current text and changes its encoding on save.",
+                    &[]
+                ),
+            ),
+        );
+        spec.ok_label = tx.tx("Reload", &[]);
+        // The confirm prompt has one OK arm, the TS Dialog has two: the
+        // checkbox row distinguishes them, checked = Convert (checked
+        // keeps the current text, the dialog's left button).
+        spec = spec.with_checkbox(tx.tx("Convert", &[]));
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                shell.apply_encoding(encoding_for_prompt, result.checked, can_reload, can_convert, window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// The Dialog's Reload/Convert arms (apply, StatusItems.tsx:523-540):
+    /// doc_set_encoding does the work, the widget reads the fresh meta
+    /// after it (Convert leaves the text, so the reload pane open only
+    /// runs for Reload).
+    fn apply_encoding(
+        &mut self,
+        encoding: String,
+        convert: bool,
+        can_reload: bool,
+        can_convert: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.ready_editor() else { return };
+        let Some(doc) = pane.read(cx).doc_id() else { return };
+        if convert && !can_convert || !convert && !can_reload {
+            return;
+        }
+        let path = pane.read(cx).path().to_path_buf();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let reload = !convert;
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::doc::doc_set_encoding(&host, WindowRegistry::MAIN, doc, encoding, reload).await
+                })
+                .await;
+            let Ok(result) = result else { return };
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                match result {
+                    Ok(_) => {
+                        if reload {
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                this.update(cx, |shell: &mut Shell, cx| {
+                                    shell.open_editor(path.clone(), window, cx);
+                                    cx.notify();
+                                })
+                            });
+                        } else {
+                            // Convert marks the doc dirty host-side; the
+                            // pane's dirty flag follows the next sync.
+                            shell.refresh_status_document(cx);
+                            cx.notify();
+                        }
+                    }
+                    Err(e) => {
+                        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Error,
+                            &tx.tx("Cannot convert encoding", &[]),
+                            Some(e.message.clone()),
+                        );
+                        shell.refresh_notifications(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// applyBom (StatusItems.tsx:562-581): doc_set_bom, then the widget
+    /// and the doc handle read the fresh meta (auto-save stays the TS
+    /// dialog's; the pane saves on cmd+s like any dirty doc).
+    fn toggle_bom(&mut self, has_bom: bool, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let Some(doc) = pane.read(cx).doc_id() else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move { ide_host::ops::doc::doc_set_bom(&host, WindowRegistry::MAIN, doc, has_bom).await })
+                .await;
+            let Ok(result) = result else { return };
+            let _ = this.update(cx, |shell: &mut Shell, cx| match result {
+                Ok(_) => {
+                    shell.refresh_status_document(cx);
+                    cx.notify();
+                }
+                Err(e) => {
+                    let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &tx.tx("Cannot change the UTF-8 BOM", &[]),
+                        Some(e.message.clone()),
+                    );
+                    shell.refresh_notifications(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Opens a nav picker overlay (gotoClass / gotoSymbol /
@@ -17840,6 +18246,14 @@ impl Render for Shell {
                         let at = self.interpreter_menu_at;
                         this.child(div().id("interpreter-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.line_ending_menu.clone(), |this, menu| {
+                        let at = self.line_ending_menu_at;
+                        this.child(div().id("line-ending-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.encoding_menu.clone(), |this, menu| {
+                        let at = self.encoding_menu_at;
+                        this.child(div().id("encoding-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.run_more_menu.clone(), |this, menu| {
                         let at = self.run_more_menu_at;
                         this.child(div().id("run-more-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -19123,6 +19537,10 @@ fn main() {
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
             interpreter_menu: None,
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            line_ending_menu: None,
+            line_ending_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            encoding_menu: None,
+            encoding_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),
@@ -20053,6 +20471,10 @@ mod tests {
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
             interpreter_menu: None,
             interpreter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            line_ending_menu: None,
+            line_ending_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            encoding_menu: None,
+            encoding_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             indent_menu: None,
             indent_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tasks: std::sync::Arc::default(),

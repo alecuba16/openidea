@@ -286,6 +286,9 @@ pub struct DocHandle {
     /// The document's saved encoding label (DocumentInfo.encoding), the
     /// status bar's File Encoding widget feed.
     pub encoding: String,
+    /// The document's BOM state (DocumentInfo.has_bom), the encoding
+    /// widget's BOM toggle feed.
+    pub has_bom: bool,
     /// The document's line ending (DocumentInfo.line_ending), the status
     /// bar's Line Separator widget feed.
     pub line_ending: ide_text::LineEnding,
@@ -305,6 +308,7 @@ impl DocHandle {
             language: info.language,
             read_only: info.read_only,
             encoding: info.encoding,
+            has_bom: info.has_bom,
             line_ending: info.line_ending,
             syncs,
         }
@@ -719,29 +723,31 @@ impl GotoTarget {
 /// the React empty editor hint (emptyEditorHints), not a fake editor.
 /// workbench/EditorArea.tsx EmptyEditor (29-60): the no-file-open state
 /// lists hint rows, each a runnable action with its shortcut, not one
-/// static label. The TS rows that need surfaces the shell has no honest
-/// form of yet (Navigation Bar) stay out; the rest run through the same
-/// registry execute the palette takes.
+/// static label. The "Drop files here to open them" row carries no
+/// action (the shell has no platform file-drop handler yet) and renders
+/// inert, like the reference's keyless label row.
 pub fn editor_placeholder(cx: &App) -> impl IntoElement {
     let theme = ide_gpui::platform::theme::theme(cx);
     let ty = &IslandsTheme::TYPOGRAPHY;
     let spacing = IslandsTheme::SPACING;
     let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
     // EmptyEditor's HINTS rows (workbench/EditorArea.tsx:12-19). The
-    // shortcut labels match the reference's own fallbacks ("Double ⇧");
-    // the rows without one ship keyless there too until the binding
-    // label API exposes per-action bindings.
-    let rows: [(&str, &str, &str); 5] = [
-        ("Search Everywhere", "navigate.searchEverywhere", "Double ⇧"),
-        ("Project", "toolwindow.project", ""),
-        ("Go to File", "navigate.gotoFile", ""),
-        ("Recent Files", "navigate.recentFiles", ""),
-        ("Settings…", "file.settings", ""),
+    // shortcut labels match the reference's own fallbacks ("Double ⇧",
+    // "⌥Home"); the rows without one ship keyless there too until the
+    // binding label API exposes per-action bindings. The last row has no
+    // action id: an inert label, as in TS.
+    let rows: [(&str, Option<&str>, &str); 6] = [
+        ("Search Everywhere", Some("navigate.searchEverywhere"), "Double ⇧"),
+        ("Project", Some("toolwindow.project"), ""),
+        ("Go to File", Some("navigate.gotoFile"), ""),
+        ("Recent Files", Some("navigate.recentFiles"), ""),
+        ("Navigation Bar", Some("navigate.navigationBar"), "⌥Home"),
+        ("Drop files here to open them", None, ""),
     ];
     let mut hints = div().id("editor-placeholder-hints").flex().flex_col().items_center().gap(px(spacing.one));
     for (row_index, (label, id, shortcut)) in rows.into_iter().enumerate() {
         let text = i18n::text_catalogs(cx).tx(label, &[]);
-        let id = id.to_string();
+        let id = id.map(str::to_string);
         let row = ("editor-placeholder-row", row_index);
         let row_ctx = ctx.clone();
         hints = hints.child(
@@ -753,15 +759,19 @@ pub fn editor_placeholder(cx: &App) -> impl IntoElement {
                 .px(px(spacing.two))
                 .py(px(spacing.half))
                 .rounded(px(IslandsTheme::RADIUS.selection))
-                .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
-                .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
+                .when(id.is_some(), |s| s.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+                .when_some(id.as_deref(), |s, id| {
+                    let id = id.to_string();
                     let ctx = row_ctx.clone();
-                    let id = id.clone();
-                    cx.defer(move |cx| {
-                        if let Err(e) = ide_gpui::platform::actions::execute_action(cx, &id, &ctx) {
-                            tracing::warn!("editor placeholder: {e:?}");
-                        }
-                    });
+                    s.on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
+                        let ctx = ctx.clone();
+                        let id = id.clone();
+                        cx.defer(move |cx| {
+                            if let Err(e) = ide_gpui::platform::actions::execute_action(cx, &id, &ctx) {
+                                tracing::warn!("editor placeholder: {e:?}");
+                            }
+                        });
+                    })
                 })
                 .child(
                     Label::new(text)
@@ -1708,6 +1718,15 @@ impl EditorPane {
             PaneState::Ready { doc, .. } => {
                 Some((&doc.language, doc.line_ending, doc.encoding.as_str(), doc.read_only))
             }
+            _ => None,
+        }
+    }
+
+    /// The open document's BOM state (DocumentInfo.has_bom), the file
+    /// encoding widget's BOM toggle feed.
+    pub fn doc_bom(&self) -> Option<bool> {
+        match &self.state {
+            PaneState::Ready { doc, .. } => Some(doc.has_bom),
             _ => None,
         }
     }
