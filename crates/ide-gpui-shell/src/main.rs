@@ -6599,8 +6599,12 @@ impl Shell {
             ("file.projectStructure", tx.tx("Project Structure…", &[]).to_string()),
             ("file.settings", tx.tx("Settings…", &[]).to_string()),
             ("plugins.settings", tx.tx("Plugins…", &[]).to_string()),
-            // GearButton.tsx's View Mode section: zen, distraction free
-            // and fullscreen, the registry rows the drain now owns.
+        ]
+        .into();
+        // gearMenuItems' View Mode submenu (TitleBar.tsx:214 over
+        // quickSwitch.ts:108-112 VIEW_MODE_ITEMS): the zen, distraction
+        // free and fullscreen rows live under one submenu, TS order.
+        let view_mode_rows: Vec<(&'static str, String)> = [
             ("view.toggleZenMode", tx.tx("Toggle Zen Mode", &[]).to_string()),
             (
                 "editor.toggleZen",
@@ -6616,12 +6620,36 @@ impl Shell {
         let toolbar = std::rc::Rc::new(self.main_toolbar_entries(cx));
         let theme_label = tx.tx("Theme", &[]).to_string();
         let keymap_label = tx.tx("Keymap", &[]).to_string();
+        let view_mode_label = tx.tx("View Mode", &[]).to_string();
         let customize_toolbar_label = tx.tx("Customize Main Toolbar", &[]).to_string();
         let updates_label = tx.tx("Check for Updates…", &[]).to_string();
         let weak = cx.entity().downgrade();
         let weak = std::rc::Rc::new(weak);
         let menu = PopupMenu::build(window, cx, move |mut menu, window, _cx| {
-            for (id, label) in rows {
+            // gearMenuItems (TitleBar.tsx:187-193): Run Anything, a
+            // separator, Project Structure, Settings, Plugins, another
+            // separator, then the submenus.
+            let (run_anything, group_rows) = {
+                let mut iter = rows.into_iter();
+                (iter.next(), iter.collect::<Vec<_>>())
+            };
+            if let Some((id, label)) = run_anything {
+                let weak = weak.clone();
+                let id = id.to_string();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
+                    weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.gear_menu = None;
+                        // The theme preview ends with the menu (the
+                        // DismissEvent subscription restores it); rows that
+                        // did not choose a theme leave the committed one.
+                        let id = id.clone();
+                        shell.run_titlebar_run_action_owned(id, window, cx);
+                    })
+                    .ok();
+                }));
+            }
+            menu = menu.separator();
+            for (id, label) in group_rows {
                 let weak = weak.clone();
                 let id = id.to_string();
                 menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
@@ -6731,6 +6759,25 @@ impl Shell {
                             .ok();
                     }),
                 )
+            });
+            // gear.viewMode (TitleBar.tsx:214): VIEW_MODE_ITEMS under one
+            // submenu, the same registry ids the flat rows held.
+            let weak_view_mode = weak.clone();
+            menu = menu.submenu(view_mode_label.clone(), window, _cx, move |menu, _window, _cx| {
+                let mut menu = menu;
+                for (id, label) in view_mode_rows.iter() {
+                    let weak = weak_view_mode.clone();
+                    let id = id.to_string();
+                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _window, cx| {
+                        weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                            shell.gear_menu = None;
+                            let id = id.clone();
+                            shell.run_titlebar_run_action_owned(id, window, cx);
+                        })
+                        .ok();
+                    }));
+                }
+                menu
             });
             // Customize Main Toolbar (TitleBar.tsx:216): a checkbox per
             // widget over the saved layout, then the dialog row and the
@@ -10761,6 +10808,26 @@ impl Shell {
                             }
                         }
                         shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                    ConfigChooserEvent::CurrentFile => {
+                        // ConfigChooser.tsx:251-257: selecting the row picks
+                        // the CURRENT_FILE pseudo-configuration, Enter
+                        // runs the active file's context (index.ts:364
+                        // runCurrentFile, the run.runContext drain) and
+                        // re-selects CURRENT_FILE after it. The pane holds
+                        // real configs only, so the selection lives in the
+                        // chooser's mark, the honest surface for the id.
+                        shell.run_chooser = None;
+                        let Some(config) = shell.active_context_config(cx) else { return };
+                        let Some(run) =
+                            (if let ShellState::Ready { run, .. } = &shell.state { Some(run.clone()) } else { None })
+                        else {
+                            return;
+                        };
+                        shell.show_bottom_window(BottomWindow::Run, window, cx);
+                        run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
                         shell.focus_editor_after_overlay(window, cx);
                         cx.notify();
                     }

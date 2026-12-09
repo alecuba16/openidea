@@ -1,8 +1,8 @@
 //! Run/Debug Configuration chooser, ConfigChooser.tsx's first cut: the
 //! configuration rows the run pane holds, a fuzzy filter, keyboard
-//! navigation, the Edit Configurations row. Pinned/recent folding and
-//! the Current File row are deferred (the pane tracks neither pins nor
-//! a file-context run configuration).
+//! navigation, the Current File row and the Edit Configurations row.
+//! Pinned/recent folding is deferred (the pane tracks neither pins nor
+//! recents).
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -19,11 +19,17 @@ use ide_gpui::platform::i18n;
 
 type App = gpui_kit::gpui::App;
 
-/// One selectable row: a configuration, or the Edit Configurations entry
-/// (ConfigChooser.tsx's trailing row).
+/// ConfigChooser.tsx's CURRENT_FILE pseudo-configuration id (store.ts:104).
+pub const CURRENT_FILE_ID: &str = "current-file";
+/// ConfigChooser.tsx:54 CURRENT_FILE_LABEL, the row's fixed label.
+pub const CURRENT_FILE_LABEL: &str = "Current File";
+
+/// One selectable row: a configuration, the Current File entry, or the
+/// Edit Configurations entry (ConfigChooser.tsx buildRows' trailing rows).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChooserRow {
     Config(Box<ide_run::RunConfig>),
+    CurrentFile,
     EditConfigs,
 }
 
@@ -36,6 +42,10 @@ pub enum ConfigChooserEvent {
         id: String,
         run: bool,
     },
+    /// The Current File row (buildRows:101): select the pseudo-config,
+    /// then run or debug the active file's context (index.ts:364
+    /// runCurrentFile re-selects CURRENT_FILE after the run).
+    CurrentFile,
     /// The Edit Configurations row.
     EditConfigs,
     /// A config row's Debug (ConfigChooser.tsx menuItems :372): select
@@ -101,8 +111,13 @@ impl ConfigChooserOverlay {
             }
         })
         .detach();
-        let rows: Vec<ChooserRow> =
-            configs.into_iter().map(|c| ChooserRow::Config(Box::new(c))).chain([ChooserRow::EditConfigs]).collect();
+        let rows: Vec<ChooserRow> = configs
+            .into_iter()
+            .map(|c| ChooserRow::Config(Box::new(c)))
+            // buildRows: the permanent Current File entry follows the
+            // configurations, before the trailing Edit Configurations row.
+            .chain([ChooserRow::CurrentFile, ChooserRow::EditConfigs])
+            .collect();
         let mut this = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             filtered: rows.clone(),
@@ -146,6 +161,10 @@ impl ConfigChooserOverlay {
             .into_iter()
             .filter(|row| match row {
                 ChooserRow::Config(c) => row_matches(&query, &c.name),
+                ChooserRow::CurrentFile => {
+                    // buildRows:98: the query fuzzy-matches CURRENT_FILE_LABEL.
+                    row_matches(&query, CURRENT_FILE_LABEL)
+                }
                 ChooserRow::EditConfigs => row_matches(&query, "Edit Configurations"),
             })
             .collect();
@@ -179,6 +198,9 @@ impl ConfigChooserOverlay {
                         ChooserRow::Config(config) => {
                             cx.emit(ConfigChooserEvent::Picked { id: config.id, run: true });
                         }
+                        ChooserRow::CurrentFile => {
+                            cx.emit(ConfigChooserEvent::CurrentFile);
+                        }
                         ChooserRow::EditConfigs => {
                             cx.emit(ConfigChooserEvent::EditConfigs);
                         }
@@ -207,6 +229,9 @@ impl ConfigChooserOverlay {
                 ChooserRow::Config(config) => {
                     cx.emit(ConfigChooserEvent::Picked { id: config.id, run: true });
                 }
+                ChooserRow::CurrentFile => {
+                    cx.emit(ConfigChooserEvent::CurrentFile);
+                }
                 ChooserRow::EditConfigs => {
                     cx.emit(ConfigChooserEvent::EditConfigs);
                 }
@@ -233,6 +258,12 @@ impl ConfigChooserOverlay {
                     ),
                     Some(c.kind.clone()),
                 )
+            }
+            ChooserRow::CurrentFile => {
+                // ConfigChooser.tsx:407-419: the file icon row, marked when
+                // CURRENT_FILE is the selected configuration (:417).
+                let marked = self.selected_id.as_deref() == Some(CURRENT_FILE_ID);
+                (format!("{}{}", if marked { "\u{25cf} " } else { "" }, CURRENT_FILE_LABEL), None)
             }
             ChooserRow::EditConfigs => (tx.tx("Edit Configurations…", &[]), None),
         };
@@ -445,6 +476,7 @@ mod tests {
         let edit = ChooserRow::EditConfigs;
         let matches = match &edit {
             ChooserRow::Config(c) => row_matches(query, &c.name),
+            ChooserRow::CurrentFile => row_matches(query, CURRENT_FILE_LABEL),
             ChooserRow::EditConfigs => row_matches(query, "Edit Configurations"),
         };
         assert!(matches);
@@ -458,5 +490,22 @@ mod tests {
         };
         assert_eq!(inner.id, "cargo:run:app");
         assert_eq!(inner.kind, "cargo");
+    }
+
+    #[test]
+    fn current_file_row_matches_its_label() {
+        // buildRows:98: the query fuzzy-matches CURRENT_FILE_LABEL, the
+        // permanent row stays findable like every configuration.
+        let row = ChooserRow::CurrentFile;
+        let label = match &row {
+            ChooserRow::Config(c) => c.name.clone(),
+            ChooserRow::CurrentFile => CURRENT_FILE_LABEL.to_string(),
+            ChooserRow::EditConfigs => "Edit Configurations".to_string(),
+        };
+        assert_eq!(label, "Current File");
+        assert!(row_matches("cf", &label));
+        assert!(row_matches("cur", &label));
+        assert!(!row_matches("zz", &label));
+        assert_eq!(CURRENT_FILE_ID, "current-file");
     }
 }

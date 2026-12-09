@@ -2327,11 +2327,39 @@ impl SearchEverywhereOverlay {
             )
     }
 
+    /// describe (SearchEverywhere.tsx:887-908): the footer hint the
+    /// selected row carries. Section and more rows sit empty; action rows
+    /// get "{category} | {title}  ·  Alt+Enter to assign a shortcut" (the
+    /// port's rows carry no registry category or description, so the
+    /// title stands in, the `text` fallback of `a?.description ??
+    /// row.title`), file rows the path's library container or their rel
+    /// path, symbol and content rows `rel:line`.
+    fn row_hint(&self, row: Option<&FlatRow>, cx: &App) -> String {
+        let Some(row) = row else { return String::new() };
+        let tx = i18n::text_catalogs(cx);
+        match row {
+            FlatRow::Header(_) => String::new(),
+            FlatRow::Action(row) => {
+                let key = format_binding("Alt+Enter");
+                let assign = tx.tx("{key} to assign a shortcut", &[("key", key.as_str())]).to_string();
+                format!("{}  \u{b7}  {}", row.title, assign)
+            }
+            FlatRow::File(row) => row.rel_path.clone(),
+            FlatRow::Symbol(row) => format!("{}:{}", row.rel_path, row.line + 1),
+            FlatRow::Content(row) => format!("{}:{}", row.rel_path, row.line + 1),
+            // describe has no endpoint case; the reference's routes feed
+            // the Endpoints tab its own row shape, outside describe.
+            FlatRow::Endpoint(row) => format!("{}:{}", row.rel_path, row.line + 1),
+        }
+    }
+
     /// The 30px hint footer: the port's own chrome the TS dialog lacks (its
     /// hints moved to input_row per hintFor); ink_secondary on a top
     /// hairline. The reference's footer link "Open In Right Split"
     /// (SearchEverywhere.tsx:849-855) rides here, enabled for file, symbol
-    /// and text rows, toggling the accept mode.
+    /// and text rows, toggling the accept mode. The selected row's
+    /// FooterDescription (SearchEverywhere.tsx:882-884, describe :887)
+    /// sits on the other side.
     fn footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
@@ -2339,6 +2367,8 @@ impl SearchEverywhereOverlay {
         let tx = i18n::text_catalogs(cx);
         let can_split = self.visible_rows().get(self.selected).is_some_and(|row| row.open_target().is_some());
         let split_label = tx.tx("Open In Right Split", &[]);
+        // FooterDescription: the selected row's describe text.
+        let hint = self.row_hint(self.visible_rows().get(self.selected), cx);
         let split_active = self.open_in_split;
         let split_link = div()
             .id("se-open-split")
@@ -2374,6 +2404,15 @@ impl SearchEverywhereOverlay {
             .border_t_1()
             .border_color(theme.hairline())
             .child(split_link)
+            .child(
+                div().id("se-footer-row-hint").flex().items_center().min_w_0().child(
+                    Label::new(hint)
+                        .id("se-footer-row-hint-label")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+            )
     }
 
     fn header(&self, name: &str, cx: &Context<Self>) -> impl IntoElement {
