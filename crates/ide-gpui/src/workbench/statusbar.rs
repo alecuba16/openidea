@@ -83,6 +83,10 @@ pub struct StatusData {
     /// there too). The shell tx's the whole sentence before it lands
     /// here (the bar paints data strings raw).
     pub usages_status: Option<String>,
+    /// The vim widget's mode (vim/mode.ts:11 useVimMode, default
+    /// "normal"). `None` = no emulation engine run, the widget stays
+    /// dark like the TS one hides without the plugin.
+    pub vim_mode: Option<VimMode>,
 }
 
 /// The interpreter widget's display state: the label the bar paints and
@@ -135,6 +139,33 @@ pub enum BranchState {
     Detached,
 }
 
+/// vim/mode.ts:8 VimModeState without the transient sub-kind: the
+/// widget text's mode half (modeLabel maps the sub-kind into the
+/// visual labels, the port carries it pre-resolved).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VimMode {
+    Normal,
+    Insert,
+    Visual,
+    VLine,
+    VBlock,
+    Replace,
+}
+
+/// modeLabel (vim/mode.ts:14-16) verbatim: NORMAL, INSERT, VISUAL,
+/// V-LINE, V-BLOCK, REPLACE.
+pub fn vim_mode_label(mode: VimMode) -> String {
+    match mode {
+        VimMode::Normal => "NORMAL",
+        VimMode::Insert => "INSERT",
+        VimMode::Visual => "VISUAL",
+        VimMode::VLine => "V-LINE",
+        VimMode::VBlock => "V-BLOCK",
+        VimMode::Replace => "REPLACE",
+    }
+    .to_string()
+}
+
 impl StatusData {
     pub fn new(project: impl Into<String>, branch: Option<BranchState>) -> Self {
         Self {
@@ -153,6 +184,7 @@ impl StatusData {
             mcp_background_count: None,
             usages_status: None,
             memory: None,
+            vim_mode: None,
         }
     }
 
@@ -222,6 +254,13 @@ impl StatusData {
         self.usages_status = label;
         self
     }
+
+    /// The vim widget's mode (vim/mode.ts:11 useVimMode): `None` keeps the
+    /// widget dark (no engine run).
+    pub fn with_vim_mode(mut self, mode: Option<VimMode>) -> Self {
+        self.vim_mode = mode;
+        self
+    }
 }
 
 /// One bar widget: id, menu title, default visibility. The reference's
@@ -265,6 +304,15 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // title carries it there); untitled, so always on and unlisted in
         // the menu, exactly like other untitled reference widgets.
         StatusWidget::new("app.projectName", None, true, WidgetAlign::Left),
+        // editor.breadcrumbs, title "Navigation Bar", left priority 0
+        // (editor/core/index.ts:101-107): the breadcrumb strip's data
+        // lives in the shell's editor pane; no host op feeds the bar yet,
+        // so the widget stays data-dark (widget_text answers None).
+        StatusWidget::new("editor.breadcrumbs", Some("Navigation Bar"), true, WidgetAlign::Left),
+        // remote.location, title "Remote Host", left priority 100
+        // (remote-dev/index.ts:97-103): no remote session surface in the
+        // port, data-dark like the reference hides without a connection.
+        StatusWidget::new("remote.location", Some("Remote Host"), true, WidgetAlign::Left),
         // editor.caret, title "Line:Column Number", right side priority 20
         // (editor/core/index.ts:108-114); hidden when no editor is open
         // regardless of the setting (data-fed visibility, not preference).
@@ -296,10 +344,18 @@ pub fn widget_registry() -> Vec<StatusWidget> {
         // title "Indentation", IndentStatus).
         StatusWidget::new("editor.indent", Some("Indentation"), true, WidgetAlign::Right),
         // vim.mode (vim/index.ts:71-77, right priority 45, title "Vim",
-        // defaultVisible): the port has no vim emulation engine, so the
-        // widget stays data-dark (widget_text answers None); the menu row
-        // resolves like the reference's toggle list, nothing renders.
+        // defaultVisible, lightEdit): no emulation engine in the port, so
+        // the widget stays data-dark (widget_text answers None); the menu
+        // row resolves like the reference's toggle list, nothing renders.
         StatusWidget::new("vim.mode", Some("Vim"), true, WidgetAlign::Right),
+        // code-insight.servers, title "Language Services", right priority
+        // 25 (code-insight/index.ts:136-143): the server-status count; no
+        // language-services bus in the port, data-dark until one lands.
+        StatusWidget::new("code-insight.servers", Some("Language Services"), true, WidgetAlign::Right),
+        // php.languageLevel, title "PHP Language Level", right priority 89
+        // (PhpStatus.tsx:156-162): per-language gating keeps it honest, no
+        // PHP level state in the port, data-dark.
+        StatusWidget::new("php.languageLevel", Some("PHP Language Level"), true, WidgetAlign::Right),
         // python.interpreter (PythonStatus.tsx:248-254, right priority 90,
         // title "Python Interpreter", defaultVisible): hidden without
         // data (no Python files, no configured interpreter) like the TS
@@ -345,12 +401,42 @@ pub fn is_widget_visible(widget: &StatusWidget, overrides: &BTreeMap<String, boo
     overrides.get(widget.id).copied().unwrap_or(widget.default_visible)
 }
 
+/// The availability filter (statusBarWidgets.ts:19-37, setStatusWidgetAvailable
+/// / isStatusWidgetAvailable): a widget that does not apply to the open
+/// project (a language's widget in a project without that language) is
+/// neither shown nor listed. The port gates the same per-language ids TS's
+/// trackStatusWidgetAvailability does (statusAvailability.ts).
+pub fn is_widget_available(widget: &StatusWidget, data: &StatusData) -> bool {
+    match widget.id {
+        // php.languageLevel applies only when the open document is PHP
+        // (PhpStatus.tsx's hasPhpFiles, the shell reads the language).
+        "php.languageLevel" => data.language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case("php")),
+        // Every other registered widget applies in every project (the TS
+        // availability set is empty at rest).
+        _ => true,
+    }
+}
+
 /// statusWidgetRows (statusBarWidgets.ts:49-61): every titled widget in bar
-/// order with its current visibility — the rows the context menu lists.
+/// order with its current visibility that applies, the rows the context
+/// menu lists.
 pub fn widget_menu_rows(overrides: &BTreeMap<String, bool>) -> Vec<(&'static str, &'static str, bool)> {
     widget_registry()
         .into_iter()
         .filter(|w| w.title.is_some())
+        .map(|w| (w.id, w.title.unwrap(), is_widget_visible(&w, overrides)))
+        .collect()
+}
+
+/// statusWidgetRows over both filters: titled and available (the reference
+/// builds its rows through isStatusWidgetAvailable inside the filter).
+pub fn widget_menu_rows_available(
+    data: &StatusData,
+    overrides: &BTreeMap<String, bool>,
+) -> Vec<(&'static str, &'static str, bool)> {
+    widget_registry()
+        .into_iter()
+        .filter(|w| w.title.is_some() && is_widget_available(w, data))
         .map(|w| (w.id, w.title.unwrap(), is_widget_visible(&w, overrides)))
         .collect()
 }
@@ -361,6 +447,10 @@ pub fn widget_menu_rows(overrides: &BTreeMap<String, bool>) -> Vec<(&'static str
 pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
     match widget.id {
         "app.projectName" => Some(data.project.clone()).filter(|s| !s.is_empty()),
+        // editor.breadcrumbs: no host op feeds the bar's strip yet.
+        "editor.breadcrumbs" => None,
+        // remote.location: no remote session state in the port.
+        "remote.location" => None,
         "editor.caret" => caret_label(data),
         "vcs.statusBranch" => branch_label(data),
         "editor.lineEnding" => line_ending_label(data),
@@ -369,8 +459,14 @@ pub fn widget_text(widget: &StatusWidget, data: &StatusData) -> Option<String> {
         "app.language" => data.language.clone().filter(|s| !s.is_empty()),
         "editor.indent" => indent_label(data),
         "workbench.tasks" => task_label(data),
-        // vim.mode: no engine in the port, the widget stays dark.
-        "vim.mode" => None,
+        // vim.mode (vim/mode.ts:14-16 modeLabel): no emulation engine,
+        // so the data never carries a mode and the widget stays dark;
+        // vim_mode_label is the label source the moment a mode lands.
+        "vim.mode" => data.vim_mode.as_ref().map(|m| vim_mode_label(*m)),
+        // code-insight.servers: no language-services bus in the port.
+        "code-insight.servers" => None,
+        // php.languageLevel: no PHP level state in the port.
+        "php.languageLevel" => None,
         "python.interpreter" => data.interpreter.as_ref().map(|i| i.label.clone()).filter(|l| !l.is_empty()),
         // MacroStatus (MacrosDialog.tsx:18-33): the localized
         // "Recording macro…" label while the recorder runs (the shell
@@ -505,6 +601,7 @@ fn task_tooltip(data: &StatusData) -> Option<String> {
 pub fn painted_text(data: &StatusData, overrides: &BTreeMap<String, bool>) -> String {
     widget_registry()
         .into_iter()
+        .filter(|widget| is_widget_available(widget, data))
         .filter(|widget| is_widget_visible(widget, overrides))
         .filter_map(|widget| widget_text(&widget, data))
         .collect::<Vec<_>>()
@@ -519,9 +616,20 @@ pub fn context_menu_rows(
     host: &std::sync::Arc<ide_host::Host>,
     overrides: &BTreeMap<String, bool>,
 ) -> Vec<PopupMenuRow> {
+    context_menu_rows_available(host, &StatusData::default(), overrides)
+}
+
+/// The availability-filtered menu builder (statusWidgetRows runs through
+/// isStatusWidgetAvailable, statusBarWidgets.ts:52-58): unavailable titled
+/// widgets are not listed.
+pub fn context_menu_rows_available(
+    host: &std::sync::Arc<ide_host::Host>,
+    data: &StatusData,
+    overrides: &BTreeMap<String, bool>,
+) -> Vec<PopupMenuRow> {
     let inner = host.clone();
     let runtime = host.runtime.clone();
-    widget_menu_rows(overrides)
+    widget_menu_rows_available(data, overrides)
         .into_iter()
         .map(|(id, title, visible)| PopupMenuRow { host: Some((inner.clone(), runtime.clone())), id, title, visible })
         .collect()
@@ -800,15 +908,17 @@ pub fn right_widget_measures(
 
 /// The reference's right-side priorities (orderStatusItems sorts by them,
 /// activate.ts / editor/core/index.ts / features/vcs/index.ts).
-const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 10] = [
+const RIGHT_WIDGET_PRIORITIES: [(&str, i32); 12] = [
     ("workbench.tasks", 0),
     ("editor.caret", 20),
+    ("code-insight.servers", 25),
     ("editor.lineEnding", 30),
     ("editor.encoding", 40),
     ("vim.mode", 45),
     ("editor.indent", 50),
     ("editor.readOnly", 55),
     ("vcs.statusBranch", 60),
+    ("php.languageLevel", 89),
     ("python.interpreter", 90),
     ("perf.memory", 100),
 ];
@@ -865,7 +975,7 @@ pub fn status_bar_with_menu(
     clicks: BTreeMap<&'static str, StatusbarClick>,
     overflow: Option<StatusbarOverflow>,
 ) -> impl IntoElement {
-    let rows = context_menu_rows(host, overrides);
+    let rows = context_menu_rows_available(host, data, overrides);
     status_bar(theme, window, data, overrides, Some(&clicks), overflow).context_menu(move |menu, _, _| {
         let mut menu = menu;
         for row in &rows {
@@ -928,6 +1038,8 @@ mod tests {
             ids,
             vec![
                 "app.projectName",
+                "editor.breadcrumbs",
+                "remote.location",
                 "editor.caret",
                 "vcs.statusBranch",
                 "editor.lineEnding",
@@ -937,6 +1049,8 @@ mod tests {
                 "workbench.tasks",
                 "editor.indent",
                 "vim.mode",
+                "code-insight.servers",
+                "php.languageLevel",
                 "python.interpreter",
                 "macros.recording",
                 "agents.status",
@@ -973,6 +1087,40 @@ mod tests {
         assert!(!memory.default_visible);
         assert_eq!(memory.title, Some("Memory Indicator"));
         assert_eq!(memory.align, WidgetAlign::Right);
+        // The wave-12 rows: editor.breadcrumbs (editor/core/index.ts:101-
+        // 107), remote.location (remote-dev/index.ts:97-103),
+        // code-insight.servers (code-insight/index.ts:136-143),
+        // php.languageLevel (PhpStatus.tsx:156-162); all titled and
+        // defaultVisible, the alignment split left/left/right/right.
+        let breadcrumbs = registry_widget("editor.breadcrumbs");
+        assert_eq!(breadcrumbs.title, Some("Navigation Bar"));
+        assert_eq!(breadcrumbs.align, WidgetAlign::Left);
+        let remote = registry_widget("remote.location");
+        assert_eq!(remote.title, Some("Remote Host"));
+        assert_eq!(remote.align, WidgetAlign::Left);
+        let servers = registry_widget("code-insight.servers");
+        assert_eq!(servers.title, Some("Language Services"));
+        assert_eq!(servers.align, WidgetAlign::Right);
+        let php = registry_widget("php.languageLevel");
+        assert_eq!(php.title, Some("PHP Language Level"));
+        assert_eq!(php.align, WidgetAlign::Right);
+    }
+
+    /// The union count: the port registry plus the reference-only ids the
+    /// census anchors (workbench.info, app.lightEdit, agents.send,
+    /// macro.startRecording, remote.resources, plugin.*, perf.overlay as
+    /// overlay, vcs.status + w.* as test fixtures). Titled rows the menu
+    /// lists follow from it, so a new registry entry has to update this
+    /// too.
+    #[test]
+    fn registry_union_count_matches_the_reference() {
+        // Port registry: 20 entries.
+        assert_eq!(widget_registry().len(), 20);
+        // Titled port widgets (the menu rows without availability gating):
+        // 14 titled + 6 untitled (projectName, language, tasks, recording,
+        // agents, usagesStatus).
+        let titled = widget_registry().iter().filter(|w| w.title.is_some()).count();
+        assert_eq!(titled, 14);
     }
 
     #[test]
@@ -1003,9 +1151,11 @@ mod tests {
         // statusBarMenu: titled widgets in bar order, checked = visible.
         let overrides = [("vcs.statusBranch".to_string(), true)].into();
         let rows = widget_menu_rows(&overrides);
-        assert_eq!(rows.len(), 10, "untitled widgets are not listed");
-        assert_eq!(rows[0], ("editor.caret", "Line:Column Number", true));
-        assert_eq!(rows[1], ("vcs.statusBranch", "Git Branch", true));
+        assert_eq!(rows.len(), 14, "untitled widgets are not listed");
+        assert_eq!(rows[0], ("editor.breadcrumbs", "Navigation Bar", true));
+        assert_eq!(rows[1], ("remote.location", "Remote Host", true));
+        assert_eq!(rows[2], ("editor.caret", "Line:Column Number", true));
+        assert_eq!(rows[3], ("vcs.statusBranch", "Git Branch", true));
     }
 
     #[test]
@@ -1045,38 +1195,72 @@ mod tests {
             sdks: Vec::new(),
         }));
         assert_eq!(widget_text(&interp, &no_interpreter).as_deref(), Some("No interpreter"));
-        // vim.mode stays dark in the port (no emulation engine).
+        // vim.mode paints only when a mode rides the data: no engine runs
+        // in the port, so the default data keeps it dark (the honesty fix,
+        // the label is modeLabel verbatim when a mode lands).
         assert_eq!(widget_text(&registry_widget("vim.mode"), &full), None);
+        let vim = registry_widget("vim.mode");
+        let vim_on = StatusData::new("proj", None).with_vim_mode(Some(VimMode::Normal));
+        assert_eq!(widget_text(&vim, &vim_on).as_deref(), Some("NORMAL"));
+        let vim_insert = StatusData::new("proj", None).with_vim_mode(Some(VimMode::Insert));
+        assert_eq!(widget_text(&vim, &vim_insert).as_deref(), Some("INSERT"));
+        let vim_visual = StatusData::new("proj", None).with_vim_mode(Some(VimMode::Visual));
+        assert_eq!(widget_text(&vim, &vim_visual).as_deref(), Some("VISUAL"));
+        let vim_vline = StatusData::new("proj", None).with_vim_mode(Some(VimMode::VLine));
+        assert_eq!(widget_text(&vim, &vim_vline).as_deref(), Some("V-LINE"));
+        let vim_vblock = StatusData::new("proj", None).with_vim_mode(Some(VimMode::VBlock));
+        assert_eq!(widget_text(&vim, &vim_vblock).as_deref(), Some("V-BLOCK"));
+        let vim_replace = StatusData::new("proj", None).with_vim_mode(Some(VimMode::Replace));
+        assert_eq!(widget_text(&vim, &vim_replace).as_deref(), Some("REPLACE"));
+        // The new widgets stay dark on every data shape (no feed exists).
+        for id in ["editor.breadcrumbs", "remote.location", "code-insight.servers", "php.languageLevel"] {
+            assert_eq!(widget_text(&registry_widget(id), &full), None, "{id}");
+        }
+    }
+
+    /// isStatusWidgetAvailable (statusBarWidgets.ts:19-37): a widget that
+    /// does not apply is neither shown nor listed.
+    #[test]
+    fn availability_filters_language_widgets_like_the_reference() {
+        let php = registry_widget("php.languageLevel");
+        // A Rust document: PHP level does not apply.
+        let rust_doc = StatusData::new("proj", None).with_document(None, None, Some("Rust".to_string()), None);
+        assert!(!is_widget_available(&php, &rust_doc));
+        // A PHP document: it applies.
+        let php_doc = StatusData::new("proj", None).with_document(None, None, Some("php".to_string()), None);
+        assert!(is_widget_available(&php, &php_doc));
+        // Unavailable widgets drop out of the menu rows and the paint.
+        let overrides = BTreeMap::new();
+        let rows = widget_menu_rows_available(&rust_doc, &overrides);
+        assert!(rows.iter().all(|(id, _, _)| *id != "php.languageLevel"));
+        let rows_php = widget_menu_rows_available(&php_doc, &overrides);
+        assert!(rows_php.iter().any(|(id, _, _)| *id == "php.languageLevel"));
+        // The PHP data feed is still dark, so the paint stays unchanged.
+        assert!(!painted_text(&php_doc, &overrides).contains("PHP"));
+        // Everything else applies in every project.
+        for w in widget_registry() {
+            if w.id != "php.languageLevel" {
+                assert!(is_widget_available(&w, &rust_doc), "{}", w.id);
+            }
+        }
     }
 
     /// Honest skips, reference widgets with no port data source (registry of
     /// the reference: contributions.ts StatusItemContribution, each feature's
     /// registerStatusItem):
     /// - workbench.info: no transient status bus in the port yet.
-    /// - editor.breadcrumbs: no host op feeds it.
-    /// - editor-lsp.usagesStatus, code-insight.servers, remote.*:
-    ///   features absent. agents.status, macros.recording and
-    ///   mcp.background landed in wave 11.
-    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
-    ///   mcp.background, code-insight.servers, remote.*: features absent.
-    /// - editor-lsp.usagesStatus: registered (data-dark until the
-    ///   find.highlightUsages pane cycle lands), agents.status,
-    ///   macros.recording, mcp.background, code-insight.servers, remote.*:
-    ///   features absent.
-    /// - perf.memory: no memory HUD in the port.
-    /// - workbench.info: no transient status bus in the port yet.
-    /// - editor.breadcrumbs: no host op feeds it.
-    /// - editor-lsp.usagesStatus, agents.status, macros.recording,
-    ///   mcp.background, code-insight.servers, remote.*: features absent.
-    /// - perf.memory: no memory HUD in the port.
-    /// - editor-lsp.usagesStatus, agents.status, mcp.background,
-    ///   code-insight.servers, remote.*: features absent.
-    /// - app.lightEdit / workbench.info: the light-edit mode and the
-    ///   transient status bus have no shell surface yet (wave-11 lane F
-    ///   keeps them out rather than faking a feed).
-    /// - plugin.*: no plugin runtime in the port.
-    /// - perf.memory: registered (host_metrics feeds it), data-dark
-    ///   until the shell takes its first snapshot.
+    /// - app.lightEdit: the light-edit mode has no shell surface yet
+    ///   (wave-11 lane F keeps it out rather than faking a feed).
+    /// - remote.resources / plugin.*: no remote-resources spark line or
+    ///   plugin runtime in the port.
+    /// - perf.overlay: the overlay is registered as an action surface
+    ///   (perf.overlay), not a bar widget.
+    /// - wave-12 rows registered data-dark (no feed yet): editor.breadcrumbs
+    ///   (the strip lives in the editor pane), remote.location (no remote
+    ///   session), code-insight.servers (no language-services bus),
+    ///   php.languageLevel (no PHP level state; availability-gated like TS).
+    /// - vim.mode: registered, data-dark until an emulation engine lands
+    ///   (vim_mode_label is ready for it).
     ///
     /// Click-to-open popups (branches, line separator, encoding, indent
     /// menus) are interaction gaps on the port's plain labels.
