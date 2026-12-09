@@ -650,6 +650,12 @@ impl SettingsRow {
             "appearance.presentationAssistant.alternateKeymap" => {
                 bool_text(settings.appearance.presentation_assistant.alternate_keymap)
             }
+            "appearance.backgroundImage.path" => settings.appearance.background_image.path.clone(),
+            "appearance.backgroundImage.opacity" => settings.appearance.background_image.opacity.to_string(),
+            "appearance.backgroundImage.fill" => settings.appearance.background_image.fill.clone(),
+            "appearance.backgroundImage.anchor" => settings.appearance.background_image.anchor.clone(),
+            "appearance.ideAntialiasing" => settings.appearance.ide_antialiasing.clone(),
+            "appearance.editorAntialiasing" => settings.appearance.editor_antialiasing.clone(),
             "settingsSync.repository" => settings.settings_sync.repository.clone(),
             "settingsSync.auto" => bool_text(settings.settings_sync.auto),
             "settingsSync.appearance" => bool_text(settings.settings_sync.appearance),
@@ -1179,6 +1185,18 @@ pub fn encode_value(kind: RowKind, text: &str) -> Option<serde_json::Value> {
 /// documents "light", "dark" and the legacy "system" id. Only these.
 pub const THEME_MODES: &[&str] = &["light", "dark", "system"];
 
+/// The `appearance.backgroundImage.fill` choices (behavior.tsx:472
+/// FILL_OPTIONS).
+pub const BACKGROUND_IMAGE_FILLS: &[&str] = &["scale", "plain", "tile"];
+
+/// The `appearance.backgroundImage.anchor` choices (behavior.tsx:478
+/// ANCHOR_OPTIONS).
+pub const BACKGROUND_IMAGE_ANCHORS: &[&str] =
+    &["center", "top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"];
+
+/// The antialiasing modes both selects offer (behavior.tsx:445 AA_OPTIONS).
+pub const ANTIALIASING_MODES: &[&str] = &["subpixel", "greyscale", "none"];
+
 /// Maps a stored theme id to the mode the shell's theme switch understands.
 /// Plugin ids and removed themes keep their stored text; the shell decides.
 pub fn theme_mode_of(theme: &str) -> String {
@@ -1269,6 +1287,52 @@ pub fn appearance_rows() -> Vec<SettingsRow> {
             label: "File icon theme",
             hint: "plugin icon theme id; empty = the built-in icons",
             kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        // behavior.tsx:492 BackgroundImageRows: the path, opacity, fill and
+        // anchor rows of the one appearance.backgroundImage object.
+        SettingsRow {
+            key: "appearance.backgroundImage.path",
+            label: "Image",
+            hint: "image file shown behind the IDE; empty = none",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.backgroundImage.opacity",
+            label: "Opacity",
+            hint: "percent of the image, 0-100",
+            kind: RowKind::Number(0.0, 100.0),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.backgroundImage.fill",
+            label: "Fill",
+            hint: "scale covers the window, plain keeps the size, tile repeats",
+            kind: RowKind::Enum(BACKGROUND_IMAGE_FILLS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.backgroundImage.anchor",
+            label: "Anchor",
+            hint: "where the image sits when it does not fill the window",
+            kind: RowKind::Enum(BACKGROUND_IMAGE_ANCHORS),
+            scope: SettingsScope::Global,
+        },
+        // behavior.tsx:1067-1069 the Antialiasing section's two selects
+        // (appearance.ideAntialiasing / appearance.editorAntialiasing).
+        SettingsRow {
+            key: "appearance.ideAntialiasing",
+            label: "IDE",
+            hint: "text smoothing of the interface; subpixel is ClearType on Windows",
+            kind: RowKind::Enum(ANTIALIASING_MODES),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "appearance.editorAntialiasing",
+            label: "Editor",
+            hint: "text smoothing of editor text; subpixel is ClearType on Windows",
+            kind: RowKind::Enum(ANTIALIASING_MODES),
             scope: SettingsScope::Global,
         },
     ]
@@ -3149,7 +3213,7 @@ pub fn build_debugger_rows() -> Vec<SettingsRow> {
         SettingsRow {
             key: "debugger.hotSwapAfterCompile",
             label: "Reload classes after compilation",
-            hint: "Reload changed classes into running Java debug sessions after a successful build, and after saving a Java file while debugging with java-analyzer.",
+            hint: "Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds, and after saving a Java file while debugging with java-analyzer.",
             kind: RowKind::Enum(DEBUGGER_HOT_SWAP),
             scope: SettingsScope::Project,
         },
@@ -3258,7 +3322,7 @@ pub fn build_debugger_stepping_rows() -> Vec<SettingsRow> {
     vec![SettingsRow {
         key: "debugger.skipLibraryCode",
         label: "Do not step into library scripts",
-        hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.",
+        hint: "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals. .NET: Just My Code; turned off, symbols for NuGet packages and the framework are downloaded from the Microsoft and NuGet symbol servers.",
         kind: RowKind::Boolean,
         scope: SettingsScope::Project,
     }]
@@ -4923,11 +4987,11 @@ mod tests {
         // the Editor and Editor Tabs titles, General's "Enable drag-and-drop
         // functionality in editor", Database's and VcsConfirmation's
         // "Open diff as editor tab", File Colors' "Use in editor tabs",
-        // Code Style's "Enable EditorConfig support" and Settings Sync's
-        // "Editor" sync row.
+        // Code Style's "Enable EditorConfig support", Settings Sync's
+        // "Editor" sync row and Appearance's "Editor" antialiasing row.
         assert_eq!(
             hits.len(),
-            8,
+            9,
             "editor finds the editor-titled pages, the pages with an editor-label row and File Colors"
         );
         assert!(hits.contains(&(PageId::Editor, "Editor")));
@@ -4937,6 +5001,7 @@ mod tests {
         assert!(hits.contains(&(PageId::VcsConfirmation, "Confirmation")));
         assert!(hits.contains(&(PageId::FileColors, "File Colors")));
         assert!(hits.contains(&(PageId::SettingsSync, "Settings Sync")));
+        assert!(hits.contains(&(PageId::Appearance, "Appearance")));
         assert_eq!(search_pages("version control"), vec![(PageId::VersionControl, "Version Control")]);
         // scopes.ts:29: the Scopes page's inner labels index it.
         assert!(search_pages("pattern").contains(&(PageId::ScopesPage, "Scopes")));

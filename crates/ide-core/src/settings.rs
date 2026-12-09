@@ -1496,6 +1496,9 @@ pub struct MainToolbarSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
+        // behaviorSchema.ts:15-20 defaultAntialiasing: Subpixel
+        // (ClearType) on Windows, Greyscale elsewhere.
+        let default_antialiasing = if cfg!(windows) { "subpixel" } else { "greyscale" };
         Self {
             theme: "light".into(),
             accent: "#3871e1".into(),
@@ -1525,8 +1528,8 @@ impl Default for AppearanceSettings {
             main_menu_style: "hamburger".into(),
             main_menu_alt: true,
             settings_in_separate_window: true,
-            ide_antialiasing: "greyscale".into(),
-            editor_antialiasing: "greyscale".into(),
+            ide_antialiasing: default_antialiasing.into(),
+            editor_antialiasing: default_antialiasing.into(),
             show_tool_window_bars: true,
             show_tool_window_names: false,
             show_tool_window_badges: true,
