@@ -463,13 +463,9 @@ pub enum ProjectTreeEvent {
     /// the live context.
     RunAction(String),
     /// Select Opened File (HeaderActions.tsx:116, selectInProjectView): the
-    /// active editor's file revealed in the tree. The shell supplies the
-    /// active tab path on the RunAction drain and calls
-    /// [`ProjectTree::select_opened`].
-    #[allow(dead_code)]
-    SelectOpened(PathBuf),
-    /// A view option toggled; the shell persists nothing today (transient,
-    /// like SpeedSearch), it just repaints.
+    /// active editor's file revealed in the tree. The header button drains
+    /// through RunAction (project.selectOpenedFile); the shell supplies the
+    /// active tab path there and calls [`ProjectTree::select_opened`].
     OptionChanged,
     /// Expand Selected finished (the tree expanded and listed everything
     /// reachable); the shell may steal focus per autoscrollToSource.

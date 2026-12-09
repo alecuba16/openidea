@@ -7831,5 +7831,11 @@
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
   "Dismiss": "Dismiss",
   "Run '{name}'": "Run '{name}'",
-  "Debug '{name}'": "Debug '{name}'"
+  "Debug '{name}'": "Debug '{name}'",
+  "Comment": "Comment",
+  "General": "General",
+  "Save password": "Save password",
+  "SSH/SSL": "SSH/SSL",
+  "Advanced": "Advanced",
+  "Schemas": "Schemas"
 }

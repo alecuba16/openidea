@@ -8,6 +8,7 @@
 //! full kit table lands with rhino's registration review.
 
 use super::objects::{self, ObjectDialog, ObjectDialogEvent, SourceView};
+use super::source_dialog::{SourcePropertiesDialog, SourcePropertiesEvent};
 use super::sources::{SourceStore, lists_databases};
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -405,11 +406,6 @@ pub enum DatabaseTreeEvent {
         target: String,
         path: std::path::PathBuf,
     },
-    /// db.properties (treeActions.ts:343): the selected source's
-    /// properties editor, DataDialogs' surface; the shell owns the dialog.
-    OpenSourceProperties {
-        id: String,
-    },
     /// db.disconnect (DatabaseView.tsx:862-867): the target's connection
     /// dropped, store.ts:973.
     Disconnected {
@@ -431,6 +427,9 @@ pub struct DatabaseTree {
     /// The open object dialog (New/Drop Database), rendered over the tree
     /// until its event drains (ObjectDialogs.tsx's `openDialog`).
     dialog: Option<Entity<ObjectDialog>>,
+    /// The open Data Source Properties dialog (openSourceDialog,
+    /// store.ts:846), rendered the same way.
+    source_dialog: Option<Entity<SourcePropertiesDialog>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     /// Toolbar buttons (the DatabaseView.tsx:836-882 strip plus the
@@ -477,6 +476,7 @@ impl DatabaseTree {
             selected: None,
             loading: true,
             dialog: None,
+            source_dialog: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             tool_new_focus: tabbable(cx),
@@ -1546,7 +1546,7 @@ impl DatabaseTree {
                 &self.tool_properties_focus,
                 !properties_enabled,
                 &theme,
-                cx.listener(|pane, _: &ClickEvent, _window, cx| pane.open_source_properties(cx)),
+                cx.listener(|pane, _: &ClickEvent, window, cx| pane.open_source_properties(window, cx)),
             ))
             .child(div().id("db-toolbar-sep-1").w(px(1.0)).h(px(14.0)).bg(theme.hairline()))
             .child(Self::tool_icon_button(
@@ -1706,8 +1706,8 @@ impl DatabaseTree {
                 .separator()
                 .item(PopupMenuItem::new(label_new_source).on_click({
                     let weak = weak.clone();
-                    move |_, _, cx| {
-                        weak.update(cx, |pane, cx| pane.open_source_properties(cx)).ok();
+                    move |_, window, cx| {
+                        weak.update(cx, |pane, cx| pane.open_source_properties(window, cx)).ok();
                     }
                 }))
                 .item(PopupMenuItem::new(label_from_file).disabled(true))
@@ -1729,14 +1729,29 @@ impl DatabaseTree {
     }
 
     /// db.properties on the toolbar (treeActions.ts:343): the selected
-    /// source's id up to the shell; the source dialog surface is the
-    /// shell's to own (an honest notification until it lands).
-    fn open_source_properties(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.toolbar_target() {
-            let (id, _) = super::sources::split_target(&id);
-            cx.emit(DatabaseTreeEvent::OpenSourceProperties { id: id.to_owned() });
-            cx.notify();
-        }
+    /// source's properties dialog over the store's sources
+    /// (openSourceDialog, store.ts:846).
+    fn open_source_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.toolbar_target() else { return };
+        let (id, _) = super::sources::split_target(&target);
+        let store = self.store.lock().unwrap();
+        let Some(source) = store.source(id) else { return };
+        let sources = store.sources().to_vec();
+        let dialog = cx.new(|cx| SourcePropertiesDialog::new(&sources, source, window, cx));
+        cx.subscribe(&dialog, |pane, _, event: &SourcePropertiesEvent, cx| match event {
+            SourcePropertiesEvent::Saved => {
+                pane.source_dialog = None;
+                pane.reload_roots(cx);
+                cx.notify();
+            }
+            SourcePropertiesEvent::Closed => {
+                pane.source_dialog = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.source_dialog = Some(dialog);
+        cx.notify();
     }
 
     /// One toolbar icon button (IconButton size="small": 20px square,
@@ -1880,6 +1895,7 @@ impl Render for DatabaseTree {
             .child(toolbar)
             .child(body)
             .when_some(self.dialog.clone(), |el, dialog| el.child(dialog))
+            .when_some(self.source_dialog.clone(), |el, dialog| el.child(dialog))
             .when_some(self.new_menu.clone(), |el, menu| el.child(menu))
             .child(Scrollbar::vertical(&self.scroll).id("db-scrollbar-thumb").styles(|styles| {
                 styles

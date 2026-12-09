@@ -67,9 +67,14 @@ impl TodoScope {
     }
 
     /// useTodoGroups(tab): the items the scope's list holds. Current File
-    /// needs an open file, Changes the VCS diff set, which the shell has no
-    /// feed for; both degrade to empty rather than lying.
-    fn rows<'a>(self, rows: &'a TodoRows, current: Option<&'a Path>) -> Vec<&'a TodoItem> {
+    /// needs an open file, Changes the VCS change set (groupTodos' `paths`
+    /// filter, TodoView.tsx:254); both degrade to empty rather than lying.
+    fn rows<'a>(
+        self,
+        rows: &'a TodoRows,
+        current: Option<&'a Path>,
+        changed: &std::collections::HashSet<PathBuf>,
+    ) -> Vec<&'a TodoItem> {
         let flat = rows.flat();
         match self {
             TodoScope::Project => flat,
@@ -77,7 +82,7 @@ impl TodoScope {
                 Some(current) => flat.into_iter().filter(|item| item.path == current).collect(),
                 None => Vec::new(),
             },
-            TodoScope::Changes => Vec::new(),
+            TodoScope::Changes => flat.into_iter().filter(|item| changed.contains(&item.path)).collect(),
         }
     }
 }
@@ -246,6 +251,9 @@ pub struct TodoToolWindow {
     /// The open file the Current File tab filters to (useEditorRegistry's
     /// active path); None until the shell feeds it.
     current_file: Option<PathBuf>,
+    /// The VCS-changed files the Changes tab filters to (useChangedPaths,
+    /// TodoView.tsx:231: the chosen change list's files; empty without VCS).
+    changed_paths: std::collections::HashSet<PathBuf>,
     scope_focus_handles: [FocusHandle; 3],
 }
 
@@ -266,6 +274,7 @@ impl TodoToolWindow {
             error: None,
             scope: TodoScope::Project,
             current_file: None,
+            changed_paths: Default::default(),
             scope_focus_handles: [crate::tabbable(cx), crate::tabbable(cx), crate::tabbable(cx)],
         };
         pane.scan(cx);
@@ -300,10 +309,19 @@ impl TodoToolWindow {
         cx.notify();
     }
 
+    /// The VCS-changed files the Changes tab filters to (setLocalChanges
+    /// feeding useChangedPaths, TodoView.tsx:231-235): the shell feeds the
+    /// loaded status rows' paths after every refresh cycle.
+    pub fn set_changed_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.changed_paths = paths.into_iter().collect();
+        self.selected = 0;
+        cx.notify();
+    }
+
     /// The items the active scope shows (useTodoGroups(tab)), refiltered
     /// client-side from the one project scan.
     fn scoped_rows(&self) -> Vec<&TodoItem> {
-        self.scope.rows(&self.rows, self.current_file.as_deref())
+        self.scope.rows(&self.rows, self.current_file.as_deref(), &self.changed_paths)
     }
 
     /// One search_start scan (store.ts scanProject): streamed file matches
@@ -448,7 +466,7 @@ impl TodoToolWindow {
             .border_color(theme.hairline());
         for (index, scope) in TodoScope::ALL.into_iter().enumerate() {
             let active = self.scope == scope;
-            let count = self.scope.rows(&self.rows, self.current_file.as_deref()).len();
+            let count = self.scope.rows(&self.rows, self.current_file.as_deref(), &self.changed_paths).len();
             let label_key = scope.label_key();
             let file_name = if scope == TodoScope::CurrentFile {
                 self.current_file.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned())
@@ -695,11 +713,17 @@ mod tests {
     fn scope_rows_filter_project_current_file_and_changes() {
         let mut rows = TodoRows::default();
         rows.push(vec![item("/p/a.rs", 1, "TODO"), item("/p/b.rs", 2, "FIXME")]);
-        let all = TodoScope::Project.rows(&rows, None);
+        let empty = std::collections::HashSet::new();
+        let all = TodoScope::Project.rows(&rows, None, &empty);
         assert_eq!(all.len(), 2, "project scope keeps the scan's items");
-        let file = TodoScope::CurrentFile.rows(&rows, Some(Path::new("/p/a.rs")));
+        let file = TodoScope::CurrentFile.rows(&rows, Some(Path::new("/p/a.rs")), &empty);
         assert_eq!(file.len(), 1, "current file filters to the open file's items");
-        assert!(TodoScope::Changes.rows(&rows, None).is_empty(), "changes has no shell feed yet");
-        assert!(TodoScope::CurrentFile.rows(&rows, None).is_empty(), "no open file, no items");
+        assert!(TodoScope::Changes.rows(&rows, None, &empty).is_empty(), "no vcs feed, no items");
+        assert!(TodoScope::CurrentFile.rows(&rows, None, &empty).is_empty(), "no open file, no items");
+        // The VCS change set feeds the Changes scope (useChangedPaths).
+        let changed: std::collections::HashSet<PathBuf> = [PathBuf::from("/p/b.rs")].into_iter().collect();
+        let changes = TodoScope::Changes.rows(&rows, None, &changed);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].line, 2);
     }
 }

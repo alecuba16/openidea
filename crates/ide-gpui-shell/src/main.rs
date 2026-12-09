@@ -1188,6 +1188,16 @@ impl Shell {
             shell.open_editor_at(path.clone(), *line, *col, window, cx);
         })
         .detach();
+        // useChangedPaths (TodoView.tsx:231-235): the Changes tab filters to
+        // the VCS change set, so every vcs refresh cycle feeds the loaded
+        // rows' paths into the todo pane.
+        cx.observe(&vcs, |shell, vcs, cx| {
+            let paths = vcs.read(cx).rows().into_iter().map(|row| row.path).collect();
+            if let ShellState::Ready { todo, .. } = &shell.state {
+                todo.update(cx, |todo, cx| todo.set_changed_paths(paths, cx));
+            }
+        })
+        .detach();
         let history: Entity<HistoryToolWindow> = cx.new(|cx| HistoryToolWindow::new(window, cx));
         let history_host = ide_gpui::platform::ipc::host(cx);
         cx.subscribe_in(&history, window, move |shell, _, event, window, cx| {
@@ -1396,17 +1406,6 @@ impl Shell {
             DatabaseTreeEvent::OpenConsole { path, .. } => {
                 shell.open_editor(path.clone(), window, cx);
             }
-            DatabaseTreeEvent::OpenSourceProperties { id: _ } => {
-                // db.properties: the source dialog surface does not exist
-                // in the shell yet; an honest notice instead of a silent
-                // no-op.
-                ide_gpui_shell::notifications::notify(
-                    NotificationLevel::Info,
-                    &i18n::text_catalogs(cx).tx("Data Source Properties…", &[]),
-                    Some(i18n::text_catalogs(cx).tx("The data source dialog is not available in this build", &[])),
-                );
-                shell.refresh_notifications(cx);
-            }
             DatabaseTreeEvent::Disconnected { target } => {
                 ide_gpui_shell::notifications::notify(
                     NotificationLevel::Info,
@@ -1494,11 +1493,6 @@ impl Shell {
                 let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
                 if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
                     tracing::warn!("project tree menu action {id}: {e:?}");
-                }
-            }
-            ProjectTreeEvent::SelectOpened(path) => {
-                if let ShellState::Ready { tree, .. } = &shell.state {
-                    tree.update(cx, |tree, cx| tree.select_opened(path.clone(), cx));
                 }
             }
             ProjectTreeEvent::OptionChanged | ProjectTreeEvent::ExpandSelectedDone => {
