@@ -68,13 +68,41 @@ pub struct SelectInPopup {
 }
 
 impl SelectInPopup {
+    /// The view-mode rows (actions.ts:141-149): one per mode, disabled when
+    /// `mode_shows` says the path is not in the pane. Pure so the engine
+    /// gating (the caller's list) is unit-testable.
+    pub fn mode_rows(
+        modes: Vec<ViewMode>,
+        mode_shows: impl Fn(&ViewMode, &Path) -> bool,
+        path: &Path,
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+    ) -> Vec<SelectInRow> {
+        modes
+            .into_iter()
+            .map(|mode| {
+                let disabled = !mode_shows(&mode, path);
+                SelectInRow {
+                    label: mode.label(tx),
+                    target: SelectInTarget::ProjectView(Some(mode)),
+                    disabled,
+                    indented: true,
+                }
+            })
+            .collect()
+    }
+
     /// The rows for `path` (selectInTargets): the Project View section
     /// with a row per mode gated by `mode_shows`, then Reveal in Finder
     /// and Terminal. Navigation Bar exists as an action in the port but
     /// is the breadcrumbs popup, not a file target; TS shows it only for
     /// the active editor's own path and the popup already is over that
     /// path, so the row is a gap comment only.
-    pub fn new(path: PathBuf, mode_shows: impl Fn(&ViewMode, &Path) -> bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        modes: Vec<ViewMode>,
+        mode_shows: impl Fn(&ViewMode, &Path) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tx = i18n::text_catalogs(cx);
         let mut rows = vec![SelectInRow {
             label: tx.tx("Project View", &[]),
@@ -83,19 +111,9 @@ impl SelectInPopup {
             indented: false,
         }];
         let theme = ide_gpui::platform::theme::theme(cx).clone();
-        // VIEW_MODES rows (actions.ts:141-149); the builtin set already
-        // carries the engine gating.
-        for mode in [
-            ViewMode::Project,
-            ViewMode::ProjectFiles,
-            ViewMode::OpenFiles,
-            ViewMode::ChangedFiles,
-            ViewMode::Scratches,
-        ] {
-            let label = mode.label(&tx);
-            let disabled = !mode_shows(&mode, &path);
-            rows.push(SelectInRow { label, target: SelectInTarget::ProjectView(Some(mode)), disabled, indented: true });
-        }
+        // VIEW_MODES rows (actions.ts:141-149): the caller filters the
+        // engine panes by availability (`mode !== "unity" || unity`).
+        rows.extend(Self::mode_rows(modes, mode_shows, &path, &tx));
         // No menuGroupItems("selectIn") contributions: no port
         // contribution surface. No Navigation Bar row: the port's
         // navigate.navigationBar is the breadcrumbs popup (NavBarPopup),
@@ -230,5 +248,36 @@ impl Render for SelectInPopup {
                             )
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_modes_render_rows_only_when_passed() {
+        // actions.ts:141: the caller filters engine panes by availability;
+        // mode_rows renders whatever it is given, one row per mode.
+        let tx = ide_gpui::platform::i18n::TextCatalogs::for_tests();
+        let path = PathBuf::from("/proj/src/main.rs");
+        let plain = SelectInPopup::mode_rows(
+            vec![ViewMode::Project, ViewMode::Scratches],
+            |mode, p| !matches!(mode, ViewMode::Scratches) && p.starts_with("/proj"),
+            &path,
+            &tx,
+        );
+        assert_eq!(plain.len(), 2);
+        assert!(!plain[0].disabled);
+        assert!(plain[1].disabled);
+
+        let unity = SelectInPopup::mode_rows(vec![ViewMode::Unity, ViewMode::Project], |_, _| true, &path, &tx);
+        assert_eq!(unity[0].label, "Unity");
+        assert!(!unity[0].disabled);
+        assert!(unity[0].indented);
+        assert_eq!(unity[1].label, "Project");
+
+        // Without the engine mode passed, no engine row exists.
+        assert!(!plain.iter().any(|row| row.label == "Unity" || row.label == "Unreal"));
     }
 }

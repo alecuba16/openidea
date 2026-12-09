@@ -682,8 +682,8 @@ pub struct ProjectTree {
     pub mode: ViewMode,
     /// Whether the project is a Unity / Unreal project (ProjectInfo.unity /
     /// .unreal), for the pane menu's availability filter.
-    unity: bool,
-    unreal: bool,
+    pub unity: bool,
+    pub unreal: bool,
     /// The files of the filtered panes (store.ts openFiles / changedFiles /
     /// scopeFiles), fed by the shell; Scratches lists the host's scratch dir.
     open_files: Vec<PathBuf>,

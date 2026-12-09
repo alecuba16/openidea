@@ -4964,24 +4964,37 @@ impl Shell {
         };
         let ShellState::Ready { tree, .. } = &self.state else { return };
         let tree = tree.clone();
-        // modeShows is read once up front: the closure below cannot hold
-        // the Context borrow.
-        let modes = [
+        // The engine panes ride the same list only when available
+        // (actions.ts:141 `mode !== "unity" || unity`).
+        let (unity, unreal) = (tree.read(cx).unity, tree.read(cx).unreal);
+        let mut mode_list = Vec::new();
+        if unity {
+            mode_list.push(ide_gpui_shell::tree::ViewMode::Unity);
+        }
+        if unreal {
+            mode_list.push(ide_gpui_shell::tree::ViewMode::Unreal);
+        }
+        mode_list.extend([
             ide_gpui_shell::tree::ViewMode::Project,
             ide_gpui_shell::tree::ViewMode::ProjectFiles,
             ide_gpui_shell::tree::ViewMode::OpenFiles,
             ide_gpui_shell::tree::ViewMode::ChangedFiles,
             ide_gpui_shell::tree::ViewMode::Scratches,
-        ]
-        .into_iter()
-        .map(|mode| {
-            let shows = tree.read(cx).mode_shows(&mode, &path);
-            (mode, shows)
-        })
-        .collect::<Vec<_>>();
+        ]);
+        // modeShows is read once up front: the closure below cannot hold
+        // the Context borrow.
+        let modes = mode_list
+            .into_iter()
+            .map(|mode| {
+                let shows = tree.read(cx).mode_shows(&mode, &path);
+                (mode, shows)
+            })
+            .collect::<Vec<_>>();
+        let mode_list = modes.iter().map(|(mode, _)| mode.clone()).collect::<Vec<_>>();
         let popup = cx.new(|cx| {
             SelectInPopup::new(
                 path,
+                mode_list,
                 |mode, _path| modes.iter().find(|(probe, _)| probe == mode).map(|(_, shows)| *shows).unwrap_or(false),
                 cx,
             )
