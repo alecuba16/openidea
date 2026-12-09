@@ -252,6 +252,18 @@ pub enum ShellAction {
     ActivateEndpoints,
     /// toolwindow.plots (plots/index.ts:4-11): the Plots tool window.
     ActivatePlots,
+    /// toolwindow.githubIssues (github/index.ts:421-431): the GitHub
+    /// Issues tool window.
+    ActivateGithubIssues,
+    /// toolwindow.githubActions (github/index.ts:433-438): the GitHub
+    /// Actions tool window.
+    ActivateGithubActions,
+    /// toolwindow.logcat (logcat/index.ts:10-21): the Logcat tool
+    /// window.
+    ActivateLogcat,
+    /// toolwindow.nuget (dotnet/index.ts:48-56): the NuGet Packages tool
+    /// window.
+    ActivateNuGet,
     RefreshEndpoints,
     ChooseRunConfig,
     RunEditConfigs,
@@ -6019,9 +6031,19 @@ fn install_services_remote_data(cx: &App) {
     // logcat (logcat/index.ts:5-10): the Logcat tool window streams
     // adb logcat (desktop android_logcat command, no ide-host op in
     // the port, only src-tauri's desktop_domain). NEEDS-BACKEND for the
-    // shell; the row set is one hidden id so the window's eventual
-    // surface resolves.
-    register(cx, hidden_spec("toolwindow.logcat", "Logcat"));
+    // shell's stream; the window shell itself (L16) shows and focuses
+    // the pane, so the row chains to the pane's activation.
+    register(cx, spec("toolwindow.logcat", "Logcat", None, None, ShellAction::ActivateLogcat));
+    // toolwindow.githubIssues (github/index.ts:421-431): the GitHub
+    // Issues tool window (L16's pane; the issues search backend is the
+    // pane's honest gap, not the row's).
+    register(cx, spec("toolwindow.githubIssues", "GitHub Issues", None, None, ShellAction::ActivateGithubIssues));
+    // toolwindow.githubActions (github/index.ts:433-438): the GitHub
+    // Actions tool window (L16's pane).
+    register(cx, spec("toolwindow.githubActions", "GitHub Actions", None, None, ShellAction::ActivateGithubActions));
+    // toolwindow.nuget (dotnet/index.ts:48-56): the NuGet Packages tool
+    // window (L16's pane; the package ops backend stays the pane's gap).
+    register(cx, spec("toolwindow.nuget", "NuGet Packages", None, None, ShellAction::ActivateNuGet));
     // plots (plots/index.ts:4-11): the Plots tool window over
     // IdeEvent::PlotAdded (ops/plots.rs backend; the pane consumes the
     // event, W11-E). Chains to the existing ActivatePlots arm.

@@ -8574,5 +8574,16 @@
   "More Tool Windows": "More Tool Windows",
   "Inspection Results": "Inspection Results",
   "Duplicates": "Duplicates",
-  "Coverage": "Coverage"
+  "Coverage": "Coverage",
+  "No Android devices": "No Android devices",
+  "Looking for devices…": "Looking for devices…",
+  "Verbose": "Verbose",
+  "Streaming": "Streaming",
+  "Issues list requires the GitHub issues backend": "Issues list requires the GitHub issues backend",
+  "Workflow runs require the GitHub actions backend": "Workflow runs require the GitHub actions backend",
+  "No coverage data": "No coverage data",
+  "Run a configuration with coverage to see which lines its tests execute.": "Run a configuration with coverage to see which lines its tests execute.",
+  "Import a report collected in CI from disk": "Import a report collected in CI from disk",
+  "No profiler snapshots": "No profiler snapshots",
+  "Profile a run configuration to see where it spends its time.": "Profile a run configuration to see where it spends its time."
 }

@@ -558,6 +558,25 @@ struct Shell {
     /// The mounted Bookmarks tool window (left slot, search/index.ts:260's
     /// "bookmarks"), built once in construct_ready.
     bookmarks_window: Option<Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow>>,
+    /// The GitHub Issues tool window pane (github/index.ts:421-431
+    /// "githubIssues", left slot), built on first show.
+    github_issues_window: Option<Entity<ide_gpui_shell::github::issues::GithubIssuesPane>>,
+    /// The GitHub Actions tool window pane (github/index.ts:433-438
+    /// "githubActions", bottom slot), built on first show.
+    github_actions_window: Option<Entity<ide_gpui_shell::github::actions_window::GithubActionsPane>>,
+    /// The Logcat tool window pane (logcat/index.ts:10-21 "logcat",
+    /// bottom slot), built on first show.
+    logcat_window: Option<Entity<ide_gpui_shell::logcat::LogcatPane>>,
+    /// The NuGet Packages tool window pane (dotnet/index.ts:48-56
+    /// "nuget", bottom slot), built on first show.
+    nuget_window: Option<Entity<ide_gpui_shell::nuget::NugetPane>>,
+    /// The Coverage tool window shell (z6-30), built on first show.
+    coverage_window: Option<Entity<ide_gpui_shell::coverage::CoveragePane>>,
+    /// The Profiler tool window shell (z6-31), built on first show.
+    profiler_window: Option<Entity<ide_gpui_shell::profiler::ProfilerPane>>,
+    /// The Jupyter Variables tool window shell (z6-36), built on first
+    /// show.
+    jupyter_window: Option<Entity<ide_gpui_shell::jupyter::JupyterVariablesPane>>,
     /// The closed-tabs ring behind editor.reopenClosedTab (tabs.rs
     /// ClosedTabs, tabs.ts:50 MAX_CLOSED).
     closed_tabs: ide_gpui_shell::tabs::ClosedTabs,
@@ -856,6 +875,9 @@ enum LeftWindow {
     Project,
     Commit,
     Github,
+    /// The GitHub Issues tool window (github/index.ts:421-431
+    /// registerToolWindow id "githubIssues", anchor "left", order 3).
+    GithubIssues,
     Database,
     Bookmarks,
 }
@@ -869,6 +891,7 @@ impl LeftWindow {
             Self::Project => "project",
             Self::Commit => "commit",
             Self::Github => "pullRequests",
+            Self::GithubIssues => "githubIssues",
             Self::Database => "database",
             Self::Bookmarks => "bookmarks",
         }
@@ -896,6 +919,23 @@ pub(crate) enum GitTab {
 pub(crate) enum BottomWindow {
     Find,
     Run,
+    /// The GitHub Actions tool window (github/index.ts:433-438
+    /// registerToolWindow id "githubActions", anchor "bottom",
+    /// stripe "onUse").
+    GithubActions,
+    /// The Logcat tool window (logcat/index.ts:10-21 registerToolWindow
+    /// id "logcat", anchor "bottom", order 26, requiresProject false).
+    Logcat,
+    /// The NuGet Packages tool window (dotnet/index.ts:48-56
+    /// registerToolWindow id "nuget", anchor "bottom", order 29).
+    NuGet,
+    /// The Coverage tool window shell (z6-30, backend a known skip).
+    Coverage,
+    /// The Profiler tool window shell (z6-31, backend a known skip).
+    Profiler,
+    /// The Jupyter Variables tool window shell (z6-36, backend a known
+    /// skip).
+    JupyterVariables,
     /// The Services tool window (services/index.ts:83 registerToolWindow,
     /// anchor bottom, order 8).
     Services,
@@ -950,6 +990,7 @@ impl DockKind {
             Self::Left(LeftWindow::Project) => "left-project",
             Self::Left(LeftWindow::Commit) => "left-commit",
             Self::Left(LeftWindow::Github) => "left-github",
+            Self::Left(LeftWindow::GithubIssues) => "left-issues",
             Self::Left(LeftWindow::Database) => "left-database",
             Self::Left(LeftWindow::Bookmarks) => "left-bookmarks",
             Self::Right(RightWindow::Agents) => "right-agents",
@@ -977,6 +1018,12 @@ impl BottomWindow {
         match self {
             Self::Find => "find",
             Self::Run => "run",
+            Self::GithubActions => "githubActions",
+            Self::Logcat => "logcat",
+            Self::NuGet => "nuget",
+            Self::Coverage => "coverage",
+            Self::Profiler => "profiler",
+            Self::JupyterVariables => "jupyterVariables",
             Self::Services => "services",
             Self::Ports => "remote.ports",
             Self::GraphQL => "graphql",
@@ -2669,9 +2716,55 @@ impl Shell {
     /// the window takes focus. Already visible: just focus, the reference
     /// keeps the same window.
     fn show_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        // The L16 panes build on first show (the Bookmarks window's
+        // lazy-build rule): stripe "onUse" windows own no boot cost.
+        self.ensure_bottom_pane(window_id, window, cx);
         self.bottom_window = Some(window_id);
         self.focus_bottom_window(window_id, window, cx);
         cx.notify();
+    }
+
+    /// Builds a lazily-mounted L16 pane on first show. useOnShown's
+    /// refresh runs right after construction (IssuesToolWindow /
+    /// ActionsToolWindow).
+    fn ensure_bottom_pane(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let missing = match window_id {
+            BottomWindow::GithubActions => self.github_actions_window.is_none(),
+            BottomWindow::Logcat => self.logcat_window.is_none(),
+            BottomWindow::NuGet => self.nuget_window.is_none(),
+            BottomWindow::Coverage => self.coverage_window.is_none(),
+            BottomWindow::Profiler => self.profiler_window.is_none(),
+            BottomWindow::JupyterVariables => self.jupyter_window.is_none(),
+            _ => false,
+        };
+        if !missing {
+            return;
+        }
+        match window_id {
+            BottomWindow::GithubActions => {
+                self.github_actions_window =
+                    Some(ide_gpui_shell::github::actions_window::github_actions_pane(window, cx));
+                if let Some(pane) = &self.github_actions_window {
+                    pane.update(cx, |pane, cx| pane.refresh(cx));
+                }
+            }
+            BottomWindow::Logcat => {
+                self.logcat_window = Some(ide_gpui_shell::logcat::logcat_pane(window, cx));
+            }
+            BottomWindow::NuGet => {
+                self.nuget_window = Some(ide_gpui_shell::nuget::nuget_pane(window, cx));
+            }
+            BottomWindow::Coverage => {
+                self.coverage_window = Some(ide_gpui_shell::coverage::coverage_pane(window, cx));
+            }
+            BottomWindow::Profiler => {
+                self.profiler_window = Some(ide_gpui_shell::profiler::profiler_pane(window, cx));
+            }
+            BottomWindow::JupyterVariables => {
+                self.jupyter_window = Some(ide_gpui_shell::jupyter::jupyter_variables_pane(window, cx));
+            }
+            _ => {}
+        }
     }
 
     /// activateToolWindow (store.ts:642-647) with the default
@@ -2730,6 +2823,29 @@ impl Shell {
             BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
             BottomWindow::PythonConsole => python_console.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::PythonPackages => python_packages.read(cx).focus_handle().contains_focused(window, cx),
+            BottomWindow::GithubActions => self
+                .github_actions_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
+            BottomWindow::Logcat => self
+                .logcat_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
+            BottomWindow::NuGet => {
+                self.nuget_window.as_ref().is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx))
+            }
+            BottomWindow::Coverage => self
+                .coverage_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
+            BottomWindow::Profiler => self
+                .profiler_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
+            BottomWindow::JupyterVariables => self
+                .jupyter_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
             BottomWindow::Build => build.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::Inspection => inspection.read(cx).focus_handle().contains_focused(window, cx),
             BottomWindow::Duplicates => duplicates.read(cx).focus_handle().contains_focused(window, cx),
@@ -2782,6 +2898,30 @@ impl Shell {
             BottomWindow::Todo => todo.read(cx).focus_handle(),
             BottomWindow::PythonConsole => python_console.read(cx).focus_handle(),
             BottomWindow::PythonPackages => python_packages.read(cx).focus_handle(),
+            BottomWindow::GithubActions => match &self.github_actions_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::Logcat => match &self.logcat_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::NuGet => match &self.nuget_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::Coverage => match &self.coverage_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::Profiler => match &self.profiler_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
+            BottomWindow::JupyterVariables => match &self.jupyter_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             BottomWindow::Build => build.read(cx).focus_handle(),
             BottomWindow::Inspection => inspection.read(cx).focus_handle(),
             BottomWindow::Duplicates => duplicates.read(cx).focus_handle(),
@@ -2800,6 +2940,10 @@ impl Shell {
             LeftWindow::Project => tree.read(cx).focus_handle().contains_focused(window, cx),
             LeftWindow::Commit => vcs.read(cx).is_focused(window, cx),
             LeftWindow::Github => github.read(cx).is_focused(window, cx),
+            LeftWindow::GithubIssues => self
+                .github_issues_window
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).focus_handle().contains_focused(window, cx)),
             LeftWindow::Database => database.read(cx).is_focused(window, cx),
             LeftWindow::Bookmarks => self
                 .bookmarks_window
@@ -2815,6 +2959,10 @@ impl Shell {
             LeftWindow::Project => tree.read(cx).focus_handle().clone(),
             LeftWindow::Commit => vcs.read(cx).focus_handle(),
             LeftWindow::Github => github.read(cx).focus_handle(),
+            LeftWindow::GithubIssues => match &self.github_issues_window {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             LeftWindow::Database => database.read(cx).focus_handle(),
             LeftWindow::Bookmarks => match &self.bookmarks_window {
                 Some(pane) => pane.read(cx).focus_handle(),
@@ -2836,6 +2984,7 @@ impl Shell {
             if self.left_window_focused(window_id, window, cx) {
                 if window_id == LeftWindow::Commit
                     || window_id == LeftWindow::Github
+                    || window_id == LeftWindow::GithubIssues
                     || window_id == LeftWindow::Database
                     || window_id == LeftWindow::Bookmarks
                 {
@@ -2848,6 +2997,12 @@ impl Shell {
                 self.focus_left_window(window_id, window, cx);
             }
         } else {
+            // The GitHub Issues pane builds on first show (the Bookmarks
+            // window's lazy-build rule), then its useOnShown refresh
+            // runs (IssuesToolWindow.tsx).
+            if window_id == LeftWindow::GithubIssues && self.github_issues_window.is_none() {
+                self.github_issues_window = Some(ide_gpui_shell::github::issues::github_issues_pane(window, cx));
+            }
             self.left_window = window_id;
             self.focus_left_window(window_id, window, cx);
             // The PR pane's useOnShown (PullRequestsToolWindow.tsx:41):
@@ -2856,6 +3011,11 @@ impl Shell {
                 && let ShellState::Ready { github, .. } = &self.state
             {
                 github.update(cx, |pane, cx| pane.refresh(cx));
+            }
+            if window_id == LeftWindow::GithubIssues
+                && let Some(pane) = &self.github_issues_window
+            {
+                pane.update(cx, |pane, cx| pane.refresh(cx));
             }
             // The Database pane reloads its sources on every show
             // (DatabaseView's load on visible, the useOnShown shape).
@@ -18871,6 +19031,10 @@ impl Shell {
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
             A::ActivateServices => self.activate_bottom_window(BottomWindow::Services, window, cx),
             A::ActivatePorts => self.activate_bottom_window(BottomWindow::Ports, window, cx),
+            A::ActivateGithubIssues => self.activate_left_window(LeftWindow::GithubIssues, window, cx),
+            A::ActivateGithubActions => self.activate_bottom_window(BottomWindow::GithubActions, window, cx),
+            A::ActivateLogcat => self.activate_bottom_window(BottomWindow::Logcat, window, cx),
+            A::ActivateNuGet => self.activate_bottom_window(BottomWindow::NuGet, window, cx),
             A::ActivateGraphQL => self.activate_bottom_window(BottomWindow::GraphQL, window, cx),
             A::ActivateHttpClient => self.activate_bottom_window(BottomWindow::HttpClient, window, cx),
             A::ServicesRunAll | A::ServicesRestartAll => {
@@ -22670,6 +22834,9 @@ impl Render for Shell {
                     LeftWindow::Github => self
                         .island_docked(Some("Pull Requests".into()), DockKind::Left(LeftWindow::Github), cx)
                         .child(github.clone()),
+                    LeftWindow::GithubIssues => self
+                        .island_docked(Some("GitHub Issues".into()), DockKind::Left(LeftWindow::GithubIssues), cx)
+                        .children(self.github_issues_window.clone()),
                     LeftWindow::Database => self
                         .island_docked(Some("Database".into()), DockKind::Left(LeftWindow::Database), cx)
                         .child(database.clone())
@@ -22965,6 +23132,30 @@ impl Render for Shell {
                         BottomWindow::Todo => todo.clone().into_any_element(),
                         BottomWindow::PythonConsole => python_console.clone().into_any_element(),
                         BottomWindow::PythonPackages => python_packages.clone().into_any_element(),
+                        BottomWindow::GithubActions => match &self.github_actions_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        BottomWindow::Logcat => match &self.logcat_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        BottomWindow::NuGet => match &self.nuget_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        BottomWindow::Coverage => match &self.coverage_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        BottomWindow::Profiler => match &self.profiler_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        BottomWindow::JupyterVariables => match &self.jupyter_window {
+                            Some(pane) => pane.clone().into_any_element(),
+                            None => div().into_any_element(),
+                        },
                         BottomWindow::Build => build.clone().into_any_element(),
                         BottomWindow::Inspection => inspection.clone().into_any_element(),
                         BottomWindow::Duplicates => duplicates.clone().into_any_element(),
@@ -23008,6 +23199,12 @@ impl Render for Shell {
                             BottomWindow::Todo => Some("todo"),
                             BottomWindow::PythonConsole => Some("pythonConsole"),
                             BottomWindow::PythonPackages => Some("pythonPackages"),
+                            BottomWindow::GithubActions => Some("githubActions"),
+                            BottomWindow::Logcat => Some("logcat"),
+                            BottomWindow::NuGet => Some("nuget"),
+                            BottomWindow::Coverage => Some("coverage"),
+                            BottomWindow::Profiler => Some("profiler"),
+                            BottomWindow::JupyterVariables => Some("jupyterVariables"),
                             BottomWindow::Inspection => Some("inspection"),
                             BottomWindow::Duplicates => Some("duplicates"),
                             BottomWindow::Git => Some("git"),
@@ -23029,6 +23226,12 @@ impl Render for Shell {
                                     "todo" => BottomWindow::Todo,
                                     "pythonConsole" => BottomWindow::PythonConsole,
                                     "pythonPackages" => BottomWindow::PythonPackages,
+                                    "githubActions" => BottomWindow::GithubActions,
+                                    "logcat" => BottomWindow::Logcat,
+                                    "nuget" => BottomWindow::NuGet,
+                                    "coverage" => BottomWindow::Coverage,
+                                    "profiler" => BottomWindow::Profiler,
+                                    "jupyterVariables" => BottomWindow::JupyterVariables,
                                     "inspection" => BottomWindow::Inspection,
                                     "duplicates" => BottomWindow::Duplicates,
                                     _ => BottomWindow::Git,
@@ -24630,6 +24833,13 @@ fn main() {
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
                         bookmarks_window: None,
+                        github_issues_window: None,
+                        github_actions_window: None,
+                        logcat_window: None,
+                        nuget_window: None,
+                        coverage_window: None,
+                        profiler_window: None,
+                        jupyter_window: None,
                         closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
                         database_results: BTreeMap::new(),
                         database_grid: None,
@@ -25613,6 +25823,13 @@ mod tests {
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
             bookmarks_window: None,
+            github_issues_window: None,
+            github_actions_window: None,
+            logcat_window: None,
+            nuget_window: None,
+            coverage_window: None,
+            profiler_window: None,
+            jupyter_window: None,
             closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
             database_results: BTreeMap::new(),
             database_grid: None,
