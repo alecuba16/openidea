@@ -7888,5 +7888,10 @@
   "Rename file '{current}' and its usages to:": "Rename file '{current}' and its usages to:",
   "Name cannot be empty": "Name cannot be empty",
   "Name contains an invalid character": "Name contains an invalid character",
-  "Name cannot contain '/'": "Name cannot contain '/'"
+  "Name cannot contain '/'": "Name cannot contain '/'",
+  "Thinking": "Thinking",
+  "Find in conversation": "Find in conversation",
+  "0 results": "0 results",
+  "Previous Occurrence": "Previous Occurrence",
+  "Next Occurrence": "Next Occurrence"
 }

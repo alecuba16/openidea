@@ -5459,8 +5459,11 @@ impl Shell {
                 let id = row.id.clone();
                 let weak_for_row = weak.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(label).checked(selected.as_deref() == Some(row.id.as_str())).on_click(
-                        move |_, window, cx: &mut App| {
+                    PopupMenuItem::new(label)
+                        // providerIcon (model.ts:100): the agent's brand logo.
+                        .icon(ide_gpui_shell::agents::icons::provider_menu_icon(&row.id, row.base.as_deref()))
+                        .checked(selected.as_deref() == Some(row.id.as_str()))
+                        .on_click(move |_, window, cx: &mut App| {
                             weak_for_row
                                 .update_in(cx, |shell: &mut Shell, window, cx| {
                                     shell.titlebar_agent_menu = None;
@@ -5471,8 +5474,7 @@ impl Shell {
                                 })
                                 .ok();
                             let _ = window;
-                        },
-                    ),
+                        }),
                 );
             }
             let weak_for_more = weak.clone();
@@ -16340,10 +16342,14 @@ impl Shell {
                     github.update(cx, |pane, cx| pane.select_opened_pull_request(number, cx));
                 }
             }
-            // agents.findInConversation: registered-inert (the port has no
-            // find-in-conversation surface yet; the key exists so the
-            // keymap's binding resolves like TS's hidden spec).
-            A::FindInConversation => {}
+            // agents.findInConversation (index.ts:320): the focused
+            // session's find bar (FindBar.tsx), over the open session's
+            // stream.
+            A::FindInConversation => {
+                if let Some(stream) = self.open_session_stream(cx) {
+                    stream.update(cx, |stream, cx| stream.open_find(window, cx));
+                }
+            }
             // runAnything.show (run-anything/index.ts): opens the Run
             // Anything popup over the workbench.
             A::OpenRunAnything => self.open_run_anything("", window, cx),
