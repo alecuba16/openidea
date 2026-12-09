@@ -16,6 +16,7 @@ import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
   notifyProjectViewExpanded,
+  provideProjectItemMenu,
   provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
@@ -29,6 +30,7 @@ import {
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
+import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
@@ -122,6 +124,8 @@ export function activate(): () => void {
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
+    if (s.settings?.projectStructure?.facets !== prev.settings?.projectStructure?.facets)
+      useProjectTree.setState((tree) => ({ listings: new Map(tree.listings) }));
     const ex = (x: typeof s.settings) =>
       JSON.stringify([
         x?.files?.exclude,
@@ -143,6 +147,21 @@ export function activate(): () => void {
     ]);
   const unsubRoots = useProjectRoots.subscribe((s, prev) => {
     if (s.root && s.root === prev.root && detectedExcluded(s) !== detectedExcluded(prev)) void reloadAll();
+  });
+  // Workspace members show the name File › Rename Project… gave them, the open project included.
+  const syncMemberNames = () => {
+    const roots = useProjectRoots.getState();
+    const custom = useProject.getState().settings?.general?.projectName?.trim();
+    const names: Record<string, string> = {};
+    for (const p of roots.attached) if (p.name) names[p.root] = p.name;
+    if (roots.root && custom) names[roots.root] = custom;
+    if (JSON.stringify(names) !== JSON.stringify(useProjectTree.getState().memberNames))
+      useProjectTree.setState({ memberNames: names });
+  };
+  syncMemberNames();
+  const unsubMemberNames = useProjectRoots.subscribe(syncMemberNames);
+  const unsubOwnName = useProject.subscribe((s, prev) => {
+    if (s.settings?.general?.projectName !== prev.settings?.general?.projectName) syncMemberNames();
   });
 
   // Project Structure content roots after the project folder, and IDEA's module groups of
@@ -186,7 +205,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-project",
+          icon: "maven-module",
           path: root.path,
           order: -50 + i,
         }),
@@ -288,7 +307,10 @@ export function activate(): () => void {
   };
   if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
 
+  provideProjectItemMenu(projectItemMenuItems);
+
   const disposers = [
+    () => provideProjectItemMenu(undefined),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },
@@ -316,6 +338,8 @@ export function activate(): () => void {
     () => contentRoots.forEach((d) => d()),
     disposeRoots,
     unsubRoots,
+    unsubMemberNames,
+    unsubOwnName,
     registerToolWindow({
       id: "project",
       title: "Project",

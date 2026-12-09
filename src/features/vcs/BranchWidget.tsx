@@ -68,6 +68,7 @@ import { useBranchWorktrees } from "./worktrees";
 import { BranchSync } from "./BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "./branchSyncState";
 import { FetchButton } from "./FetchButton";
+import { RepoSwatch } from "./RepoColor";
 import { showBranchSync } from "./SyncCommitsPopup";
 import { outgoingCount, outgoingDestination, type SyncDirection } from "./syncCommits";
 import styles from "./BranchWidget.module.css";
@@ -245,10 +246,12 @@ const usePopupOptions = create<PopupOptions>(loadOptions);
 
 /** The size the popup was last resized to, as IDEA keeps it across sessions. */
 const SIZE_KEY = "openidea.vcs.branchesPopup.size";
+/** The same for a repository's branches opened from the multi-repository popup. */
+const REPO_SIZE_KEY = "openidea.vcs.branchesPopup.repoSize";
 
-function loadPopupSize(): { w: number; h: number } | null {
+function loadPopupSize(key = SIZE_KEY): { w: number; h: number } | null {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null");
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
     const { w, h } = (v ?? {}) as Record<string, unknown>;
     return typeof w === "number" && typeof h === "number" ? { w, h } : null;
   } catch {
@@ -256,9 +259,9 @@ function loadPopupSize(): { w: number; h: number } | null {
   }
 }
 
-function savePopupSize(size: { w: number; h: number }) {
+function savePopupSize(size: { w: number; h: number }, key = SIZE_KEY) {
   try {
-    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+    localStorage.setItem(key, JSON.stringify(size));
   } catch {
     // Storage unavailable: the next popup opens at its default size.
   }
@@ -467,7 +470,7 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
       minWidth={280}
       minHeight={200}
       initialSize={initialSize}
-      onResized={savePopupSize}
+      onResized={(size) => savePopupSize(size)}
     >
       {multi ? (
         <MultiRepoPanel onClose={onClose} actions={actions} roots={roots} current={current} worktreeFor={worktreeFor} />
@@ -1116,6 +1119,12 @@ function MultiRepoPanel({
           aria-label={repoMenuLabel}
           onClose={closeRepoMenu}
           className={styles.popup}
+          resizable="both"
+          minWidth={280}
+          minHeight={200}
+          // Read on each opening: the submenu remounts, and the last resize applies to the next one.
+          initialSize={loadPopupSize(REPO_SIZE_KEY)}
+          onResized={(size) => savePopupSize(size, REPO_SIZE_KEY)}
         >
           <BranchesPanel
             key={repoMenu.root}
@@ -1157,11 +1166,7 @@ function RepoRowView({
     case "repo":
       return (
         <span className={styles.row} data-row-key={row.key}>
-          <span
-            className={styles.repoColor}
-            style={{ background: `var(--project-color-${row.color})` }}
-            aria-hidden="true"
-          />
+          <RepoSwatch slot={row.color} className={styles.repoColor} />
           {vcsIcon(vcsKindOf(row.repo.root)) && (
             <Icon name="subversion" size={14} className={styles.rowIcon} label={tx("Subversion")} />
           )}

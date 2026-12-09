@@ -22,7 +22,7 @@ import {
   selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
-import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
+import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
@@ -85,6 +85,7 @@ import {
   expandAll,
   expandRecursively,
   collapseBlock,
+  dispatchFolding,
   expandToLevelEffects,
   foldAtCaret,
   foldRegions,
@@ -196,6 +197,7 @@ import { shortcutLabel } from "@/platform/keymap";
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
 const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
@@ -645,16 +647,8 @@ const LINE_SEPARATORS = [
 ] as const;
 
 function foldLevel(view: EditorView, level: number, all: boolean) {
-  const effects = expandToLevelEffects(view.state, level, all);
-  if (!effects.length) return;
-  // A caret inside a new fold would unfold it again: it moves to the fold's start.
-  const head = view.state.selection.main.head;
-  const hiding = effects
-    .filter((e) => e.is(foldEffect))
-    .map((e) => e.value as { from: number; to: number })
-    .filter((r) => r.from < head && head < r.to)
-    .sort((a, b) => a.from - b.from)[0];
-  view.dispatch({ effects, selection: hiding ? { anchor: hiding.from } : undefined });
+  // A caret inside a new fold moves to its start, and back there on the next expand.
+  dispatchFolding(view, expandToLevelEffects(view.state, level, all));
 }
 
 function foldDocComments(view: EditorView, slot: EditorSlot, collapse: boolean) {
@@ -1809,7 +1803,7 @@ export function registerEditorActions(): () => void {
       title: "Find",
       category: "Find",
       icon: "search",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, false),
     },
     {
@@ -1817,7 +1811,7 @@ export function registerEditorActions(): () => void {
       title: "Replace",
       category: "Find",
       icon: "replace",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
@@ -1825,7 +1819,7 @@ export function registerEditorActions(): () => void {
       title: "Find Next Occurrence",
       category: "Find",
       icon: "arrow-down",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, true),
     },
     {
@@ -1833,7 +1827,7 @@ export function registerEditorActions(): () => void {
       title: "Find Previous Occurrence",
       category: "Find",
       icon: "arrow-up",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, false),
     },
     {
@@ -2038,7 +2032,7 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "editor group", "pane"],
       when: "editorSplit",
-      run: () => ctrl.focusSplitter(1),
+      run: ({ arg }) => ctrl.focusSplitter(1, typeof arg === "number" ? arg : 1),
     },
     {
       id: "editor.prevSplitter",
@@ -2046,7 +2040,197 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "editor group", "pane"],
       when: "editorSplit",
-      run: () => ctrl.focusSplitter(-1),
+      run: ({ arg }) => ctrl.focusSplitter(-1, typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusLeftSplitter",
+      title: "Focus Left Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "left"],
+      when: "editorSplit",
+      // Vim window commands (<C-w>): bindable and reachable by id, kept out of Find Action.
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("left", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusRightSplitter",
+      title: "Focus Right Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "right"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("right", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusUpperSplitter",
+      title: "Focus Upper Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "up"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("top", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusLowerSplitter",
+      title: "Focus Lower Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "down"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: ({ arg }) => ctrl.focusAdjacentSplitter("bottom", typeof arg === "number" ? arg : 1),
+    },
+    {
+      id: "editor.focusPreviousSplitter",
+      title: "Focus Last Active Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "previous"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusPreviousSplitter(),
+    },
+    {
+      id: "editor.focusFirstSplitter",
+      title: "Focus First Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "top"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusEdgeSplitter("first"),
+    },
+    {
+      id: "editor.focusLastSplitter",
+      title: "Focus Last Splitter",
+      category: "Window",
+      keywords: ["split", "pane", "vim", "bottom"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.focusEdgeSplitter("last"),
+    },
+    {
+      id: "editor.equalizeSplits",
+      title: "Normalize Splits",
+      category: "Window",
+      keywords: ["split", "equal", "balance", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.equalizeSplits(),
+    },
+    {
+      id: "editor.resizeSplit",
+      title: "Resize Split",
+      category: "Window",
+      when: "editorSplit",
+      hidden: true,
+      run: ({ arg }) => {
+        if (
+          arg &&
+          typeof arg === "object" &&
+          "axis" in arg &&
+          "delta" in arg &&
+          (arg.axis === "row" || arg.axis === "column") &&
+          typeof arg.delta === "number"
+        ) {
+          ctrl.resizeSplit(arg.axis, arg.delta);
+        }
+      },
+    },
+    {
+      id: "editor.maximizeSplitHeight",
+      title: "Maximize Split Height",
+      category: "Window",
+      keywords: ["split", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.maximizeSplitAxis("column"),
+    },
+    {
+      id: "editor.maximizeSplitWidth",
+      title: "Maximize Split Width",
+      category: "Window",
+      keywords: ["split", "resize", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.maximizeSplitAxis("row"),
+    },
+    {
+      id: "editor.swapSplitter",
+      title: "Swap Splitters",
+      category: "Window",
+      keywords: ["split", "exchange", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.swapSplit(useTabs.getState().activePane),
+    },
+    {
+      id: "editor.rotateSplitsForward",
+      title: "Rotate Splits Forward",
+      category: "Window",
+      keywords: ["split", "rotate", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.rotateSplit(useTabs.getState().activePane, 1),
+    },
+    {
+      id: "editor.rotateSplitsBackward",
+      title: "Rotate Splits Backward",
+      category: "Window",
+      keywords: ["split", "rotate", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.rotateSplit(useTabs.getState().activePane, -1),
+    },
+    {
+      id: "editor.moveSplitterLeft",
+      title: "Move Splitter to Far Left",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "left"),
+    },
+    {
+      id: "editor.moveSplitterRight",
+      title: "Move Splitter to Far Right",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "right"),
+    },
+    {
+      id: "editor.moveSplitterTop",
+      title: "Move Splitter to Top",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "top"),
+    },
+    {
+      id: "editor.moveSplitterBottom",
+      title: "Move Splitter to Bottom",
+      category: "Window",
+      keywords: ["split", "move", "vim"],
+      when: "editorSplit",
+      hidden: true,
+      keymap: true,
+      run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "bottom"),
     },
     {
       id: "editor.moveToOppositeGroup",
