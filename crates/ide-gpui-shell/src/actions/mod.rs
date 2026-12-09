@@ -6672,11 +6672,14 @@ fn install_app_chrome(cx: &App) {
 
     // deployment.* (deployment/actions.tsx): the transfer ops run on the
     // host (ide_host::ops::deploy); the shell drains the variants in
-    // main.rs (coverage check, transfer, sync dialog, settings).
-    // browseRemoteHost stays a BuildToolAction row above; the hidden
-    // Remote-Host-only rows (uploadLocalInto, uploadFiles, uploadFolder,
-    // downloadRemoteInto) have no caller surface in the port.
+    // main.rs (coverage check, transfer, sync dialog, settings). The
+    // menubar also carries the raw deployment.browseRemoteHost id, whose
+    // drain (run_build_tool_action) opens the Remote Host tool window;
+    // the hidden Remote-Host-only rows (uploadLocalInto, uploadFiles,
+    // uploadFolder, downloadRemoteInto) have no caller surface in the
+    // port.
     for (id, title, action) in [
+        ("deployment.browseRemoteHost", "Browse Remote Host", ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() }),
         ("deployment.uploadToDefault", "Upload to Default Server", ShellAction::DeploymentUploadToDefault),
         ("deployment.uploadTo", "Upload to…", ShellAction::DeploymentUploadTo),
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
