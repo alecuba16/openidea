@@ -30,8 +30,10 @@ match TS verbatim; test expectations encode TS behavior, not the port's current 
 | W11-D | 347e630b4 | 0a8cb6dac                | landed              |
 | W11-E | 73830467c | 270ab91c5                | landed              |
 | W11-H | e61f1040f | 3393ed893                | landed              |
-| W11-F | -         | -                        | running (clover)    |
+| W11-F | f3c2150f3 | 8bb6580af                | landed              |
 | W11-G | -         | -                        | running (sunflower) |
 
-Battery after A+C+E+B+D+H merges (tip 3393ed893): 2073 tests green (177 ide-gpui +
-1893 shell lib + 2 + 1). Locale ledger EN 8514 / ZH 13521, no new zh gaps.
+Battery after A+C+E+B+D+H+F merges (tip 8bb6580af): 2076 tests green (178 ide-gpui +
+1895 shell lib + 2 + 1). Locale ledger EN 8529 / ZH 13522, no new zh gaps.
+F-merge union fixes: with_agents_attention fn body restored after marker-split;
+menu-rows test count 9 -> 10 (F's perf.memory titled widget over C's base).
