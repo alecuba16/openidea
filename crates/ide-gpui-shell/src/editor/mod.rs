@@ -3951,6 +3951,29 @@ impl EditorPane {
         });
     }
 
+    /// The CSV table's menu actions (CsvData's `change`, csv.ts
+    /// `applyCsvChange`): a transform's change list applied back to front,
+    /// each span an Atomic replace over the editor buffer (the same
+    /// InputEditsEvent → DocSync seam the color commit rides), so the
+    /// whole action is one undo step in the editor like the TS's single
+    /// `view.dispatch({ changes })`.
+    pub fn apply_csv_changes(
+        &mut self,
+        changes: &[crate::database::csv::Change],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let editor = editor.clone();
+        editor.update(cx, |state, cx| {
+            for change in changes.iter().rev() {
+                let to = change.to.unwrap_or(change.from);
+                state.set_selected_range(change.from..to, cx);
+                state.replace(change.insert.as_deref().unwrap_or(""), window, cx);
+            }
+        });
+    }
+
     /// extractImages' final dispatch (extractImages.ts view.dispatch): the
     /// extracted images' literals become relative links, back-to-front so
     /// each span still addresses the text it was scanned from (the TS's

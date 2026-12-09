@@ -13627,5 +13627,6 @@
   "Coverage of '{name}': {totals} lines": "'{name}' 的覆盖率：{totals} 行",
   "No coverage data for '{name}'": "没有 '{name}' 的覆盖率数据",
   "Imported coverage '{name}': {total} lines": "已导入覆盖率 '{name}'：{total} 行",
-  "Cannot import {file}": "无法导入 {file}"
+  "Cannot import {file}": "无法导入 {file}",
+  "Delete Columns": "删除列"
 }

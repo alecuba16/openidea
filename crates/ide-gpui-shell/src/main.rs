@@ -1,4 +1,5 @@
 use gpui_kit::base::ElementExt;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -308,6 +309,13 @@ struct Shell {
     /// The SVG kinds' per-tab layout modes (SvgEditor.tsx:20's
     /// createLayoutModes("openidea.svg.defaultMode")).
     svg_modes: ide_gpui_shell::viewers::layout::LayoutModes,
+    /// The mounted CSV editor data pane (database/csv_view.rs), shown in
+    /// place of the text editor while a .csv/.tsv tab is active and its
+    /// mode is Data (CsvEditor.tsx's CsvData; useCsvSourceHidden).
+    csv_pane: Option<Entity<ide_gpui_shell::database::csv_view::CsvPane>>,
+    /// The CSV editors' per-tab Text/Data modes (csvModes.ts's
+    /// useCsvModes + initialCsvMode/selectCsvMode).
+    csv_modes: ide_gpui_shell::database::csv_view::CsvModes,
     /// The mounted Notebook editor pane (jupyter.rs), shown in place of
     /// the text editor while an .ipynb tab is active (NotebookEditor's
     /// editor kind, fileKinds.ts). None on non-notebook tabs.
@@ -4369,6 +4377,7 @@ impl Shell {
             shell.sync_markdown_pane_shell(cx);
             shell.sync_rst_svg_panes_shell(cx);
             shell.sync_notebook_pane_shell(cx);
+            shell.sync_csv_pane_shell(cx);
             cx.notify();
         })
         .detach();
@@ -18938,6 +18947,7 @@ impl Shell {
         self.sync_markdown_pane_shell(cx);
         self.sync_rst_svg_panes_shell(cx);
         self.sync_notebook_pane_shell(cx);
+        self.sync_csv_pane_shell(cx);
         self.refresh_status_document(cx);
         // openTab focuses the editor (controller.ts:1677-1678), so the
         // file that just opened owns the keystrokes; no pane open keeps
@@ -19534,6 +19544,65 @@ impl Shell {
                 self.rst_pane = None;
                 self.svg_pane = None;
             }
+        }
+    }
+
+    /// The CSV editor's mount point (CsvEditor's wrapper over the text
+    /// editor): a .csv/.tsv tab shows its data pane while its mode is
+    /// Data (useCsvSourceHidden hides the source), a non-csv tab
+    /// unmounts it. The pane follows the active editor's live text
+    /// (registerCsvLiveSource's bump), and its menu actions come back
+    /// as CsvPaneEvent::ApplyChanges.
+    fn sync_csv_pane_shell(&mut self, cx: &mut Context<Self>) {
+        use ide_gpui_shell::database::csv::is_csv_path;
+        let active_path = self.active_editor_path(cx);
+        let editable = match (&active_path, &self.state) {
+            (Some(_), ShellState::Ready { editor: Some(pane), .. }) => {
+                pane.read(cx).doc_meta().map(|(_, _, _, read_only)| !read_only).unwrap_or(false)
+            }
+            _ => false,
+        };
+        let text = match (&active_path, &self.state) {
+            (Some(path), ShellState::Ready { editor: Some(pane), .. }) if is_csv_path(&path.to_string_lossy()) => {
+                pane.read(cx).doc_text()
+            }
+            _ => None,
+        };
+        match (active_path, text) {
+            (Some(path), Some(text)) => {
+                let key = path.to_string_lossy().into_owned();
+                let need_new = self.csv_pane.as_ref().is_none_or(|pane| !pane.read(cx).shows(&path));
+                if need_new {
+                    // pin: the new tab takes the last-chosen mode.
+                    let _ = self.csv_modes.pin(&key);
+                    let pane =
+                        cx.new(|cx| ide_gpui_shell::database::csv_view::CsvPane::new(path.clone(), text, editable, cx));
+                    // The menu actions apply to the editor buffer
+                    // (applyCsvChange): back to front, each an Atomic
+                    // replace over its span like the color commit. The
+                    // menu click runs outside a window context, so the
+                    // edit hops through the shell's own window (the
+                    // editor buffer's replace needs `&mut Window`).
+                    cx.subscribe(&pane, |shell, _, event: &ide_gpui_shell::database::csv_view::CsvPaneEvent, cx| {
+                        let ide_gpui_shell::database::csv_view::CsvPaneEvent::ApplyChanges(changes) = event;
+                        let Some(editor_pane) = shell.ready_editor() else { return };
+                        let ordered = changes.clone();
+                        if let Some(handle) = cx.windows().first().copied() {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                editor_pane.update(cx, |pane, cx| pane.apply_csv_changes(&ordered, window, cx));
+                            });
+                        }
+                    })
+                    .detach();
+                    self.csv_pane = Some(pane);
+                } else if let Some(pane) = &self.csv_pane {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.reparse(text, cx));
+                }
+            }
+            // No csv tab active (or its doc still loading): the wrapper
+            // unmounts (matches isCsvPath).
+            _ => self.csv_pane = None,
         }
     }
 
@@ -29066,66 +29135,145 @@ impl Render for Shell {
                             }
                             Some(pane) => {
                                 let strip = self.tab_strip(tabs, cx);
-                                // MarkdownEditor.tsx:253-285's split render: the
-                                // preview beside the editor (Split), alone
-                                // (Preview; useSourceHidden hides the editor
-                                // but keeps it mounted, its caret drives the
-                                // preview), or absent (Editor). RstEditor.tsx
-                                // and SvgEditor.tsx render the same three
-                                // layouts through their own modes stores
-                                // (RstLayoutActions.tsx / SvgEditor.tsx:20).
-                                let surface: AnyElement = if let Some(preview) = &self.rst_pane {
+                                // CsvEditor.tsx:219-263's wrapper render: the
+                                // Text/Data Tabs over the editor, Data in
+                                // place of it (useCsvSourceHidden hides the
+                                // source, the wrapper keeps it mounted).
+                                if let Some(csv_pane) = &self.csv_pane {
                                     let key = self
                                         .active_editor_path(cx)
                                         .map(|p| p.to_string_lossy().into_owned())
                                         .unwrap_or_default();
-                                    match self.rst_modes.mode_of(&key) {
-                                        LayoutMode::Preview => preview.clone().into_any_element(),
-                                        LayoutMode::Split => div()
-                                            .id("rst-split")
-                                            .flex_1()
-                                            .min_h_0()
-                                            .flex()
-                                            .gap(px(spacing.one))
-                                            .child(div().flex_1().min_w_0().child(pane.clone()))
-                                            .child(div().flex_1().min_w_0().child(preview.clone()))
-                                            .into_any_element(),
-                                        LayoutMode::Editor => pane.clone().into_any_element(),
-                                    }
-                                } else if let Some(preview) = &self.svg_pane {
-                                    let key = self
-                                        .active_editor_path(cx)
-                                        .map(|p| p.to_string_lossy().into_owned())
-                                        .unwrap_or_default();
-                                    match self.svg_modes.mode_of(&key) {
-                                        LayoutMode::Preview => preview.clone().into_any_element(),
-                                        LayoutMode::Split => div()
-                                            .id("svg-split")
-                                            .flex_1()
-                                            .min_h_0()
-                                            .flex()
-                                            .gap(px(spacing.one))
-                                            .child(div().flex_1().min_w_0().child(pane.clone()))
-                                            .child(div().flex_1().min_w_0().child(preview.clone()))
-                                            .into_any_element(),
-                                        LayoutMode::Editor => pane.clone().into_any_element(),
-                                    }
+                                    let mode = self.csv_modes.mode_of(&key);
+                                    let t = ide_gpui::platform::i18n::text_catalogs(cx);
+                                    let surface: AnyElement = match mode {
+                                        ide_gpui_shell::database::csv_view::CsvMode::Data => {
+                                            csv_pane.clone().into_any_element()
+                                        }
+                                        ide_gpui_shell::database::csv_view::CsvMode::Text => {
+                                            pane.clone().into_any_element()
+                                        }
+                                    };
+                                    // The compact Tabs (aria-label tx("CSV
+                                    // editor view")): Text / Data, the
+                                    // active one primary, choosing rides
+                                    // selectCsvMode's set on the modes store.
+                                    let key_for_text = key.clone();
+                                    let key_for_data = key.clone();
+                                    let text_label = t.tx("Text", &[]);
+                                    let data_label = t.tx("Data", &[]);
+                                    let toggle = div()
+                                        .id("csv-mode-tabs")
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(spacing.one))
+                                        .p(px(spacing.one))
+                                        .child(
+                                            gpui_kit::component::button::Button::new("csv-mode-text")
+                                                .label(text_label)
+                                                .small()
+                                                .when(mode == ide_gpui_shell::database::csv_view::CsvMode::Text, |b| {
+                                                    b.primary()
+                                                })
+                                                .on_click(cx.listener(move |shell, _e, _window, cx| {
+                                                    shell.csv_modes.set(
+                                                        &key_for_text,
+                                                        ide_gpui_shell::database::csv_view::CsvMode::Text,
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            gpui_kit::component::button::Button::new("csv-mode-data")
+                                                .label(data_label)
+                                                .small()
+                                                .when(mode == ide_gpui_shell::database::csv_view::CsvMode::Data, |b| {
+                                                    b.primary()
+                                                })
+                                                .on_click(cx.listener(move |shell, _e, _window, cx| {
+                                                    shell.csv_modes.set(
+                                                        &key_for_data,
+                                                        ide_gpui_shell::database::csv_view::CsvMode::Data,
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        );
+                                    let content = div()
+                                        .id("csv-editor")
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .flex()
+                                        .child(surface)
+                                        .child(toggle);
+                                    self.island(None).child(strip).child(content).into_any_element()
                                 } else {
-                                    match (&self.markdown_pane, self.markdown_layout) {
-                                        (Some(preview), MarkdownLayout::Preview) => preview.clone().into_any_element(),
-                                        (Some(preview), MarkdownLayout::Split) => div()
-                                            .id("markdown-split")
-                                            .flex_1()
-                                            .min_h_0()
-                                            .flex()
-                                            .gap(px(spacing.one))
-                                            .child(div().flex_1().min_w_0().child(pane.clone()))
-                                            .child(div().flex_1().min_w_0().child(preview.clone()))
-                                            .into_any_element(),
-                                        _ => pane.clone().into_any_element(),
-                                    }
-                                };
-                                self.island(None).child(strip).child(surface).into_any_element()
+                                    // MarkdownEditor.tsx:253-285's split render: the
+                                    // preview beside the editor (Split), alone
+                                    // (Preview; useSourceHidden hides the editor
+                                    // but keeps it mounted, its caret drives the
+                                    // preview), or absent (Editor). RstEditor.tsx
+                                    // and SvgEditor.tsx render the same three
+                                    // layouts through their own modes stores
+                                    // (RstLayoutActions.tsx / SvgEditor.tsx:20).
+                                    let surface: AnyElement = if let Some(preview) = &self.rst_pane {
+                                        let key = self
+                                            .active_editor_path(cx)
+                                            .map(|p| p.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        match self.rst_modes.mode_of(&key) {
+                                            LayoutMode::Preview => preview.clone().into_any_element(),
+                                            LayoutMode::Split => div()
+                                                .id("rst-split")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .gap(px(spacing.one))
+                                                .child(div().flex_1().min_w_0().child(pane.clone()))
+                                                .child(div().flex_1().min_w_0().child(preview.clone()))
+                                                .into_any_element(),
+                                            LayoutMode::Editor => pane.clone().into_any_element(),
+                                        }
+                                    } else if let Some(preview) = &self.svg_pane {
+                                        let key = self
+                                            .active_editor_path(cx)
+                                            .map(|p| p.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        match self.svg_modes.mode_of(&key) {
+                                            LayoutMode::Preview => preview.clone().into_any_element(),
+                                            LayoutMode::Split => div()
+                                                .id("svg-split")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .gap(px(spacing.one))
+                                                .child(div().flex_1().min_w_0().child(pane.clone()))
+                                                .child(div().flex_1().min_w_0().child(preview.clone()))
+                                                .into_any_element(),
+                                            LayoutMode::Editor => pane.clone().into_any_element(),
+                                        }
+                                    } else {
+                                        match (&self.markdown_pane, self.markdown_layout) {
+                                            (Some(preview), MarkdownLayout::Preview) => {
+                                                preview.clone().into_any_element()
+                                            }
+                                            (Some(preview), MarkdownLayout::Split) => div()
+                                                .id("markdown-split")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .flex()
+                                                .gap(px(spacing.one))
+                                                .child(div().flex_1().min_w_0().child(pane.clone()))
+                                                .child(div().flex_1().min_w_0().child(preview.clone()))
+                                                .into_any_element(),
+                                            _ => pane.clone().into_any_element(),
+                                        }
+                                    };
+                                    self.island(None).child(strip).child(surface).into_any_element()
+                                }
                             }
                             None => self.island(None).child(editor_placeholder(cx)).into_any_element(),
                         },
@@ -31057,6 +31205,8 @@ fn main() {
             rst_modes: ide_gpui_shell::viewers::rst::rst_modes(None),
             svg_pane: None,
             svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
+            csv_pane: None,
+            csv_modes: ide_gpui_shell::database::csv_view::CsvModes::new(None),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -32157,6 +32307,8 @@ mod tests {
             rst_modes: ide_gpui_shell::viewers::rst::rst_modes(None),
             svg_pane: None,
             svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
+            csv_pane: None,
+            csv_modes: ide_gpui_shell::database::csv_view::CsvModes::new(None),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),

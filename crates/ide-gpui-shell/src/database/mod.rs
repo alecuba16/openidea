@@ -2,6 +2,8 @@
 //! primitive first, then data sources + schema tree, then query console.
 
 pub mod console;
+pub mod csv;
+pub mod csv_view;
 pub mod data;
 pub mod data_view;
 pub mod diagram;
