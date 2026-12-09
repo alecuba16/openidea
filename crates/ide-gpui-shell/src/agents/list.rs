@@ -188,6 +188,20 @@ impl AgentsPane {
         });
     }
 
+    /// `agents.unarchiveTasks` on the selected task (taskActions.ts:468:
+    /// the archived-only filter, then `unarchiveTask`).
+    pub fn unarchive_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else { return };
+        if !self.store.task(&id).is_some_and(|t| t.status == ide_agent::AgentStatus::Archived) {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            let _ = ide_host::ops::agent::agent_unarchive(&host, WindowRegistry::MAIN, id);
+        });
+    }
+
     /// `agents.markTasksRead` on the selected task (taskActions.ts:558:
     /// `setTasksUnread(ids, false)`).
     pub fn mark_selected_read(&mut self, cx: &mut Context<Self>) {
