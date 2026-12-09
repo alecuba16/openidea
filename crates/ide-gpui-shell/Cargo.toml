@@ -31,6 +31,7 @@ ide-sdk.workspace = true
 ide-agent = { path = "../ide-agent" }
 jiff.workspace = true
 ide-ssh = { path = "../ide-ssh" }
+ide-remote = { path = "../ide-remote" }
 ide-run = { path = "../ide-run" }
 ide-build = { path = "../ide-build" }
 ide-language = { path = "../ide-language" }

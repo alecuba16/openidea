@@ -13590,5 +13590,7 @@
   "List EF Core Migrations": "列出 EF Core 迁移",
   "Update Database (EF Core)…": "更新数据库（EF Core）…",
   "Manage User Secrets": "管理用户机密",
-  "Show IL": "显示 IL"
+  "Show IL": "显示 IL",
+  "Skipped: {skipped}": "已跳过：{skipped}",
+  "and {more} more": "另外 {more} 个"
 }

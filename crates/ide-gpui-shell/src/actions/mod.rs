@@ -1319,6 +1319,34 @@ pub enum ShellAction {
     /// project's manage.py, notifies without one, else opens Run
     /// Anything prefilled with "manage.py ".
     DjangoRunManageTask,
+    /// deployment.uploadToDefault (actions.tsx:553): upload the
+    /// selection to the default server (or group, in turn).
+    DeploymentUploadToDefault,
+    /// deployment.uploadTo (actions.tsx:572): pick a covering server
+    /// (or group), upload to each in turn.
+    DeploymentUploadTo,
+    /// deployment.downloadFromDefault (actions.tsx:598).
+    DeploymentDownloadFromDefault,
+    /// deployment.downloadFrom (actions.tsx:608).
+    DeploymentDownloadFrom,
+    /// deployment.syncWith (actions.tsx:636): pick a covering server,
+    /// open the Sync dialog on the selection.
+    DeploymentSyncWith,
+    /// deployment.compareWithDefault (actions.tsx:618): the single
+    /// selection's deployed counterpart check.
+    DeploymentCompareWithDefault,
+    /// deployment.compareWith (actions.tsx:627).
+    DeploymentCompareWith,
+    /// deployment.deleteFromServer (actions.tsx:665).
+    DeploymentDeleteFromServer,
+    /// deployment.toggleAutoUpload (actions.tsx:675): flip
+    /// deployment.autoUpload between always and never.
+    DeploymentToggleAutoUpload,
+    /// deployment.openInBrowser (actions.tsx:695): the deployed URL.
+    DeploymentOpenInBrowser,
+    /// deployment.configure (actions.tsx:705): Settings › Build,
+    /// Execution, Deployment › Deployment.
+    DeploymentConfigure,
 }
 
 /// The per-tab menu's payload rows (controller.ts tabMenu:2694-2821), the
@@ -6642,22 +6670,26 @@ fn install_app_chrome(cx: &App) {
     // decisions), so the row stays inert.
     register(cx, hidden_spec_when("ssh.startSession", "Start SSH Session…", "projectOpen"));
 
-    // deployment.* (deployment/actions.tsx): no deployment surface.
-    for (id, title) in [
-        ("deployment.uploadToDefault", "Upload to Default Server"),
-        ("deployment.uploadTo", "Upload to…"),
-        ("deployment.downloadFromDefault", "Download from Default Server"),
-        ("deployment.downloadFrom", "Download from…"),
-        ("deployment.syncWith", "Sync with Deployed…"),
-        ("deployment.compareWithDefault", "Compare with Deployed Version"),
-        ("deployment.compareWith", "Compare with Deployed Version on…"),
-        ("deployment.deleteFromServer", "Delete from Server"),
-        ("deployment.toggleAutoUpload", "Automatic Upload"),
-        ("deployment.browseRemoteHost", "Browse Remote Host"),
-        ("deployment.openInBrowser", "Open in Browser"),
-        ("deployment.configure", "Configuration…"),
+    // deployment.* (deployment/actions.tsx): the transfer ops run on the
+    // host (ide_host::ops::deploy); the shell drains the variants in
+    // main.rs (coverage check, transfer, sync dialog, settings).
+    // browseRemoteHost stays a BuildToolAction row above; the hidden
+    // Remote-Host-only rows (uploadLocalInto, uploadFiles, uploadFolder,
+    // downloadRemoteInto) have no caller surface in the port.
+    for (id, title, action) in [
+        ("deployment.uploadToDefault", "Upload to Default Server", ShellAction::DeploymentUploadToDefault),
+        ("deployment.uploadTo", "Upload to…", ShellAction::DeploymentUploadTo),
+        ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
+        ("deployment.downloadFrom", "Download from…", ShellAction::DeploymentDownloadFrom),
+        ("deployment.syncWith", "Sync with Deployed…", ShellAction::DeploymentSyncWith),
+        ("deployment.compareWithDefault", "Compare with Deployed Version", ShellAction::DeploymentCompareWithDefault),
+        ("deployment.compareWith", "Compare with Deployed Version on…", ShellAction::DeploymentCompareWith),
+        ("deployment.deleteFromServer", "Delete from Server", ShellAction::DeploymentDeleteFromServer),
+        ("deployment.toggleAutoUpload", "Automatic Upload", ShellAction::DeploymentToggleAutoUpload),
+        ("deployment.openInBrowser", "Open in Browser", ShellAction::DeploymentOpenInBrowser),
+        ("deployment.configure", "Configuration…", ShellAction::DeploymentConfigure),
     ] {
-        register(cx, hidden_spec(id, title));
+        register(cx, hidden_spec_gated_action(id, title, "projectOpen", "projectOpen", action));
     }
 
     // github.* (github/index.ts:147-177): the port's GitHub surface is
