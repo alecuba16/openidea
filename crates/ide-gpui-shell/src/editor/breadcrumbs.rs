@@ -47,6 +47,10 @@ pub struct Crumb {
     pub line: u32,
     pub col: u32,
     pub last: bool,
+    /// The segment's child count (StatusItems.tsx's `nav` test): a
+    /// segment with siblings opens the children popup instead of
+    /// navigating.
+    pub children: usize,
 }
 
 /// The chain as paint-ready crumbs.
@@ -61,13 +65,16 @@ pub fn crumbs(chain: &[&OutlineItem]) -> Vec<Crumb> {
             line: item.selection_range.start.line,
             col: item.selection_range.start.col,
             last: i == last,
+            children: item.children.len(),
         })
         .collect()
 }
 
 /// The strip's paint, called from the pane's render while the outline
-/// holds a chain (the `find_strip::render_strip` shape). Clicks land in
-/// the pane's goto through `cx.listener`.
+/// holds a chain (the `find_strip::render_strip` shape). Clicks land in the
+/// pane's goto through `cx.listener`; StatusItems.tsx:245-310's CrumbNav
+/// opens a children popup per crumb instead when the segment has siblings
+/// (`has_children`), so the click asks the pane for it first.
 pub fn render_strip(
     crumbs: &[Crumb],
     theme: &crate::theme::IslandsTheme,
@@ -86,20 +93,32 @@ pub fn render_strip(
     let buttons = crumbs.iter().enumerate().map(|(i, crumb)| {
         let line = crumb.line;
         let col = crumb.col;
+        let has_children = crumb.children > 0;
         let mut button = Button::new(SharedString::from(format!("breadcrumb-{i}")))
             .label(crumb.name.clone())
             .xsmall()
             .compact()
             .custom(ButtonCustomVariant::new(cx).color(p.bg_editor.alpha(0.)).foreground(p.fg_muted))
-            .on_click(cx.listener(move |pane: &mut crate::editor::EditorPane, _, window, cx| {
-                pane.goto_position(line, col, window, cx);
-                cx.stop_propagation();
-            }));
+            .on_click(cx.listener(
+                move |pane: &mut crate::editor::EditorPane, event: &gpui_kit::gpui::ClickEvent, window, cx| {
+                    if has_children {
+                        pane.open_crumb_menu(i, event.position(), window, cx);
+                    } else {
+                        pane.goto_position(line, col, window, cx);
+                    }
+                    cx.stop_propagation();
+                },
+            ));
         if let Some(detail) = &crumb.detail {
             button = button.tooltip(detail.clone());
         }
         if crumb.last {
             button = button.selected(true);
+        }
+        if has_children {
+            // StatusItems.tsx's aria-haspopup="listbox" equivalent the kit
+            // exposes: the disclosure's expanded state, false until opened.
+            button = button.aria_expanded(false);
         }
         button
     });

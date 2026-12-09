@@ -17544,6 +17544,41 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.copy_reference_at_caret(cx));
                 }
             }
+            A::CopySelectionAsPlainText => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.copy_selection_as_plain_text(cx));
+                }
+            }
+            A::CopySelectionAsRichText => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.copy_selection_as_rich_text(window, cx));
+                }
+            }
+            A::PasteFromClipboardPlainText => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.paste_from_clipboard_plain_text(window, cx));
+                }
+            }
+            A::RequestGotoKind(kind) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_goto_kind(kind, window, cx));
+                }
+            }
+            A::RequestSourceDefinition => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.request_source_definition(window, cx));
+                }
+            }
+            A::ShowGenerateMenu => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.show_generate_menu(window, cx));
+                }
+            }
+            A::ToggleBreadcrumbs => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_breadcrumbs(cx));
+                }
+            }
             A::CloseUnmodifiedTabs => {
                 // closeUnmodified: every clean tab. The port's TabsList
                 // carries no dirty flag (dirt lives on the pane), so the

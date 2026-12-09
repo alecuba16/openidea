@@ -1822,6 +1822,8 @@
   "Copy directory '{sourceName}'": "复制目录“{sourceName}”",
   "Copy file '{sourceName}'": "复制文件“{sourceName}”",
   "Copy {count} items": "复制 {count} 项",
+  "Extract Field…": "提取字段…",
+  "Extract Parameter…": "提取参数…",
   "Copy Problem Description": "复制问题描述",
   "Copy Reference": "复制引用",
   "Copy Revision Number": "复制修订号",
