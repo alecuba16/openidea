@@ -5,8 +5,10 @@
 //! oldest; remove and clear delete the files through `plots_delete`.
 
 use crate::diff::image_diff::{PixelImage, decode_pixels, render_image_of};
+use crate::notifications;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     ClickEvent, Context, FocusHandle, ImageSource, InteractiveElement, KeyDownEvent, ParentElement, Render, Styled,
@@ -14,11 +16,48 @@ use gpui_kit::{
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::window::WindowRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// store.ts MAX_PLOTS: figures kept; a run showing more drops the oldest.
 pub const MAX_PLOTS: usize = 100;
+
+/// PlotsView.tsx PlotsHeaderActions icons, lucide glyphs embedded as SVG
+/// data like the tree's chevrons (no asset source is registered).
+const SAVE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>"#;
+const COPY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>"#;
+const DELETE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 7 17l-5-5"/><path d="m14 11-6 6"/><path d="m8 5 11 11 5-5"/></svg>"#;
+const TRASH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>"#;
+
+/// Header button shape, the tree's header_button_static: icon-only with
+/// aria label, 0.4 opacity when disabled.
+fn header_button(
+    id: &'static str,
+    label: String,
+    icon: &'static [u8],
+    disabled: bool,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + Clone + 'static,
+) -> impl IntoElement {
+    let theme = IslandsTheme::light();
+    let on_click = std::rc::Rc::new(on_click);
+    div()
+        .id(gpui_kit::gpui::ElementId::Name(format!("plots-header-{id}").into()))
+        .role(gpui_kit::gpui::Role::Button)
+        .tab_index(0)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+        .when(disabled, |el| el.opacity(0.4))
+        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+        .child(Icon::default().data(icon).with_size(px(16.)).text_color(theme.ink_secondary()))
+        .on_click(move |_, window, cx: &mut gpui_kit::App| {
+            on_click(window, cx);
+        })
+}
 
 /// One figure: the watched PNG's path and its decoded frame, oldest
 /// first. Decoding is lazy on first show and cached.
@@ -136,15 +175,140 @@ impl PlotsPane {
         self.plots.iter().map(|p| p.path.clone()).collect()
     }
 
+    /// savePlot (store.ts:56): a native save dialog writing the selected
+    /// figure's PNG bytes (writeDesktopBase64); failures notify "Cannot
+    /// save the plot" like the store's failed(). prompt_for_new_path takes
+    /// no filter list port-side, so the .png suffix rides the suggested
+    /// name (the dialog's PNG filter) and the write stays on the pane's
+    /// spawn, never a Tauri-style host thread.
+    pub fn save_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else { return };
+        let at = self.plots.iter().position(|p| p.path == path).map(|at| at + 1).unwrap_or(1);
+        let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let suggested = format!("plot-{at}.png");
+        let receiver = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Some(to)) = receiver.await.map(|r| r.ok().flatten()) else { return };
+            let failed = std::fs::read(&path).map(|bytes| std::fs::write(&to, bytes).is_err()).unwrap_or(true);
+            if failed {
+                let _ = cx.update(|_, cx| {
+                    notifications::notify(
+                        notifications::NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot save the plot", &[]),
+                        None,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// copyPlot (store.ts:69): the selected figure's PNG on the clipboard
+    /// (writeClipboardPng); failures notify "Cannot copy the plot".
+    pub fn copy_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            let failed = std::fs::read(&path)
+                .map(|bytes| {
+                    let image = gpui_kit::gpui::Image::from_bytes(gpui_kit::gpui::ImageFormat::Png, bytes);
+                    let _ = cx.update(|_, cx| cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_image(&image)));
+                    false
+                })
+                .unwrap_or(true);
+            if failed {
+                let _ = cx.update(|_, cx| {
+                    notifications::notify(
+                        notifications::NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot copy the plot", &[]),
+                        None,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     /// The pane's root focus handle (TodoToolWindow's inherent method
     /// shape; the drain's focus routes read it).
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
     }
+    /// PlotsHeaderActions (PlotsView.tsx:63): Save as PNG, Copy to
+    /// Clipboard, Delete Plot and Delete All Plots, each disabled without
+    /// its target. Rendered as the pane's first row: the shell's island
+    /// chrome carries only Hide/Maximize/Options, so per-window header
+    /// actions ride the pane (the github issues pane's pattern).
+    fn render_header_actions(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let tx = i18n::text_catalogs(cx);
+        let weak = cx.weak_entity();
+        let has_selected = self.selected.is_some();
+        let any = !self.plots.is_empty();
+        let theme = IslandsTheme::light();
+        let spacing = IslandsTheme::SPACING;
+        let row = div()
+            .id("plots-header-actions")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap(px(spacing.half))
+            .px(px(spacing.two))
+            .h(px(spacing.three))
+            .border_b_1()
+            .border_color(theme.hairline());
+        let weak_save = weak.clone();
+        let row = row.child(header_button(
+            "save",
+            tx.tx("Save as PNG", &[]).to_string(),
+            SAVE_SVG,
+            !has_selected,
+            move |window, cx| {
+                weak_save.update(cx, |pane, cx| pane.save_selected(window, cx)).ok();
+            },
+        ));
+        let weak2 = weak.clone();
+        let row = row.child(header_button(
+            "copy",
+            tx.tx("Copy to Clipboard", &[]).to_string(),
+            COPY_SVG,
+            !has_selected,
+            move |window, cx| {
+                weak2.update(cx, |pane, cx| pane.copy_selected(window, cx)).ok();
+            },
+        ));
+        let weak3 = weak.clone();
+        let row = row.child(header_button(
+            "delete",
+            tx.tx("Delete Plot", &[]).to_string(),
+            DELETE_SVG,
+            !has_selected,
+            move |_, cx| {
+                weak3
+                    .update(cx, |pane, cx| {
+                        if let Some(path) = pane.selected.clone() {
+                            pane.remove(&path, cx);
+                        }
+                    })
+                    .ok();
+            },
+        ));
+        let weak_clear = weak.clone();
+        let row = row.child(header_button(
+            "delete-all",
+            tx.tx("Delete All Plots", &[]).to_string(),
+            TRASH_SVG,
+            !any,
+            move |_, cx| {
+                weak_clear.update(cx, |pane, cx| pane.clear(cx)).ok();
+            },
+        ));
+        row.into_any_element()
+    }
 }
 
 impl Render for PlotsPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.render_header_actions(cx);
         let tx = i18n::text_catalogs(cx);
         let empty_text = tx.tx("Figures that Python code shows with plt.show() appear here.", &[]).to_string();
         let cannot_show = tx.tx("Cannot show the image", &[]).to_string();
@@ -154,9 +318,17 @@ impl Render for PlotsPane {
                 .id("plots-empty")
                 .flex_1()
                 .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new(empty_text))
+                .flex_col()
+                .child(header)
+                .child(
+                    div()
+                        .id("plots-empty-body")
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Label::new(empty_text)),
+                )
                 .into_any_element();
         }
         let selected = self
@@ -211,6 +383,13 @@ impl Render for PlotsPane {
                     }),
             );
         }
-        div().id("plots-root").flex_1().flex().gap_1().child(viewer).child(thumbs).into_any_element()
+        div()
+            .id("plots-root")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().id("plots-body").flex_1().flex().gap_1().child(viewer).child(thumbs))
+            .into_any_element()
     }
 }

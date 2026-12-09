@@ -24168,6 +24168,9 @@ impl Shell {
                         ok = false;
                     }
                 }
+                // TS model.ts:181 settles between steps (setTimeout(0))
+                // so a popup an earlier step opens mounts first; the port
+                // replays synchronously (no GPUI seam to yield one frame).
                 ide_gpui_shell::macros::MacroStep::Key { .. } => {}
             }
             if !ok {
