@@ -257,6 +257,15 @@ pub enum ShellAction {
     /// terminal.moveToEditor (terminal/index.ts:192): the active session
     /// re-parents into an editor tab.
     TerminalMoveToEditor,
+    /// terminal.clear (terminal/index.ts:402): the active tab's grid
+    /// drops its scrollback and screen.
+    TerminalClear,
+    /// terminal.closeSession (terminal/index.ts:409): the active tab
+    /// closes, live session or not.
+    TerminalCloseSession,
+    /// bookmarks.newList (search/index.ts:587): the bookmark-list naming
+    /// prompt over the shared lists.
+    BookmarksNewList,
     /// terminal.splitAndMoveRight / terminal.splitAndMoveDown
     /// (terminal/index.ts:342/349): true split-and-move needs the same
     /// GroupLayout; registered inert with the gap named.
@@ -2658,11 +2667,21 @@ fn install_editor_lsp_parity(cx: &App) {
         ),
     );
     // bookmarks.toggleFileBookmark / bookmarks.newList (search/index.ts
-    // :568/:587): the file/folder bookmark toggle and the bookmark-list
-    // naming popup. The port's bookmarks store keeps line bookmarks only
-    // (no bookmark lists), both stay inert.
+    // :568/:587): the file/folder bookmark toggle stays inert (the port's
+    // store keeps line bookmarks only); newList runs the naming prompt.
     register(cx, hidden_spec_when("bookmarks.toggleFileBookmark", "Toggle File Bookmark", "projectOpen"));
-    register(cx, hidden_spec_when("bookmarks.newList", "New Bookmark List…", "projectOpen"));
+    // bookmarks.newList (search/index.ts:587): the naming prompt over the
+    // shared lists (the tool window's own New List… row runs the same
+    // shell path).
+    register(
+        cx,
+        hidden_spec_when_action(
+            "bookmarks.newList",
+            "New Bookmark List…",
+            "projectOpen",
+            ShellAction::BookmarksNewList,
+        ),
+    );
     // search.editScopes (search.ts:158 EDIT_SCOPES_ACTION, the Find
     // dialog's Edit Scopes… row): no scopes editor in the port, inert.
     register(cx, hidden_spec_when("search.editScopes", "Edit Scopes…", "projectOpen"));
@@ -7044,6 +7063,30 @@ fn install_f1_registry(cx: &App) {
     register(cx, hidden_spec_when("terminal.splitAndMoveRight", "Split and Move Right", "projectOpen"));
     register(cx, hidden_spec_when("terminal.splitAndMoveDown", "Split and Move Down", "projectOpen"));
     register(cx, hidden_spec_when("terminal.unsplit", "Unsplit", "projectOpen"));
+    // terminal.clear (terminal/index.ts:402, when terminalFocus): the
+    // active tab's grid clear.
+    register(
+        cx,
+        spec("terminal.clear", "Clear Terminal Buffer", Some("terminalFocus"), None, ShellAction::TerminalClear),
+    );
+    // terminal.closeSession (terminal/index.ts:409, when terminalFocus).
+    register(
+        cx,
+        spec(
+            "terminal.closeSession",
+            "Close Terminal Session",
+            Some("terminalFocus"),
+            None,
+            ShellAction::TerminalCloseSession,
+        ),
+    );
+    // terminal.find (terminal/index.ts:371): the reference opens a find
+    // bar over the scrollback; the port has none, so the id resolves but
+    // nothing runs (the tab menu row states the same gap).
+    register(
+        cx,
+        hidden_spec_when("terminal.find", "Find in Terminal", "terminalFocus || activeToolWindow == 'terminal'"),
+    );
     // toolwindow.services (contributions.ts SERVICES_WINDOW, registered
     // from the tool-window table like the family in install_toolwindows,
     // toolwindows/actions.ts:193).

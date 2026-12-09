@@ -13531,5 +13531,7 @@
   "text smoothing of the interface; subpixel is ClearType on Windows": "界面文本平滑度；subpixel 即 Windows 的 ClearType",
   "text smoothing of editor text; subpixel is ClearType on Windows": "编辑器文本平滑度；subpixel 即 Windows 的 ClearType",
   "Issues list requires the GitHub issues backend": "议题列表需要 GitHub 议题后端",
-  "Workflow runs require the GitHub actions backend": "工作流运行需要 GitHub Actions 后端"
+  "Workflow runs require the GitHub actions backend": "工作流运行需要 GitHub Actions 后端",
+  "Bookmarks list": "书签列表",
+  "List name:": "列表名称："
 }

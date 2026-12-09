@@ -814,7 +814,12 @@ mod tests {
     fn bookmark_decorations_paint_the_gutter_icon_on_the_0based_row() {
         use crate::bookmarks::Bookmark;
         let theme = IslandsTheme::light();
-        let mark = Bookmark { path: std::path::PathBuf::from("a.rs"), line: 4, text: "let x".into() };
+        let mark = Bookmark {
+            path: std::path::PathBuf::from("a.rs"),
+            line: 4,
+            text: "let x".into(),
+            list: crate::bookmarks::DEFAULT_LIST_ID.into(),
+        };
         let decoration = bookmark_line_decoration(&theme, &mark);
         assert_eq!(decoration.row(), 4, "IPC 0-based line is the row");
         assert!(decoration.background().is_none(), "no row band");

@@ -280,6 +280,12 @@ pub async fn project_trust_remove_location(host: &Host, path: PathBuf) -> IdeRes
     host.refresh_project_trust().await
 }
 
+#[command(trust = always)]
+pub fn project_trust_add_location(host: &Host, path: PathBuf) -> IdeResult<()> {
+    host.trust.add_location(&path)?;
+    Ok(())
+}
+
 pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::path::PathBuf>) -> IdeResult<ProjectInfo> {
     let project = host.project(window)?;
     let previous = ide_workspace::workspace::Workspace::load(&project.root)?
@@ -647,6 +653,7 @@ ide_command::domain!(
     open_project,
     project_current,
     project_roots,
+    project_trust_add_location,
     project_trust_list,
     project_trust_remove_location,
     project_trust_set,

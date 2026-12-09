@@ -18,6 +18,7 @@ pub mod model;
 pub mod scopes_page;
 pub mod system_pages;
 pub mod tools_pages;
+pub mod trust_page;
 pub mod vcs_pages;
 
 use crate::tabbable;
@@ -119,6 +120,8 @@ pub struct SettingsWindow {
     interpreters_page: Option<gpui_kit::Entity<system_pages::InterpretersPage>>,
     /// The Inspections profile page entity (InspectionsBody.tsx:114).
     inspections_page: Option<gpui_kit::Entity<system_pages::InspectionsPage>>,
+    /// The Project Trust page entity (project-trust index.tsx TrustSettings).
+    trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -191,6 +194,7 @@ impl SettingsWindow {
             notifications_page: None,
             interpreters_page: None,
             inspections_page: None,
+            trust_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -506,6 +510,30 @@ impl SettingsWindow {
             let page = cx.new(|cx| system_pages::InspectionsPage::new(&settings, has_project, window, cx));
             cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
                 this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.trust_page = if self.page == PageId::ProjectTrust {
+            let page = cx.new(|cx| trust_page::TrustPage::new(cx));
+            cx.subscribe_in(&page, window, |this, _, event: &trust_page::TrustPageEvent, window, cx| {
+                this.commit_trust_page(event, window, cx);
+            })
+            .detach();
+            // The first decisions load (refresh's useEffect): the page shows
+            // Loading… until they land.
+            let host = ide_gpui::platform::ipc::host(cx);
+            let runtime = host.runtime.clone();
+            let result = runtime.spawn_blocking({
+                let host = host.clone();
+                move || ide_host::ops::project::project_trust_list(&host)
+            });
+            let page_for_load = page.clone();
+            cx.spawn_in(window, async move |_, cx| {
+                let decisions = result.await.map_err(|e| e.to_string()).and_then(|d| d.map_err(|e| e.to_string()));
+                let _ = page_for_load.update(cx, |page, cx| page.refreshed(decisions, cx));
             })
             .detach();
             Some(page)
@@ -1112,6 +1140,115 @@ impl SettingsWindow {
             | system_pages::SystemPageEvent::ProfileNameCancel
             | system_pages::SystemPageEvent::ProfileNameConfirm => {
                 // Handled inside the page entities; nothing to do here.
+            }
+        }
+    }
+
+    /// Runs a Project Trust page event: every button is a host op
+    /// (project_trust_set / project_trust_remove_location /
+    /// project_trust_add_location after the folder pick), then the fresh
+    /// decisions come back (index.tsx refresh after each call).
+    fn commit_trust_page(&mut self, event: &trust_page::TrustPageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let finish = move |this: &mut SettingsWindow,
+                           cx: &mut Context<SettingsWindow>,
+                           outcome: Result<(), String>,
+                           runtime: tokio::runtime::Handle,
+                           host: std::sync::Arc<ide_host::Host>| {
+            if let Err(message) = outcome {
+                this.error = Some(("projectTrust", message.to_string()));
+            }
+            // refresh: the fresh decisions whatever the outcome.
+            let result = runtime.spawn_blocking({
+                let host = host.clone();
+                move || ide_host::ops::project::project_trust_list(&host)
+            });
+            cx.spawn(async move |this, cx| {
+                let decisions = result.await.map_err(|e| e.to_string()).and_then(|d| d.map_err(|e| e.to_string()));
+                let _ = this.update(cx, move |this: &mut SettingsWindow, cx| {
+                    if let Some(page) = this.trust_page.clone() {
+                        page.update(cx, |page, cx| page.refreshed(decisions, cx));
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        };
+        match event {
+            trust_page::TrustPageEvent::AddLocation => {
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: None,
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let outcome = {
+                        let host = host.clone();
+                        runtime
+                            .spawn_blocking(move || ide_host::ops::project::project_trust_add_location(&host, path))
+                            .await
+                    };
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        finish(
+                            this,
+                            cx,
+                            outcome.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())),
+                            runtime,
+                            host,
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            trust_page::TrustPageEvent::Revoke(path) => {
+                let path = path.clone();
+                let result = runtime.spawn({
+                    let host = host.clone();
+                    async move { ide_host::ops::project::project_trust_set(&host, path, false, false).await }
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        finish(this, cx, outcome, runtime, host);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            trust_page::TrustPageEvent::Trust(path) => {
+                let path = path.clone();
+                let result = runtime.spawn({
+                    let host = host.clone();
+                    async move { ide_host::ops::project::project_trust_set(&host, path, true, false).await }
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        finish(this, cx, outcome, runtime, host);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            trust_page::TrustPageEvent::RemoveLocation(path) => {
+                let path = path.clone();
+                let result = runtime.spawn({
+                    let host = host.clone();
+                    async move { ide_host::ops::project::project_trust_remove_location(&host, path).await }
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        finish(this, cx, outcome, runtime, host);
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -1742,6 +1879,7 @@ impl Render for SettingsWindow {
                                     .children(self.notifications_page.iter().cloned())
                                     .children(self.interpreters_page.iter().cloned())
                                     .children(self.inspections_page.iter().cloned())
+                                    .children(self.trust_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())
