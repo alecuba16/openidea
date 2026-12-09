@@ -17,7 +17,7 @@
 //!   rename of the fixture's function on top (index.ts:124,
 //!   mergeEdits + lspRename).
 //! - django (django/index.ts:33): the `django.runManageTask` action
-//!   gains its live body — locate the project's manage.py through
+//!   gains its live body - locate the project's manage.py through
 //!   `find_files_named`, notify "No manage.py in this project"
 //!   without one, and open Run Anything prefilled with "manage.py "
 //!   (index.ts:43-52).
@@ -60,7 +60,7 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_host::{Host, ops::nav};
 
 /// pytest/index.ts:51 `where`: how a completion item shows the
-/// fixture's file — below `site-packages/` for installed ones, else
+/// fixture's file - below `site-packages/` for installed ones, else
 /// project-relative. Pure.
 pub fn pytest_where(path: &str, root: Option<&str>) -> String {
     if let Some(at) = path.rfind("/site-packages/") {
@@ -73,7 +73,7 @@ pub fn pytest_where(path: &str, root: Option<&str>) -> String {
 }
 
 /// pytest/index.ts:90-100 `NAME` + `KEYWORDS`: a name a fixture may be
-/// renamed to — an identifier that is not a keyword. Pure.
+/// renamed to - an identifier that is not a keyword. Pure.
 const PY_KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
     "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
@@ -94,7 +94,7 @@ fn same_range(a: &ide_core::TextEdit, b: &ide_core::TextEdit) -> bool {
 }
 
 /// pytest/index.ts:112 `mergeEdits`: `own` with `other`'s text edits
-/// added, one file edit per path — the fixture rename and the language
+/// added, one file edit per path - the fixture rename and the language
 /// server's rename of the same function both rename the definition,
 /// once. Pure.
 pub fn merge_edits(own: ide_core::WorkspaceEdit, other: ide_core::WorkspaceEdit) -> ide_core::WorkspaceEdit {
@@ -155,7 +155,7 @@ pub async fn pytest_fixture_target(
 }
 
 /// pytest/index.ts:134 `edit`: the fixture rename through
-/// `nav_pytest_fixture_rename` — the clash the new name would produce,
+/// `nav_pytest_fixture_rename` - the clash the new name would produce,
 /// else the edit. The merge with the language server's rename of the
 /// fixture's function happens in the Rename dialog (main.rs's
 /// rename-on-submit flow), through [`merge_edits`].
@@ -212,7 +212,7 @@ pub fn pick_manage(paths: &[String], near: Option<&str>) -> Option<String> {
     sorted.first().map(|p| (*p).clone())
 }
 
-/// django/index.ts:43-52: the action's probe — manage.py lookup through
+/// django/index.ts:43-52: the action's probe - manage.py lookup through
 /// `find_files_named` (platform/django.ts findManage over the index).
 /// None when the project has no manage.py (or the index is still
 /// building, when findFilesNamed answers nothing yet).
