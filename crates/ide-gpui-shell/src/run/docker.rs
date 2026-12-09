@@ -6,9 +6,9 @@
 //! (ops/docker.rs:85) and starts/stops containers through
 //! `docker_container_op` (:91).
 //!
-//! This slice keeps the reference's default filters (`showStoppedContainers`,
-//! `showUntaggedImages` on); the toggles, registries' actions and the detail
-//! pane dashboards stay with their features.
+//! This slice ports the filters (`showStoppedContainers`,
+//! `showUntaggedImages`, model.ts:7 `DockerFilters`): docker.toggleStoppedContainers
+//! and docker.toggleUntaggedImages flip them in the pane (index.ts:322/:331).
 
 use ide_docker::{DockerContainer, DockerSnapshot};
 use std::collections::BTreeMap;
@@ -23,6 +23,20 @@ pub const DOCKER_PROVIDER: &str = "docker";
 /// docker.tsx:92 `REGISTRY_PREFIX`.
 pub const REGISTRY_PREFIX: &str = "docker-registry:";
 
+/// model.ts:7 `DockerFilters`: the tree's two visibility switches, both
+/// on by default (model.ts:12 `DEFAULT_DOCKER_FILTERS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockerFilters {
+    pub show_stopped_containers: bool,
+    pub show_untagged_images: bool,
+}
+
+impl Default for DockerFilters {
+    fn default() -> Self {
+        Self { show_stopped_containers: true, show_untagged_images: true }
+    }
+}
+
 /// model.ts:70 `isRunning`.
 pub fn is_running(c: &DockerContainer) -> bool {
     matches!(c.state.as_str(), "running" | "restarting" | "paused")
@@ -33,6 +47,11 @@ pub fn is_dev_container(c: &DockerContainer) -> bool {
     c.labels.contains_key("devcontainer.local_folder")
         || c.labels.contains_key("com.intellij.devcontainer.id")
         || c.labels.contains_key("vsch.local.folder")
+}
+
+/// model.ts `isUntaggedImage`: a `<none>` repository or tag.
+fn is_untagged_image(image: &ide_docker::DockerImage) -> bool {
+    image.repository == "<none>" || image.repository.is_empty() || image.tag == "<none>" || image.tag.is_empty()
 }
 
 /// model.ts:339 `connectionKey`: `docker:{conn}`.
@@ -72,7 +91,7 @@ pub fn group_label(group: &str) -> &'static str {
 
 /// model.ts `composeProjects`: one node per Compose project with its
 /// containers, name-sorted, service order inside.
-fn compose_projects(snap: &DockerSnapshot) -> Vec<(&str, Vec<&DockerContainer>)> {
+fn compose_projects<'a>(snap: &'a DockerSnapshot, filters: &DockerFilters) -> Vec<(&'a str, Vec<&'a DockerContainer>)> {
     let mut projects: BTreeMap<&str, Vec<&DockerContainer>> = BTreeMap::new();
     for c in &snap.containers {
         if let Some(project) = &c.compose_project {
@@ -81,6 +100,9 @@ fn compose_projects(snap: &DockerSnapshot) -> Vec<(&str, Vec<&DockerContainer>)>
     }
     projects
         .into_iter()
+        // groupChildren (model.ts:76): a hidden stopped row keeps a
+        // Compose project while any member runs.
+        .filter(|(_, containers)| filters.show_stopped_containers || containers.iter().any(|c| is_running(c)))
         .map(|(project, mut containers)| {
             containers.sort_by(|a, b| {
                 a.compose_service.as_deref().unwrap_or(&a.name).cmp(b.compose_service.as_deref().unwrap_or(&b.name))
@@ -93,14 +115,19 @@ fn compose_projects(snap: &DockerSnapshot) -> Vec<(&str, Vec<&DockerContainer>)>
 /// The containers of one group (`groupChildren`, model.ts:134): dev
 /// containers and plain containers exclude Compose members of each other's
 /// sets.
-fn group_containers<'a>(snap: &'a DockerSnapshot, group: &str) -> Vec<&'a DockerContainer> {
+fn group_containers<'a>(snap: &'a DockerSnapshot, group: &str, filters: &DockerFilters) -> Vec<&'a DockerContainer> {
+    let visible = |c: &DockerContainer| filters.show_stopped_containers || is_running(c);
     match group {
-        "devContainers" => {
-            snap.containers.iter().filter(|c| c.compose_project.is_none() && is_dev_container(c)).collect()
-        }
-        "containers" => {
-            snap.containers.iter().filter(|c| c.compose_project.is_none() && !is_dev_container(c)).collect()
-        }
+        "devContainers" => snap
+            .containers
+            .iter()
+            .filter(|c| c.compose_project.is_none() && is_dev_container(c) && visible(c))
+            .collect(),
+        "containers" => snap
+            .containers
+            .iter()
+            .filter(|c| c.compose_project.is_none() && !is_dev_container(c) && visible(c))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -128,7 +155,13 @@ fn container_item(conn: &str, c: &DockerContainer) -> ServiceItem {
 /// labels (the TS table's keys).
 pub type Translator<'a> = dyn Fn(&str, &[(&str, &str)]) -> String + 'a;
 
-pub fn docker_items(conn: &str, name: &str, snap: Option<&DockerSnapshot>, t: &Translator) -> Vec<ServiceItem> {
+pub fn docker_items(
+    conn: &str,
+    name: &str,
+    snap: Option<&DockerSnapshot>,
+    filters: &DockerFilters,
+    t: &Translator,
+) -> Vec<ServiceItem> {
     let Some(snap) = snap else {
         return vec![ServiceItem {
             key: connection_key(conn),
@@ -140,22 +173,30 @@ pub fn docker_items(conn: &str, name: &str, snap: Option<&DockerSnapshot>, t: &T
     };
     let ready = matches!(snap.availability, ide_docker::DockerAvailability::Ready { .. });
     let mut children: Vec<ServiceItem> = Vec::new();
-    for (project, containers) in compose_projects(snap) {
+    for (project, containers) in compose_projects(snap, filters) {
         let running = containers.iter().filter(|c| is_running(c)).count();
+        // groupChildren (model.ts:110): the stopped filter rides a Compose
+        // project's member rows too.
+        let visible: Vec<&DockerContainer> =
+            containers.iter().filter(|c| filters.show_stopped_containers || is_running(c)).copied().collect();
         children.push(ServiceItem {
             key: tree_key(conn, &format!("compose:{project}")),
             label: format!("Docker-compose: {project}"),
             detail: Some(format!("{running}/{} running", containers.len())),
             config_id: None,
-            children: containers.iter().map(|c| container_item(conn, c)).collect(),
+            children: visible.iter().map(|c| container_item(conn, c)).collect(),
         });
     }
     for group in GROUPS {
         let (count, leaves): (usize, Vec<ServiceItem>) = match group {
             "images" => {
+                // model.ts:135 groupCount: the untagged filter rides both
+                // the count and the leaves.
+                let visible: Vec<&ide_docker::DockerImage> =
+                    snap.images.iter().filter(|i| filters.show_untagged_images || !is_untagged_image(i)).collect();
                 let mut seen = std::collections::BTreeSet::new();
                 let mut leaves = Vec::new();
-                for image in &snap.images {
+                for image in &visible {
                     let key = format!("image:{}:{}", image.id, image.reference());
                     if seen.insert(key.clone()) {
                         leaves.push(ServiceItem {
@@ -167,7 +208,7 @@ pub fn docker_items(conn: &str, name: &str, snap: Option<&DockerSnapshot>, t: &T
                         });
                     }
                 }
-                (snap.images.len(), leaves)
+                (visible.len(), leaves)
             }
             "volumes" => (
                 snap.volumes.len(),
@@ -196,7 +237,7 @@ pub fn docker_items(conn: &str, name: &str, snap: Option<&DockerSnapshot>, t: &T
                     .collect(),
             ),
             _ => {
-                let containers = group_containers(snap, group);
+                let containers = group_containers(snap, group, filters);
                 let leaves = containers.iter().map(|c| container_item(conn, c)).collect();
                 (containers.len(), leaves)
             }
@@ -229,6 +270,59 @@ pub fn container_of_key<'a>(
     let snap = snapshots.get(&conn)?;
     let container = snap.containers.iter().find(|c| c.id == id)?;
     Some((conn, container))
+}
+
+/// The Compose project a tree key selects (ops.ts composeAction's node):
+/// its name and the label nodeLabel shows (`Docker-compose: {project}`),
+/// with the project's containers off the snapshot.
+pub fn compose_of_key(
+    snapshots: &BTreeMap<String, DockerSnapshot>,
+    key: &str,
+) -> Option<(String, String, Vec<DockerContainer>)> {
+    let (conn, local) = parse_tree_key(key)?;
+    let project = local.strip_prefix("compose:")?;
+    let snap = snapshots.get(&conn)?;
+    let containers: Vec<DockerContainer> =
+        snap.containers.iter().filter(|c| c.compose_project.as_deref() == Some(project)).cloned().collect();
+    if containers.is_empty() {
+        return None;
+    }
+    Some((conn, format!("Docker-compose: {project}"), containers))
+}
+
+/// The image a tree key selects (ops.ts `remove`'s image arm): its
+/// connection and the image row, when the key points at an image node.
+pub fn image_of_key<'a>(
+    snapshots: &'a BTreeMap<String, DockerSnapshot>,
+    key: &str,
+) -> Option<(String, &'a ide_docker::DockerImage)> {
+    let (conn, local) = parse_tree_key(key)?;
+    let rest = local.strip_prefix("image:")?;
+    let id = rest.split(':').next()?;
+    let snap = snapshots.get(&conn)?;
+    snap.images.iter().find(|i| i.id == id).map(|image| (conn, image))
+}
+
+/// The volume a tree key selects (ops.ts `remove`'s volume arm).
+pub fn volume_of_key<'a>(
+    snapshots: &'a BTreeMap<String, DockerSnapshot>,
+    key: &str,
+) -> Option<(String, &'a ide_docker::DockerVolume)> {
+    let (conn, local) = parse_tree_key(key)?;
+    let name = local.strip_prefix("volume:")?;
+    let snap = snapshots.get(&conn)?;
+    snap.volumes.iter().find(|v| v.name == name).map(|volume| (conn, volume))
+}
+
+/// The network a tree key selects (ops.ts `remove`'s network arm).
+pub fn network_of_key<'a>(
+    snapshots: &'a BTreeMap<String, DockerSnapshot>,
+    key: &str,
+) -> Option<(String, &'a ide_docker::DockerNetwork)> {
+    let (conn, local) = parse_tree_key(key)?;
+    let id = local.strip_prefix("network:")?;
+    let snap = snapshots.get(&conn)?;
+    snap.networks.iter().find(|n| n.id == id).map(|network| (conn, network))
 }
 
 #[cfg(test)]
@@ -290,7 +384,7 @@ mod tests {
             container("c2", "db", "exited", Some("shop")),
             container("c3", "standalone", "running", None),
         ]);
-        let items = docker_items("local", "Docker", Some(&s), &|key, _| key.to_string());
+        let items = docker_items("local", "Docker", Some(&s), &DockerFilters::default(), &|key, _| key.to_string());
         assert_eq!(items.len(), 1);
         let root = &items[0];
         assert_eq!(root.label, "Docker");
@@ -314,5 +408,97 @@ mod tests {
         assert_eq!(conn, "local");
         assert_eq!(c.name, "web");
         assert!(container_of_key(&snapshots, "docker:local:group:containers").is_none());
+    }
+
+    /// groupCount's stopped filter (model.ts:124-138): stopped rows
+    /// leave the tree and a Compose project survives on a running member.
+    #[test]
+    fn stopped_filter_hides_stopped_rows() {
+        let mut s = snap(vec![
+            container("c1", "web", "running", Some("shop")),
+            container("c2", "db", "exited", Some("shop")),
+            container("c3", "standalone", "exited", None),
+        ]);
+        s.images = vec![
+            ide_docker::DockerImage {
+                id: "i1".into(),
+                repository: "app".into(),
+                tag: "1".into(),
+                size: "1MB".into(),
+                created_since: "2 days".into(),
+            },
+            ide_docker::DockerImage {
+                id: "i2".into(),
+                repository: "<none>".into(),
+                tag: "<none>".into(),
+                size: "2MB".into(),
+                created_since: "3 days".into(),
+            },
+        ];
+        let filters = DockerFilters { show_stopped_containers: false, show_untagged_images: true };
+        let items = docker_items("local", "Docker", Some(&s), &filters, &|key, _| key.to_string());
+        let root = &items[0];
+        let compose = root.children.iter().find(|c| c.key == "docker:local:compose:shop").unwrap();
+        assert_eq!(compose.children.len(), 1);
+        assert_eq!(compose.children[0].label, "web");
+        let containers = root.children.iter().find(|c| c.key == "docker:local:group:containers").unwrap();
+        // A zero count keeps the group bare (model.ts `count || null`).
+        assert_eq!(containers.detail, None);
+        assert!(containers.children.is_empty());
+        let images = root.children.iter().find(|c| c.key == "docker:local:group:images").unwrap();
+        assert_eq!(images.detail.as_deref(), Some("2"));
+    }
+
+    /// The untagged filter (model.ts:135): dangling images leave the
+    /// group's count and rows.
+    #[test]
+    fn untagged_filter_hides_dangling_images() {
+        let mut s = snap(vec![]);
+        s.images = vec![
+            ide_docker::DockerImage {
+                id: "i1".into(),
+                repository: "app".into(),
+                tag: "1".into(),
+                size: "1MB".into(),
+                created_since: "2 days".into(),
+            },
+            ide_docker::DockerImage {
+                id: "i2".into(),
+                repository: "<none>".into(),
+                tag: "<none>".into(),
+                size: "2MB".into(),
+                created_since: "3 days".into(),
+            },
+        ];
+        let filters = DockerFilters { show_stopped_containers: true, show_untagged_images: false };
+        let items = docker_items("local", "Docker", Some(&s), &filters, &|key, _| key.to_string());
+        let images = &items[0].children.iter().find(|c| c.key == "docker:local:group:images").unwrap();
+        assert_eq!(images.detail.as_deref(), Some("1"));
+        assert_eq!(images.children.len(), 1);
+        assert_eq!(images.children[0].label, "app:1");
+    }
+
+    /// compose_of_key / image_of_key: the node resolvers the ops take.
+    #[test]
+    fn node_resolvers_read_the_snapshot() {
+        let mut s = snap(vec![container("c1", "web", "running", Some("shop"))]);
+        s.images = vec![ide_docker::DockerImage {
+            id: "img1".into(),
+            repository: "app".into(),
+            tag: "1".into(),
+            size: "1MB".into(),
+            created_since: "2 days".into(),
+        }];
+        let mut snapshots = BTreeMap::new();
+        snapshots.insert("local".to_string(), s);
+        let (conn, label, containers) = compose_of_key(&snapshots, "docker:local:compose:shop").unwrap();
+        assert_eq!(conn, "local");
+        assert_eq!(label, "Docker-compose: shop");
+        assert_eq!(containers.len(), 1);
+        assert!(compose_of_key(&snapshots, "docker:local:compose:gone").is_none());
+        let (conn, image) = image_of_key(&snapshots, "docker:local:image:img1:app:1").unwrap();
+        assert_eq!(conn, "local");
+        assert_eq!(image.reference(), "app:1");
+        assert!(image_of_key(&snapshots, "docker:local:container:c1").is_none());
     }
 }

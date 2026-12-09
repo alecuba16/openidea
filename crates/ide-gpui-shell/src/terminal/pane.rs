@@ -11,7 +11,8 @@
 use super::grid::{AnsiSlot, Attrs, Bg, Cell, Fg, Row};
 use super::links::{UrlSpan, find_url_spans_in_row};
 use super::session::{
-    OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, spawn_terminal, write_terminal,
+    OutputQueue, TerminalSession, TerminalSessionState, kill_terminal, resize_terminal, shell_quote, spawn_terminal,
+    write_terminal,
 };
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -1180,6 +1181,26 @@ impl TerminalPane {
         }
         write_terminal(&self.host_host(cx), &self.runtime(cx), session.id, text.to_string());
         // Typing during a history scroll snaps back to the bottom.
+        self.scroll = 0.0;
+    }
+
+    /// Runs one command line in the active tab's PTY (docker.execShell,
+    /// services ops.ts execShell's terminal.runCommand shape): the
+    /// program and its args are quoted into a single line and Enter runs
+    /// it. Only a Running session takes the write.
+    pub fn send_command(&mut self, program: &str, args: &[String], cx: &App) {
+        let Some(tab_idx) = self.active_idx() else { return };
+        let Some(session) = self.tabs.get(tab_idx).and_then(|tab| tab.session.as_ref()) else { return };
+        if !matches!(self.tabs[tab_idx].state, TerminalSessionState::Running) {
+            return;
+        }
+        let mut line = shell_quote(program);
+        for arg in args {
+            line.push(' ');
+            line.push_str(&shell_quote(arg));
+        }
+        line.push('\r');
+        write_terminal(&self.host_host(cx), &self.runtime(cx), session.id, line);
         self.scroll = 0.0;
     }
 

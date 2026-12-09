@@ -150,6 +150,9 @@ pub struct ServicesPane {
     /// connections and their latest snapshots, one root per connection.
     docker_connections: Vec<ide_docker::DockerConnection>,
     docker_snapshots: BTreeMap<String, DockerSnapshot>,
+    /// model.ts:7 `DockerFilters` (docker.toggleStoppedContainers /
+    /// docker.toggleUntaggedImages flip these).
+    docker_filters: super::docker::DockerFilters,
     selected: Option<String>,
     expanded: BTreeSet<String>,
     focus_handle: FocusHandle,
@@ -171,6 +174,7 @@ impl ServicesPane {
             configs: Vec::new(),
             docker_connections: Vec::new(),
             docker_snapshots: BTreeMap::new(),
+            docker_filters: super::docker::DockerFilters::default(),
             selected: None,
             expanded: BTreeSet::new(),
             focus_handle,
@@ -214,6 +218,7 @@ impl ServicesPane {
                 &connection.id,
                 &connection.name,
                 self.docker_snapshots.get(&connection.id),
+                &self.docker_filters,
                 &|key, params| t(key, params),
             ));
         }
@@ -440,6 +445,12 @@ impl ServicesPane {
         self.docker_connections.iter().find(|c| c.id == conn).map(|c| c.endpoint.clone())
     }
 
+    /// The connection's latest snapshot (`connectionState(id).snapshot`):
+    /// the docker executable and global args the exec line builds from.
+    pub fn docker_snapshot_of(&self, conn: &str) -> Option<DockerSnapshot> {
+        self.docker_snapshots.get(conn).cloned()
+    }
+
     /// Whether the connection's container reports running (the log pane's
     /// live flag, logEditor.tsx:131), true when unknown so the stream tries.
     pub fn docker_container_running(&self, conn: &str, id: &str) -> bool {
@@ -448,6 +459,191 @@ impl ServicesPane {
             .and_then(|s| s.containers.iter().find(|c| c.id == id))
             .map(super::docker::is_running)
             .unwrap_or(true)
+    }
+
+    /// docker.toggleStoppedContainers (index.ts:322): flips the stopped
+    /// filter (setDockerFilters).
+    pub fn toggle_stopped_containers(&mut self, cx: &mut Context<Self>) {
+        self.docker_filters.show_stopped_containers = !self.docker_filters.show_stopped_containers;
+        cx.notify();
+    }
+
+    /// docker.toggleUntaggedImages (index.ts:331): flips the untagged
+    /// filter.
+    pub fn toggle_untagged_images(&mut self, cx: &mut Context<Self>) {
+        self.docker_filters.show_untagged_images = !self.docker_filters.show_untagged_images;
+        cx.notify();
+    }
+
+    /// docker.refresh (index.ts:181): all connections re-read. A running
+    /// refresh is dropped first so the re-read always restarts.
+    pub fn docker_refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.docker_refresh = None;
+        self.refresh_docker(cx);
+    }
+
+    /// The connection id and name the selection sits on
+    /// (`currentConnection`, store.ts: the selected row's connection).
+    pub fn current_connection(&self) -> Option<(String, String)> {
+        let (conn, _) = super::docker::parse_tree_key(self.selected.as_deref()?)?;
+        self.docker_connections.iter().find(|c| c.id == conn).map(|c| (c.id.clone(), c.name.clone()))
+    }
+
+    /// The endpoint the selected Docker row's connection uses.
+    fn endpoint_of_selected(&self) -> Option<ide_docker::DockerEndpoint> {
+        super::docker::parse_tree_key(self.selected.as_deref()?).and_then(|(conn, _)| self.docker_endpoint_of(&conn))
+    }
+
+    /// Runs a Compose op on the selected project (ops.ts `composeAction`:
+    /// start/stop/restart/down through `docker_compose_op`, the files and
+    /// working dir off the first container's labels). The op's output
+    /// stream is dropped: the port has no Services task surface.
+    pub fn compose_op(&mut self, op: ide_docker::ComposeOp, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        let Some((conn, containers)) =
+            super::docker::compose_of_key(&self.docker_snapshots, &key).map(|(conn, _, containers)| (conn, containers))
+        else {
+            return;
+        };
+        let Some(endpoint) = self.docker_endpoint_of(&conn) else { return };
+        let (files, working_dir) = match containers.first() {
+            Some(c) => (c.compose_files.clone(), c.compose_working_dir.clone()),
+            None => (Vec::new(), None),
+        };
+        let project = key.rsplit(':').next().unwrap_or_default().to_string();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let channel = ide_host::ops::Channel::new(|_line: String| {});
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ = ide_host::ops::docker::docker_compose_op(
+                        &inner,
+                        request,
+                        endpoint,
+                        project,
+                        files,
+                        working_dir,
+                        op,
+                        channel,
+                    )
+                    .await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
+    /// docker.remove's op body (ops.ts `removeObjects` over
+    /// `docker_remove`): the object, its id and whether the confirm's
+    /// force checkbox was checked. The snapshot refreshes after it.
+    pub fn docker_remove(
+        &mut self,
+        object: ide_docker::DockerObject,
+        ids: Vec<String>,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(endpoint) = self.endpoint_of_selected() else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ = ide_host::ops::docker::docker_remove(&inner, endpoint, object, ids, force).await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
+    /// docker.pullImage's op body (ops.ts `pullImage` over `docker_pull`,
+    /// on `currentConnection`): the output stream is dropped, the
+    /// snapshot refreshes when the pull ends.
+    pub fn docker_pull(&mut self, reference: String, cx: &mut Context<Self>) {
+        let Some((conn, _)) = self.current_connection() else { return };
+        let Some(endpoint) = self.docker_endpoint_of(&conn) else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let channel = ide_host::ops::Channel::new(|_line: String| {});
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ = ide_host::ops::docker::docker_pull(&inner, request, endpoint, reference, channel).await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
+    /// docker.prune's op body (ops.ts `prune` over `docker_prune`): the
+    /// target the confirm was for, the output stream dropped.
+    pub fn docker_prune(&mut self, target: ide_docker::PruneTarget, cx: &mut Context<Self>) {
+        let Some(endpoint) = self.endpoint_of_selected() else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let channel = ide_host::ops::Channel::new(|_line: String| {});
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ = ide_host::ops::docker::docker_prune(&inner, request, endpoint, target, channel).await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
+    /// The selected Docker node's Compose target (ops.ts's `DockerTarget`
+    /// compose arm): its label and containers.
+    pub fn selected_compose(&self) -> Option<(String, Vec<ide_docker::DockerContainer>)> {
+        let key = self.selected.as_deref()?;
+        let (_, label, containers) = super::docker::compose_of_key(&self.docker_snapshots, key)?;
+        Some((label, containers))
+    }
+
+    /// The selected Docker node's containers (ops.ts `canStart`/`canStop`/
+    /// `canRestart` over `nodeContainers`): a container node acts alone,
+    /// a Compose project on all its containers.
+    pub fn selected_containers(&self) -> Option<Vec<ide_docker::DockerContainer>> {
+        let key = self.selected.as_deref()?;
+        if let Some((_, c)) = super::docker::container_of_key(&self.docker_snapshots, key) {
+            return Some(vec![c.clone()]);
+        }
+        if let Some((_, _, containers)) = super::docker::compose_of_key(&self.docker_snapshots, key) {
+            return Some(containers.to_vec());
+        }
+        None
+    }
+
+    /// The selected Docker node's image (ops.ts `remove`'s image arm).
+    pub fn selected_image(&self) -> Option<(String, ide_docker::DockerImage)> {
+        let key = self.selected.as_deref()?;
+        let (conn, image) = super::docker::image_of_key(&self.docker_snapshots, key)?;
+        self.docker_endpoint_of(&conn)?;
+        Some((conn, image.clone()))
+    }
+
+    /// The selected Docker node's volume (ops.ts `remove`'s volume arm).
+    pub fn selected_volume(&self) -> Option<(String, ide_docker::DockerVolume)> {
+        let key = self.selected.as_deref()?;
+        let (conn, volume) = super::docker::volume_of_key(&self.docker_snapshots, key)?;
+        self.docker_endpoint_of(&conn)?;
+        Some((conn, volume.clone()))
+    }
+
+    /// The selected Docker node's network (ops.ts `remove`'s network arm).
+    pub fn selected_network(&self) -> Option<(String, ide_docker::DockerNetwork)> {
+        let key = self.selected.as_deref()?;
+        let (conn, network) = super::docker::network_of_key(&self.docker_snapshots, key)?;
+        self.docker_endpoint_of(&conn)?;
+        Some((conn, network.clone()))
     }
 }
 

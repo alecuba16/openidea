@@ -20774,6 +20774,360 @@ impl Shell {
                 let ShellState::Ready { services, .. } = &self.state else { return };
                 services.update(cx, |pane, cx| pane.hide_selected(cx));
             }
+            // docker.refresh (services/index.ts:181): re-read every
+            // connection's snapshot.
+            A::DockerRefresh => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                services.update(cx, |pane, cx| pane.docker_refresh_now(cx));
+            }
+            // docker.start / docker.stop (index.ts:195/:204, ops.ts
+            // start/stop): the selected container or Compose project's
+            // containers filtered by liveness (a Compose project goes
+            // through docker compose, ops.ts composeAction).
+            A::DockerStart | A::DockerStop => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let start = matches!(action, A::DockerStart);
+                let target = services.read(cx).selected_containers();
+                let Some(containers) = target else { return };
+                let (op, ids): (ide_docker::ContainerOp, Vec<String>) = if start {
+                    (
+                        ide_docker::ContainerOp::Start,
+                        containers
+                            .iter()
+                            .filter(|c| !ide_gpui_shell::run::docker::is_running(c))
+                            .map(|c| c.id.clone())
+                            .collect(),
+                    )
+                } else {
+                    (
+                        ide_docker::ContainerOp::Stop,
+                        containers
+                            .iter()
+                            .filter(|c| ide_gpui_shell::run::docker::is_running(c))
+                            .map(|c| c.id.clone())
+                            .collect(),
+                    )
+                };
+                if containers.len() == 1
+                    && services.read(cx).selected_compose().is_none()
+                    && let Some(first) = containers.first()
+                    && first.compose_project.is_some()
+                {
+                    // Compose members act through their project (start/stop
+                    // over compose, ops.ts's compose branch).
+                    services.update(cx, |pane, cx| {
+                        pane.compose_op(
+                            if start { ide_docker::ComposeOp::Start } else { ide_docker::ComposeOp::Stop },
+                            cx,
+                        )
+                    });
+                    return;
+                }
+                if !ids.is_empty() {
+                    services.update(cx, |pane, cx| pane.container_op(op, cx));
+                }
+            }
+            // docker.restart (index.ts:214, ops.ts restart): every
+            // container of the selected node restarts; a Compose project
+            // goes through docker compose restart.
+            A::DockerRestart => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                if services.read(cx).selected_containers().is_none() {
+                    return;
+                }
+                if services.read(cx).selected_compose().is_some() {
+                    services.update(cx, |pane, cx| pane.compose_op(ide_docker::ComposeOp::Restart, cx));
+                } else {
+                    services.update(cx, |pane, cx| pane.container_op(ide_docker::ContainerOp::Restart, cx));
+                }
+            }
+            // docker.remove (index.ts:222, ops.ts remove): the delete
+            // confirm over the selected object; a Compose project asks
+            // Compose Down (stop and remove its containers and networks).
+            A::DockerRemove => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let services = services.clone();
+                if let Some((label, containers)) = services.read(cx).selected_compose() {
+                    let project = containers.first().and_then(|c| c.compose_project.clone()).unwrap_or_default();
+                    let message = i18n::text_catalogs(cx)
+                        .tx("Stop and remove the containers and networks of '{label}'?", &[("label", &label)]);
+                    let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm("Compose Down", message);
+                    spec.ok_label = "Down".into();
+                    self.open_prompt(
+                        spec,
+                        move |shell, _result, window, cx| {
+                            shell.show_bottom_window(BottomWindow::Services, window, cx);
+                            services.update(cx, |pane, cx| pane.compose_op(ide_docker::ComposeOp::Down, cx));
+                            let _ = project;
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                // The object arms (ops.ts deleteQuestion): a container,
+                // image, volume or network asks its delete confirm; the
+                // image one carries the force checkbox (confirmChecked).
+                let single = |shell: &mut Self,
+                              services: Entity<ide_gpui_shell::run::ServicesPane>,
+                              title: &str,
+                              message: String,
+                              checkbox: Option<&str>,
+                              object: ide_docker::DockerObject,
+                              id: String,
+                              window: &mut Window,
+                              cx: &mut Context<Self>| {
+                    let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message);
+                    spec.ok_label = "Delete".into();
+                    if let Some(label) = checkbox {
+                        spec = spec.with_checkbox(label);
+                    }
+                    shell.open_prompt(
+                        spec,
+                        move |shell, result, window, cx| {
+                            shell.show_bottom_window(BottomWindow::Services, window, cx);
+                            let force = result.checked;
+                            services.update(cx, |pane, cx| pane.docker_remove(object, vec![id], force, cx));
+                        },
+                        |_, _, _| {},
+                        window,
+                        cx,
+                    );
+                };
+                let t = i18n::text_catalogs(cx);
+                if let Some(container) = services
+                    .read(cx)
+                    .selected_containers()
+                    .filter(|all| all.len() == 1)
+                    .and_then(|mut all| all.pop())
+                    .filter(|c| c.compose_project.is_none())
+                {
+                    let running = ide_gpui_shell::run::docker::is_running(&container);
+                    let message = if running {
+                        t.tx(
+                            "Delete container '{label}'? It is running and will be stopped.",
+                            &[("label", &container.name)],
+                        )
+                    } else {
+                        t.tx("Delete container '{label}'?", &[("label", &container.name)])
+                    };
+                    single(
+                        self,
+                        services.clone(),
+                        "Delete Container",
+                        message,
+                        None,
+                        ide_docker::DockerObject::Container,
+                        container.id.clone(),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                if let Some((_, image)) = services.read(cx).selected_image() {
+                    let label = image.reference();
+                    let message = t.tx("Delete image '{label}'?", &[("label", &label)]);
+                    single(
+                        self,
+                        services.clone(),
+                        "Delete Image",
+                        message,
+                        Some("Force (also untag / remove when used by stopped containers)"),
+                        ide_docker::DockerObject::Image,
+                        image.id.clone(),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                if let Some((_, volume)) = services.read(cx).selected_volume() {
+                    let message = t.tx("Delete volume '{label}'?", &[("label", &volume.name)]);
+                    single(
+                        self,
+                        services.clone(),
+                        "Delete Volume",
+                        message,
+                        None,
+                        ide_docker::DockerObject::Volume,
+                        volume.name.clone(),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                if let Some((_, network)) = services.read(cx).selected_network() {
+                    let message = t.tx("Delete network '{label}'?", &[("label", &network.name)]);
+                    single(
+                        self,
+                        services.clone(),
+                        "Delete Network",
+                        message,
+                        None,
+                        ide_docker::DockerObject::Network,
+                        network.id.clone(),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            // docker.openLogInEditor (index.ts:252, logEditor.tsx:33): the
+            // selected container's log mounts a dockerLog tab.
+            A::DockerOpenLogInEditor => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let target = services.read(cx).selected_containers();
+                let Some(mut containers) = target.filter(|all| all.len() == 1) else { return };
+                let Some(container) = containers.pop() else { return };
+                let Some((conn, _)) = services.read(cx).current_connection() else { return };
+                let kind = ide_gpui_shell::tabs::TabKind::DockerLog {
+                    conn,
+                    container: container.id.clone(),
+                    name: container.name.clone(),
+                };
+                self.open_kind_tab(kind, window, cx);
+            }
+            // docker.toggleStoppedContainers / docker.toggleUntaggedImages
+            // (index.ts:322/:331): the tree's visibility filters flip.
+            A::DockerToggleStoppedContainers | A::DockerToggleUntaggedImages => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                services.update(cx, |pane, cx| {
+                    if matches!(action, A::DockerToggleStoppedContainers) {
+                        pane.toggle_stopped_containers(cx);
+                    } else {
+                        pane.toggle_untagged_images(cx);
+                    }
+                });
+            }
+            // docker.execShell (index.ts:337, ops.ts execShell): the
+            // selected running container gets a terminal tab whose program
+            // is `docker exec -it <id> sh -c "command -v bash && exec bash ||
+            // exec sh"`. The port's terminal pane spawns its default shell
+            // only (no custom-program spawn), so the exec command runs as a
+            // one-shot terminal feed after the tab spawns; the docker
+            // executable and global args come off the connection's snapshot.
+            A::DockerExecShell => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let target = services.read(cx).selected_containers();
+                let Some(mut containers) = target.filter(|c| c.len() == 1) else { return };
+                let Some(container) = containers.pop() else { return };
+                if !ide_gpui_shell::run::docker::is_running(&container) {
+                    return;
+                }
+                let Some((conn, _)) = services.read(cx).current_connection() else { return };
+                let snap = services.read(cx).docker_snapshot_of(&conn);
+                let program = snap.as_ref().and_then(|s| s.executable.clone()).unwrap_or_else(|| "docker".to_string());
+                let mut args: Vec<String> = snap.as_ref().map(|s| s.global_args.clone()).unwrap_or_default();
+                args.extend([
+                    "exec".to_string(),
+                    "-it".to_string(),
+                    container.id.clone(),
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "command -v bash >/dev/null 2>&1 && exec bash || exec sh".to_string(),
+                ]);
+                self.activate_bottom_window(BottomWindow::Terminal, window, cx);
+                if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.update(cx, |pane, cx| {
+                        pane.new_session_tab(window, cx);
+                        pane.send_command(&program, &args, cx);
+                    });
+                }
+            }
+            // docker.pullImage (index.ts:345, ops.ts pullPrompt): the
+            // reference prompt, then the pull on the selected connection.
+            A::DockerPullImage => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let Some((_, name)) = services.read(cx).current_connection() else { return };
+                let _ = name;
+                let services = services.clone();
+                let mut spec =
+                    ide_gpui_shell::overlays::prompt::PromptSpec::text("Pull Image", Some("Image to pull:".into()), "");
+                spec.placeholder = Some("e.g. postgres:16 or ghcr.io/org/app:latest".into());
+                self.open_prompt(
+                    spec,
+                    move |shell, result, window, cx| {
+                        if result.value.trim().is_empty() {
+                            return;
+                        }
+                        shell.show_bottom_window(BottomWindow::Services, window, cx);
+                        let reference = result.value.trim().to_string();
+                        services.update(cx, |pane, cx| pane.docker_pull(reference, cx));
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            }
+            // docker.prune (index.ts:352, ops.ts prunePrompt): the
+            // confirm's wording over the default system target (the
+            // palette row's arg intake stays unported).
+            A::DockerPrune => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                if services.read(cx).current_connection().is_none() {
+                    return;
+                }
+                let services = services.clone();
+                let message = "Remove stopped containers, unused networks, dangling images and the build cache?";
+                let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+                    "Prune Everything Unused (System Prune)",
+                    message,
+                );
+                spec.ok_label = "Prune".into();
+                self.open_prompt(
+                    spec,
+                    move |shell, _result, window, cx| {
+                        shell.show_bottom_window(BottomWindow::Services, window, cx);
+                        services.update(cx, |pane, cx| pane.docker_prune(ide_docker::PruneTarget::System, cx));
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            }
+            // docker.composeUp (index.ts:363): the Compose target at the
+            // caret runs as a temporary configuration (the gutter's
+            // docker_gutter_actions first action, gutterActions[0]).
+            A::DockerComposeUp => {
+                let Some(pane) = self.ready_editor() else { return };
+                let path = pane.read(cx).path().to_path_buf();
+                let Some(doc) = pane.read(cx).doc_text() else { return };
+                if !ide_gpui_shell::run_gutter::is_compose_file_name(&path.display().to_string()) {
+                    return;
+                }
+                let line = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, _)| l as u32).unwrap_or(0);
+                let targets = ide_gpui_shell::run_gutter::detect_run_targets(&doc, &path.display().to_string());
+                let target = targets
+                    .into_iter()
+                    .find(|t| {
+                        t.line == line as usize
+                            && matches!(
+                                t.kind,
+                                ide_gpui_shell::run_gutter::TargetKind::DockerComposeAll
+                                    | ide_gpui_shell::run_gutter::TargetKind::DockerComposeService
+                            )
+                    })
+                    .unwrap_or(ide_gpui_shell::run_gutter::RunTarget {
+                        line: 0,
+                        kind: ide_gpui_shell::run_gutter::TargetKind::DockerComposeAll,
+                        name: String::new(),
+                        last: false,
+                    });
+                let Some(config) =
+                    ide_gpui_shell::run_gutter::docker_gutter_actions(&target, &path.display().to_string())
+                        .into_iter()
+                        .next()
+                        .map(|action| action.config)
+                else {
+                    return;
+                };
+                let Some(run) =
+                    (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None })
+                else {
+                    return;
+                };
+                self.show_bottom_window(BottomWindow::Run, window, cx);
+                run.update(cx, |pane, cx| pane.run_temporary(config, window, cx));
+            }
             A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
             A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
             // python.console.show (python-console/index.ts:26): the

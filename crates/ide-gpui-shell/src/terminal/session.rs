@@ -133,6 +133,26 @@ pub fn kill_terminal(host: &Arc<ide_host::Host>, runtime: &tokio::runtime::Handl
     runtime.spawn_blocking(move || term_kill(&host, id));
 }
 
+/// One POSIX shell word (the exec line's quoting): a plain word stays
+/// bare, anything else goes single-quoted with embedded quotes escaped.
+pub(crate) fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '-'
+                || c == '_'
+                || c == '.'
+                || c == '/'
+                || c == ':'
+                || c == '='
+                || c == '@'
+        })
+    {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
 /// Resizes the session's PTY to the pane's new cell geometry.
 pub fn resize_terminal(
     host: &Arc<ide_host::Host>,
