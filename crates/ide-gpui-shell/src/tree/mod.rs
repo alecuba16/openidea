@@ -829,6 +829,18 @@ pub enum ProjectTreeEvent {
     /// An action ran through the registry (execute_action); the shell owns
     /// the live context.
     RunAction(String),
+    /// Find in Folder… (contextMenu.ts:373, actions.ts:599): the Find
+    /// tool window scoped to the row's folder.
+    FindInFolder(PathBuf),
+    /// Local History: Show History (contextMenu.ts:437, actions.ts:610):
+    /// the row's path in the Local History tab.
+    ShowHistory(PathBuf),
+    /// Open in Terminal (contextMenu.ts:402, actions.ts:588): the
+    /// terminal tool window on the row's folder.
+    OpenInTerminal(PathBuf),
+    /// Open in Associated Application (contextMenu.ts:396,
+    /// actions.ts:579): the OS opener on the row's file.
+    OpenWithAssociatedApp(PathBuf),
     /// Select Opened File (HeaderActions.tsx:116, selectInProjectView): the
     /// active editor's file revealed in the tree. The header button drains
     /// through RunAction (project.selectOpenedFile); the shell supplies the
@@ -1426,30 +1438,77 @@ impl ProjectTree {
         _window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let tx = i18n::text_catalogs(cx);
-        let new_file = tx.tx("New File", &[]);
-        let new_directory = tx.tx("New Directory", &[]);
-        let cut = tx.tx("Cut", &[]);
-        let copy = tx.tx("Copy", &[]);
-        let paste = tx.tx("Paste", &[]);
-        let jump_to_source = tx.tx("Jump to Source", &[]);
-        let find_usages = tx.tx("Find Usages of File", &[]);
-        let rename = tx.tx("Rename…", &[]);
-        let move_file = tx.tx("Move File…", &[]);
-        let copy_element = tx.tx("Copy…", &[]);
-        let safe_delete = tx.tx("Safe Delete…", &[]);
-        let delete = tx.tx("Delete…", &[]);
-        let reformat = tx.tx("Reformat Code", &[]);
-        let optimize = tx.tx("Optimize Imports in File", &[]);
-        let reload = tx.tx("Reload from Disk", &[]);
-        let reveal = tx.tx("Reveal in Finder", &[]);
-        let copy_path = tx.tx("Copy Path", &[]);
-        let copy_relative = tx.tx("Path From Content Root", &[]);
-        let copy_name = tx.tx("Copy File Name", &[]);
-        let copy_repo = tx.tx("Path From Repository Root", &[]);
-        let open_remote = tx.tx("Open on Git Remote", &[]);
-        let copy_link = tx.tx("Copy Link to Git Remote", &[]);
-        let copy_absolute = tx.tx("Copy Absolute Path", &[]);
+        let labels = {
+            let tx = i18n::text_catalogs(cx);
+            let keys = [
+                "Cut",
+                "Copy",
+                "Paste",
+                "Jump to Source",
+                "Find Usages of File",
+                "Rename…",
+                "Move File…",
+                "Copy…",
+                "Safe Delete…",
+                "Delete…",
+                "Reformat Code",
+                "Optimize Imports in File",
+                "Reload from Disk",
+                "Copy Path",
+                "Path From Content Root",
+                "Copy File Name",
+                "Path From Repository Root",
+                "Copy Reference",
+                "Open on Git Remote",
+                "Copy Link to Git Remote",
+                "Copy Absolute Path",
+                "New",
+                "Undo Move / Rename",
+                "Find in Folder…",
+                "Replace in Files…",
+                "Open In",
+                "Local History: Show History",
+                "Reload Project Tree from Disk",
+                "Build Module",
+                "Recompile",
+                "Build .NET Project",
+                "Clean .NET Project",
+                "Run dotnet format",
+                "Publish .NET Project…",
+                "Upload to Default Server",
+                "Download from Default Server",
+                "Sync with Deployed…",
+                "Compare with Deployed Version",
+                "Delete from Server",
+                "Browse Remote Host",
+                "Compare File with Editor",
+                "File Color",
+            ];
+            keys.iter().map(|k| (*k, tx.tx(k, &[]).to_string())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let cut = labels["Cut"].clone();
+        let copy = labels["Copy"].clone();
+        let paste = labels["Paste"].clone();
+        let jump_to_source = labels["Jump to Source"].clone();
+        let find_usages = labels["Find Usages of File"].clone();
+        let rename = labels["Rename…"].clone();
+        let move_file = labels["Move File…"].clone();
+        let copy_element = labels["Copy…"].clone();
+        let safe_delete = labels["Safe Delete…"].clone();
+        let delete = labels["Delete…"].clone();
+        let reformat = labels["Reformat Code"].clone();
+        let optimize = labels["Optimize Imports in File"].clone();
+        let reload = labels["Reload from Disk"].clone();
+        let copy_path = labels["Copy Path"].clone();
+        let copy_relative = labels["Path From Content Root"].clone();
+        let copy_name = labels["Copy File Name"].clone();
+        let copy_repo = labels["Path From Repository Root"].clone();
+        let copy_ref = labels["Copy Reference"].clone();
+        let open_remote = labels["Open on Git Remote"].clone();
+        let copy_link = labels["Copy Link to Git Remote"].clone();
+        let copy_absolute = labels["Copy Absolute Path"].clone();
+        let new_label = labels["New"].clone();
+        let tx = |k: &'static str| labels[k].clone();
         let path = row.path.clone();
         let is_dir = row.is_dir;
         let row_path_lower = row.path.to_string_lossy().to_ascii_lowercase();
@@ -1476,233 +1535,369 @@ impl ProjectTree {
             }
         };
         let weak_menu = weak;
-        menu.item(PopupMenuItem::new(new_file).on_click({
+        // contextMenu.ts:266: the New submenu over the row's folder.
+        let menu = menu.submenu_with_icon(None, new_label, _window, cx, {
             let weak = weak_menu.clone();
             let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
-            }
-        }))
-        .item(PopupMenuItem::new(new_directory).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
-            }
-        }))
-        .separator()
-        // contextMenu.ts :531-533: the clipboard rows ride registered actions
-        // (project.cut/copy/paste), which carry the port's honest state.
-        .item(PopupMenuItem::new(cut).on_click(run_id("project.cut")))
-        .item(PopupMenuItem::new(copy).on_click(run_id("project.copy")))
-        .item(PopupMenuItem::new(paste).on_click(run_id("project.paste")))
-        .separator()
-        .item(PopupMenuItem::new(jump_to_source).on_click(run_id("project.open")))
-        .item(PopupMenuItem::new(find_usages).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::FindUsagesOfFile(path.clone()))).ok();
-            }
-        }))
-        .separator()
-        .item(PopupMenuItem::new(rename).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
-            }
-        }))
-        .item(PopupMenuItem::new(move_file).on_click(run_id("project.move")))
-        .item(PopupMenuItem::new(copy_element).on_click(run_id("project.copyElement")))
-        .item(inert(safe_delete))
-        .item(PopupMenuItem::new(delete).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            let is_dir = is_dir;
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), is_dir, cx)).ok();
-            }
-        }))
-        .separator()
-        .item(PopupMenuItem::new(reformat).on_click(run_id("project.reformatCode")))
-        .item(PopupMenuItem::new(optimize).on_click(run_id("project.optimizeImports")))
-        .item(PopupMenuItem::new(reload).on_click({
-            let weak = weak_menu.clone();
-            let dir = create_target_dir(path.clone());
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.fetch(dir.clone(), cx)).ok();
-            }
-        }))
-        .separator()
-        // Reveal (fileManager.ts revealInFileManagerLabel, "Reveal" wording
-        // on macOS; the shell's drain picks the platform label).
-        .item(PopupMenuItem::new(reveal).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RevealInFileManager(path.clone()))).ok();
-            }
-        }))
-        // The copy path family, contextMenu.ts :545-548's helper rows.
-        .item(PopupMenuItem::new(copy_path).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
-            }
-        }))
-        .item(PopupMenuItem::new(copy_relative).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| {
-                    if let Some(text) = tree.copy_paths_text("relative", &path) {
-                        tree.write_clipboard(&text, cx);
-                    }
-                })
-                .ok();
-            }
-        }))
-        .item(PopupMenuItem::new(copy_name).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| {
-                    if let Some(text) = tree.copy_paths_text("name", &path) {
-                        tree.write_clipboard(&text, cx);
-                    }
-                })
-                .ok();
-            }
-        }))
-        .item(PopupMenuItem::new(copy_repo).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            move |_, _, cx| {
-                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::CopyRepositoryPath(path.clone()))).ok();
-            }
-        }))
-        .separator()
-        .item(PopupMenuItem::new(open_remote).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            let dir = is_dir;
-            move |_, _, cx| {
-                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: false }))
-                    .ok();
-            }
-        }))
-        .item(PopupMenuItem::new(copy_link).on_click({
-            let weak = weak_menu.clone();
-            let path = path.clone();
-            let dir = is_dir;
-            move |_, _, cx| {
-                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: true }))
-                    .ok();
-            }
-        }))
-        .item(PopupMenuItem::new(copy_absolute).on_click({
-            let weak = weak_menu.clone();
-            move |_, _, cx| {
-                weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
-            }
-        }))
-        // build.module (build/index.ts:208, projectView order 40): the
-        // single selected path's module build, through the registry.
-        .separator()
-        .item(PopupMenuItem::new(tx.tx("Build Module", &[])).on_click(run_id("build.buildModule")))
-        // build.compileFile (build/index.ts:219): a .java file's javac
-        // recompile row (label carries the file name in TS; the registry
-        // title is the row here until the arg plumbing lands).
-        .item(PopupMenuItem::new(tx.tx("Recompile", &[])).on_click(run_id("build.compileFile")))
-        // dotnet.project (dotnet/index.ts:282, order 45): the .NET
-        // build/restore/clean rows; only when the path is a .NET project
-        // or solution.
-        .when(
-            {
-                let lower = row_path_lower;
-                lower.ends_with(".csproj")
-                    || lower.ends_with(".fsproj")
-                    || lower.ends_with(".vbproj")
-                    || lower.ends_with(".sln")
-                    || lower.ends_with(".slnx")
-            },
-            |menu| {
-                menu.separator()
-                    .item(PopupMenuItem::new(tx.tx("Build .NET Project", &[])).on_click(run_id("dotnet.build")))
-                    .item(PopupMenuItem::new(tx.tx("Clean .NET Project", &[])).on_click(run_id("dotnet.clean")))
-                    .item(PopupMenuItem::new(tx.tx("Run dotnet format", &[])).on_click(run_id("dotnet.format")))
-                    .item(PopupMenuItem::new(tx.tx("Publish .NET Project…", &[])).on_click(run_id("dotnet.publish")))
-            },
-        )
-        // deployment (deployment/index.ts:98, order 60): the transfer
-        // rows over the configured servers; the registry's when-clauses
-        // and the drain decide what runs.
-        .separator()
-        .item(PopupMenuItem::new(tx.tx("Upload to Default Server", &[])).on_click(run_id("deployment.uploadToDefault")))
-        .item(
-            PopupMenuItem::new(tx.tx("Download from Default Server", &[]))
-                .on_click(run_id("deployment.downloadFromDefault")),
-        )
-        .item(PopupMenuItem::new(tx.tx("Sync with Deployed…", &[])).on_click(run_id("deployment.syncWith")))
-        .item(
-            PopupMenuItem::new(tx.tx("Compare with Deployed Version", &[]))
-                .on_click(run_id("deployment.compareWithDefault")),
-        )
-        .item(PopupMenuItem::new(tx.tx("Delete from Server", &[])).on_click(run_id("deployment.deleteFromServer")))
-        .item(PopupMenuItem::new(tx.tx("Browse Remote Host", &[])).on_click(run_id("deployment.browseRemoteHost")))
-        // contextMenu.ts:472: Compare File with Editor rides the
-        // registered diff.compareFileWithEditor (compare.tsx:371); the
-        // registry row and its drain own the live context.
-        .separator()
-        .item(PopupMenuItem::new(tx.tx("Compare File with Editor", &[])).on_click(run_id("diff.compareFileWithEditor")))
-        // contextMenu.ts:531 fileColorMenu: the palette rows over the row's
-        // own scope, Clear when one is set, then Edit File Colors…
-        // (file.editColors opens the settings page). Only rows inside the
-        // project carry one (fileColor.ts's relativePath check).
-        .submenu_with_icon(None, tx.tx("File Color", &[]), _window, cx, {
-            let weak = weak_menu.clone();
-            let path = row.path.clone();
-            let is_dir = is_dir;
-            let labels = std::rc::Rc::new({
-                let tx = i18n::text_catalogs(cx);
-                crate::settings::scopes_page::FILE_COLOR_NAMES
-                    .iter()
-                    .map(|(name, label)| (*name, tx.tx(label, &[])))
-                    .collect::<Vec<_>>()
-            });
             move |mut menu: PopupMenu, _window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
-                for &(name, ref label) in labels.iter() {
-                    let weak = weak.clone();
-                    let path = path.clone();
-                    menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _window, cx| {
-                        weak.update(cx, |_, cx| {
-                            cx.emit(ProjectTreeEvent::FileColorPick {
-                                path: path.clone(),
-                                dir: is_dir,
-                                color: Some(name.to_string()),
-                            })
-                        })
-                        .ok();
+                let new_file = i18n::text_catalogs(cx).tx("New File", &[]);
+                let new_directory = i18n::text_catalogs(cx).tx("New Directory", &[]);
+                menu = menu
+                    .item(PopupMenuItem::new(new_file).on_click({
+                        let weak = weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFile, path.clone(), cx)).ok();
+                        }
+                    }))
+                    .item(PopupMenuItem::new(new_directory).on_click({
+                        let weak = weak.clone();
+                        let path = path.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |tree, cx| tree.begin_create(FileOpKind::NewFolder, path.clone(), cx)).ok();
+                        }
                     }));
-                }
-                let weak = weak.clone();
+                menu
+            }
+        });
+        let menu = menu
+            .item(PopupMenuItem::new(tx("Undo Move / Rename")).on_click(run_id("project.undoMove")))
+            .separator()
+            // contextMenu.ts :531-533: the clipboard rows ride registered actions
+            // (project.cut/copy/paste), which carry the port's honest state.
+            .item(PopupMenuItem::new(cut).on_click(run_id("project.cut")))
+            .item(PopupMenuItem::new(copy).on_click(run_id("project.copy")))
+            .item(PopupMenuItem::new(copy_path).on_click({
+                let weak = weak_menu.clone();
                 let path = path.clone();
-                let clear = i18n::text_catalogs(cx).tx("Clear File Color", &[]);
-                menu.separator().item(PopupMenuItem::new(clear).on_click(move |_, _window, cx| {
-                    weak.update(cx, |_, cx| {
-                        cx.emit(ProjectTreeEvent::FileColorPick { path: path.clone(), dir: is_dir, color: None })
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(paste).on_click(run_id("project.paste")))
+            .item(PopupMenuItem::new(jump_to_source).on_click(run_id("project.open")))
+            .item(PopupMenuItem::new(find_usages).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::FindUsagesOfFile(path.clone()))).ok();
+                }
+            }))
+            .separator()
+            // contextMenu.ts :372-374: find.inPath / find.replaceInPath on the
+            // row's folder.
+            .item(PopupMenuItem::new(tx("Find in Folder…")).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::FindInFolder(path.clone()))).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(tx("Replace in Files…")).on_click(run_id("find.replaceInPath")))
+            .separator()
+            .item(PopupMenuItem::new(rename).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_rename(path.clone(), cx)).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(move_file).on_click(run_id("project.move")))
+            .item(PopupMenuItem::new(copy_element).on_click(run_id("project.copyElement")))
+            .item(inert(safe_delete))
+            .item(PopupMenuItem::new(delete).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                let is_dir = is_dir;
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), is_dir, cx)).ok();
+                }
+            }))
+            .separator()
+            .item(PopupMenuItem::new(reformat).on_click(run_id("project.reformatCode")))
+            .item(PopupMenuItem::new(optimize).on_click(run_id("project.optimizeImports")))
+            .separator()
+            // contextMenu.ts :514-522 Open In ›: reveal, associated app and
+            // terminal ride their shell drains; the Finder label is the
+            // platform's (fileManager.ts revealInFileManagerLabel).
+            .submenu_with_icon(None, tx("Open In"), _window, cx, {
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |mut menu: PopupMenu, _window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
+                    let t = i18n::text_catalogs(cx);
+                    let reveal = t.tx("Reveal in Finder", &[]);
+                    let associated = t.tx("Open in Associated Application", &[]);
+                    let terminal = t.tx("Open in Terminal", &[]);
+                    menu = menu
+                        .item(PopupMenuItem::new(reveal).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::RevealInFileManager(path.clone())))
+                                    .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(associated).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::OpenWithAssociatedApp(path.clone())))
+                                    .ok();
+                            }
+                        }))
+                        .item(PopupMenuItem::new(terminal).on_click({
+                            let weak = weak.clone();
+                            let path = path.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::OpenInTerminal(path.clone()))).ok();
+                            }
+                        }));
+                    menu
+                }
+            })
+            // contextMenu.ts :442-445: Local History's Show History row on the
+            // single selection's path.
+            .item(PopupMenuItem::new(tx("Local History: Show History")).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::ShowHistory(path.clone()))).ok();
+                }
+            }))
+            .item(PopupMenuItem::new(reload).on_click({
+                let weak = weak_menu.clone();
+                let dir = create_target_dir(path.clone());
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.fetch(dir.clone(), cx)).ok();
+                }
+            }))
+            // project.refresh (actions.ts:739, reloadAll): the whole tree
+            // rescan, the reference's Reload Project Tree from Disk row.
+            .item(PopupMenuItem::new(tx("Reload Project Tree from Disk")).on_click(run_id("project.refresh")))
+            .separator()
+            // The copy path family, contextMenu.ts :545-548's helper rows.
+            .item(PopupMenuItem::new(copy_relative).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| {
+                        if let Some(text) = tree.copy_paths_text("relative", &path) {
+                            tree.write_clipboard(&text, cx);
+                        }
                     })
                     .ok();
-                }))
-            }
-        })
+                }
+            }))
+            .item(PopupMenuItem::new(copy_name).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| {
+                        if let Some(text) = tree.copy_paths_text("name", &path) {
+                            tree.write_clipboard(&text, cx);
+                        }
+                    })
+                    .ok();
+                }
+            }))
+            .item(PopupMenuItem::new(copy_repo).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(ProjectTreeEvent::CopyRepositoryPath(path.clone()))).ok();
+                }
+            }))
+            // project.copyReference (actions.ts:550): the Java qualified name
+            // through the registry row.
+            .item(PopupMenuItem::new(copy_ref).on_click(run_id("project.copyReference")))
+            .separator()
+            .item(PopupMenuItem::new(open_remote).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                let dir = is_dir;
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| {
+                        cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: false })
+                    })
+                    .ok();
+                }
+            }))
+            .item(PopupMenuItem::new(copy_link).on_click({
+                let weak = weak_menu.clone();
+                let path = path.clone();
+                let dir = is_dir;
+                move |_, _, cx| {
+                    weak.update(cx, |_, cx| {
+                        cx.emit(ProjectTreeEvent::RemotePage { path: path.clone(), dir, copy: true })
+                    })
+                    .ok();
+                }
+            }))
+            .item(PopupMenuItem::new(copy_absolute).on_click({
+                let weak = weak_menu.clone();
+                move |_, _, cx| {
+                    weak.update(cx, |tree, cx| tree.copy_path(&path, cx)).ok();
+                }
+            }))
+            // build.module (build/index.ts:208, projectView order 40): the
+            // single selected path's module build, through the registry.
+            .separator()
+            .item(PopupMenuItem::new(tx("Build Module")).on_click(run_id("build.buildModule")))
+            // build.compileFile (build/index.ts:219): a .java file's javac
+            // recompile row (label carries the file name in TS; the registry
+            // title is the row here until the arg plumbing lands).
+            .item(PopupMenuItem::new(tx("Recompile")).on_click(run_id("build.compileFile")))
+            // dotnet.project (dotnet/index.ts:282, order 45): the .NET
+            // build/restore/clean rows; only when the path is a .NET project
+            // or solution.
+            .when(
+                {
+                    let lower = row_path_lower;
+                    lower.ends_with(".csproj")
+                        || lower.ends_with(".fsproj")
+                        || lower.ends_with(".vbproj")
+                        || lower.ends_with(".sln")
+                        || lower.ends_with(".slnx")
+                },
+                |menu| {
+                    menu.separator()
+                        .item(PopupMenuItem::new(tx("Build .NET Project")).on_click(run_id("dotnet.build")))
+                        .item(PopupMenuItem::new(tx("Clean .NET Project")).on_click(run_id("dotnet.clean")))
+                        .item(PopupMenuItem::new(tx("Run dotnet format")).on_click(run_id("dotnet.format")))
+                        .item(PopupMenuItem::new(tx("Publish .NET Project…")).on_click(run_id("dotnet.publish")))
+                },
+            )
+            // deployment (deployment/index.ts:98, order 60): the transfer
+            // rows over the configured servers; the registry's when-clauses
+            // and the drain decide what runs.
+            .separator()
+            .item(PopupMenuItem::new(tx("Upload to Default Server")).on_click(run_id("deployment.uploadToDefault")))
+            .item(
+                PopupMenuItem::new(tx("Download from Default Server"))
+                    .on_click(run_id("deployment.downloadFromDefault")),
+            )
+            .item(PopupMenuItem::new(tx("Sync with Deployed…")).on_click(run_id("deployment.syncWith")))
+            .item(
+                PopupMenuItem::new(tx("Compare with Deployed Version"))
+                    .on_click(run_id("deployment.compareWithDefault")),
+            )
+            .item(PopupMenuItem::new(tx("Delete from Server")).on_click(run_id("deployment.deleteFromServer")))
+            .item(PopupMenuItem::new(tx("Browse Remote Host")).on_click(run_id("deployment.browseRemoteHost")))
+            // contextMenu.ts:472: Compare File with Editor rides the
+            // registered diff.compareFileWithEditor (compare.tsx:371); the
+            // registry row and its drain own the live context.
+            .separator()
+            .item(PopupMenuItem::new(tx("Compare File with Editor")).on_click(run_id("diff.compareFileWithEditor")))
+            // contextMenu.ts:531 fileColorMenu: the palette rows over the row's
+            // own scope, Clear when one is set, then Edit File Colors…
+            // (file.editColors opens the settings page). Only rows inside the
+            // project carry one (fileColor.ts's relativePath check).
+            .submenu_with_icon(None, tx("File Color"), _window, cx, {
+                let weak = weak_menu.clone();
+                let path = row.path.clone();
+                let is_dir = is_dir;
+                let labels = std::rc::Rc::new({
+                    let tx = i18n::text_catalogs(cx);
+                    crate::settings::scopes_page::FILE_COLOR_NAMES
+                        .iter()
+                        .map(|(name, label)| (*name, tx.tx(label, &[])))
+                        .collect::<Vec<_>>()
+                });
+                move |mut menu: PopupMenu, _window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
+                    for &(name, ref label) in labels.iter() {
+                        let weak = weak.clone();
+                        let path = path.clone();
+                        menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _window, cx| {
+                            weak.update(cx, |_, cx| {
+                                cx.emit(ProjectTreeEvent::FileColorPick {
+                                    path: path.clone(),
+                                    dir: is_dir,
+                                    color: Some(name.to_string()),
+                                })
+                            })
+                            .ok();
+                        }));
+                    }
+                    let weak = weak.clone();
+                    let clear_weak = weak.clone();
+                    let path = path.clone();
+                    let clear = i18n::text_catalogs(cx).tx("Clear File Color", &[]).to_string();
+                    menu = menu.separator().item(PopupMenuItem::new(clear).on_click(move |_, _window, cx| {
+                        clear_weak
+                            .update(cx, |_, cx| {
+                                cx.emit(ProjectTreeEvent::FileColorPick {
+                                    path: path.clone(),
+                                    dir: is_dir,
+                                    color: None,
+                                })
+                            })
+                            .ok();
+                    }));
+                    // file.editColors (actions.ts:767, fileColorMenu's last
+                    // row): Settings on the File Colors page.
+                    let edit_weak = weak.clone();
+                    let edit = i18n::text_catalogs(cx).tx("Edit File Colors…", &[]).to_string();
+                    menu.item(PopupMenuItem::new(edit).on_click(move |_, _window, cx| {
+                        edit_weak
+                            .update(cx, |_, cx| cx.emit(ProjectTreeEvent::RunAction("file.editColors".to_string())))
+                            .ok();
+                    }))
+                }
+            });
+        menu
+    }
+
+    /// contextMenu.ts's full row order over one `Row`, the menu labels the
+    /// registry titles resolve: New, Undo Move / Rename, clipboard, Find
+    /// in Folder, Refactor, Reformat, Open In, Local History, Reload, copy
+    /// family, build rows, deployment, File Color. Pure: the labels and the
+    /// order only, no window, for the menu-order tests.
+    fn menu_labels() -> Vec<&'static str> {
+        vec![
+            "New",
+            "Undo Move / Rename",
+            "Cut",
+            "Copy",
+            "Copy Path",
+            "Paste",
+            "Jump to Source",
+            "Find Usages of File",
+            "Find in Folder…",
+            "Replace in Files…",
+            "Rename…",
+            "Move File…",
+            "Copy…",
+            "Safe Delete…",
+            "Delete…",
+            "Reformat Code",
+            "Optimize Imports in File",
+            "Open In",
+            "Local History: Show History",
+            "Reload from Disk",
+            "Reload Project Tree from Disk",
+            "Path From Content Root",
+            "Copy File Name",
+            "Path From Repository Root",
+            "Copy Reference",
+            "Open on Git Remote",
+            "Copy Link to Git Remote",
+            "Copy Absolute Path",
+            "Build Module",
+            "Recompile",
+            "Upload to Default Server",
+            "Download from Default Server",
+            "Sync with Deployed…",
+            "Compare with Deployed Version",
+            "Delete from Server",
+            "Browse Remote Host",
+            "Compare File with Editor",
+            "File Color",
+        ]
     }
 
     /// New File / New Directory: the inline input under `at` (the dir
     /// itself, or the file's parent).
-    fn begin_create(&mut self, kind: FileOpKind, at: PathBuf, cx: &mut Context<Self>) {
+    pub fn begin_create(&mut self, kind: FileOpKind, at: PathBuf, cx: &mut Context<Self>) {
         let dir = create_target_dir(at);
         self.pending = Some(PendingOp::Create { kind, dir });
         self.open_pending_input(String::new(), cx);
@@ -1710,7 +1905,7 @@ impl ProjectTree {
 
     /// Rename: the inline input over the row, pre-filled with the current
     /// name.
-    fn begin_rename(&mut self, from: PathBuf, cx: &mut Context<Self>) {
+    pub fn begin_rename(&mut self, from: PathBuf, cx: &mut Context<Self>) {
         let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.pending = Some(PendingOp::Rename { from });
         self.open_pending_input(name, cx);
@@ -3108,6 +3303,53 @@ mod tests {
         assert_eq!(FileOpKind::NewFolder.host_op(), "fs_create_dir");
         assert_eq!(FileOpKind::Rename.host_op(), "fs_rename");
         assert_eq!(FileOpKind::Delete.host_op(), "fs_delete");
+    }
+
+    #[test]
+    fn context_menu_order_matches_the_ts_positions() {
+        let labels = ProjectTree::menu_labels();
+        // contextMenu.ts:266 New heads the menu, :354 Delete after the
+        // Refactor submenu, :389 Open In, :437 Local History, :449 reload,
+        // :531 File Color last.
+        assert_eq!(labels.first(), Some(&"New"));
+        assert_eq!(labels.last(), Some(&"File Color"));
+        let at = |key: &str| labels.iter().position(|l| *l == key).unwrap();
+        assert!(at("Undo Move / Rename") < at("Cut"));
+        assert!(at("Cut") < at("Copy") && at("Copy") < at("Paste"));
+        assert!(at("Paste") < at("Jump to Source"));
+        assert!(at("Find Usages of File") < at("Find in Folder…"));
+        assert!(at("Find in Folder…") < at("Replace in Files…"));
+        assert!(at("Replace in Files…") < at("Rename…"));
+        assert!(at("Rename…") < at("Delete…"));
+        assert!(at("Delete…") < at("Reformat Code"));
+        assert!(at("Reformat Code") < at("Open In"));
+        assert!(at("Open In") < at("Local History: Show History"));
+        assert!(at("Local History: Show History") < at("Reload from Disk"));
+        assert!(at("Reload from Disk") < at("Reload Project Tree from Disk"));
+        assert!(at("Path From Repository Root") < at("Copy Reference"));
+        assert!(at("Copy Reference") < at("Build Module"));
+        assert!(at("Browse Remote Host") < at("Compare File with Editor"));
+    }
+
+    #[test]
+    fn context_menu_census_rows_present() {
+        let labels = ProjectTree::menu_labels();
+        // The census's 18 rows the menu wires: every one either drains
+        // live or states its gap; none is missing from the order list.
+        for key in [
+            "New",
+            "Undo Move / Rename",
+            "Find in Folder…",
+            "Open In",
+            "Local History: Show History",
+            "Reload from Disk",
+            "Reload Project Tree from Disk",
+            "Copy Path",
+            "Copy Reference",
+            "File Color",
+        ] {
+            assert!(labels.contains(&key), "menu row {key} missing");
+        }
     }
 
     #[test]

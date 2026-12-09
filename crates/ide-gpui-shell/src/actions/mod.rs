@@ -128,6 +128,36 @@ pub enum ShellAction {
     /// project.collapseAll (HeaderActions.tsx:131, store.ts:2054):
     /// clear the expansion set.
     TreeCollapseAll,
+    /// project.renameInline (actions.ts:425): the inline rename editor
+    /// over the tree row.
+    TreeRenameInline,
+    /// project.newFolder (actions.ts:360): the inline New Directory
+    /// editor (beginNew("dir")).
+    TreeNewFolder,
+    /// project.findInFolder (actions.ts:599): Find in Files scoped to
+    /// the row's folder.
+    FindInFolder,
+    /// project.undoMove (actions.ts:441): undo the last file move or
+    /// rename and its reference updates.
+    UndoFileMove,
+    /// project.showHistory (actions.ts:610): Local History for the
+    /// row's path.
+    ShowLocalHistoryForSelection,
+    /// project.openInTerminal (actions.ts:588): the terminal tool
+    /// window on the row's folder.
+    OpenInTerminalAtSelection,
+    /// project.copyReference (actions.ts:550): the Java qualified
+    /// name of the selection to the clipboard.
+    CopyReferenceOfSelection,
+    /// project.refresh (actions.ts:739, reloadAll): rescan the tree
+    /// from disk.
+    TreeRefresh,
+    /// file.editColors (actions.ts:767): Settings on the File Colors
+    /// page.
+    OpenFileColorsSettings,
+    /// templates.new.file (templates/index.ts:88, t.id "file"): the
+    /// New Empty File form in the row's folder.
+    NewEmptyFile,
     /// vcs.reviewLocalChanges (reviewLocalChanges, checkout/merge
     /// blocked): the changed-files review surface.
     ReviewLocalChanges,
@@ -6710,7 +6740,11 @@ fn install_app_chrome(cx: &App) {
     // uploadFolder, downloadRemoteInto) have no caller surface in the
     // port.
     for (id, title, action) in [
-        ("deployment.browseRemoteHost", "Browse Remote Host", ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() }),
+        (
+            "deployment.browseRemoteHost",
+            "Browse Remote Host",
+            ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() },
+        ),
         ("deployment.uploadToDefault", "Upload to Default Server", ShellAction::DeploymentUploadToDefault),
         ("deployment.uploadTo", "Upload to…", ShellAction::DeploymentUploadTo),
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
@@ -7579,6 +7613,84 @@ fn install_f1_registry(cx: &App) {
         cx,
         hidden_chain("project.expandSelected", "Expand Selected", "projectOpen", ShellAction::TreeExpandSelected),
     );
+    // :425-430 renameInline: beginRename through the tree.
+    register(
+        cx,
+        hidden_chain("project.renameInline", "Rename File Inline", "projectViewFocus", ShellAction::TreeRenameInline),
+    );
+    // :360-372 newFolder: beginNew("dir") through the tree.
+    register(cx, hidden_chain("project.newFolder", "New Directory", "projectOpen", ShellAction::TreeNewFolder));
+    // :599-607 findInFolder: the Find tool window scoped to the folder.
+    register(cx, hidden_chain("project.findInFolder", "Find in Folder…", "projectOpen", ShellAction::FindInFolder));
+    // :441-450 undoMove: refactor_undo_file_move on the last move id.
+    register(cx, hidden_chain("project.undoMove", "Undo Move / Rename", "projectOpen", ShellAction::UndoFileMove));
+    // :610-616 showHistory: Local History on the row's path.
+    register(
+        cx,
+        hidden_chain(
+            "project.showHistory",
+            "Local History: Show History",
+            "projectOpen",
+            ShellAction::ShowLocalHistoryForSelection,
+        ),
+    );
+    // :588-596 openInTerminal: the terminal tool window on the folder.
+    register(
+        cx,
+        hidden_chain(
+            "project.openInTerminal",
+            "Open in Terminal",
+            "projectOpen",
+            ShellAction::OpenInTerminalAtSelection,
+        ),
+    );
+    // :550-556 copyReference: the Java qualified name to the clipboard.
+    register(
+        cx,
+        hidden_chain("project.copyReference", "Copy Reference", "projectOpen", ShellAction::CopyReferenceOfSelection),
+    );
+    // :739-746 refresh (reloadAll): the whole tree rescan.
+    register(
+        cx,
+        hidden_chain("project.refresh", "Reload Project Tree from Disk", "projectOpen", ShellAction::TreeRefresh),
+    );
+    // :767-772 file.editColors: Settings on the File Colors page.
+    register(
+        cx,
+        hidden_chain("file.editColors", "Edit File Colors…", "projectOpen", ShellAction::OpenFileColorsSettings),
+    );
+    // :760-765 file.clearColor: hidden row, the menus route the pick
+    // through the File Color submenu (set_tab_file_color None).
+    register(cx, hidden_spec_when("file.clearColor", "Clear File Color", "projectOpen"));
+    // :535-542 copyPath: the kind-parameterized helper row the menus
+    // call directly; the visible family is copyAbsolutePath et al.
+    register(cx, hidden_spec_when("project.copyPath", "Copy Path", "projectOpen"));
+    // :559-565 revealInFinder: the OS file manager at the path (the
+    // menus route through RevealInFileManager's drain).
+    register(cx, hidden_spec_when("project.revealInFinder", "Reveal in Finder", "projectOpen"));
+    // :568-576 downloadTo: remote files to a local folder. No remote
+    // window exists in the shell and no in-app folder picker flow
+    // reaches remote_download_into, so the row is inert.
+    register(cx, hidden_spec_when("project.downloadTo", "Download to…", "projectOpen"));
+    // :579-585 openWithAssociatedApp: the OS opener. The menus route
+    // through open_with_associated_app's drain; a hidden row keeps the
+    // binding surface for other views (the editor tab menu shape).
+    register(cx, hidden_spec_when("project.openWithAssociatedApp", "Open in Associated Application", "projectOpen"));
+    // :709-720 showIndividualFolders: no package-chain compaction in
+    // TreeModel, so the row is inert.
+    register(cx, hidden_spec_when("project.showIndividualFolders", "Show Individual Folders", "projectOpen"));
+    // :664-674 addAsLibrary: no Project Structure / library write in
+    // the shell, so the row is inert.
+    register(cx, hidden_spec_when("project.addAsLibrary", "Add as Library…", "projectOpen"));
+    // :465-483 deletePaths: other views' paths through the same
+    // deleteSelection. The shell's tree owns the delete flow with no
+    // cross-view arg plumbing, so the row is inert.
+    register(cx, hidden_spec_when("project.deletePaths", "Delete…", "projectOpen"));
+    // project.expandAll and project.expandSelected cover the TS expand
+    // rows (actions.ts:687-706); the census "expand" item names them.
+    // templates.new.file (templates/index.ts:88, t.id "file"): the New
+    // popup's empty-file form (NewPopup's "File" row in the folder).
+    register(cx, hidden_chain("templates.new.file", "New Empty File…", "projectOpen", ShellAction::NewEmptyFile));
     // actions.ts :241-249 OPTION_LABELS: every project.option.* toggle
     // (the ⋮ menu's rows through the palette; the tree's own menu runs
     // them directly).

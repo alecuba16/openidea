@@ -2631,6 +2631,29 @@ impl Shell {
                     tracing::warn!("project tree menu action {id}: {e:?}");
                 }
             }
+            ProjectTreeEvent::FindInFolder(path) => {
+                // find.inPath (contextMenu.ts:373): the row's folder as the
+                // Find tool window's scope (find.inPath's directory arg).
+                if let ShellState::Ready { tree, .. } = &shell.state {
+                    tree.update(cx, |tree, cx| tree.set_selected(path.clone(), cx));
+                }
+                shell.find_in_path(window, cx);
+            }
+            ProjectTreeEvent::ShowHistory(path) => {
+                // vcs.localHistory (contextMenu.ts:437): the row's path in
+                // the Local History tab.
+                shell.open_local_history(path.clone(), window, cx);
+            }
+            ProjectTreeEvent::OpenInTerminal(path) => {
+                // terminal.openAt (contextMenu.ts:402): the terminal tool
+                // window on the row's folder.
+                shell.open_in_terminal(path.clone(), window, cx);
+            }
+            ProjectTreeEvent::OpenWithAssociatedApp(path) => {
+                // openWithAssociatedApp (contextMenu.ts:396): the OS opener
+                // on the row's file.
+                shell.open_with_associated_app(path.clone(), cx);
+            }
             ProjectTreeEvent::FileColorPick { path, dir, color } => {
                 // fileColor.ts setFileColor: the same settings write the
                 // tab menu's row runs (set_tab_file_color), over the
@@ -12758,6 +12781,70 @@ impl Shell {
         self.show_bottom_window(BottomWindow::Find, window, cx);
     }
 
+    /// project.undoMove (actions.ts:441, fileRefactor.ts undoFileRefactoring
+    /// on lastFileRefactoring): the backend's last move id back out through
+    /// refactor_undo_file_move, then the tree rescans like RefactorEvent::Done.
+    fn undo_file_move(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
+        let Some(id) = project.moves.last() else {
+            ide_gpui_shell::notifications::notify(
+                NotificationLevel::Info,
+                &i18n::text_catalogs(cx).tx("Nothing to undo", &[]),
+                None,
+            );
+            self.refresh_notifications(cx);
+            return;
+        };
+        let runtime = host.runtime.clone();
+        let host = host.clone();
+        cx.spawn(async move |this, cx| {
+            let joined = runtime
+                .spawn(async move {
+                    ide_host::ops::refactor::refactor_undo_file_move(&host, WindowRegistry::MAIN, id).await
+                })
+                .await;
+            let outcome = joined.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if let Err(message) = outcome {
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Cannot undo", &[]),
+                        Some(message),
+                    );
+                }
+                if let ShellState::Ready { tree, .. } = &shell.state {
+                    let tree = tree.clone();
+                    tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                }
+                shell.refresh_notifications(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// project.copyReference (actions.ts:550, operations.ts referencesFor):
+    /// the selection's Java qualified name (package of the nearest source
+    /// root plus the file name minus .java) to the clipboard.
+    fn copy_reference_of_selection(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = (if let ShellState::Ready { tree, .. } = &self.state {
+            tree.read(cx).selected().map(Path::to_path_buf)
+        } else {
+            None
+        }) else {
+            return;
+        };
+        let Some(text) = java_reference_of(cx, &path) else { return };
+        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text.clone()));
+        ide_gpui_shell::notifications::notify(
+            NotificationLevel::Info,
+            &i18n::text_catalogs(cx).tx("Copied {text}", &[("text", &text)]).to_string(),
+            None,
+        );
+        self.refresh_notifications(cx);
+    }
+
     /// The Switcher over recent files (navigate.switcher's cycleSwitcher):
     /// the SE overlay on Files pre-opened, the reference's popup over the
     /// same list.
@@ -21861,6 +21948,63 @@ fn shell_usages_element(shell: &Shell, _cx: &App) -> gpui_kit::AnyElement {
     }
 }
 
+/// operations.ts referencesFor's javaReference: the path's Java qualified
+/// name, the package segments (source-root-relative for a file, its own
+/// path for a dir) joined with dots. None outside `root`, for a non-.java
+/// file, or when a segment is not a Java identifier (package-info.java
+/// and names like my-app stay out).
+fn java_reference(root: &Path, path: &Path, is_dir: bool) -> Option<String> {
+    if path == root || !path.starts_with(root) {
+        return None;
+    }
+    let rel = path.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+    let body = rel.strip_suffix(".java").unwrap_or(&rel);
+    let folder =
+        if is_dir || !rel.ends_with(".java") { body } else { body.rsplit_once('/').map(|(d, _)| d).unwrap_or("") };
+    let mut segments: Vec<String> = folder.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    if !is_dir && !rel.ends_with(".java") {
+        return None;
+    }
+    if rel.ends_with(".java") {
+        segments.push(body.rsplit_once('/').map(|(_, n)| n.to_string()).unwrap_or_else(|| body.to_string()));
+    }
+    for seg in &segments {
+        if !is_java_identifier(seg) {
+            return None;
+        }
+    }
+    (!segments.is_empty()).then(|| segments.join("."))
+}
+
+fn is_java_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_alphabetic() || c == '_' || c == '$' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+/// `java_reference` over the open project's detected source roots (the
+/// nearest root containing the path): the shell-side entry for
+/// project.copyReference.
+fn java_reference_of(cx: &App, path: &Path) -> Option<String> {
+    let host = ide_gpui::platform::ipc::host(cx);
+    let project = host.project(WindowRegistry::MAIN).ok()?;
+    let root = project.root.clone();
+    let is_dir = path.is_dir();
+    let package_root = project
+        .roots()
+        .roots
+        .iter()
+        .filter(|f| f.kind != ide_workspace::roots::RootKind::Excluded)
+        .map(|f| root.join(f.path.trim_end_matches('/')))
+        .filter(|r| r != &root && path.starts_with(r))
+        .max_by(|a, b| a.components().count().cmp(&b.components().count()))
+        .unwrap_or_else(|| root.clone());
+    java_reference(&package_root, path, is_dir)
+}
+
 /// `user@host:port` with what is known (the name when the host is empty)
 /// (`sshLabel`, remoteSettings.ts:275).
 fn ssh_config_label(c: &ide_core::remote_settings::SshConfiguration) -> String {
@@ -22031,6 +22175,89 @@ impl Shell {
                 if let ShellState::Ready { tree, .. } = &self.state {
                     tree.update(cx, |tree, cx| tree.collapse_all(cx));
                 }
+            }
+            A::TreeRenameInline => {
+                // project.renameInline (actions.ts:425): the inline rename
+                // editor over the selected row.
+                if let ShellState::Ready { tree, .. } = &self.state
+                    && let Some(path) = tree.read(cx).selected().map(Path::to_path_buf)
+                {
+                    tree.update(cx, |tree, cx| tree.begin_rename(path, cx));
+                }
+            }
+            A::TreeNewFolder => {
+                // project.newFolder (actions.ts:360): the inline New
+                // Directory editor in the selection's folder.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    let at = tree
+                        .read(cx)
+                        .selected()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| tree.read(cx).model_root().to_path_buf());
+                    tree.update(cx, |tree, cx| {
+                        tree.begin_create(ide_gpui_shell::tree::FileOpKind::NewFolder, at.clone(), cx)
+                    });
+                }
+            }
+            A::NewEmptyFile => {
+                // templates.new.file (templates/index.ts:88): the New
+                // popup's empty-file form in the selection's folder.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    let at = tree
+                        .read(cx)
+                        .selected()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| tree.read(cx).model_root().to_path_buf());
+                    tree.update(cx, |tree, cx| {
+                        tree.begin_create(ide_gpui_shell::tree::FileOpKind::NewFile, at.clone(), cx)
+                    });
+                }
+            }
+            A::FindInFolder => {
+                // project.findInFolder (actions.ts:599): the Find tool
+                // window scoped to the selection's folder.
+                self.find_in_path(window, cx);
+            }
+            A::UndoFileMove => {
+                // project.undoMove (actions.ts:441): undo the last file
+                // move or rename (fileRefactor.ts undoFileRefactoring on
+                // lastFileRefactoring).
+                self.undo_file_move(window, cx);
+            }
+            A::ShowLocalHistoryForSelection => {
+                // project.showHistory (actions.ts:610): Local History for
+                // the selected row's path.
+                if let ShellState::Ready { tree, .. } = &self.state
+                    && let Some(path) = tree.read(cx).selected().map(Path::to_path_buf)
+                {
+                    self.open_local_history(path, window, cx);
+                }
+            }
+            A::OpenInTerminalAtSelection => {
+                // project.openInTerminal (actions.ts:588): the terminal
+                // tool window on the selection's folder.
+                if let ShellState::Ready { tree, .. } = &self.state
+                    && let Some(path) = tree.read(cx).selected().map(Path::to_path_buf)
+                {
+                    self.open_in_terminal(path, window, cx);
+                }
+            }
+            A::CopyReferenceOfSelection => {
+                // project.copyReference (actions.ts:550): the Java qualified
+                // name of the selected file (operations.ts referencesFor).
+                self.copy_reference_of_selection(window, cx);
+            }
+            A::TreeRefresh => {
+                // project.refresh (actions.ts:739, reloadAll): the whole
+                // tree rescanned from disk.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    tree.update(cx, |tree, cx| tree.rescan_root(cx));
+                }
+            }
+            A::OpenFileColorsSettings => {
+                // file.editColors (actions.ts:767): Settings on the File
+                // Colors page.
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::FileColors, window, cx);
             }
             A::ReviewLocalChanges => {
                 let rows = if let ShellState::Ready { vcs, .. } = &self.state {
@@ -29865,5 +30092,28 @@ mod tests {
             assert_eq!(i18n::text_catalogs(cx).locale(), "zh");
             assert_eq!(i18n::text_catalogs(cx).tx("Large Files", &[]), "大文件");
         });
+    }
+
+    #[test]
+    fn java_reference_of_a_source_root_file() {
+        let root = std::path::Path::new("/proj");
+        let src = root.join("src/main/java");
+        assert_eq!(java_reference(&src, &src.join("com/acme/Main.java"), false), Some("com.acme.Main".to_string()));
+        // A file directly in the source root has no package.
+        assert_eq!(java_reference(&src, &src.join("Top.java"), false), Some("Top".to_string()));
+    }
+
+    #[test]
+    fn java_reference_rejects_the_ts_edge_cases() {
+        let root = std::path::Path::new("/proj");
+        // Outside the root, the root itself, non-.java files and non-identifier
+        // segments stay out (operations.ts javaReference's identifier test).
+        assert_eq!(java_reference(root, &root.join("elsewhere.txt"), false), None);
+        assert_eq!(java_reference(root, root, false), None);
+        assert_eq!(java_reference(root, &root.join("Main.kt"), false), None);
+        assert_eq!(java_reference(root, &root.join("my-app"), true), None);
+        assert_eq!(java_reference(root, &root.join("com/package-info.java"), false), None);
+        // A dir keeps its own segments.
+        assert_eq!(java_reference(root, &root.join("com/acme"), true), Some("com.acme".to_string()));
     }
 }
