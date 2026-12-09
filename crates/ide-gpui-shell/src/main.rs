@@ -1884,9 +1884,15 @@ impl Shell {
         })
         .detach();
         let todo: Entity<TodoToolWindow> = cx.new(|cx| TodoToolWindow::new(root.clone(), window, cx));
-        cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| {
-            let TodoToolWindowEvent { path, line, col } = event;
-            shell.open_editor_at(path.clone(), *line, *col, window, cx);
+        cx.subscribe_in(&todo, window, move |shell, _, event, window, cx| match event {
+            TodoToolWindowEvent::OpenFile(path, line, col) => {
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+            }
+            TodoToolWindowEvent::EditFilters => {
+                let title = i18n::text_catalogs(cx).tx("Edit Filters…", &[]).clone();
+                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                shell.refresh_notifications(cx);
+            }
         })
         .detach();
         // The W10-D panes: Python Console, Python Packages, Build,

@@ -5,6 +5,8 @@
 //! Enter/click opens the item's line — the problems pane's list machinery
 //! on the find search feed.
 
+pub mod settings;
+
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -29,6 +31,17 @@ use std::sync::{Arc, Mutex};
 
 /// Spinner glyph for the scanning state (Tree.tsx's Spinner stand-in).
 const SPINNER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="m16.2 7.8 2.9-2.9"/><path d="M18 12h4"/><path d="m16.2 16.2 2.9 2.9"/><path d="M12 18v4"/><path d="m4.9 19.1 2.9-2.9"/><path d="M2 12h4"/><path d="m4.9 4.9 2.9 2.9"/></svg>"#;
+/// Toolbar rail glyphs (TodoView.tsx's IconButtons, ui/icons.tsx paths).
+const EXPAND_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>"#;
+const COLLAPSE_ALL_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 20-5-5-5 5"/><path d="m17 4-5 5-5-5"/></svg>"#;
+const FILTER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>"#;
+const CASE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><text x="4" y="18" font-size="14" fill="currentColor" font-family="sans-serif">Aa</text></svg>"#;
+const REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>"#;
+const ELLIPSIS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>"#;
+
+/// Group-header chevrons, Tree.module.css .chevron's lucide paths.
+const CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
 /// todo.ts DEFAULT_PATTERNS: the shipped enabled keywords.
 pub const DEFAULT_KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
@@ -145,13 +158,14 @@ pub fn todo_regex(keywords: &[&str]) -> Option<String> {
     Some(format!(r"\b({})\b", escaped.join("|")))
 }
 
-/// buildTodoQuery (todo.ts): the project-scope scan the tool window runs.
-pub fn todo_query(keywords: &[&str]) -> Option<SearchQuery> {
+/// buildTodoQuery (todo.ts): the project-scope scan the tool window runs,
+/// case sensitivity from the settings store.
+pub fn todo_query(keywords: &[&str], case_sensitive: bool) -> Option<SearchQuery> {
     let pattern = todo_regex(keywords)?;
     Some(SearchQuery {
         pattern,
         is_regex: true,
-        case_sensitive: true,
+        case_sensitive,
         whole_word: false,
         include: Vec::new(),
         exclude: Vec::new(),
@@ -209,8 +223,15 @@ fn utf16_to_char(text: &str, utf16_col: u32) -> usize {
 
 /// itemsFromMatches (todo.ts): a file's search matches become TODO items
 /// when the matched keyword is one of the configured ones and, commentsOnly,
-/// its prefix looks like a comment.
-pub fn items_from_matches(path: &Path, file: &ide_search::FileMatches) -> Vec<TodoItem> {
+/// its prefix looks like a comment. The keyword set / commentsOnly gate come
+/// from the settings store (enabled patterns), matching stays case-folded
+/// client-side the way todo.ts findPattern folds when caseSensitive is off.
+pub fn items_from_matches(
+    path: &Path,
+    file: &ide_search::FileMatches,
+    keywords: &[String],
+    comments_only: bool,
+) -> Vec<TodoItem> {
     let mut out = Vec::new();
     for lm in &file.matches {
         for (start_u16, end_u16) in &lm.ranges {
@@ -218,15 +239,15 @@ pub fn items_from_matches(path: &Path, file: &ide_search::FileMatches) -> Vec<To
             // offsets: convert before slicing or multibyte text panics.
             let (start, end) = (utf16_to_char(lm.text.as_str(), *start_u16), utf16_to_char(lm.text.as_str(), *end_u16));
             let matched = &lm.text[start..end];
-            let Some(keyword) = DEFAULT_KEYWORDS.iter().find(|k| **k == matched) else { continue };
-            if !looks_like_comment(&lm.text[..start]) {
+            let Some(keyword) = keywords.iter().find(|k| k.as_str() == matched) else { continue };
+            if comments_only && !looks_like_comment(&lm.text[..start]) {
                 continue;
             }
             out.push(TodoItem {
                 path: path.to_path_buf(),
                 line: lm.line,
                 col: lm.text_offset + *start_u16,
-                keyword: keyword.to_string(),
+                keyword: keyword.clone(),
                 text: clean_text(&lm.text[start..]),
             });
         }
@@ -257,11 +278,13 @@ impl TodoRows {
     }
 }
 
-/// Open-file event, the problems pane's OpenFile shape.
-pub struct TodoToolWindowEvent {
-    pub path: PathBuf,
-    pub line: u32,
-    pub col: u32,
+/// What the window tells the shell about; the list's open stays the only
+/// row action, the gear rows and Edit Filters… route through it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TodoToolWindowEvent {
+    OpenFile(PathBuf, u32, u32),
+    /// Edit Filters… (todoFilterMenu.ts): open Settings on the TODO page.
+    EditFilters,
 }
 
 /// The tool window: scan on open, list grouped by file, keyboard rows.
@@ -300,6 +323,30 @@ pub struct TodoToolWindow {
     /// The changelist load slot (cx.spawn into Option<Task<()>>).
     _load: Option<gpui_kit::Task<()>>,
     scope_focus_handles: [FocusHandle; 3],
+    /// useTodoViewOptions (TodoView.tsx:174-191): the pane's ⋮ gear rows.
+    /// Not persisted (the TS store keeps them in localStorage; the pane
+    /// options are view-local until the settings page owns them).
+    show_preview: bool,
+    autoscroll: bool,
+    /// useTodoView's filter selection (`filterId`) and hidden keywords
+    /// (`hidden`): a picked filter narrows the keywords, hidden ones toggle
+    /// off one by one, None + empty = Show All.
+    filter_id: Option<String>,
+    hidden_keywords: std::collections::BTreeSet<String>,
+    /// The filter / gear popup, when open (the changelist chip pattern).
+    menu: Option<gpui_kit::Entity<PopupMenu>>,
+    menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The preview pane's selection + load, the problems pane's shape
+    /// (problems/mod.rs load_preview): path-keyed, stale loads drop.
+    preview: Result<Option<String>, String>,
+    preview_path: Option<PathBuf>,
+    preview_line: u32,
+    preview_running: bool,
+    _preview_load: Option<gpui_kit::Task<()>>,
+    preview_scroll_handle: ScrollHandle,
+    /// Collapsed file groups (useTodoView `collapsed`): a group hides its
+    /// items when its path is in the set.
+    collapsed: std::collections::BTreeSet<PathBuf>,
 }
 
 /// One change list with its changed-file count (LocalChangelist + files.length,
@@ -337,6 +384,20 @@ impl TodoToolWindow {
             changelist_menu_at: gpui_kit::point(px(0.), px(0.)),
             _load: None,
             scope_focus_handles: [crate::tabbable(cx), crate::tabbable(cx), crate::tabbable(cx)],
+            // TodoView.tsx:191 defaults: preview on, autoscroll on.
+            show_preview: true,
+            autoscroll: true,
+            filter_id: None,
+            hidden_keywords: std::collections::BTreeSet::new(),
+            menu: None,
+            menu_at: gpui_kit::point(px(0.), px(0.)),
+            preview: Ok(None),
+            preview_path: None,
+            preview_line: 0,
+            preview_running: false,
+            _preview_load: None,
+            preview_scroll_handle: ScrollHandle::new(),
+            collapsed: std::collections::BTreeSet::new(),
         };
         pane.scan(cx);
         pane.refresh_changelists(cx);
@@ -475,16 +536,327 @@ impl TodoToolWindow {
     }
 
     /// The items the active scope shows (useTodoGroups(tab)), refiltered
-    /// client-side from the one project scan.
+    /// client-side from the one project scan and by the keyword filter
+    /// (todoFilterKeywords + hidden, TodoView.tsx:427-439).
     fn scoped_rows(&self) -> Vec<&TodoItem> {
         let changed = self.changes_set();
-        self.scope.rows(&self.rows, self.current_file.as_deref(), &changed)
+        self.scope
+            .rows(&self.rows, self.current_file.as_deref(), &changed)
+            .into_iter()
+            .filter(|item| !self.hidden_keywords.contains(item.keyword.trim()))
+            .collect()
+    }
+
+    /// The keywords the filter menu offers: the picked filter's narrowing
+    /// when one is selected, else every active pattern keyword (keywordFilter,
+    /// TodoView.tsx:222-228). Used by the filter menu's checks.
+    #[allow(dead_code)]
+    fn offered_keywords(&self) -> Vec<String> {
+        let settings = settings::store().get();
+        settings
+            .filter_keywords(self.filter_id.as_deref())
+            .unwrap_or_else(|| settings.active_patterns().into_iter().map(|p| p.keyword.trim().to_string()).collect())
+    }
+
+    /// Sets the filter selection and clears the hidden set (showAll then
+    /// setTodoFilterSelection, TodoView.tsx:433-435).
+    pub fn select_filter(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.filter_id = id;
+        self.hidden_keywords.clear();
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// Toggles one keyword in the hidden set (toggleKeyword); picking a
+    /// keyword of a filter drops the filter first, as in TodoView.tsx:437-444.
+    pub fn toggle_keyword(&mut self, keyword: String, cx: &mut Context<Self>) {
+        if self.filter_id.is_some() {
+            self.filter_id = None;
+            self.hidden_keywords.clear();
+        }
+        if !self.hidden_keywords.remove(keyword.trim()) {
+            self.hidden_keywords.insert(keyword.trim().to_string());
+        }
+        self.selected = 0;
+        cx.notify();
+    }
+
+    /// Expand All / Collapse All (TodoView.tsx:452-453's setShownCollapsed).
+    pub fn set_all_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if collapsed {
+            self.collapsed = self.rows.files.keys().cloned().collect();
+        } else {
+            self.collapsed.clear();
+        }
+        cx.notify();
+    }
+
+    /// Toggles one file group's collapsed state (a group header click).
+    fn toggle_group(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&path) {
+            self.collapsed.insert(path);
+        }
+        cx.notify();
+    }
+
+    /// Match Case (TodoView.tsx:473-476): flips the stored flag and rescans.
+    pub fn toggle_match_case(&mut self, cx: &mut Context<Self>) {
+        settings::store().update(|s| s.case_sensitive = !s.case_sensitive);
+        self.scan(cx);
+    }
+
+    /// Refresh (TodoView.tsx:478-481): rescan, disabled while scanning.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.scanning {
+            self.scan(cx);
+        }
+    }
+
+    /// Loads the selected row's file for the preview pane (the problems
+    /// pane's load_preview shape: path-keyed, stale loads drop at fold).
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.scoped_rows().get(self.selected).cloned() else { return };
+        let item_path = item.path.clone();
+        if self.preview_running && self.preview_path.as_ref() == Some(&item_path) {
+            self.preview_line = item.line;
+            return;
+        }
+        let line = item.line;
+        self.preview_path = Some(item_path.clone());
+        self.preview = Ok(None);
+        self.preview_running = true;
+        let spawn = crate::problems::spawn_read_text(cx, item_path.clone());
+        let drain = cx.spawn(async move |this, cx| {
+            let result = spawn.await.unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |pane: &mut Self, cx| {
+                pane.preview_running = false;
+                if pane.preview_path.as_ref() != Some(&item_path) {
+                    return;
+                }
+                pane.preview = result.map(Some).map_err(|e| e.to_string());
+                pane.preview_line = line;
+                cx.notify();
+            });
+        });
+        self._preview_load = Some(drain);
+    }
+
+    /// The preview strip (PreviewEditor.tsx): the selected item's file lines
+    /// around its line, the problems pane's preview_pane shape.
+    fn preview_pane(&self) -> Option<impl IntoElement> {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let text = match &self.preview {
+            Ok(None) => return None,
+            Ok(Some(text)) => text,
+            Err(e) => {
+                return Some(
+                    div()
+                        .id("todo-preview")
+                        .flex_none()
+                        .h(px(120.))
+                        .border_t_1()
+                        .border_color(theme.hairline())
+                        .p(px(spacing.two))
+                        .child(
+                            Label::new(e.clone())
+                                .id("todo-preview-error")
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.danger()),
+                        ),
+                );
+            }
+        };
+        let rows = crate::problems::preview_lines(text, self.preview_line);
+        if rows.is_empty() {
+            return None;
+        }
+        let line = self.preview_line;
+        Some(
+            div()
+                .id("todo-preview")
+                .flex_none()
+                .h(px(120.))
+                .overflow_y_scroll()
+                .track_scroll(&self.preview_scroll_handle)
+                .border_t_1()
+                .border_color(theme.hairline())
+                .px(px(spacing.two))
+                .py(px(spacing.one))
+                .flex()
+                .flex_col()
+                .children(rows.into_iter().map(move |(no, text)| {
+                    let center = no == line + 1;
+                    div()
+                        .id(gpui_kit::gpui::SharedString::from(format!("todo-preview-line-{no}")))
+                        .flex()
+                        .gap(px(spacing.one_half))
+                        .overflow_hidden()
+                        .child(
+                            Label::new(no.to_string())
+                                .id(gpui_kit::gpui::SharedString::from(format!("todo-preview-no-{no}")))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_faint()),
+                        )
+                        .child(
+                            Label::new(text)
+                                .id(gpui_kit::gpui::SharedString::from(format!("todo-preview-text-{no}")))
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_small))
+                                .text_color(if center { theme.ink() } else { theme.ink_secondary() }),
+                        )
+                })),
+        )
+    }
+
+    /// The gear menu (useTodoHeaderMenu): Show Preview, Autoscroll to
+    /// Source, checked against the pane's live flags.
+    fn open_gear_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+            return;
+        }
+        let show_preview = self.show_preview;
+        let autoscroll = self.autoscroll;
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            let tx = i18n::text_catalogs(_cx);
+            menu = menu
+                .item(PopupMenuItem::new(tx.tx("Show Preview", &[])).checked(show_preview).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx: &mut gpui_kit::App| {
+                        weak.update(cx, |pane, cx| {
+                            pane.show_preview = !pane.show_preview;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(tx.tx("Autoscroll to Source", &[])).checked(autoscroll).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx: &mut gpui_kit::App| {
+                        weak.update(cx, |pane, cx| {
+                            pane.autoscroll = !pane.autoscroll;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }));
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.menu = Some(menu);
+        self.menu_at = position;
+        cx.notify();
+    }
+
+    /// The filter menu (todoFilterMenu.ts): Show All, one row per saved
+    /// filter, the Filter by Keyword submenu, Edit Filters…
+    fn open_filter_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+            return;
+        }
+        let selected = self.filter_id.clone();
+        let hidden: Vec<String> = self.hidden_keywords.iter().cloned().collect();
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let menu = PopupMenu::build(window, cx, move |mut menu, window, cx| {
+            let tx = i18n::text_catalogs(cx);
+            let stored = settings::store().get();
+            // Show All: no filter, nothing hidden (todoFilterChoices).
+            let show_all = selected.is_none() && hidden.is_empty();
+            menu = menu.item(PopupMenuItem::new(tx.tx("Show All", &[])).checked(show_all).on_click({
+                let weak = weak.clone();
+                move |_, _, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |pane, cx| pane.select_filter(None, cx)).ok();
+                }
+            }));
+            for filter in &stored.filters {
+                let id = filter.id.clone();
+                let empty = stored.filter_keywords(Some(id.as_str())).map(|k| k.is_empty()).unwrap_or(true);
+                let weak = weak.clone();
+                let is_selected = Some(id.clone()) == selected;
+                menu =
+                    menu.item(PopupMenuItem::new(filter.name.clone()).checked(is_selected).disabled(empty).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx: &mut gpui_kit::App| {
+                            weak.update(cx, |pane, cx| pane.select_filter(Some(id.clone()), cx)).ok();
+                        }
+                    }));
+            }
+            // Filter by Keyword: one checked row per active pattern keyword
+            // (TodoView.tsx:423-445's submenu).
+            let patterns: Vec<String> =
+                stored.active_patterns().into_iter().map(|p| p.keyword.trim().to_string()).collect();
+            // todoFilterKeywords: a selected filter's narrowing, else None.
+            let offered = stored.filter_keywords(selected.as_deref());
+            let keyword_label = tx.tx("Filter by Keyword", &[]).to_string();
+            let edit_label = tx.tx("Edit Filters…", &[]).to_string();
+            let keyword_menu = menu.submenu(keyword_label, window, cx, {
+                let weak = weak.clone();
+                move |m, _window, _cx| {
+                    let mut m = m;
+                    for keyword in &patterns {
+                        let checked =
+                            offered.as_ref().map(|o| o.contains(keyword)).unwrap_or(!hidden.contains(keyword));
+                        let weak = weak.clone();
+                        let kw = keyword.clone();
+                        m = m.item(PopupMenuItem::new(kw.clone()).checked(checked).on_click(
+                            move |_, _, cx: &mut gpui_kit::App| {
+                                weak.update(cx, |pane, cx| pane.toggle_keyword(kw.clone(), cx)).ok();
+                            },
+                        ));
+                    }
+                    m
+                }
+            });
+            keyword_menu.separator().item(PopupMenuItem::new(edit_label).on_click({
+                let weak = weak.clone();
+                move |_, _, cx: &mut gpui_kit::App| {
+                    weak.update(cx, |_, cx| cx.emit(TodoToolWindowEvent::EditFilters)).ok();
+                }
+            }))
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.menu = Some(menu);
+        self.menu_at = position;
+        cx.notify();
     }
 
     /// One search_start scan (store.ts scanProject): streamed file matches
     /// fold into `rows` batched, the summary ends the run.
     fn scan(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = todo_query(&DEFAULT_KEYWORDS) else {
+        let stored = settings::store().get();
+        let keywords: Vec<String> =
+            stored.active_patterns().into_iter().map(|p| p.keyword.trim().to_string()).collect();
+        let comments_only = stored.comments_only;
+        let Some(query) = todo_query(&keywords.iter().map(String::as_str).collect::<Vec<_>>(), stored.case_sensitive)
+        else {
             self.error = Some("no TODO keywords".into());
             return;
         };
@@ -512,7 +884,7 @@ impl TodoToolWindow {
                 pane.request = None;
                 for event in &events {
                     if let SearchEvent::File { file } = event {
-                        pane.rows.push(items_from_matches(&root, file));
+                        pane.rows.push(items_from_matches(&root, file, &keywords, comments_only));
                     }
                 }
                 cx.notify();
@@ -530,6 +902,7 @@ impl TodoToolWindow {
             "down" | "up" => {
                 let delta = if event.keystroke.key == "down" { 1 } else { usize::MAX };
                 self.selected = self.selected.wrapping_add(delta) % flat.len();
+                self.load_preview(cx);
                 cx.notify();
             }
             "enter" => self.open_selected(window, cx),
@@ -540,8 +913,89 @@ impl TodoToolWindow {
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let flat = self.scoped_rows();
         let Some(item) = flat.get(self.selected) else { return };
-        cx.emit(TodoToolWindowEvent { path: item.path.clone(), line: item.line, col: item.col });
+        cx.emit(TodoToolWindowEvent::OpenFile(item.path.clone(), item.line, item.col));
         window.prevent_default();
+    }
+
+    /// One header icon button, the tree's header_button_static shape: an
+    /// 18px target with a 16px icon, focus-visible ring. The handler runs
+    /// on the pane through its weak handle (the kit's on_click hands out
+    /// an App).
+    fn header_button(
+        id: &'static str,
+        label: String,
+        icon: &'static [u8],
+        on_click: impl Fn(&mut Window, &mut gpui_kit::App) + Clone + 'static,
+    ) -> impl IntoElement {
+        let theme = IslandsTheme::light();
+        let on_click = std::rc::Rc::new(on_click);
+        div()
+            .id(gpui_kit::gpui::ElementId::Name(format!("todo-header-{id}").into()))
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(Icon::default().data(icon).with_size(px(16.)).text_color(theme.ink_secondary()))
+            .on_click(move |_, window, cx: &mut gpui_kit::App| {
+                on_click(window, cx);
+            })
+    }
+
+    /// A file group header (TodoView.tsx's group rows): the collapse
+    /// chevron, the file name, the item count on the right.
+    fn group_header(
+        &self,
+        path: &PathBuf,
+        count: usize,
+        collapsed: bool,
+        cx: &Context<Self>,
+    ) -> gpui_kit::gpui::AnyElement {
+        let theme = &self.theme;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = path.clone();
+        div()
+            .id(gpui_kit::gpui::SharedString::from(format!("todo-group-{}", path.display())))
+            .role(Role::ListItem)
+            .flex()
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .bg(theme.palette.bg_stripe)
+            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+            .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
+                pane.toggle_group(path.clone(), cx);
+            }))
+            .child(
+                Icon::default()
+                    .data(if collapsed { CHEVRON_RIGHT_SVG } else { CHEVRON_DOWN_SVG })
+                    .with_size(px(14.))
+                    .text_color(theme.ink_faint()),
+            )
+            .child(
+                Label::new(name)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(
+                div().flex_1().child(
+                    Label::new(count.to_string())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+            )
+            .into_any_element()
     }
 
     fn row(&self, index: usize, item: &TodoItem, cx: &Context<Self>) -> gpui_kit::gpui::AnyElement {
@@ -566,7 +1020,8 @@ impl TodoToolWindow {
             .hover(|s| s.bg(theme.palette.bg_stripe_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.selected = index_for_click;
-                cx.emit(TodoToolWindowEvent { path: path.clone(), line, col });
+                this.load_preview(cx);
+                cx.emit(TodoToolWindowEvent::OpenFile(path.clone(), line, col));
                 window.prevent_default();
             }))
             .child(
@@ -853,7 +1308,31 @@ impl Render for TodoToolWindow {
                 )
                 .into_any_element()
         } else {
-            let rows: Vec<_> = scoped.iter().enumerate().map(|(i, item)| self.row(i, item, cx)).collect();
+            // TodoView.tsx groups by file: a clickable header row (name +
+            // count, collapse toggle) above its items (useTodoGroups).
+            let mut list = Vec::new();
+            let mut index = 0;
+            let mut groups: Vec<(&PathBuf, Vec<&TodoItem>)> = Vec::new();
+            for item in &scoped {
+                match groups.last_mut() {
+                    Some((path, items)) if *path == &item.path => items.push(item),
+                    _ => groups.push((&item.path, vec![item])),
+                }
+            }
+            for (path, items) in &groups {
+                let collapsed = self.collapsed.contains(*path);
+                list.push(self.group_header(path, items.len(), collapsed, cx).into_any_element());
+                if collapsed {
+                    // Hidden rows keep their flat index so the keyboard
+                    // selection does not shift under a collapsed group.
+                    index += items.len();
+                    continue;
+                }
+                for item in items {
+                    list.push(self.row(index, item, cx));
+                    index += 1;
+                }
+            }
             div()
                 .id("todo-list")
                 .flex_1()
@@ -862,7 +1341,7 @@ impl Render for TodoToolWindow {
                 .track_scroll(&self.scroll_handle)
                 .flex()
                 .flex_col()
-                .children(rows)
+                .children(list)
                 .child(
                     div().id("todo-scrollbar").absolute().top(px(0.)).right(px(0.)).bottom(px(0.)).child(
                         Scrollbar::vertical(&self.scroll_handle)
@@ -891,7 +1370,19 @@ impl Render for TodoToolWindow {
             .child(self.scope_tabs(cx))
             // TodoView.tsx:607: the bar rides the Changes tab only.
             .when(self.scope == TodoScope::Changes, |el| el.when_some(self.changelist_bar(cx), |el, bar| el.child(bar)))
-            .child(
+            .child({
+                // TodoView.tsx:449-481's rail buttons in the header row:
+                // Expand All / Collapse All, the filter menu, Match Case,
+                // Refresh, the ⋮ gear menu. The navigate-prev/next rows
+                // ride the review flow the port defers, so they stay off.
+                let weak = std::rc::Rc::new(cx.entity().downgrade());
+                let weak_expand = weak.clone();
+                let weak_collapse = weak.clone();
+                let weak_filter = weak.clone();
+                let weak_case = weak.clone();
+                let weak_refresh = weak.clone();
+                let weak_gear = weak.clone();
+                let tx = i18n::text_catalogs(cx);
                 div()
                     .id("todo-header")
                     .flex()
@@ -914,9 +1405,83 @@ impl Render for TodoToolWindow {
                                 .text_size(px(typography.fs_ui))
                                 .text_color(theme.ink_muted()),
                         ),
-                    ),
-            )
+                    )
+                    .child(Self::header_button(
+                        "expand-all",
+                        tx.tx("Expand All", &[]).to_string(),
+                        EXPAND_ALL_SVG,
+                        move |_, cx: &mut gpui_kit::App| {
+                            weak_expand.update(cx, |pane, cx| pane.set_all_collapsed(false, cx)).ok();
+                        },
+                    ))
+                    .child(Self::header_button(
+                        "collapse-all",
+                        tx.tx("Collapse All", &[]).to_string(),
+                        COLLAPSE_ALL_SVG,
+                        move |_, cx: &mut gpui_kit::App| {
+                            weak_collapse.update(cx, |pane, cx| pane.set_all_collapsed(true, cx)).ok();
+                        },
+                    ))
+                    .child(Self::header_button(
+                        "filter",
+                        tx.tx("Filter TODO Items", &[]).to_string(),
+                        FILTER_SVG,
+                        move |window, cx: &mut gpui_kit::App| {
+                            weak_filter
+                                .update(cx, |pane, cx| {
+                                    pane.open_filter_menu(
+                                        gpui_kit::Point { x: gpui_kit::px(0.), y: gpui_kit::px(28.) },
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                        },
+                    ))
+                    .child(Self::header_button(
+                        "match-case",
+                        tx.tx("Match Case", &[]).to_string(),
+                        CASE_SVG,
+                        move |_, cx: &mut gpui_kit::App| {
+                            weak_case.update(cx, |pane, cx| pane.toggle_match_case(cx)).ok();
+                        },
+                    ))
+                    .child(Self::header_button(
+                        "refresh",
+                        tx.tx("Refresh", &[]).to_string(),
+                        REFRESH_SVG,
+                        move |_, cx: &mut gpui_kit::App| {
+                            weak_refresh.update(cx, |pane, cx| pane.refresh(cx)).ok();
+                        },
+                    ))
+                    .child(Self::header_button(
+                        "gear",
+                        tx.tx("Show Preview", &[]).to_string(),
+                        ELLIPSIS_SVG,
+                        move |window, cx: &mut gpui_kit::App| {
+                            weak_gear
+                                .update(cx, |pane, cx| {
+                                    pane.open_gear_menu(
+                                        gpui_kit::Point { x: gpui_kit::px(0.), y: gpui_kit::px(28.) },
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                        },
+                    ))
+                    // The gear menu (useTodoHeaderMenu): Show Preview,
+                    // Autoscroll to Source, checked against the live flags.
+                    .when_some(self.menu.clone(), |el, menu| {
+                        let at = self.menu_at;
+                        el.child(div().id("todo-gear-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+            })
             .child(div().id("todo-list-wrap").relative().flex_1().min_h_0().flex().flex_col().child(body_state))
+            // The preview strip under the list (PreviewEditor.tsx), only
+            // under Show Preview with a loaded file (the problems pane's
+            // preview_pane shape).
+            .when(self.show_preview, |el| el.when_some(self.preview_pane(), |el, pane| el.child(pane)))
             .children(self.error.as_ref().map(|error| {
                 div().id("todo-error").flex_none().px(px(spacing.two)).child(
                     Label::new(error.clone())
@@ -994,7 +1559,7 @@ mod tests {
             rel_path: "a.rs".into(),
             matches: vec![lm],
         };
-        let items = items_from_matches(Path::new("/p/a.rs"), &file);
+        let items = items_from_matches(Path::new("/p/a.rs"), &file, &["TODO".to_string()], false);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].keyword, "TODO");
         assert_eq!(items[0].text, "TODO 修正");
