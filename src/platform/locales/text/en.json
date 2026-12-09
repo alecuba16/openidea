@@ -8539,5 +8539,10 @@
   "Keymap…": "Keymap…",
   "Appearance…": "Appearance…",
   "Terminating": "Terminating",
-  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project"
+  "Open the Containing Folder as a Project": "Open the Containing Folder as a Project",
+  "More Tool Windows": "More Tool Windows",
+  "Inspection Results": "Inspection Results",
+  "Duplicates": "Duplicates",
+  "Hierarchy": "Hierarchy",
+  "Coverage": "Coverage"
 }

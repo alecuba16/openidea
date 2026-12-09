@@ -206,6 +206,11 @@ struct Shell {
     /// VCS fallback menu).
     run_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     run_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// StripeMore's popup (ToolWindows.tsx:460-505): the tool windows
+    /// without a stripe button, one row each, click runs the same
+    /// `toolwindow.<id>` action the window's shortcut would.
+    stripe_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    stripe_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// GearButton.tsx's menu (gearMenuItems): the rows the shell's
     /// registry can run today.
     gear_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
@@ -7547,6 +7552,54 @@ impl Shell {
         menu.read(cx).focus_handle(cx).focus(window, cx);
         self.run_more_menu = Some(menu);
         self.run_more_menu_at = position;
+        cx.notify();
+    }
+
+    /// StripeMore's click (ToolWindows.tsx:483-487: the "..." button
+    /// toggles its menu): one row per tool window without a stripe
+    /// button, title-sorted like the TS menu, click runs the same
+    /// `toolwindow.<id>` action the window's shortcut dispatches
+    /// (execute_action resolves the registry row, inert rows included).
+    fn open_stripe_more_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.stripe_more_menu.is_some() {
+            self.stripe_more_menu = None;
+            cx.notify();
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let rows: Vec<(String, String)> = ide_gpui::workbench::stripes::more_menu_rows()
+            .into_iter()
+            .map(|w| (format!("toolwindow.{}", w.id), tx.tx(w.title, &[]).to_string()))
+            .collect();
+        let weak = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for (id, label) in rows {
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _window, cx| {
+                    let _ = weak.update_in(cx, |shell: &mut Shell, window, cx| {
+                        shell.stripe_more_menu = None;
+                        let id = id.clone();
+                        shell.run_titlebar_run_action_owned(id, window, cx);
+                    });
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.stripe_more_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.stripe_more_menu = Some(menu);
+        self.stripe_more_menu_at = position;
         cx.notify();
     }
 
@@ -20757,6 +20810,11 @@ impl Shell {
             A::SwitcherBack => self.open_switcher(window, cx),
             A::FindInPath => self.find_in_path(window, cx),
             A::ActivateUsages => self.activate_bottom_window(BottomWindow::Usages, window, cx),
+            A::ActivateInspection => self.activate_bottom_window(BottomWindow::Inspection, window, cx),
+            A::ActivateDuplicates => self.activate_bottom_window(BottomWindow::Duplicates, window, cx),
+            A::ActivatePythonConsoleWindow => self.activate_bottom_window(BottomWindow::PythonConsole, window, cx),
+            A::ActivatePythonPackagesWindow => self.activate_bottom_window(BottomWindow::PythonPackages, window, cx),
+            A::ActivateDatabaseWindow => self.activate_left_window(LeftWindow::Database, window, cx),
             A::FindUsages | A::ShowUsages => {
                 // find.usages / find.showUsages: the same search into the tool
                 // window (the popup variant's dedicated overlay is a later
@@ -22445,17 +22503,35 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .gap(px(spacing.one))
-                    .child(stripes::left_stripe(theme.clone(), &stripe_focus, {
-                        let shell = cx.entity();
-                        move |window, cx| {
-                            // Stripe click = toggleToolWindow (ToolWindows.tsx:437):
-                            // showing the Project window again replaces a
-                            // Commit in the slot, then takes focus; the tree
-                            // never hides (the dock's spine), so a focused
-                            // click only refocuses.
-                            shell.update(cx, |shell, cx| shell.activate_left_window(LeftWindow::Project, window, cx));
-                        }
-                    }))
+                    .child(stripes::left_stripe(
+                        theme.clone(),
+                        &stripe_focus,
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                // Stripe click = toggleToolWindow (ToolWindows.tsx:437):
+                                // showing the Project window again replaces a
+                                // Commit in the slot, then takes focus; the tree
+                                // never hides (the dock's spine), so a focused
+                                // click only refocuses.
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_left_window(LeftWindow::Project, window, cx)
+                                });
+                            }
+                        },
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                // StripeMore opens under the button, beside the
+                                // stripe (the TS popup anchors to the button).
+                                let at = gpui_kit::point(
+                                    gpui_kit::px(stripes::STRIPE_WIDTH + 4.0),
+                                    gpui_kit::px(2.0 * stripes::STRIPE_WIDTH),
+                                );
+                                shell.update(cx, |shell, cx| shell.open_stripe_more_menu(at, window, cx));
+                            }
+                        },
+                    ))
                     .child(editor_island)
                     .children(right_island)
                     .child(stripes::right_stripe_with_plots_sbt_remote(
@@ -22676,6 +22752,10 @@ impl Render for Shell {
                     .when_some(self.run_more_menu.clone(), |this, menu| {
                         let at = self.run_more_menu_at;
                         this.child(div().id("run-more-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
+                    .when_some(self.stripe_more_menu.clone(), |this, menu| {
+                        let at = self.stripe_more_menu_at;
+                        this.child(div().id("stripe-more-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
                     .when_some(self.gear_menu.clone(), |this, menu| {
                         let at = self.gear_menu_at;
@@ -24038,6 +24118,8 @@ fn main() {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            stripe_more_menu: None,
+            stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tab_actions_menu: None,
@@ -25003,6 +25085,8 @@ mod tests {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            stripe_more_menu: None,
+            stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             tab_actions_menu: None,

@@ -153,6 +153,69 @@ pub fn plots_slot() -> StripeSlot {
     StripeSlot { id: "plots", label: "Plots" }
 }
 
+/// The More Tool Windows button's slot (ToolWindows.tsx:460-505
+/// StripeMore: aria-label "More Tool Windows", the "..." glyph).
+pub fn more_slot() -> StripeSlot {
+    StripeSlot { id: "more", label: "\u{22ef}" }
+}
+
+/// One More menu row: a tool window's stable id and its TS title, kept
+/// in the TS registration's `order` within its anchor group (the menu
+/// itself sorts by title, ToolWindows.tsx:469-477; `order` stays for the
+/// future stripe-sort parity).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoreWindow {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub order: f32,
+}
+
+/// The tool windows without a port stripe button (TS `moreWindows`,
+/// ToolWindows.tsx:546: everything `!onStripe`): windows whose panes are
+/// live in the shell but reached only through their actions, plus the
+/// pane-less registrations the reference also lists (their rows run
+/// inert actions). Windows with a port stripe button (Project, Agents,
+/// Notifications, Maven, Gradle, sbt, Remote Host, Endpoints, Plots, Run,
+/// Build, Debug, Problems, TODO, Git, Services, Ports, GraphQL) stay
+/// out, exactly like the TS filter.
+pub fn more_windows() -> Vec<MoreWindow> {
+    vec![
+        // live panes
+        MoreWindow { id: "commit", title: "Commit", order: 1.0 },
+        MoreWindow { id: "pullRequests", title: "Pull Requests", order: 2.0 },
+        MoreWindow { id: "database", title: "Database", order: 20.0 },
+        MoreWindow { id: "structure", title: "Structure", order: 20.0 },
+        MoreWindow { id: "bookmarks", title: "Bookmarks", order: 30.0 },
+        MoreWindow { id: "find", title: "Find", order: 5.0 },
+        MoreWindow { id: "terminal", title: "Terminal", order: 10.0 },
+        MoreWindow { id: "httpClient", title: "HTTP Client", order: 10.0 },
+        MoreWindow { id: "pythonConsole", title: "Python Console", order: 27.0 },
+        MoreWindow { id: "pythonPackages", title: "Python Packages", order: 28.0 },
+        MoreWindow { id: "usages", title: "Find Usages", order: 35.0 },
+        MoreWindow { id: "inspection", title: "Inspection Results", order: 36.0 },
+        MoreWindow { id: "duplicates", title: "Duplicates", order: 37.0 },
+        // pane-less registrations, listed like the reference lists them
+        MoreWindow { id: "githubIssues", title: "GitHub Issues", order: 3.0 },
+        MoreWindow { id: "databaseOutput", title: "Database Output", order: 9.0 },
+        MoreWindow { id: "profiler", title: "Profiler", order: 25.0 },
+        MoreWindow { id: "logcat", title: "Logcat", order: 26.0 },
+        MoreWindow { id: "nuget", title: "NuGet Packages", order: 29.0 },
+        MoreWindow { id: "coverage", title: "Coverage", order: 30.0 },
+        MoreWindow { id: "hierarchy", title: "Hierarchy", order: 40.0 },
+        MoreWindow { id: "jupyterVariables", title: "Jupyter Variables", order: 28.0 },
+        MoreWindow { id: "documentation", title: "Documentation", order: 90.0 },
+    ]
+}
+
+/// The More menu rows in the reference's order: sorted by title
+/// (`[...windows].sort((a, b) => a.title.localeCompare(b.title))`,
+/// ToolWindows.tsx:470-476).
+pub fn more_menu_rows() -> Vec<MoreWindow> {
+    let mut rows = more_windows();
+    rows.sort_by(|a, b| a.title.cmp(b.title));
+    rows
+}
+
 /// Whether `slot` is the active tool window. The Project island is docked
 /// permanently in the spike, so it is active by construction; the Agents
 /// window reports the shell's right-slot state instead.
@@ -348,12 +411,14 @@ pub fn stripe_button(
     })
 }
 
-/// The left stripe column: the Project button at the top, frame-transparent
-/// below (.stripe sits on the frame colour).
+/// The left stripe column: the Project button at the top, the More
+/// Tool Windows button under it (stripes.ts:22 moreSide "left"),
+/// frame-transparent below (.stripe sits on the frame colour).
 pub fn left_stripe(
     theme: Theme,
     focus: &FocusHandle,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    on_more: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     let spacing = Theme::SPACING;
     div()
@@ -365,7 +430,8 @@ pub fn left_stripe(
         .items_center()
         .gap(px(spacing.one))
         .pt(px(spacing.half))
-        .child(project_stripe_button(theme, focus, on_activate))
+        .child(project_stripe_button(theme.clone(), focus, on_activate))
+        .child(stripe_button(more_slot(), theme, focus, false, None, on_more))
         .into_any_element()
 }
 
@@ -854,5 +920,86 @@ mod tests {
     #[test]
     fn stripe_width_is_narrow_per_brief() {
         assert_eq!(STRIPE_WIDTH, 40.0);
+    }
+
+    #[test]
+    fn more_slot_is_the_overflow_button() {
+        let slot = more_slot();
+        assert_eq!(slot.id, "more");
+        assert!(!is_active(&slot));
+    }
+
+    #[test]
+    fn more_windows_list_the_unstriped_registrations() {
+        let rows = more_windows();
+        // Every row names a TS tool-window id.
+        for id in [
+            "commit",
+            "pullRequests",
+            "database",
+            "structure",
+            "bookmarks",
+            "find",
+            "terminal",
+            "httpClient",
+            "pythonConsole",
+            "pythonPackages",
+            "usages",
+            "inspection",
+            "duplicates",
+            "githubIssues",
+            "databaseOutput",
+            "profiler",
+            "logcat",
+            "nuget",
+            "coverage",
+            "hierarchy",
+            "jupyterVariables",
+            "documentation",
+        ] {
+            assert!(rows.iter().any(|r| r.id == id), "more menu missing {id}");
+        }
+        // Windows with a port stripe button are filtered out (TS
+        // moreWindows = windows not onStripe).
+        for striped in [
+            "project",
+            "agents",
+            "run",
+            "build",
+            "debug",
+            "problems",
+            "todo",
+            "git",
+            "services",
+            "remote.ports",
+            "graphql",
+            "notifications",
+            "endpoints",
+            "maven",
+            "gradle",
+            "sbt",
+            "remotehost",
+            "plots",
+        ] {
+            assert!(!rows.iter().any(|r| r.id == striped), "{striped} has a stripe button");
+        }
+    }
+
+    #[test]
+    fn more_menu_rows_sort_by_title_like_the_ts_menu() {
+        let rows = more_menu_rows();
+        let titles: Vec<&str> = rows.iter().map(|r| r.title).collect();
+        let mut sorted = titles.clone();
+        sorted.sort();
+        assert_eq!(titles, sorted);
+        // The reference's first rows (localeCompare, case-insensitive
+        // ASCII here): Bookmarks before Commit before Coverage.
+        assert!(
+            titles.iter().position(|t| *t == "Bookmarks").unwrap()
+                < titles.iter().position(|t| *t == "Commit").unwrap()
+        );
+        assert!(
+            titles.iter().position(|t| *t == "Commit").unwrap() < titles.iter().position(|t| *t == "Coverage").unwrap()
+        );
     }
 }

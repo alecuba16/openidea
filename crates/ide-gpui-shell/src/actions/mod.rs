@@ -124,6 +124,22 @@ pub enum ShellAction {
     /// python.packages.show (python-packages/index.ts): show the Python
     /// Packages window.
     ActivatePythonPackages,
+    /// toolwindow.inspection (analysis/index.ts:38 id "inspection",
+    /// anchor bottom, order 36): the Inspection Results window.
+    ActivateInspection,
+    /// toolwindow.duplicates (analysis/index.ts:49 id "duplicates",
+    /// anchor bottom, order 37): the Duplicates window.
+    ActivateDuplicates,
+    /// toolwindow.pythonConsole (python-console/index.ts id
+    /// "pythonConsole", anchor bottom, order 27): the window toggle,
+    /// unlike python.console.show which only shows.
+    ActivatePythonConsoleWindow,
+    /// toolwindow.pythonPackages (python-packages/index.ts id
+    /// "pythonPackages", anchor bottom, order 28): the window toggle.
+    ActivatePythonPackagesWindow,
+    /// toolwindow.database (database/store.ts:87 id "database", anchor
+    /// right, order 20): the Database window toggle.
+    ActivateDatabaseWindow,
     /// build.buildProject (build/index.ts:81).
     BuildProject,
     /// build.buildModule (build/index.ts:101).
@@ -1520,6 +1536,36 @@ fn install_toolwindows(cx: &App) {
     // The toolwindow.* family registers from the tool-window table in TS
     // (title "Bookmarks"); no preset binds it.
     register(cx, spec("toolwindow.bookmarks", "Bookmarks", None, None, ShellAction::ActivateBookmarks));
+    // The per-window toolwindow.* rows TS registers from the tool-window
+    // table (actions.ts:178-200). Five of the port's windows live as bottom
+    // or left slots, so their rows run the same toggle the stripe uses.
+    register(cx, spec("toolwindow.inspection", "Inspection Results", None, None, ShellAction::ActivateInspection));
+    register(cx, spec("toolwindow.duplicates", "Duplicates", None, None, ShellAction::ActivateDuplicates));
+    register(
+        cx,
+        spec("toolwindow.pythonConsole", "Python Console", None, None, ShellAction::ActivatePythonConsoleWindow),
+    );
+    register(
+        cx,
+        spec("toolwindow.pythonPackages", "Python Packages", None, None, ShellAction::ActivatePythonPackagesWindow),
+    );
+    register(cx, spec("toolwindow.database", "Database", None, None, ShellAction::ActivateDatabaseWindow));
+    // github/index.ts:400-408's "pullRequests" window (anchor left,
+    // order 2): the port's Github left window serves it, the same pane
+    // github.pullRequests opens.
+    register(cx, spec("toolwindow.pullRequests", "Pull Requests", None, None, ShellAction::ActivateGithubPullRequests));
+    // The window toggles whose panes do not exist yet: the ids and titles
+    // land so the More menu and preset bindings resolve, the rows stay
+    // inert (the port rule: no fake window, the gap named here).
+    register(cx, hidden_spec("toolwindow.githubIssues", "GitHub Issues"));
+    register(cx, hidden_spec("toolwindow.githubActions", "GitHub Actions"));
+    register(cx, hidden_spec("toolwindow.nuget", "NuGet Packages"));
+    register(cx, hidden_spec("toolwindow.databaseOutput", "Database Output"));
+    register(cx, hidden_spec("toolwindow.hierarchy", "Hierarchy"));
+    register(cx, hidden_spec("toolwindow.documentation", "Documentation"));
+    register(cx, hidden_spec("toolwindow.jupyterVariables", "Jupyter Variables"));
+    register(cx, hidden_spec("toolwindow.coverage", "Coverage"));
+    register(cx, hidden_spec("toolwindow.profiler", "Profiler"));
     // endpoints.show / endpoints.refresh (http-client/index.ts:283/292:
     // when projectOpen, titles "Endpoints" / "Refresh Endpoints"), the
     // Endpoints tool window and its reload row.
