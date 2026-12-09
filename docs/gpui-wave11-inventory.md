@@ -1,0 +1,21 @@
+# Wave 11: vcs-github, editor-lsp, run-debug, services, settings-chrome, viewers, languages
+
+Census: `~/.jcode/scratch/gpui-evidence/ui-parity-round/census-w11-hatchling.md` (122 gap rows:
+BUILDABLE 77, NEEDS-BACKEND 5, VERBATIM-TS-REGRESSION 36, APPROXIMATION 4 accepted).
+Base commit for all lanes: `ce5b64a16`. Eight lanes, disjoint scopes; only A and D touch
+main.rs drain arms. NEEDS-BACKEND rows (agents.moveToNewWindow, spelling quick-fixes,
+coverage, profiler, notebook) are excluded from lanes; listed for backend tickets later.
+
+| Lane  | Scope (from census section)                                                                                                                                                                                         | Files touched                                     |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| W11-A | GitHub dialogs host + issue/PR/actions actions, vcs.gutter annotate/blame menu group (census VCS + GitHub rows)                                                                                                     | vcs/github dirs, main.rs drain arms               |
+| W11-B | editor-lsp dialogs/usagesStatus, refactor catalog, code.* wiring, python/cpp intentions, lsp gutters, search popup hosts, bookmarks, templates/scratch, project-tree overlays                                       | editor/, editor-lsp/, templates/                  |
+| W11-C | agents actions/status/automations/import, mcp confirm/background, macros recorder UI                                                                                                                                | agents/, mcp/, macros/                            |
+| W11-D | run overlays/widgets/gutters, debugger menu groups, build menu groups, build-tools sbt/pom, dotnet suite, deployment                                                                                                | run/, debugger/, build_tools/, main.rs            |
+| W11-E | docker action suite, remote-dev extras, ssh, tools.install, logcat, plots, database console extras, http actions, graphql actions                                                                                   | run/services.rs, docker, ports, db, http, graphql |
+| W11-F | settings hosts (projectStructure, presentationAssistant, assignShortcut, openModuleSettings), toolbar/tasks/color banners, status widgets, app termination/invalidateCaches/lightEdit, layout actions, perf overlay | settings/, chrome files                           |
+| W11-G | viewers.* (hex/media/rst/svg/associatedApps), web preview suite                                                                                                                                                     | viewers/, web/                                    |
+| W11-H | cucumber, django, jinja, jni, pytest, thymeleaf, colorPreview, todo highlight, dependency-versions, codeInsight.eslint, libraries                                                                                   | languages/, per-feature modules                   |
+
+VERBATIM-TS-REGRESSION rows are folded into the lane that owns the file (fix the port to
+match TS verbatim; test expectations encode TS behavior, not the port's current drift).
