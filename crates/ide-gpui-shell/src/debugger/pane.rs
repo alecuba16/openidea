@@ -11,11 +11,13 @@
 //! refetch) hops through the host runtime and folds back on the main
 //! thread, the run pane's start_config/started pattern (run/pane.rs).
 //!
-//! Extension view tabs (memory/disassembly/network, the TS extraTabs):
-//! deferred. The host ops exist (debug_read_memory ops/debug.rs:644,
-//! debug_disassemble :657) but the shell's DebugModel has no memory/
-//! disassembly state, no fetch fold, and the network tab is js-debug
-//! specific; building the views is its own lane, not a toolbar row.
+//! Extension view tabs (DebugToolWindow.tsx:379-380): Memory View and
+//! Disassembly per session, behind the adapter's `readMemory` /
+//! `disassemble` capabilities (the TS `sessionSupports` gate). The host
+//! ops exist (debug_read_memory ops/debug.rs:644, debug_disassemble
+//! :657); the per-session entries live in view.rs and the pane fetches
+//! into them on tab open, address submit and stop. The network tab stays
+//! js-debug specific, not ported.
 //!
 //! C6 scope, honestly: the toolbar (session name + status chip), the
 //! console output and the paused frame summary. The REPL input field,
@@ -29,13 +31,14 @@ use super::breakpoints_dialog::{self, BreakpointsDialog, BreakpointsDialogEvent,
 use super::console::{DebugCategory, DebugConsoleModel, DebugLine, ExpressionHistory};
 use super::session::{self, DebugSession, EventOutcome, LaunchOutcome, SessionState};
 use super::variables::{VariableRow, VariablesFetcher};
+use super::view::{DisassemblyEntry, MemoryViewEntry};
 use super::watches::WatchList;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
     Render, Role, ScrollHandle, SharedString, Styled, Task, Window, div, px,
 };
 use ide_core::DebugSessionId;
@@ -67,6 +70,12 @@ struct DebugModel {
     /// resolved (state.ts:1103's `missingAdapter(launch.adapter, e)`),
     /// rendered by the pane's body instead of the bare error line.
     notice: Option<MissingAdapter>,
+    /// Per-session Memory View entries (memoryViewState.ts
+    /// `bySession`), keyed like the TS store.
+    memory: BTreeMap<DebugSessionId, MemoryViewEntry>,
+    /// Per-session Disassembly entries (disassemblyState.ts
+    /// `bySession`).
+    disassembly: BTreeMap<DebugSessionId, DisassemblyEntry>,
 }
 
 impl Default for DebugModel {
@@ -80,6 +89,8 @@ impl Default for DebugModel {
             config_name: String::new(),
             history_pos: -1,
             notice: None,
+            memory: BTreeMap::new(),
+            disassembly: BTreeMap::new(),
         }
     }
 }
@@ -295,6 +306,16 @@ pub struct DebugPane {
     view_variables_focus: FocusHandle,
     view_watches_focus: FocusHandle,
     view_frames_focus: FocusHandle,
+    view_memory_focus: FocusHandle,
+    view_disassembly_focus: FocusHandle,
+    /// The Memory View's address field (MemoryViewPane's Input).
+    memory_input: Entity<InputState>,
+    /// One in-flight memory read or expression evaluate
+    /// (memoryViewState.ts's inflight token: a newer one drops the old
+    /// reply).
+    _memory_fetch: Option<Task<()>>,
+    /// One in-flight disassembly read (disassemblyState.ts's token).
+    _disassembly_fetch: Option<Task<()>>,
     /// The pinned watch expressions (S3's WatchList, pane-wired here).
     watches: WatchList,
     /// The watch input field (DebugToolWindow.tsx:884's Add to Watches).
@@ -366,6 +387,8 @@ enum DebugView {
     Variables,
     Watches,
     Frames,
+    Memory,
+    Disassembly,
 }
 
 // The attach popup's decisions are drained by the pane (the shell only
@@ -399,6 +422,17 @@ impl DebugPane {
         let watch_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Add to Watches", &[])));
         let var_edit_input = cx.new(|cx| InputState::new(window, cx));
+        let memory_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::text_catalogs(cx).tx("Address or expression, such as &buffer[0]", &[]))
+        });
+        cx.subscribe_in(&memory_input, window, |pane, _, event: &InputEvent, window, cx| match event {
+            // Enter goes to the address (MemoryViewPane's submit).
+            InputEvent::PressEnter { .. } => pane.submit_memory_address(window, cx),
+            InputEvent::Change => cx.notify(),
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        })
+        .detach();
         cx.subscribe_in(&var_edit_input, window, |pane, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => pane.commit_var_edit(window, cx),
             InputEvent::Change => cx.notify(),
@@ -446,6 +480,11 @@ impl DebugPane {
             view_variables_focus: cx.focus_handle(),
             view_watches_focus: cx.focus_handle(),
             view_frames_focus: cx.focus_handle(),
+            view_memory_focus: cx.focus_handle(),
+            view_disassembly_focus: cx.focus_handle(),
+            memory_input,
+            _memory_fetch: None,
+            _disassembly_fetch: None,
             watches: WatchList::new(),
             watch_input,
             expanded_scopes: BTreeSet::new(),
@@ -914,6 +953,10 @@ impl DebugPane {
     ) {
         if self.model.apply_event(session, event) == EventOutcome::Paused {
             self.refresh_paused_session(session, window, cx);
+            // A stop re-reads the adapter's capabilities and then the
+            // open extension view's data (the TS panes' per-stop
+            // effects, DebugToolWindow.tsx:271).
+            self.refresh_caps(window, cx);
         }
         // Output events keep the newest line visible (the TS console
         // scrolls on append; RunView.tsx:196's follow is always-on in
@@ -962,6 +1005,256 @@ impl DebugPane {
     /// The first live session (state.ts's `activeSession` shape).
     pub fn live_session(&self) -> Option<&DebugSession> {
         self.model.live_session()
+    }
+
+    /// Whether the paused session's adapter supports the Memory View
+    /// (`sessionSupports("readMemory", active)`, DebugToolWindow.tsx:289):
+    /// the tab renders only then.
+    fn has_memory_view(&self) -> bool {
+        self.model.paused_session().is_some_and(|s| s.caps.read_memory)
+    }
+
+    /// Whether the paused session's adapter supports the Disassembly
+    /// view (`sessionSupports("disassemble", active)`, :291).
+    fn has_disassembly(&self) -> bool {
+        self.model.paused_session().is_some_and(|s| s.caps.disassemble)
+    }
+
+    /// Fetches the paused session's capabilities (state.ts:1283's
+    /// `debugCapabilities` fetch, folded into the session once) and then
+    /// whatever the open view tab needs. Idempotent per session: a caps
+    /// fold skips the refetch.
+    fn refresh_caps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.model.paused_session().map(|s| s.id) else { return };
+        let already = self
+            .model
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .is_some_and(|s| s.caps != ide_dap::DebugCapabilities::default());
+        if !already {
+            let host = ipc::host(cx);
+            let runtime = host.runtime.clone();
+            self._memory_fetch = Some(cx.spawn_in(window, async move |this, cx| {
+                let caps = runtime
+                    .spawn(async move { session::capabilities(&host, id) })
+                    .await
+                    .ok()
+                    .and_then(|caps| caps.ok());
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    if let Some(caps) = caps {
+                        if let Some(entry) = pane.model.sessions.iter_mut().find(|s| s.id == id) {
+                            entry.caps = caps;
+                        }
+                    }
+                    pane.refresh_views(id, cx);
+                    cx.notify();
+                });
+            }));
+        } else {
+            self.refresh_views(id, cx);
+        }
+    }
+
+    /// Switches the view tab (the tab strip's click/Enter): the
+    /// extension views read their data on open (the TS panes' mount
+    /// effects), the built-ins render from folded state.
+    fn select_view(&mut self, view: DebugView, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        self.view = view;
+        if let Some(id) = self.model.paused_session().map(|s| s.id) {
+            self.refresh_views(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads what the open view tab needs for the session (the TS
+    /// panes' effects): the Memory View re-reads its page per stop
+    /// (memoryViewState.ts `readAtStop` staleness), the Disassembly
+    /// view follows the selected frame's program counter
+    /// (disassemblyState.ts `showInstructionsAt`).
+    fn refresh_views(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        match self.view {
+            DebugView::Memory if self.has_memory_view() => self.read_memory_page(id, cx),
+            DebugView::Disassembly if self.has_disassembly() => self.read_disassembly(id, cx),
+            _ => {}
+        }
+    }
+
+    /// One memory page read (memoryViewState.ts `readPage`): the entry's
+    /// reference and offset, the block folded back. While the target
+    /// address is unknown (opaque references), the first read at the
+    /// reference itself tells it and the page then moves back to its
+    /// row start.
+    fn read_memory_page(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        let Some(entry) = self.model.memory.get(&id) else { return };
+        let Some(reference) = entry.reference.clone() else { return };
+        let start = entry.start;
+        let know_target = entry.target.is_some();
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._memory_fetch = Some(cx.spawn(async move |this, cx| {
+            let read = runtime.spawn(async move {
+                ide_host::ops::debug::debug_read_memory(&host, id, reference.clone(), start, super::view::PAGE_BYTES)
+                    .await
+                    .map_err(|e| e.message)
+            });
+            let Ok(block) = read.await else { return };
+            let Ok(block) = block else { return };
+            let _ = this.update(cx, |pane, cx| {
+                let Some(entry) = pane.model.memory.get_mut(&id) else { return };
+                if !know_target && let Some(target) = super::view::parse_address(&block.address) {
+                    // The page moves back to the start of its row
+                    // (memoryViewState.ts's second read).
+                    entry.target = Some(target);
+                    let back = super::view::row_offset(target) as i64;
+                    if back > 0 {
+                        entry.start -= back;
+                        pane.read_memory_page(id, cx);
+                        return;
+                    }
+                }
+                entry.block = Some(block);
+                entry.loading = false;
+                entry.error = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The address field's submit (MemoryViewPane's form submit,
+    /// memoryViewState.ts `goToExpression`): evaluate the expression in
+    /// the paused frame, a `memoryReference` result anchors the view, a
+    /// plain number is the address itself.
+    fn submit_memory_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.memory_input.read(cx).text().to_string();
+        let text = text.trim().to_string();
+        let Some(session) = self.model.paused_session() else { return };
+        let id = session.id;
+        let frame_id = session.frames.first().map(|f| f.id);
+        if text.is_empty() {
+            return;
+        }
+        let entry = self.model.memory.entry(id).or_default();
+        entry.expression = text.clone();
+        entry.loading = true;
+        entry.error = None;
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._memory_fetch = Some(cx.spawn_in(window, async move |this, cx| {
+            let evaluated = runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_evaluate(&host, id, frame_id, text.clone())
+                        .await
+                        .map_err(|e| e.message)
+                })
+                .await;
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                let Some(entry) = pane.model.memory.get_mut(&id) else { return };
+                match evaluated {
+                    Ok(Ok(value)) => {
+                        let reference = value.memory_reference.clone().or_else(|| {
+                            super::view::parse_address(&value.value)
+                                .map(|address| format!("0x{address:X}"))
+                        });
+                        match reference {
+                            Some(reference) => {
+                                let expression = entry.expression.clone();
+                                entry.show_at(&reference, &expression);
+                                pane.read_memory_page(id, cx);
+                            }
+                            None => {
+                                entry.reference = None;
+                                entry.block = None;
+                                entry.loading = false;
+                                entry.error = Some(
+                                    i18n::text_catalogs(cx)
+                                        .tx("“{expression}” is not an address. Enter a pointer or an address, such as &buffer[0].", &[("expression", value.value.as_str())]),
+                                );
+                            }
+                        }
+                    }
+                    Ok(Err(message)) => {
+                        entry.reference = None;
+                        entry.block = None;
+                        entry.loading = false;
+                        entry.error = Some(message);
+                    }
+                    Err(_) => {
+                        entry.reference = None;
+                        entry.block = None;
+                        entry.loading = false;
+                        entry.error = Some("evaluate failed".into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Previous (-1) or next (1) page (memoryViewState.ts `turnPage`).
+    fn turn_memory_page(&mut self, pages: i64, cx: &mut Context<Self>) {
+        let Some(id) = self.model.paused_session().map(|s| s.id) else { return };
+        let Some(entry) = self.model.memory.get_mut(&id) else { return };
+        if entry.reference.is_none() || entry.loading {
+            return;
+        }
+        entry.start += pages * super::view::PAGE_BYTES as i64;
+        entry.loading = true;
+        self.read_memory_page(id, cx);
+    }
+
+    /// Reads the instructions around the selected frame's program
+    /// counter (disassemblyState.ts `readInstructions`): BEFORE ahead of
+    /// the reference, COUNT in all. Instructions already shown stay when
+    /// they hold the pc (`showInstructionsAt`), so the marker moves
+    /// through them while stepping.
+    fn read_disassembly(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        let Some(session) = self.model.sessions.iter().find(|s| s.id == id && s.state.is_paused()) else { return };
+        let Some(pc) = session.selected_frame().and_then(|f| f.instruction_pointer.clone()) else { return };
+        let entry = self.model.disassembly.entry(id).or_default();
+        if entry.instructions.iter().any(|i| super::view::same_address(&i.address, &pc)) {
+            return;
+        }
+        if entry.reference.as_deref() == Some(pc.as_str()) && (entry.loading || entry.error.is_some()) {
+            return;
+        }
+        entry.reference = Some(pc.clone());
+        entry.loading = true;
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._disassembly_fetch = Some(cx.spawn(async move |this, cx| {
+            let read = runtime.spawn(async move {
+                ide_host::ops::debug::debug_disassemble(
+                    &host,
+                    id,
+                    pc.clone(),
+                    super::view::DISASM_BEFORE,
+                    super::view::DISASM_COUNT,
+                )
+                .await
+                .map_err(|e| e.message)
+            });
+            let outcome = read.await;
+            let _ = this.update(cx, |pane, cx| {
+                let Some(entry) = pane.model.disassembly.get_mut(&id) else { return };
+                entry.loading = false;
+                match outcome {
+                    Ok(Ok(instructions)) => {
+                        entry.instructions = instructions;
+                        entry.error = None;
+                    }
+                    Ok(Err(message)) => {
+                        entry.instructions.clear();
+                        entry.error = Some(message);
+                    }
+                    Err(_) => entry.error = Some("disassemble failed".into()),
+                }
+                cx.notify();
+            });
+        }));
     }
 
     /// The first paused session, for step/resume/scopes surfaces.
@@ -1788,6 +2081,9 @@ impl DebugPane {
 
     /// The view tab strip (D3): Console/Variables/Watches/Frames cells on
     /// the shared [`crate::tab_strip`] shape, switching [`DebugView`].
+    /// The Memory View and Disassembly cells render only while the
+    /// paused session's adapter supports them (DebugToolWindow.tsx's
+    /// hasMemoryView/hasDisassembly gates, :289-291).
     fn view_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let tabs = [
@@ -1805,20 +2101,267 @@ impl DebugPane {
             };
             let cell =
                 crate::tab_strip::tab_cell(&theme, "debug-view", &tab, self.view == view, Some(focus), None, "".into())
-                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, _, cx| {
-                        pane.view = view;
-                        cx.notify();
+                    .on_click(cx.listener(move |pane, _: &gpui_kit::ClickEvent, window, cx| {
+                        pane.select_view(view, window, cx);
                     }))
-                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
                         if crate::tab_strip::key_activates(event) {
-                            pane.view = view;
-                            cx.notify();
+                            pane.select_view(view, window, cx);
                         }
                     }));
             row = row.child(cell);
         }
         row.into_any_element()
     }
+    /// The Memory View body (MemoryViewPane.tsx): address field plus the
+    /// page as address, hex and ASCII rows; the reference's byte marked,
+    /// unreadable bytes dimmed. The note while running and the empty
+    /// state match the reference's copy.
+    fn memory_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let paused = self.model.paused_session();
+        let id = paused.map(|s| s.id);
+        let entry = id.and_then(|id| self.model.memory.get(&id));
+        let mut body = div().id("debug-memory-body").flex_1().min_h_0().flex().flex_col();
+        // The address row (MemoryViewPane's toolbar): the input, then
+        // Previous/Next Page and Refresh.
+        body = body.child(
+            div()
+                .id("debug-memory-toolbar")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(IslandsTheme::SPACING.one))
+                .px(px(IslandsTheme::SPACING.two))
+                .h(px(30.0))
+                .border_b_1()
+                .border_color(theme.palette.border)
+                .child(
+                    Input::new(&self.memory_input)
+                        .bordered(true)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .h(px(24.0)),
+                )
+                .child(memory_tool_button(
+                    cx,
+                    &theme,
+                    "debug-memory-prev",
+                    "Previous Page",
+                    entry.is_none_or(|e| e.loading || e.reference.is_none()),
+                    |pane, _window, cx| {
+                        pane.turn_memory_page(-1, cx);
+                    },
+                ))
+                .child(memory_tool_button(
+                    cx,
+                    &theme,
+                    "debug-memory-next",
+                    "Next Page",
+                    entry.is_none_or(|e| e.loading || e.reference.is_none()),
+                    |pane, _window, cx| {
+                        pane.turn_memory_page(1, cx);
+                    },
+                ))
+                .child(memory_tool_button(
+                    cx,
+                    &theme,
+                    "debug-memory-refresh",
+                    "Refresh",
+                    entry.is_none_or(|e| e.loading || e.reference.is_none()),
+                    |pane, _window, cx| {
+                        if let Some(id) = pane.model.paused_session().map(|s| s.id) {
+                            pane.read_memory_page(id, cx);
+                        }
+                    },
+                )),
+        );
+        if !self.model.paused_session().is_some_and(|s| s.state.is_paused()) {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(i18n::text_catalogs(cx).tx("Memory is read while the program is paused.", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+            );
+        }
+        if let Some(entry) = entry
+            && let Some(error) = &entry.error
+        {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(error.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.danger()),
+                ),
+            );
+        }
+        let rows = entry.and_then(|e| e.block.as_ref()).map(super::view::memory_rows);
+        if let Some(rows) = rows {
+            let addresses: Vec<u64> = rows.iter().map(|r| r.address).collect();
+            let width = super::view::address_width(&addresses);
+            let mut list =
+                div().id("debug-memory-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll);
+            for row in &rows {
+                let mut line = div()
+                    .id(("debug-memory-row", row.address as usize))
+                    .flex()
+                    .items_baseline()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .px(px(IslandsTheme::SPACING.two));
+                let marked = entry.is_some_and(|e| {
+                    e.target.is_some_and(|t| t >= row.address && t < row.address + super::view::ROW_BYTES)
+                });
+                line = line.child(
+                    Label::new(super::view::format_address(row.address, width))
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(if marked { theme.ink() } else { theme.ink_muted() })
+                        .font_weight(if marked { gpui_kit::FontWeight::BOLD } else { gpui_kit::FontWeight::NORMAL }),
+                );
+                let mut hex = String::new();
+                for byte in &row.bytes {
+                    match byte {
+                        Some(b) => hex.push_str(&super::view::hex_byte(*b)),
+                        None => hex.push_str("  "),
+                    }
+                    hex.push(' ');
+                }
+                line = line.child(
+                    Label::new(hex.trim_end())
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(theme.ink()),
+                );
+                let ascii: String = row.bytes.iter().map(|b| super::view::ascii_char(*b)).collect();
+                line = line.child(
+                    Label::new(ascii)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(theme.ink_muted()),
+                );
+                list = list.child(line);
+            }
+            body = body.child(list);
+        } else if entry.is_none_or(|e| e.error.is_none() && !e.loading) {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(
+                        i18n::text_catalogs(cx)
+                            .tx("Enter an address or an expression, or choose View Memory on a variable.", &[]),
+                    )
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+                ),
+            );
+        }
+        body.into_any_element()
+    }
+
+    /// The Disassembly body (DisassemblyPane.tsx): the instructions
+    /// around the selected frame's program counter, address, machine
+    /// code and instruction columns, the pc row marked.
+    fn disassembly_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let paused = self.model.paused_session();
+        let entry = paused.and_then(|s| self.model.disassembly.get(&s.id));
+        let pc = paused.and_then(|s| s.selected_frame()).and_then(|f| f.instruction_pointer.clone());
+        let mut body = div().id("debug-disassembly-body").flex_1().min_h_0().flex().flex_col();
+        if pc.is_none() {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(
+                        i18n::text_catalogs(cx).tx("The debugger gives no instruction address for this frame.", &[]),
+                    )
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
+                ),
+            );
+        }
+        if let Some(entry) = entry
+            && let Some(error) = &entry.error
+        {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(error.clone())
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.danger()),
+                ),
+            );
+        }
+        let instructions = entry.map(|e| e.instructions.clone()).unwrap_or_default();
+        if !instructions.is_empty() {
+            let addresses: Vec<u64> =
+                instructions.iter().filter_map(|i| super::view::parse_address(&i.address)).collect();
+            let width = if addresses.iter().any(|a| *a > 0xFFFF_FFFF) { 16 } else { 8 };
+            let mut list =
+                div().id("debug-disassembly-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll);
+            for (row_index, instruction) in instructions.iter().enumerate() {
+                let current = pc.as_deref().is_some_and(|pc| super::view::same_address(&instruction.address, pc));
+                let address = super::view::parse_address(&instruction.address)
+                    .map(|a| super::view::format_address(a, width))
+                    .unwrap_or_else(|| instruction.address.clone());
+                let bytes = instruction.bytes.as_deref().map(super::view::spaced_bytes).unwrap_or_default();
+                let text = super::view::instruction_text(&instruction.instruction);
+                let row = div()
+                    .id(("debug-disassembly-row", row_index))
+                    .flex()
+                    .items_baseline()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .when(current, |row| row.bg(theme.palette.bg_tree_hover))
+                    .child(
+                        Label::new(if current { "\u{25B8}" } else { " " })
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        Label::new(address)
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(if current { theme.ink() } else { theme.ink_muted() })
+                            .font_weight(if current {
+                                gpui_kit::FontWeight::BOLD
+                            } else {
+                                gpui_kit::FontWeight::NORMAL
+                            }),
+                    )
+                    .child(
+                        Label::new(bytes)
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink_faint()),
+                    )
+                    .child(
+                        Label::new(text)
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink()),
+                    );
+                list = list.child(row);
+            }
+            body = body.child(list);
+        } else if entry.is_none_or(|e| e.error.is_none() && !e.loading) {
+            body = body.child(
+                div().px(px(IslandsTheme::SPACING.two)).py(px(IslandsTheme::SPACING.one)).child(
+                    Label::new(i18n::text_catalogs(cx).tx("No instructions at this address.", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+            );
+        }
+        body.into_any_element()
+    }
+
     /// The Variables body (F1): the paused session's scopes as an
     /// expandable tree (VariablesView.tsx's VarRoot scope rows), each
     /// expanded scope's fetched children (name = value rows, the value
@@ -2467,6 +3010,8 @@ impl Render for DebugPane {
             .child(self.view_strip(cx))
             .child(match self.view {
                 DebugView::Console => self.body(cx),
+                DebugView::Memory => self.memory_body(cx),
+                DebugView::Disassembly => self.disassembly_body(cx),
                 DebugView::Variables => self.variables_body(cx),
                 DebugView::Watches => self.watches_body(cx),
                 DebugView::Frames => self.frames_body(cx),
@@ -2534,6 +3079,49 @@ fn single_line_history(entries: &[String], limit: usize) -> Vec<String> {
 /// Enter/Space accept a row-button (the shell's problems pane helper).
 fn key_activates(event: &KeyDownEvent) -> bool {
     matches!(event.keystroke.key.as_ref(), "enter" | "space")
+}
+
+/// One Memory View toolbar button (the pane's flat toolbar-button
+/// pattern, the Debug toolbar's shape): real button, keyboard-activated,
+/// dimmed while disabled.
+#[allow(clippy::type_complexity)]
+fn memory_tool_button(
+    cx: &mut Context<DebugPane>,
+    theme: &IslandsTheme,
+    id: &'static str,
+    label: &'static str,
+    disabled: bool,
+    on_activate: impl Fn(&mut DebugPane, &mut Window, &mut Context<DebugPane>) + Copy + 'static,
+) -> gpui_kit::Stateful<Div> {
+    let typography = IslandsTheme::TYPOGRAPHY;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .h(px(22.0))
+        .px(px(IslandsTheme::SPACING.one))
+        .rounded(px(IslandsTheme::RADIUS.control))
+        .when(disabled, |b| b.text_color(theme.ink_faint()))
+        .when(!disabled, |b| b.text_color(theme.ink_secondary()))
+        .hover(|s| if disabled { s } else { s.bg(theme.palette.bg_tree_hover) })
+        .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+        .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, window, cx| {
+            if !disabled {
+                on_activate(pane, window, cx);
+            }
+        }))
+        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
+            if key_activates(event) && !disabled {
+                on_activate(pane, window, cx);
+            }
+        }))
+        .child(
+            Label::new(i18n::text_catalogs(cx).tx(label, &[]))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small)),
+        )
 }
 
 /// The faint empty-state note the view bodies share (no scopes, no
@@ -2836,6 +3424,7 @@ mod tests {
             line: 3,
             column: 0,
             subtle: false,
+            instruction_pointer: None,
         }];
         let request = model.submit_repl("1 + 1").expect("paused with a frame resolves");
         assert_eq!(request.session, id);
@@ -2887,6 +3476,7 @@ mod tests {
             line: 9,
             column: 0,
             subtle: false,
+            instruction_pointer: None,
         }];
         model.fold_refreshed(refreshed);
         assert_eq!(model.paused_session().unwrap().frames[0].name, "handler");

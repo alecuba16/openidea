@@ -163,6 +163,7 @@ pub enum ShellAction {
     RunChooseDebugConfig,
     RunReloadConfigs,
     RunOpenEditConfigs,
+    AnalyzeStackTrace,
     Rerun,
     CloseTab,
     NextTab,
@@ -4482,6 +4483,19 @@ fn install_f1_registry(cx: &App) {
     register(cx, hidden_spec("agents.taskSwitcher", "Task Switcher"));
     // analyze.inspectFile (analysis/index.ts:71): the inspections dialog.
     register(cx, hidden_spec_when("analyze.inspectFile", "Inspect Current File", "projectOpen && textEditorActive"));
+    // analyze.stackTrace (stackTrace.tsx:214): open the Analyze Stack
+    // Trace dialog over the workbench; OK adds the trace as a run-pane
+    // tab next to the sessions.
+    register(
+        cx,
+        spec(
+            "analyze.stackTrace",
+            "Analyze Stack Trace or Thread Dump…",
+            Some("projectOpen"),
+            None,
+            ShellAction::AnalyzeStackTrace,
+        ),
+    );
     // build.* (build/index.ts:81/:101/:115/:130/:143, WHEN :33): the
     // shell has no build-run integration (no Build pane), the gap is
     // declared here.

@@ -7831,5 +7831,12 @@
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
   "Dismiss": "Dismiss",
   "Run '{name}'": "Run '{name}'",
-  "Debug '{name}'": "Debug '{name}'"
+  "Debug '{name}'": "Debug '{name}'",
+  "Analyze Stack Trace": "Analyze Stack Trace",
+  "Put a stack trace or a complete thread dump here:": "Put a stack trace or a complete thread dump here:",
+  "Analyze": "Analyze",
+  "Address": "Address",
+  "Previous Page": "Previous Page",
+  "Next Page": "Next Page",
+  "Stack trace {title}": "Stack trace {title}"
 }
