@@ -536,6 +536,10 @@ pub struct WelcomePane {
     /// The store's directory, so the confirmed removal persists without
     /// the shell threading a path through the event.
     config_dir: PathBuf,
+    /// The persisted project groups (recent.ts groups), the Move to
+    /// Group submenu's source. The list rendering stays flat (group rows
+    /// are a later slice); only the menu actions live here.
+    groups: Vec<ide_workspace::RecentProjectGroup>,
     /// The Projects page Open button's tab stop (ProjectsPage's header
     /// button is a real <button>; the div carries its own FocusHandle so
     /// Enter/Space land without the input swallowing them).
@@ -612,6 +616,17 @@ pub enum WelcomeEvent {
     },
     RemoveRecent {
         path: PathBuf,
+        name: String,
+    },
+    /// New Group… / New Project Group… (askNewGroup): the shell's prompt
+    /// asks the name; with `path`, that project moves into the fresh
+    /// group (recent.ts createGroup).
+    NewGroup {
+        path: Option<PathBuf>,
+    },
+    /// Rename Group… over `name` (recent.ts renameGroup): the shell's
+    /// prompt carries the group name back.
+    RenameGroup {
         name: String,
     },
     /// The Customize page committed a theme mode (the shell swaps the
@@ -1462,6 +1477,9 @@ impl WelcomePane {
     /// reload the rows the Projects page shows.
     pub fn set_projects(&mut self, projects: Vec<RecentProject>, cx: &mut Context<Self>) {
         self.projects = projects;
+        // The same refresh re-reads the groups (recent.json and
+        // recent-groups.json change together under the store).
+        self.groups = ide_workspace::RecentProjects::load(&self.config_dir).groups();
         cx.notify();
     }
 
@@ -1500,6 +1518,7 @@ impl WelcomePane {
             list_scroll: ScrollHandle::new(),
             opening: None,
             pending_remove: None,
+            groups: ide_workspace::RecentProjects::load(&config_dir).groups(),
             config_dir,
             open_folder_focus: cx.focus_handle(),
             more_menu: None,
@@ -1585,6 +1604,88 @@ impl WelcomePane {
     fn matches(&self, cx: &App) -> Vec<RecentMatch> {
         let query = self.query_input.read(cx).value().to_string();
         filter_recent(&self.projects, &query, self.home.as_deref())
+    }
+
+    /// Persists `groups` (recent.ts setGroups via RecentProjects) on the
+    /// background executor and adopts the normalized result; the UI
+    /// thread never waits on the write. Shared tail of the group menu
+    /// actions below.
+    fn commit_groups(&mut self, groups: Vec<ide_workspace::RecentProjectGroup>, cx: &mut Context<Self>) {
+        let config_dir = self.config_dir.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let recent = ide_workspace::RecentProjects::load(&config_dir);
+            match recent.set_groups(groups) {
+                Ok(groups) => {
+                    let _ = cx.update(|cx| {
+                        weak.update(cx, |pane, cx| {
+                            pane.groups = groups;
+                            cx.notify();
+                        })
+                        .ok();
+                    });
+                }
+                Err(e) => tracing::warn!("cannot save recent project groups: {e}"),
+            }
+        })
+        .detach();
+    }
+
+    /// moveToGroup (recent.ts): into `group`, or out of any when `None`.
+    pub fn move_to_group(&mut self, path: PathBuf, group: Option<String>, cx: &mut Context<Self>) {
+        let mut groups = self.groups.clone();
+        for g in &mut groups {
+            g.paths.retain(|p| *p != path);
+        }
+        if let Some(name) = &group {
+            if let Some(g) = groups.iter_mut().find(|g| &g.name == name) {
+                g.paths.push(path.into());
+            }
+        }
+        self.commit_groups(groups, cx);
+    }
+
+    /// createGroup (recent.ts): `name` lands on top of the group list;
+    /// `path` moves into it when present (New Group… on a row).
+    pub fn create_group(&mut self, name: String, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if name.trim().is_empty() {
+            return;
+        }
+        let name = name.trim().to_string();
+        if self.groups.iter().any(|g| g.name == name) {
+            return;
+        }
+        let mut groups = self.groups.clone();
+        groups.insert(
+            0,
+            ide_workspace::RecentProjectGroup {
+                name,
+                paths: path.map(|p| vec![p.into()]).unwrap_or_default(),
+                expanded: true,
+            },
+        );
+        self.commit_groups(groups, cx);
+    }
+
+    /// renameGroup (recent.ts).
+    pub fn rename_group(&mut self, old: String, new: String, cx: &mut Context<Self>) {
+        let new = new.trim().to_string();
+        if new.is_empty() || new == old || self.groups.iter().any(|g| g.name == new) {
+            return;
+        }
+        let mut groups = self.groups.clone();
+        if let Some(g) = groups.iter_mut().find(|g| g.name == old) {
+            g.name = new;
+        }
+        self.commit_groups(groups, cx);
+    }
+
+    /// removeGroup (recent.ts): the group's own delete; its projects
+    /// stay recent, they just leave the group.
+    pub fn remove_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        let mut groups = self.groups.clone();
+        groups.retain(|g| g.name != name);
+        self.commit_groups(groups, cx);
     }
 
     /// The pane-root capture pass for the delete gestures. The input's
@@ -1970,11 +2071,14 @@ impl WelcomePane {
         cx.notify();
     }
 
-    /// Opens a recent row's context menu (RecentList.tsx recentMenu's
-    /// runnable subset): Open, Reveal in File Manager, Copy Path, then
-    /// the remove with its confirmation. The remote-only rows (Open in
-    /// New Window, the appearance and group entries) stay out: the
-    /// welcome window holds no open projects and groups are a non-goal.
+    /// A recent row's context menu (RecentList.tsx recentMenu's
+    /// runnable subset): Open, Reveal in File Manager, Copy Path, the
+    /// appearance rows (Change Project Color… / Change Project Icon…,
+    /// inert: no project color picker or icon backend in the port), the
+    /// Move to Group submenu (recent.ts create/rename/remove/move over
+    /// RecentProjects groups), then the remove with its confirmation.
+    /// The remote-only rows (Open in New Window) stay out: the welcome
+    /// window holds no open projects.
     fn open_row_menu(
         &mut self,
         m: RecentMatch,
@@ -1986,52 +2090,197 @@ impl WelcomePane {
         let open_label = tx.tx("Open", &[]);
         let reveal_label = tx.tx("Reveal in File Manager", &[]);
         let copy_label = tx.tx("Copy Path", &[]);
+        let color_label = tx.tx("Change Project Color…", &[]);
+        let icon_label = tx.tx("Change Project Icon…", &[]);
+        let move_to_group_label = tx.tx("Move to Group", &[]);
+        let new_group_label = tx.tx("New Group…", &[]);
+        let rename_group_label = tx.tx("Rename Group…", &[]);
+        let remove_group_label = tx.tx("Remove Group", &[]);
+        let groups = self.groups.clone();
+        let row_path: PathBuf = m.project.path.clone().into();
+        let current_group_name =
+            groups.iter().find(|g| g.paths.iter().any(|p| *p == m.project.path)).map(|g| g.name.clone());
+        let other_groups: Vec<String> =
+            groups.iter().filter(|g| Some(&g.name) != current_group_name.as_ref()).map(|g| g.name.clone()).collect();
+        let remove_from_group_label =
+            tx.tx("Remove from '{current}'", &[("current", current_group_name.as_deref().unwrap_or(""))]).clone();
         let remove_label = tx.tx("Remove from Recent Projects…", &[]);
         let weak = cx.entity().downgrade();
         let weak_reveal = weak.clone();
         let weak_copy = weak.clone();
         let weak_remove = weak.clone();
         let weak_open = weak.clone();
-        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            menu.item(gpui_kit::component::menu::PopupMenuItem::new(open_label).on_click({
-                let m = m.clone();
-                move |_, _, cx| {
-                    weak_open
-                        .update(cx, |pane, cx| {
+        // The row's group (recent.ts groupOf) and the others, the menu
+        // closure's own copies.
+        // moveToGroupMenu (RecentList.tsx:146-162): the other groups, New
+        // Group…, and out of the current one. The submenu closure is
+        // `Fn + 'static`, so it owns fresh clones instead of borrowing
+        // this builder's locals.
+        let weak_sub = weak.clone();
+        let row_path_sub = row_path.clone();
+        let other_groups_sub = other_groups.clone();
+        let new_group_label_sub = new_group_label.clone();
+        let current_group_sub = current_group_name.clone();
+        let remove_from_group_sub = remove_from_group_label.clone();
+        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, window, cx| {
+            let mut menu = menu
+                .item(gpui_kit::component::menu::PopupMenuItem::new(open_label).on_click({
+                    let m = m.clone();
+                    move |_, _, cx| {
+                        weak_open
+                            .update(cx, |pane, cx| {
+                                pane.row_menu = None;
+                                cx.emit(WelcomeEvent::OpenRecent { path: m.project.path.clone().into() });
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                }))
+                .item(gpui_kit::component::menu::PopupMenuItem::new(reveal_label).on_click({
+                    let m = m.clone();
+                    move |_, _, cx| {
+                        weak_reveal
+                            .update(cx, |pane, cx| {
+                                pane.row_menu = None;
+                                cx.emit(WelcomeEvent::RevealRecent { path: m.project.path.clone().into() });
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                }))
+                .item(gpui_kit::component::menu::PopupMenuItem::new(copy_label).on_click({
+                    let m = m.clone();
+                    move |_, _, cx| {
+                        weak_copy
+                            .update(cx, |pane, cx| {
+                                pane.row_menu = None;
+                                cx.emit(WelcomeEvent::CopyRecentPath { path: m.project.path.clone().into() });
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                }))
+                .separator()
+                // projectAppearanceMenu (RecentList.tsx:119-126): the port
+                // has no project color picker overlay and no project icon
+                // image backend, so the rows report that honestly instead
+                // of silently doing nothing.
+                .item(gpui_kit::component::menu::PopupMenuItem::new(color_label).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| {
                             pane.row_menu = None;
-                            cx.emit(WelcomeEvent::OpenRecent { path: m.project.path.clone().into() });
+                            cx.emit(WelcomeEvent::MoreRowNotice { what: "Change Project Color".into() });
                             cx.notify();
                         })
                         .ok();
-                }
-            }))
-            .item(gpui_kit::component::menu::PopupMenuItem::new(reveal_label).on_click({
-                let m = m.clone();
-                move |_, _, cx| {
-                    weak_reveal
-                        .update(cx, |pane, cx| {
+                    }
+                }))
+                .item(gpui_kit::component::menu::PopupMenuItem::new(icon_label).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| {
                             pane.row_menu = None;
-                            cx.emit(WelcomeEvent::RevealRecent { path: m.project.path.clone().into() });
+                            cx.emit(WelcomeEvent::MoreRowNotice { what: "Change Project Icon".into() });
                             cx.notify();
                         })
                         .ok();
-                }
-            }))
-            .item(gpui_kit::component::menu::PopupMenuItem::new(copy_label).on_click({
-                let m = m.clone();
-                move |_, _, cx| {
-                    weak_copy
-                        .update(cx, |pane, cx| {
-                            pane.row_menu = None;
-                            cx.emit(WelcomeEvent::CopyRecentPath { path: m.project.path.clone().into() });
-                            cx.notify();
-                        })
-                        .ok();
-                }
-            }))
-            .item(gpui_kit::component::menu::PopupMenuItem::separator())
-            .item(gpui_kit::component::menu::PopupMenuItem::new(remove_label).danger().on_click(
-                move |_, _, cx| {
+                    }
+                }))
+                .separator()
+                // moveToGroupMenu (RecentList.tsx:146-162): the other
+                // groups, New Group…, and out of the current one.
+                .submenu(move_to_group_label, window, cx, move |menu, _window, _cx| {
+                    let mut menu = menu;
+                    for name in other_groups_sub.clone() {
+                        let weak = weak_sub.clone();
+                        let path = row_path_sub.clone();
+                        menu = menu.item(
+                            gpui_kit::component::menu::PopupMenuItem::new(gpui_kit::gpui::SharedString::from(
+                                name.clone(),
+                            ))
+                            .on_click(move |_, _, cx| {
+                                weak.update(cx, |pane, cx| {
+                                    pane.row_menu = None;
+                                    pane.move_to_group(path.clone(), Some(name.clone()), cx);
+                                })
+                                .ok();
+                            }),
+                        );
+                    }
+                    if !other_groups_sub.is_empty() {
+                        menu = menu.separator();
+                    }
+                    let weak_new = weak_sub.clone();
+                    let path_new = row_path_sub.clone();
+                    menu =
+                        menu.item(gpui_kit::component::menu::PopupMenuItem::new(new_group_label_sub.clone()).on_click(
+                            move |_, _, cx| {
+                                weak_new
+                                    .update(cx, |pane, cx| {
+                                        pane.row_menu = None;
+                                        // New Project Group… with the row moved
+                                        // in (askNewGroup(path)): the shell's
+                                        // prompt asks the name.
+                                        cx.emit(WelcomeEvent::NewGroup { path: Some(path_new.clone()) });
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        ));
+                    if current_group_sub.is_some() {
+                        let weak_out = weak_sub.clone();
+                        let path_out = row_path_sub.clone();
+                        menu = menu.item(
+                            gpui_kit::component::menu::PopupMenuItem::new(gpui_kit::gpui::SharedString::from(
+                                remove_from_group_sub.clone(),
+                            ))
+                            .on_click(move |_, _, cx| {
+                                weak_out
+                                    .update(cx, |pane, cx| {
+                                        pane.row_menu = None;
+                                        pane.move_to_group(path_out.clone(), None, cx);
+                                    })
+                                    .ok();
+                            }),
+                        );
+                    }
+                    menu
+                });
+            // groupMenu (RecentList.tsx:165-185) over the row's current
+            // group: rename and remove ride the Move submenu's tail
+            // (the port renders no group header rows).
+            if let Some(current) = current_group_name.clone() {
+                let weak_rename = weak.clone();
+                let rename_group_label = rename_group_label.clone();
+                let weak_remove_group = weak.clone();
+                let remove_group_label = remove_group_label.clone();
+                let current_remove = current.clone();
+                menu = menu
+                    .item(gpui_kit::component::menu::PopupMenuItem::new(rename_group_label).on_click(
+                        move |_, _, cx| {
+                            weak_rename
+                                .update(cx, |pane, cx| {
+                                    pane.row_menu = None;
+                                    cx.emit(WelcomeEvent::RenameGroup { name: current.clone() });
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    ))
+                    .item(gpui_kit::component::menu::PopupMenuItem::new(remove_group_label).danger().on_click(
+                        move |_, _, cx| {
+                            weak_remove_group
+                                .update(cx, |pane, cx| {
+                                    pane.row_menu = None;
+                                    pane.remove_group(&current_remove, cx);
+                                })
+                                .ok();
+                        },
+                    ));
+            }
+            menu = menu.separator().item(
+                gpui_kit::component::menu::PopupMenuItem::new(remove_label).danger().on_click(move |_, _, cx| {
                     weak_remove
                         .update(cx, |pane, cx| {
                             pane.row_menu = None;
@@ -2043,8 +2292,10 @@ impl WelcomePane {
                             cx.notify();
                         })
                         .ok();
-                },
-            ))
+                }),
+            );
+            let _ = window;
+            menu
         });
         cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
             pane.row_menu = None;

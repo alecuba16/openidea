@@ -264,6 +264,20 @@ impl TerminalPane {
         self.spawn_session(window, cx);
     }
 
+    /// The shell's `terminal.clear` drain target (index.ts:402): the
+    /// active tab's Clear Buffer.
+    pub fn clear_active_buffer(&mut self, cx: &mut Context<Self>) {
+        self.clear_buffer(cx);
+    }
+
+    /// The shell's `terminal.closeSession` drain target (index.ts:409):
+    /// the active tab closes, live session or not.
+    pub fn close_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(idx) = self.active_idx() {
+            self.close_session(idx, window, cx);
+        }
+    }
+
     /// moveTerminalToEditor (index.ts:192, store.ts's moveTerminalToEditor):
     /// hands the active tab's session to the editor area and removes the
     /// tab without killing the PTY (the session's stream subscription moves
@@ -673,6 +687,59 @@ impl TerminalPane {
     /// the event watch.
     fn kill_session(&mut self, cx: &mut Context<Self>) {
         self.kill_active_if_running(cx);
+        cx.notify();
+    }
+
+    /// Close Session (TerminalView.tsx paneMenu:117-125): the whole tab
+    /// goes, live session or not, matching requestCloseSession + the tab
+    /// strip collapsing to the next tab.
+    fn close_session(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(idx, window, cx);
+    }
+
+    /// Restart Session (TerminalView.tsx paneMenu:115, session.restart()):
+    /// a fresh PTY in the same tab once the old one exited. The spawn runs
+    /// through the same path a New Session tab takes, but reuses the tab
+    /// slot (state back to Spawning).
+    fn restart_session(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let cwd = self.tabs.get(idx).and_then(|tab| tab.session.as_ref().map(|s| s.cwd.clone())).unwrap_or_else(|| {
+            ipc::host(cx)
+                .project(WindowRegistry::MAIN)
+                .map(|p| p.root.clone())
+                .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+        });
+        let queue = Arc::new(OutputQueue::default());
+        let spawn_handle = spawn_terminal(cx, &cwd, DEFAULT_COLS, DEFAULT_ROWS, queue);
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.session = None;
+            tab.state = TerminalSessionState::Spawning;
+            tab.exit_code = None;
+            tab.scroll = 0.0;
+        }
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
+        let spawn = cx.spawn_in(window, async move |this, cx| {
+            let outcome = spawn_handle.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update_in(cx, |pane, window, cx| pane.spawned(idx, outcome, window, cx));
+        });
+        self._drains.push(spawn);
+        cx.notify();
+    }
+
+    /// Clear Buffer (TerminalView.tsx paneMenu:141, session.clear()): the
+    /// active tab's grid only, the PTY untouched.
+    fn clear_buffer(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_mut() {
+            if let Some(session) = tab.session.as_mut() {
+                session.grid.clear();
+            }
+            tab.scroll = 0.0;
+        }
+        self.selection = None;
+        self.sel_mode = SelMode::Normal;
         cx.notify();
     }
 
@@ -1226,6 +1293,10 @@ impl TerminalPane {
                 let tx = i18n::text_catalogs(cx);
                 let rename = tx.tx("Rename Session…", &[]);
                 let move_to_editor = tx.tx("Move to Editor", &[]);
+                let find = tx.tx("Find in Terminal", &[]);
+                let restart = tx.tx("Restart Session", &[]);
+                let close_session = tx.tx("Close Session", &[]);
+                let clear = tx.tx("Clear Buffer", &[]);
                 let close = tx.tx("Close Tab", &[]);
                 let close_all = tx.tx("Close All Tabs", &[]);
                 let close_others = tx.tx("Close Other Tabs", &[]);
@@ -1235,6 +1306,16 @@ impl TerminalPane {
                 let split_move_down = tx.tx("Split and Move Down", &[]);
                 let unsplit = tx.tx("Unsplit", &[]);
                 let many = weak.read_with(cx, |pane: &TerminalPane, _| pane.tabs.len() > 1).ok().unwrap_or(false);
+                // Restart rides on an exited or failed session only, the
+                // reference's `exited` gate (paneMenu:113).
+                let restartable = weak
+                    .read_with(cx, |pane: &TerminalPane, _| {
+                        pane.tabs.get(idx).is_some_and(|tab| {
+                            matches!(tab.state, TerminalSessionState::Exited | TerminalSessionState::Failed(_))
+                        })
+                    })
+                    .ok()
+                    .unwrap_or(false);
                 menu.item(PopupMenuItem::new(rename).on_click({
                     let weak = weak.clone();
                     move |_, _, cx| {
@@ -1247,6 +1328,32 @@ impl TerminalPane {
                     let weak = weak.clone();
                     move |_, _, cx| {
                         weak.update(cx, |_, cx| cx.emit(TerminalPaneEvent::MoveToEditor)).ok();
+                    }
+                }))
+                // The session rows of the reference's pane menu
+                // (TerminalView.tsx paneMenu:113-141). Find in Terminal
+                // opens a find bar over the scrollback in the reference;
+                // the port has none, so the row stays disabled (census
+                // gap, not a silent no-op).
+                .item(PopupMenuItem::new(find).disabled(true))
+                .item(PopupMenuItem::new(restart).disabled(!restartable).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |pane: &mut TerminalPane, window, cx| pane.restart_session(idx, window, cx))
+                            .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(close_session).on_click({
+                    let weak = weak.clone();
+                    move |_, _window, cx| {
+                        weak.update_in(cx, |pane: &mut TerminalPane, window, cx| pane.close_session(idx, window, cx))
+                            .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(clear).on_click({
+                    let weak = weak.clone();
+                    move |_, _, cx| {
+                        weak.update(cx, |pane, cx| pane.clear_buffer(cx)).ok();
                     }
                 }))
                 .separator()

@@ -585,6 +585,9 @@ struct Shell {
     /// panes toggle on it, the picker and the Bookmarks tool window read
     /// it. The breakpoints Arc<Mutex> pattern.
     bookmarks: Arc<Mutex<Vec<ide_gpui_shell::bookmarks::Bookmark>>>,
+    /// The shell's shared named bookmark lists (store.ts lists); the
+    /// Bookmarks tool window renames, deletes and moves over it.
+    bookmark_lists: Arc<Mutex<Vec<ide_gpui_shell::bookmarks::BookmarkList>>>,
     /// The mounted Bookmarks tool window (left slot, search/index.ts:260's
     /// "bookmarks"), built once in construct_ready.
     bookmarks_window: Option<Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow>>,
@@ -1820,11 +1823,31 @@ impl Shell {
         // The Bookmarks tool window over the same shared list the panes
         // toggle (search/index.ts:260's "bookmarks"; a row jumps).
         let bookmarks_store = self.bookmarks.clone();
-        let bookmarks_window: Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow> =
-            cx.new(|cx| ide_gpui_shell::bookmarks::window::BookmarksToolWindow::new(bookmarks_store, window, cx));
+        let bookmarks_lists = self.bookmark_lists.clone();
+        let bookmarks_window: Entity<ide_gpui_shell::bookmarks::window::BookmarksToolWindow> = cx.new(|cx| {
+            ide_gpui_shell::bookmarks::window::BookmarksToolWindow::new(bookmarks_store, bookmarks_lists, window, cx)
+        });
         cx.subscribe_in(&bookmarks_window, window, |shell, _, event, window, cx| match event {
             ide_gpui_shell::bookmarks::window::BookmarksEvent::OpenBookmark { path, line } => {
                 shell.open_editor_at(path.clone(), *line, 0, window, cx);
+            }
+            // The list rows (BookmarksView.tsx listMenu/moveMenu): the
+            // names come through the prompt, the folds run on the shared
+            // stores.
+            ide_gpui_shell::bookmarks::window::BookmarksEvent::NewList => {
+                shell.bookmarks_new_list(window, cx);
+            }
+            ide_gpui_shell::bookmarks::window::BookmarksEvent::RenameList { id } => {
+                shell.bookmarks_rename_list(id.clone(), window, cx);
+            }
+            ide_gpui_shell::bookmarks::window::BookmarksEvent::DeleteList { id } => {
+                shell.bookmarks_delete_list(id.clone(), window, cx);
+            }
+            ide_gpui_shell::bookmarks::window::BookmarksEvent::MoveBookmark { path, line, to } => {
+                if let Ok(mut list) = shell.bookmarks.lock() {
+                    ide_gpui_shell::bookmarks::move_bookmarks(&mut list, &[(path.clone(), *line)], &to);
+                }
+                shell.notify_bookmarks_window(cx);
             }
         })
         .detach();
@@ -2290,7 +2313,18 @@ impl Shell {
                 shell.open_editor_at(path.clone(), *line, *col, window, cx);
             }
             FindToolWindowEvent::ReplacePreview { path: _, before, after, line } => {
-                shell.open_diff_input(DiffInput::compare_texts(before.clone(), after.clone(), Some(*line)), window, cx);
+                // previewReplace's diff.compareTexts argument
+                // (FindToolWindow.tsx:241-245): title Replace Preview,
+                // sides Original and After Replace.
+                let input = DiffInput::compare_texts_replace_preview(
+                    before.clone(),
+                    after.clone(),
+                    Some(*line),
+                    "Replace Preview".into(),
+                    "Original".into(),
+                    "After Replace".into(),
+                );
+                shell.open_diff_input(input, window, cx);
             }
         })
         .detach();
@@ -11809,6 +11843,48 @@ impl Shell {
                 self.welcome_remove_dialog = Some(dialog);
                 cx.notify();
             }
+            // New Group… / New Project Group… (askNewGroup): the prompt
+            // asks the name; a row's New Group… moves it into the fresh
+            // group (recent.ts createGroup).
+            WelcomeEvent::NewGroup { path } => {
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                self.open_prompt(
+                    ide_gpui_shell::overlays::prompt::PromptSpec::text(
+                        tx.tx("New Project Group", &[]),
+                        Some(tx.tx("Group name:", &[])),
+                        "",
+                    ),
+                    move |shell, result, _window, cx| {
+                        if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, cx| pane.create_group(result.value, path.clone(), cx));
+                        }
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            }
+            // Rename Group… (recent.ts renameGroup): the prompt starts
+            // at the current name.
+            WelcomeEvent::RenameGroup { name } => {
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                let old = name.clone();
+                self.open_prompt(
+                    ide_gpui_shell::overlays::prompt::PromptSpec::text(
+                        tx.tx("Rename Project Group", &[]),
+                        Some(tx.tx("Group name:", &[])),
+                        name,
+                    ),
+                    move |shell, result, _window, cx| {
+                        if let ShellState::Welcome(pane) = &shell.state {
+                            pane.update(cx, |pane, cx| pane.rename_group(old.clone(), result.value, cx));
+                        }
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            }
         }
     }
 
@@ -15465,6 +15541,90 @@ impl Shell {
             }
             _ => None,
         }
+    }
+
+    /// The Bookmarks tool window's list rows (BookmarksView.tsx
+    /// listMenu:275-285, ListNameDialog): the prompt asks the name, the
+    /// fold runs on the shared stores. Delete drops the list with its
+    /// bookmarks (store.ts deleteList, the reference deletes inline).
+    fn bookmarks_new_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            i18n::text_catalogs(cx).tx("New Bookmark List", &[]).to_string(),
+            Some(i18n::text_catalogs(cx).tx("List name:", &[]).to_string()),
+            String::new(),
+        );
+        spec.ok_label = i18n::text_catalogs(cx).tx("Create", &[]).to_string();
+        self.open_prompt(
+            spec,
+            |shell, result, _window, cx| {
+                let name = result.value.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if let Ok(mut lists) = shell.bookmark_lists.lock()
+                    && ide_gpui_shell::bookmarks::validate_list_name(&lists, &name, None).is_none()
+                    && let Some(id) = ide_gpui_shell::bookmarks::create_list(&lists, &name)
+                {
+                    lists.push(ide_gpui_shell::bookmarks::BookmarkList { id, name });
+                }
+                shell.notify_bookmarks_window(cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    fn bookmarks_rename_list(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.bookmark_lists.lock().ok().and_then(|lists| lists.iter().find(|l| l.id == id).cloned());
+        let Some(current) = current else { return };
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            i18n::text_catalogs(cx).tx("Rename Bookmark List", &[]).to_string(),
+            Some(i18n::text_catalogs(cx).tx("List name:", &[]).to_string()),
+            current.name.clone(),
+        );
+        spec.ok_label = i18n::text_catalogs(cx).tx("Rename", &[]).to_string();
+        self.open_prompt(
+            spec,
+            move |shell, result, _window, cx| {
+                let name = result.value.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if let Ok(mut lists) = shell.bookmark_lists.lock()
+                    && ide_gpui_shell::bookmarks::validate_list_name(&lists, &name, Some(&id)).is_none()
+                {
+                    ide_gpui_shell::bookmarks::rename_list(&mut lists, &id, &name);
+                }
+                shell.notify_bookmarks_window(cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    fn bookmarks_delete_list(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        // store.ts deleteList: the list's bookmarks go with it; the last
+        // list never drops (the default fallback rule).
+        if let Ok(mut lists) = self.bookmark_lists.lock()
+            && lists.len() > 1
+        {
+            lists.retain(|l| l.id != id);
+        }
+        if let Ok(mut bookmarks) = self.bookmarks.lock() {
+            bookmarks.retain(|b| b.list != id);
+        }
+        self.notify_bookmarks_window(cx);
+    }
+
+    /// Wakes the Bookmarks tool window after a store fold (the pane's
+    /// BookmarksChanged path over the shell's own folds too).
+    fn notify_bookmarks_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(bookmarks) = &self.bookmarks_window {
+            bookmarks.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     /// terminal.moveToEditor (features/terminal/index.ts:192,
@@ -20405,6 +20565,20 @@ impl Shell {
                     terminal.update(cx, |pane, cx| pane.split_session_tab(window, cx));
                 }
             }
+            // terminal.clear (terminal/index.ts:402): the active tab's grid
+            // clear, the pane's Clear Buffer.
+            A::TerminalClear => {
+                if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.update(cx, |pane, cx| pane.clear_active_buffer(cx));
+                }
+            }
+            // terminal.closeSession (terminal/index.ts:409): the active
+            // tab closes through the pane's own path (live session killed).
+            A::TerminalCloseSession => {
+                if let ShellState::Ready { terminal, .. } = &self.state {
+                    terminal.update(cx, |pane, cx| pane.close_active_session(window, cx));
+                }
+            }
             A::ActivateNotifications => self.activate_right_window_on(RightWindow::Notifications, window, cx),
             // The Maven tool window's family (build-tools/index.ts:349-481
             // + BuildToolView.tsx toolbar/banner): the pane owns the model
@@ -21994,6 +22168,9 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.toggle_bookmark_at_caret(cx));
                 }
             }
+            // bookmarks.newList (search/index.ts:587): the naming prompt
+            // over the shared lists, the tool window's own New List… path.
+            A::BookmarksNewList => self.bookmarks_new_list(window, cx),
             // navigate.showBookmarks (⌘F3): the bookmarks picker over the
             // shared list (BookmarkPopup.tsx; NavPickerOverlay Rows).
             A::ShowBookmarks => {
@@ -25386,6 +25563,7 @@ fn main() {
                         agent_home: None,
                         zoom: 100,
                         bookmarks: Arc::new(Mutex::new(Vec::new())),
+                        bookmark_lists: Arc::new(Mutex::new(Vec::new())),
                         bookmarks_window: None,
                         github_issues_window: None,
                         github_actions_window: None,
@@ -26384,6 +26562,7 @@ mod tests {
             agent_home: None,
             zoom: 100,
             bookmarks: Arc::new(Mutex::new(Vec::new())),
+            bookmark_lists: Arc::new(Mutex::new(Vec::new())),
             bookmarks_window: None,
             github_issues_window: None,
             github_actions_window: None,

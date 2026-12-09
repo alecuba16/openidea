@@ -102,12 +102,16 @@ pub fn action_title(cx: &gpui_kit::gpui::App, action: DiffAction) -> String {
 /// worktree, the labels are load-bearing). Pure data, unit-testable.
 pub fn swapped_input(input: &DiffInput) -> Option<DiffInput> {
     match input {
-        DiffInput::CompareTexts { before, after, initial_line, title } => Some(DiffInput::CompareTexts {
-            before: after.clone(),
-            after: before.clone(),
-            initial_line: *initial_line,
-            title: title.clone(),
-        }),
+        DiffInput::CompareTexts { before, after, initial_line, title, left_label, right_label } => {
+            Some(DiffInput::CompareTexts {
+                before: after.clone(),
+                after: before.clone(),
+                initial_line: *initial_line,
+                title: title.clone(),
+                left_label: right_label.clone(),
+                right_label: left_label.clone(),
+            })
+        }
         DiffInput::Source(_) => None,
     }
 }
@@ -135,8 +139,26 @@ mod tests {
                 after: "left".into(),
                 initial_line: Some(3),
                 title: Some("Pair".into()),
+                left_label: None,
+                right_label: None,
             }
         );
+    }
+
+    #[test]
+    fn the_replace_preview_pair_carries_ts_labels_and_swaps_them() {
+        let input = DiffInput::compare_texts_replace_preview(
+            "a".into(),
+            "b".into(),
+            Some(1),
+            "Replace Preview".into(),
+            "Original".into(),
+            "After Replace".into(),
+        );
+        assert_eq!(input.title_parts().0, "Replace Preview");
+        assert_eq!(input.side_labels(), Some(("Original".into(), "After Replace".into())));
+        let swapped = swapped_input(&input).unwrap();
+        assert_eq!(swapped.side_labels(), Some(("After Replace".into(), "Original".into())));
     }
 
     #[test]

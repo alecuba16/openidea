@@ -2196,11 +2196,12 @@ impl FindToolWindow {
                 self.active_tab()
                     .is_none_or(|tab| tab.marks.excluded.contains(&u.key()) || tab.marks.done.contains(&u.key()))
             });
-        // Preview opens the diff, FindToolWindow.tsx Preview (ghost, before
-        // Replace Selected); the event's consumer lives in the shell.
+        // Preview opens the diff, FindToolWindow.tsx previewReplace
+        // ("Preview Replacement", ghost, before Replace Selected); the
+        // event's consumer lives in the shell.
         bar = bar.child(self.action_button(
             "find-replace-preview",
-            "Preview",
+            "Preview Replacement",
             self.confirm_replace_focus_handle.clone(),
             busy || self.active_tab().is_none_or(|tab| tab.selected.is_none()),
             move |find, window, cx| find.preview_replace(window, cx),

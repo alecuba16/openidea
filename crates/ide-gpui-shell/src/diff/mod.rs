@@ -62,19 +62,45 @@ pub enum DiffInput {
         /// The tab's title when the caller has one (diffTitle's data.title
         /// branch, diffInput.ts:195); None keeps the default label.
         title: Option<String>,
+        /// The split sides' labels (diffViewer.ts sideLabel over the
+        /// pair's { text, label }): the replace preview passes
+        /// Original / After Replace; other pairs have none and the split
+        /// body renders no side header row.
+        left_label: Option<String>,
+        right_label: Option<String>,
     },
 }
 
 impl DiffInput {
     /// The before/after pair the replace preview flow opens.
     pub fn compare_texts(before: String, after: String, initial_line: Option<u32>) -> Self {
-        Self::CompareTexts { before, after, initial_line, title: None }
+        Self::CompareTexts { before, after, initial_line, title: None, left_label: None, right_label: None }
     }
 
     /// Same pair with a caller's title, the history commit diff's
     /// "name (parent <-> shortId)" style (diffTitle, diffInput.ts:195).
     pub fn compare_texts_titled(before: String, after: String, initial_line: Option<u32>, title: String) -> Self {
-        Self::CompareTexts { before, after, initial_line, title: Some(title) }
+        Self::CompareTexts { before, after, initial_line, title: Some(title), left_label: None, right_label: None }
+    }
+
+    /// The replace preview's pair (FindToolWindow.tsx previewReplace):
+    /// title Replace Preview, sides Original and After Replace.
+    pub fn compare_texts_replace_preview(
+        before: String,
+        after: String,
+        initial_line: Option<u32>,
+        title: String,
+        left_label: String,
+        right_label: String,
+    ) -> Self {
+        Self::CompareTexts {
+            before,
+            after,
+            initial_line,
+            title: Some(title),
+            left_label: Some(left_label),
+            right_label: Some(right_label),
+        }
     }
 
     /// The title's (key, params) pair (diffTitle, diffInput.ts:193-199):
@@ -94,6 +120,18 @@ impl DiffInput {
                 Some(caller) => (caller.clone(), Vec::new()),
                 None => ("Replace preview".into(), Vec::new()),
             },
+        }
+    }
+
+    /// The split sides' labels (diffViewer.ts sideLabel): a text pair may
+    /// carry them (the replace preview's Original / After Replace); other
+    /// inputs render no side header row.
+    pub fn side_labels(&self) -> Option<(String, String)> {
+        match self {
+            Self::CompareTexts { left_label: Some(left), right_label: Some(right), .. } => {
+                Some((left.clone(), right.clone()))
+            }
+            _ => None,
         }
     }
 
@@ -1658,6 +1696,10 @@ impl DiffView {
         }
         let marks = (self.highlight == HighlightPolicy::Words).then(|| word_marks(rows));
         let (lines, _folds) = split::split_lines(rows, self.collapse, self.expanded_run);
+        // The split sides' labels (DiffEditor.tsx:2281-2299, paneTitle over
+        // the pair's sides): only a labeled text pair (the replace
+        // preview) shows the header row.
+        let side_labels = self.source.as_ref().and_then(|s| s.side_labels());
         div()
             .id("diff-rows-split")
             .flex_1()
@@ -1667,6 +1709,38 @@ impl DiffView {
             .on_key_down(cx.listener(Self::handle_key))
             .flex()
             .flex_col()
+            .children(side_labels.map(|(left, right)| {
+                let left = i18n::text_catalogs(cx).tx(&left, &[]);
+                let right = i18n::text_catalogs(cx).tx(&right, &[]);
+                div()
+                    .id("diff-split-side-labels")
+                    .flex()
+                    .flex_none()
+                    .h(px(typography.lh_code))
+                    .bg(theme.palette.bg_elev)
+                    .border_b_1()
+                    .border_color(theme.hairline())
+                    .child(
+                        div().flex_1().min_w_0().px(px(IslandsTheme::SPACING.one)).flex().items_center().child(
+                            Label::new(left)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                    )
+                    // The panes' hairline divider continues through the
+                    // header row.
+                    .child(div().w(px(1.0)).flex_none().bg(theme.hairline()))
+                    .child(
+                        div().flex_1().min_w_0().px(px(IslandsTheme::SPACING.one)).flex().items_center().child(
+                            Label::new(right)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        ),
+                    )
+                    .into_any_element()
+            }))
             .children(lines.into_iter().enumerate().map(|(view, line)| {
                 match line {
                     SplitLine::Fold { at, hidden } => {

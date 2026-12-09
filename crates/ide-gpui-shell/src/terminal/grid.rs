@@ -268,6 +268,19 @@ impl Grid {
         self.scrollback.len()
     }
 
+    /// Clear Buffer (TerminalView.tsx paneMenu:141, session.clear()): the
+    /// scrollback drops, the screen blanks and the cursor homes. The PTY
+    /// keeps running.
+    pub fn clear(&mut self) {
+        self.scrollback.clear();
+        for row in &mut self.screen {
+            *row = Row::blank(self.cols);
+        }
+        self.cursor_x = 0;
+        self.cursor_y = 0;
+        self.pending_wrap = false;
+    }
+
     /// Row `idx` of the combined scrollback + screen view, oldest first.
     pub fn row(&self, idx: usize) -> Option<&Row> {
         if idx < self.scrollback.len() {
