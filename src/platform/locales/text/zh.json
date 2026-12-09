@@ -13628,5 +13628,14 @@
   "Show IL": "显示 IL",
   "Skipped: {skipped}": "已跳过：{skipped}",
   "and {more} more": "另外 {more} 个",
-  "{count} selected items": "已选择 {count} 个项目"
+  "{count} selected items": "已选择 {count} 个项目",
+  "Voice": "语音",
+  "Enter": "Enter",
+  "Reading speed": "朗读速度",
+  "Slow (0.8×)": "慢速 (0.8×)",
+  "Fast (1.25×)": "快速 (1.25×)",
+  "Faster (1.5×)": "更快 (1.5×)",
+  "Fastest (2×)": "最快 (2×)",
+  "Read replies aloud when they finish": "回复完成后朗读",
+  "In the task you're looking at.": "仅限当前查看的任务。"
 }

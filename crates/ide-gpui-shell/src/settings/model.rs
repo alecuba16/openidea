@@ -26,6 +26,8 @@ pub enum PageId {
     Java,
     JavaScriptRuntime,
     Go,
+    /// Agents › General (tools.tsx:977's `agents.chat` page, title "General").
+    AgentsGeneral,
     /// Agents › Memory (MemoryPage, the TS settings surface's page).
     AgentsMemory,
     /// Agents › Skills (SkillsPage).
@@ -241,6 +243,7 @@ impl PageId {
             Self::Java => "Java",
             Self::JavaScriptRuntime => "JavaScript Runtime",
             Self::Go => "Go",
+            Self::AgentsGeneral => "General",
             Self::AgentsMemory => "Agent Memory",
             Self::AgentsSkills => "Agent Skills",
             Self::AgentsAutomations => "Automations",
@@ -444,6 +447,7 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Java, "Java"),
         (PageId::JavaScriptRuntime, "JavaScript Runtime"),
         (PageId::Go, "Go"),
+        (PageId::AgentsGeneral, "General"),
         (PageId::AgentsMemory, "Agent Memory"),
         (PageId::AgentsSkills, "Agent Skills"),
         (PageId::AgentsAutomations, "Automations"),
@@ -568,6 +572,33 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
             "pyright",
         ],
         PageId::FileTypes => vec!["File name patterns", "Ignored files and folders", "Hashbang patterns"],
+        PageId::AgentsGeneral => vec![
+            "agent",
+            "general",
+            "chat",
+            "claude",
+            "codex",
+            "usage",
+            "quota",
+            "rate limit",
+            "cost",
+            "tokens",
+            "meter",
+            "send",
+            "reasoning",
+            "resume",
+            "interrupted",
+            "recovery",
+            "network",
+            "offline",
+            "width",
+            "font",
+            "voice",
+            "read aloud",
+            "speech",
+            "text to speech",
+            "tts",
+        ],
         PageId::AgentsMemory => vec!["Memory"],
         PageId::AgentsSkills => vec!["Skills"],
         PageId::AgentsAutomations => vec!["Automations"],
@@ -1128,6 +1159,31 @@ impl SettingsRow {
             "terminal.cursorBlink" => bool_text(settings.terminal.cursor_blink),
             "terminal.maxFps" => settings.terminal.max_fps.clone(),
             "terminal.osc52Clipboard" => bool_text(settings.terminal.osc52_clipboard),
+            "agents.networkRetryWindow" => {
+                AGENT_NETWORK_RETRY_WINDOWS[settings.agents.network_retry_window as usize].to_string()
+            }
+            "agents.resumeInterrupted" => {
+                AGENT_RESUME_INTERRUPTED[settings.agents.resume_interrupted as usize].to_string()
+            }
+            "agents.confirmTerminateOnClose" => bool_text(settings.agents.confirm_terminate_on_close),
+            "agents.sendWith" => AGENT_SEND_KEYS[settings.agents.send_with as usize].to_string(),
+            "agents.whileRunning" => AGENT_WHILE_RUNNING[settings.agents.while_running as usize].to_string(),
+            "agents.toolCalls" => AGENT_TOOL_CALLS[settings.agents.tool_calls as usize].to_string(),
+            "agents.thinking" => AGENT_THINKING[settings.agents.thinking as usize].to_string(),
+            "agents.expandToolOutput" => bool_text(settings.agents.expand_tool_output),
+            "agents.smoothText" => bool_text(settings.agents.smooth_text),
+            "agents.fitWindowWidth" => bool_text(settings.agents.fit_window_width),
+            "agents.showContextUsage" => bool_text(settings.agents.show_context_usage),
+            "agents.showUsageLimits" => bool_text(settings.agents.show_usage_limits),
+            "agents.showCost" => bool_text(settings.agents.show_cost),
+            "agents.chatUseUiFont" => bool_text(settings.agents.chat_use_ui_font),
+            "agents.chatFontFamily" => settings.agents.chat_font_family.clone(),
+            "agents.chatFontFallback" => settings.agents.chat_font_fallback.clone(),
+            "agents.chatFontSize" => settings.agents.chat_font_size.to_string(),
+            "agents.codeUseDefaultFont" => bool_text(settings.agents.code_use_default_font),
+            "agents.codeFontFamily" => settings.agents.code_font_family.clone(),
+            "agents.codeFontFallback" => settings.agents.code_font_fallback.clone(),
+            "agents.codeFontSize" => settings.agents.code_font_size.to_string(),
             "mcpServer.enabled" => bool_text(settings.mcp_server.enabled),
             "mcpServer.runWithoutConfirmation" => bool_text(settings.mcp_server.run_without_confirmation),
             "mcpServer.agentTabLimit" => settings.mcp_server.agent_tab_limit.to_string(),
@@ -3969,6 +4025,7 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
             .get(idx)
             .map(|(id, _, has_line_comment)| code_style_language_rows(id, *has_line_comment))
             .unwrap_or_default(),
+        PageId::AgentsGeneral => agents_general_rows(),
         PageId::AgentsMemory
         | PageId::AgentsSkills
         | PageId::AgentsAutomations
@@ -3979,6 +4036,204 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
 
 /// The `database.outputDestination` choices (tools.tsx:836-838).
 pub const DATABASE_OUTPUT_DESTINATIONS: &[&str] = &["databaseOutput", "services"];
+
+/// The `agents.networkRetryWindow` choices (tools.tsx:55
+/// NETWORK_RETRY_WINDOW_OPTIONS); the order matches the serde enum
+/// `NetworkRetryWindow` (ide-core settings.rs:681), so `as usize` indexes it.
+pub const AGENT_NETWORK_RETRY_WINDOWS: &[&str] = &["off", "15m", "1h", "4h", "24h"];
+
+/// The `agents.resumeInterrupted` choices (tools.tsx:62
+/// RESUME_INTERRUPTED_OPTIONS); matches the serde enum
+/// `ResumeInterruptedPolicy` (ide-core settings.rs:710).
+pub const AGENT_RESUME_INTERRUPTED: &[&str] = &["ask", "restart", "window", "off"];
+
+/// The `agents.sendWith` choices (tools.tsx:35 SEND_KEY_OPTIONS); matches
+/// the serde enum `SendKey` (ide-core settings.rs:654).
+pub const AGENT_SEND_KEYS: &[&str] = &["enter", "modEnter"];
+
+/// The `agents.whileRunning` choices (tools.tsx:44 WHILE_RUNNING_OPTIONS);
+/// matches the serde enum `WhileRunning` (ide-core settings.rs:662).
+pub const AGENT_WHILE_RUNNING: &[&str] = &["queue", "steer"];
+
+/// The `agents.toolCalls` choices (tools.tsx:68 TOOL_CALL_OPTIONS); matches
+/// the serde enum `ToolCallDisplay` (ide-core settings.rs:643).
+pub const AGENT_TOOL_CALLS: &[&str] = &["grouped", "each"];
+
+/// The `agents.thinking` choices (tools.tsx:72 THINKING_OPTIONS); matches
+/// the serde enum `ThinkingDisplay` (ide-core settings.rs:632).
+pub const AGENT_THINKING: &[&str] = &["auto", "expanded", "collapsed"];
+
+/// The Agents › General page rows (tools.tsx:977's `agents.chat` page). No
+/// `projectScope` on the TS PageSpec, so every row is Global scope. Not
+/// ported: the Voice section's dictation button, Read Aloud voice, reading
+/// speed and read-replies rows (`agents.dictationButton`, `readAloudVoice`,
+/// `agents.readAloudSpeed`, `agents.readRepliesAloud`): ide-core's
+/// AgentSettings (settings.rs:96) has no matching fields, so the settings
+/// store cannot persist them. The Font rows' "configured in Appearance"
+/// note and the chat font's disabled-when-Use-interface-font behaviour are
+/// widget state the port's flat row inputs do not carry; the keys persist
+/// the same either way.
+pub fn agents_general_rows() -> Vec<SettingsRow> {
+    vec![
+        // Session Recovery (tools.tsx:1015).
+        SettingsRow {
+            key: "agents.networkRetryWindow",
+            label: "Auto-retry window on network drop",
+            hint: "While offline, active turns pause and automatically resume once connectivity returns within this window.",
+            kind: RowKind::Enum(AGENT_NETWORK_RETRY_WINDOWS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.resumeInterrupted",
+            label: "When reopening a project with interrupted tasks",
+            hint: "Tasks waiting for tool permission or sharing a local checkout always ask before resuming.",
+            kind: RowKind::Enum(AGENT_RESUME_INTERRUPTED),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.confirmTerminateOnClose",
+            label: "Confirm before closing window with running agent tasks",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        // Sending (tools.tsx:1035).
+        SettingsRow {
+            key: "agents.sendWith",
+            label: "Send messages with",
+            hint: "",
+            kind: RowKind::Enum(AGENT_SEND_KEYS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.whileRunning",
+            label: "While the agent works, sending",
+            hint: "For the other choice, press \u{2318}\u{21b5} (or \u{2318}\u{21e7}\u{21b5} when sending with \u{2318}\u{21b5}).",
+            kind: RowKind::Enum(AGENT_WHILE_RUNNING),
+            scope: SettingsScope::Global,
+        },
+        // Conversation (tools.tsx:1071).
+        SettingsRow {
+            key: "agents.toolCalls",
+            label: "Tool calls",
+            hint: "",
+            kind: RowKind::Enum(AGENT_TOOL_CALLS),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.thinking",
+            label: "Reasoning",
+            hint: "",
+            kind: RowKind::Enum(AGENT_THINKING),
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.expandToolOutput",
+            label: "Show tool output without opening it",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.smoothText",
+            label: "Reveal streaming text smoothly",
+            hint: "Text appears at a steady pace instead of in bursts.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.fitWindowWidth",
+            label: "Fit conversation to the window width",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        // Shown in the Task Header (tools.tsx:1094).
+        SettingsRow {
+            key: "agents.showContextUsage",
+            label: "Context window usage",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.showUsageLimits",
+            label: "Usage limits",
+            hint: "5-hour and weekly limits, when the agent reports them (Claude Code).",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.showCost",
+            label: "Session cost",
+            hint: "As the agent reports it, at API pricing.",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        // Font: the ChatTextFont component (tools.tsx:399), keys
+        // schema.ts:592-595; the size limit is workflowSettings.ts:310
+        // (`agentChatFontSize: { min: 6, max: 72 }`).
+        SettingsRow {
+            key: "agents.chatUseUiFont",
+            label: "Use interface font",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.chatFontFamily",
+            label: "Font",
+            hint: "",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.chatFontFallback",
+            label: "Fallback font",
+            hint: "Used for characters the main font lacks.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.chatFontSize",
+            label: "Size",
+            hint: "",
+            kind: RowKind::Number(6.0, 72.0),
+            scope: SettingsScope::Global,
+        },
+        // Code Font: the ChatCodeFont component (tools.tsx:469), keys
+        // schema.ts:597-600; size limit workflowSettings.ts:311
+        // (`agentCodeFontSize: { min: 6, max: 72 }`).
+        SettingsRow {
+            key: "agents.codeUseDefaultFont",
+            label: "Use default code font",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.codeFontFamily",
+            label: "Font",
+            hint: "",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.codeFontFallback",
+            label: "Fallback font",
+            hint: "Used for characters the main font lacks.",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "agents.codeFontSize",
+            label: "Size",
+            hint: "",
+            kind: RowKind::Number(6.0, 72.0),
+            scope: SettingsScope::Global,
+        },
+    ]
+}
 
 /// The Database page rows (tools.tsx:823-842's `tools.database` page). The
 /// Query Output select is the TS page's own row; `database.inEditorResults`
@@ -5343,8 +5598,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            198,
-            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the .NET page, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
+            199,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the .NET page, the four language pages, the six agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
@@ -5391,45 +5646,46 @@ mod tests {
         assert_eq!(all[41], (PageId::Java, "Java"));
         assert_eq!(all[42], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
         assert_eq!(all[43], (PageId::Go, "Go"));
-        assert_eq!(all[44], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[45], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[46], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[47], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[48], (PageId::AgentPlugins, "Agent Plugins"));
-        assert_eq!(all[49], (PageId::HttpProxy, "HTTP Proxy"));
-        assert_eq!(all[50], (PageId::SettingsSync, "Settings Sync"));
-        assert_eq!(all[51], (PageId::ProjectTrust, "Project Trust"));
-        assert_eq!(all[52], (PageId::FileColors, "File Colors"));
-        assert_eq!(all[53], (PageId::ScopesPage, "Scopes"));
-        assert_eq!(all[54], (PageId::BuildCompiler, "Compiler"));
-        assert_eq!(all[56], (PageId::BuildToolchains, "Toolchains"));
-        assert_eq!(all[63], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[64], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[65], (PageId::BuildMaven, "Maven"));
-        assert_eq!(all[66], (PageId::BuildDeployment, "Deployment"));
-        assert_eq!(all[67], (PageId::BuildDeploymentOptions, "Options"));
-        assert_eq!(all[68], (PageId::ToolsActionsOnSave, "Actions on Save"));
-        assert_eq!(all[69], (PageId::ToolsDownloadSources, "Download Mirrors"));
-        assert_eq!(all[70], (PageId::ToolsExternalTools, "External Tools"));
-        assert_eq!(all[71], (PageId::ToolsExternalDiff, "External Diff Tools"));
-        assert_eq!(all[72], (PageId::ToolsRemoteDevelopment, "Remote Development"));
-        assert_eq!(all[73], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[74], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[77], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[78], (PageId::EditorInspections, "Inspections"));
-        assert_eq!(all[83], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[44], (PageId::AgentsGeneral, "General"));
+        assert_eq!(all[45], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[46], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[47], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[48], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[49], (PageId::AgentPlugins, "Agent Plugins"));
+        assert_eq!(all[50], (PageId::HttpProxy, "HTTP Proxy"));
+        assert_eq!(all[51], (PageId::SettingsSync, "Settings Sync"));
+        assert_eq!(all[52], (PageId::ProjectTrust, "Project Trust"));
+        assert_eq!(all[53], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[54], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[55], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[57], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[64], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[65], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[66], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[67], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[68], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[69], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[70], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[71], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[72], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[73], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[74], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[75], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[78], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[79], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[84], (PageId::VcsSvn, "Subversion"));
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[84], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[85], (PageId::Markdown, "Markdown"));
-        assert_eq!(all[86], (PageId::JsonSchemas, "JSON Schema Mappings"));
-        assert_eq!(all[87], (PageId::LanguagesServers, "Language Servers"));
-        assert_eq!(all[88], (PageId::Prettier, "Prettier"));
-        assert_eq!(all[100], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[101], (PageId::Zig, "Zig"));
-        assert_eq!(all[102], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[103], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[104], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[197], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[85], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[86], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[87], (PageId::JsonSchemas, "JSON Schema Mappings"));
+        assert_eq!(all[88], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[89], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[101], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[102], (PageId::Zig, "Zig"));
+        assert_eq!(all[103], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[104], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[105], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[198], (PageId::CodeStyleLanguage(93), "Zig"));
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
@@ -5588,6 +5844,60 @@ mod tests {
         assert_eq!(row.display_value(&Settings::default()), "true", "the struct defaults to true");
         assert_eq!(row.raw("true").as_deref(), Some("true"));
         assert!(active_page_rows(PageId::Terminal).iter().any(|r| r.key == "terminal.osc52Clipboard"));
+    }
+
+    #[test]
+    fn agents_general_page_rows_match_tools_tsx_and_round_trip() {
+        // tools.tsx:977's `agents.chat` page, TS title "General", Global
+        // scope (the PageSpec has no `projectScope`). Every key lives in
+        // ide-core's AgentSettings, so `settings_set` persists it.
+        let rows = active_page_rows(PageId::AgentsGeneral);
+        assert_eq!(rows.len(), 21);
+        let keys: Vec<&str> = rows.iter().map(|r| r.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "agents.networkRetryWindow",
+                "agents.resumeInterrupted",
+                "agents.confirmTerminateOnClose",
+                "agents.sendWith",
+                "agents.whileRunning",
+                "agents.toolCalls",
+                "agents.thinking",
+                "agents.expandToolOutput",
+                "agents.smoothText",
+                "agents.fitWindowWidth",
+                "agents.showContextUsage",
+                "agents.showUsageLimits",
+                "agents.showCost",
+                "agents.chatUseUiFont",
+                "agents.chatFontFamily",
+                "agents.chatFontFallback",
+                "agents.chatFontSize",
+                "agents.codeUseDefaultFont",
+                "agents.codeFontFamily",
+                "agents.codeFontFallback",
+                "agents.codeFontSize",
+            ]
+        );
+        assert!(rows.iter().all(|r| r.scope == SettingsScope::Global));
+        let retry = rows.iter().find(|r| r.key == "agents.networkRetryWindow").unwrap();
+        assert_eq!(retry.label, "Auto-retry window on network drop");
+        assert!(matches!(retry.kind, RowKind::Enum(AGENT_NETWORK_RETRY_WINDOWS)));
+        assert_eq!(retry.display_value(&Settings::default()), "1h", "the enum's default");
+        assert_eq!(retry.raw("15m").as_deref(), Some("\"15m\""));
+        let size = rows.iter().find(|r| r.key == "agents.chatFontSize").unwrap();
+        assert!(matches!(size.kind, RowKind::Number(6.0, 72.0)));
+        assert_eq!(size.display_value(&Settings::default()), "13", "agentSettings.ts:22's default");
+        assert_eq!(size.raw("80"), None, "outside workflowSettings.ts:310's limit");
+        let family = rows.iter().find(|r| r.key == "agents.chatFontFamily").unwrap();
+        assert_eq!(family.display_value(&Settings::default()), "Inter", "agentSettings.ts:20's default");
+        let mut settings = Settings::default();
+        settings.agents.chat_use_ui_font = false;
+        settings.agents.chat_font_size = 16;
+        let use_ui = rows.iter().find(|r| r.key == "agents.chatUseUiFont").unwrap();
+        assert_eq!(use_ui.display_value(&settings), "false");
+        assert_eq!(size.display_value(&settings), "16");
     }
 
     #[test]
