@@ -2285,6 +2285,23 @@ impl Shell {
         })
         .detach();
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
+        // run/dialogs.tsx: the pane hands the "Process 'x' Is Running"
+        // decision over (ConfirmRerunNeeded, store.ts:1107-1112); the
+        // shell owns the dialog (the TS overlay composes over the
+        // workbench, the port over the shell's prompt host).
+        {
+            let run_events = run.clone();
+            cx.subscribe_in(&run_events, window, |shell, _, event, window, cx| match event {
+                ide_gpui_shell::run::pane::RunPaneEvent::ConfirmRerunNeeded { config, live, reuse: _ } => {
+                    shell.confirm_rerun(config.clone(), live.clone(), window, cx);
+                }
+                ide_gpui_shell::run::pane::RunPaneEvent::StartFailed { config, message } => {
+                    shell.run_start_remedies(config.clone(), message.clone(), window, cx);
+                }
+                ide_gpui_shell::run::pane::RunPaneEvent::Exited { .. } => {}
+            })
+            .detach();
+        }
         let services: Entity<ide_gpui_shell::run::ServicesPane> =
             cx.new(|cx| ide_gpui_shell::run::ServicesPane::new(run.clone(), window, cx));
         let ports: Entity<ide_gpui_shell::ports::PortsPane> =
@@ -14349,6 +14366,193 @@ impl Shell {
         overlay.update(cx, |overlay, cx| overlay.focus_input(window, cx));
         self.run_anything = Some(overlay);
         cx.notify();
+    }
+
+    /// The "Process 'x' Is Running" confirm (run/dialogs.tsx:34
+    /// `confirmRerun` over store.ts:1107-1112): a start that would stop
+    /// the config's live instances asks first. The settings gate reads
+    /// `run.confirmRerun` off the effective settings (workflowSettings in
+    /// TS): when it is off, the instances stop and the run starts without
+    /// asking. OK stops them and starts the config again; the checkbox
+    /// turns the setting off globally (dialogs.tsx:46 `settingsSet("global",
+    /// "run.confirmRerun", "false")`). Cancel keeps them, nothing runs.
+    fn confirm_rerun(
+        &mut self,
+        config: ide_run::RunConfig,
+        live: Vec<(u64, ide_core::RunId)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let run = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None });
+        let Some(run) = run else { return };
+        let settings = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
+        let instances = live.len() as u32;
+        if !settings.run.confirm_rerun {
+            run.update(cx, |pane, cx| pane.stop_tabs(&live, cx));
+            let name = config.name.clone();
+            run.update(cx, |pane, cx| pane.start_selected_config(config, &name, window, cx));
+            return;
+        }
+        let spec = ide_gpui_shell::run::dialogs::confirm_rerun_spec(&config.name, instances, cx);
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let run = (if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return });
+                // dialogs.tsx:44-51: the checkbox persists the choice,
+                // the answer itself says stop-and-rerun.
+                if result.checked {
+                    let host = ide_gpui::platform::ipc::host(cx);
+                    let runtime = host.runtime.clone();
+                    runtime.spawn_blocking(move || {
+                        let _ = ide_host::ops::project::settings_set(
+                            &host,
+                            WindowRegistry::MAIN,
+                            SettingsScope::Global,
+                            "run.confirmRerun".to_string(),
+                            "false".to_string(),
+                        );
+                    });
+                }
+                run.update(cx, |pane, cx| pane.stop_tabs(&live, cx));
+                let name = config.name.clone();
+                run.update(cx, |pane, cx| pane.start_selected_config(config, &name, window, cx));
+                cx.notify();
+            },
+            |_shell, _window, _cx| {
+                // Cancel keeps the instances running, nothing starts
+                // (store.ts:1112's early return).
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The SSH remedies of a failed remote start (remote.ts:195
+    /// `startWithRemedies`, each at most once): an unknown host key asks
+    /// "Unknown SSH Host" (remote.ts:169 `confirmTrust`), a missing
+    /// password or passphrase opens the SSH secret prompt
+    /// (run/dialogs.tsx:63 `promptSecret`, the message is the backend's
+    /// error, the Save checkbox prefills the configuration's `saveSecret`).
+    /// A stored answer retries the start; a declined prompt or an
+    /// unclassifiable error leaves the tab's failure as it is.
+    fn run_start_remedies(
+        &mut self,
+        config: ide_run::RunConfig,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ide_gpui_shell::run::dialogs::{StartRemedy, secret_save_flag, ssh_config_of, start_remedy};
+        let Some(remedy) = start_remedy(&message) else { return };
+        let Some(ssh_config) = ssh_config_of(&config, cx) else { return };
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        match remedy {
+            StartRemedy::TrustHost => {
+                // remote.ts:169-174: the backend's line plus the fixed
+                // warning, OK reads "Trust and Connect".
+                let warning = tx.tx(
+                    "The authenticity of the host cannot be established. Trust it and add the key to ~/.ssh/known_hosts?",
+                    &[],
+                );
+                let spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(
+                    tx.tx("Unknown SSH Host", &[]).to_string(),
+                    format!("{message}. {warning}"),
+                )
+                .with_ok_label(tx.tx("Trust and Connect", &[]).to_string());
+                let ssh = ssh_config.clone();
+                self.open_prompt(
+                    spec,
+                    move |shell, _result, window, cx| {
+                        shell.ssh_trust_and_retry(ssh, config, window, cx);
+                    },
+                    |_shell, _window, _cx| {
+                        // Declined: the tab keeps the original error
+                        // (remote.ts:208's rethrow).
+                    },
+                    window,
+                    cx,
+                );
+            }
+            StartRemedy::SshSecret => {
+                // run/dialogs.tsx:71 SecretDialog: title "SSH
+                // Authentication", OK "Connect" (disabled empty), the
+                // Save checkbox from the configuration's saveSecret.
+                let save = secret_save_flag(&ssh_config, cx);
+                let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::secret(message, save);
+                spec.label = Some(tx.tx("Password or passphrase", &[]).to_string());
+                self.open_prompt(
+                    spec,
+                    move |shell, result, window, cx| {
+                        shell.ssh_secret_and_retry(ssh_config, result.value, result.checked, config, window, cx);
+                    },
+                    |_shell, _window, _cx| {
+                        // Cancelled: the tab keeps the original error.
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Trust and Connect's OK (remote.ts:207 `trustHost` then the retry):
+    /// `ssh_trust_host` records the key, the start runs again.
+    fn ssh_trust_and_retry(
+        &mut self,
+        ssh_config: String,
+        config: ide_run::RunConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let trust = runtime.spawn_blocking({
+            let host = host.clone();
+            move || host.runtime.block_on(ide_host::ops::ssh::ssh_trust_host(&host, ssh_config))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = trust.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message));
+            let _ = this.update_in(cx, move |shell: &mut Shell, window, cx| {
+                if outcome.is_ok() {
+                    shell.retry_run_start(config, window, cx);
+                } else {
+                    let message = i18n::text_catalogs(cx).tx("Could not save credential", &[]).to_string();
+                    ide_gpui_shell::notifications::notify(NotificationLevel::Error, &message, outcome.err());
+                    shell.refresh_notifications(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The secret prompt's Connect (remote.ts:212 `setSecret` then the
+    /// retry): `ssh_set_secret` stores the answer, the start runs again.
+    fn ssh_secret_and_retry(
+        &mut self,
+        ssh_config: String,
+        secret: String,
+        save: bool,
+        config: ide_run::RunConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        runtime.spawn_blocking(move || {
+            ide_host::ops::ssh::ssh_set_secret(&host, WindowRegistry::MAIN, ssh_config, Some(secret), save)
+        });
+        self.retry_run_start(config, window, cx);
+    }
+
+    /// The start after a remedy (remote.ts:199's `start` retry): the
+    /// ungated path, the confirm already happened for this config.
+    fn retry_run_start(&mut self, config: ide_run::RunConfig, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None }) else {
+            return;
+        };
+        let name = config.name.clone();
+        run.update(cx, |pane, cx| pane.start_selected_config(config, &name, window, cx));
     }
 
     /// Opens the Run/Debug Configuration chooser (ConfigChooser.tsx's

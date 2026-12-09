@@ -154,8 +154,12 @@ pub fn start_run(cx: &App, config: RunConfig) -> tokio::task::JoinHandle<StartOu
     }));
     let channel = stream.ops_channel::<OutputChunk>();
     runtime.spawn(async move {
-        let Ok(info) = run_start(&host, WindowRegistry::MAIN, config, channel, Some(request)).await else {
-            return Err("run_start failed".to_string());
+        let info = match run_start(&host, WindowRegistry::MAIN, config, channel, Some(request)).await {
+            Ok(info) => info,
+            // The host's message verbatim (remote.ts:199 startRemedy reads
+            // it: the SSH host-key / password / passphrase prefixes the
+            // secret prompts classify).
+            Err(error) => return Err(error.message),
         };
         Ok(RunSession { info, queue, _output: Some(subscription) })
     })

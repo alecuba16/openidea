@@ -80,9 +80,28 @@ const TOOLBAR_HEIGHT: f32 = 30.0;
 
 /// What the pane tells the shell about: the run's exit, for tool window
 /// state (tab titles, rerun availability).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RunPaneEvent {
-    Exited { run: RunId, code: Option<i32> },
+    Exited {
+        run: RunId,
+        code: Option<i32>,
+    },
+    /// A rerun of `config` would stop `live` running instances of it
+    /// (store.ts:1103-1113, the pre-start confirm): the shell owns the
+    /// dialog, so the pane hands the decision over. `reuse` is the tab
+    /// the rerun restarts, excluded from the live count.
+    ConfirmRerunNeeded {
+        config: ide_run::RunConfig,
+        live: Vec<(u64, RunId)>,
+        reuse: Option<u64>,
+    },
+    /// A start failed with the host's verbatim `message` (remote.ts:195
+    /// `startWithRemedies`): the shell offers the SSH host-key trust or
+    /// secret prompt the error classifies and retries.
+    StartFailed {
+        config: ide_run::RunConfig,
+        message: String,
+    },
 }
 
 impl EventEmitter<RunPaneEvent> for RunPane {}
@@ -188,6 +207,9 @@ struct RunTab {
     /// The started config's target (updatableRunning skips targeted runs,
     /// updatePolicies' `!config.target`).
     target: Option<String>,
+    /// The started config's id: the rerun confirm counts the config's
+    /// live tabs (store.ts:1103's `s.config.id === config.id`).
+    config_id: String,
     /// The tab's own console buffer (SessionRuntime.console, store.ts:153):
     /// filled only by this tab's run, never reset on select.
     console: ConsoleModel,
@@ -548,6 +570,41 @@ impl RunPane {
         cx.notify();
     }
 
+    /// The live tabs of `config_id` for the rerun confirm (store.ts:1103:
+    /// the config's live sessions), the reused tab excluded when given.
+    /// `(tab_id, host run id)` pairs; the caller stops them and restarts.
+    pub fn live_config_tabs(&self, config_id: &str, reuse: Option<u64>) -> Vec<(u64, RunId)> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.config_id == config_id && tab.state.is_live() && Some(tab.id) != reuse)
+            .filter_map(|tab| self.sessions.get(&tab.id).map(|s| (tab.id, s.id())))
+            .collect()
+    }
+
+    /// The active tab's id, the rerun path's reused session.
+    pub fn active_tab_id(&self) -> Option<u64> {
+        self.active_tab
+    }
+
+    /// The config started by `tab_id` (rerunSession's session config,
+    /// store.ts:1903 `rerunConfig(session)`): the config list is keyed by
+    /// id, a temporary config (run_temporary) reports none.
+    pub fn config_of_tab(&self, tab_id: u64) -> Option<ide_run::RunConfig> {
+        let tab = self.tabs.iter().find(|tab| tab.id == tab_id)?;
+        self.configs.iter().find(|c| c.id == tab.config_id).cloned()
+    }
+
+    /// Stop the run sessions backing `tabs` (stopSession per instance,
+    /// store.ts:1113). The exits land through the per-tab RunExited
+    /// watches as ever; a session not yet started (Starting before the
+    /// host answered) has nothing to stop, its tab stays until the exit
+    /// or failure folds in.
+    pub fn stop_tabs(&self, tabs: &[(u64, RunId)], cx: &mut Context<Self>) {
+        for (_, run_id) in tabs {
+            stop_run(&self.host_host(cx), &self.runtime(cx), *run_id);
+        }
+    }
+
     /// The selected config's name, the run widget's label
     /// (RunWidget.tsx's selectedName); `None` without a selection, the
     /// widget then shows the placeholder instead.
@@ -604,7 +661,45 @@ impl RunPane {
         self.start_config(config, &name, window, cx);
     }
 
+    /// Starts `config` without the parallel-run confirm (the TS flow's
+    /// post-confirm restart, store.ts:1113's stop-then-start): the
+    /// gate in `start_config` would ask again over the already-stopped
+    /// instances.
+    pub fn start_selected_config(
+        &mut self,
+        config: ide_run::RunConfig,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_config_ungated(config, name, window, cx);
+    }
+
     fn start_config(&mut self, config: ide_run::RunConfig, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // store.ts:1103-1112: a configuration that doesn't allow parallel
+        // runs asks before its live instances are stopped. The shell owns
+        // the "Process 'x' Is Running" dialog (ConfirmRerunNeeded); a
+        // start with nothing live, or a config that allows parallel runs,
+        // goes straight through.
+        if !config.allow_parallel {
+            let reuse = self.active_tab;
+            let live = self.live_config_tabs(&config.id, reuse);
+            if !live.is_empty() {
+                cx.emit(RunPaneEvent::ConfirmRerunNeeded { config, live, reuse });
+                cx.notify();
+                return;
+            }
+        }
+        self.start_config_ungated(config, name, window, cx);
+    }
+
+    fn start_config_ungated(
+        &mut self,
+        config: ide_run::RunConfig,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // RunTabs (RunView.tsx:565): a start opens a new session tab and
         // switches to it; live runs keep running (the TS closeRunTab only
         // stops on close, not on switching). The old "one pane one run"
@@ -620,6 +715,7 @@ impl RunPane {
             kind: config.kind.clone(),
             args: config.args.clone(),
             target: config.extras.target.clone(),
+            config_id: config.id.clone(),
             console: ConsoleModel::default(),
             paused: None,
             stdin_closed: false,
@@ -660,7 +756,16 @@ impl RunPane {
             }
             Err(message) => {
                 if let Some(tab) = tab_id.and_then(|id| self.tabs.iter_mut().find(|t| t.id == id)) {
-                    tab.state = tab.state.on_start_failure(message);
+                    tab.state = tab.state.on_start_failure(message.clone());
+                }
+                // remote.ts:195 `startWithRemedies`: a failed remote start
+                // whose error names a missing SSH secret or an unknown host
+                // key asks and retries. The shell owns the prompts
+                // (run/dialogs.tsx:63 `promptSecret`); the config is the
+                // one the tab just tried (its config_id), the message the
+                // host's verbatim.
+                if let Some(config) = tab_id.and_then(|id| self.config_of_tab(id)) {
+                    cx.emit(RunPaneEvent::StartFailed { config, message });
                 }
             }
         }
@@ -876,11 +981,15 @@ impl RunPane {
         true
     }
 
-    /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1771): restart the
+    /// Rerun (RunView.tsx:293, `rerunSession` store.ts:1903): restart the
     /// active tab's configuration as a fresh session tab, the TS shape
     /// (rerunSession re-runs the config; the tabs list gains a row).
+    /// A config that allows parallel runs starts at once (store.ts:1103);
+    /// otherwise the live instances of it ask first (store.ts:1107-1112,
+    /// `ConfirmRerunNeeded` to the shell, which owns the dialog).
     pub fn rerun(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(config) = self.configs.get(self.selected).cloned() else { return };
+        let Some(tab_id) = self.active_tab else { return };
+        let Some(config) = self.config_of_tab(tab_id) else { return };
         let name = config.name.clone();
         self.start_config(config, &name, window, cx);
     }
@@ -2253,6 +2362,7 @@ mod tests {
             kind: kind.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
             target: target.map(str::to_string),
+            config_id: String::new(),
             console: Default::default(),
             paused: None,
             stdin_closed: false,
@@ -2316,6 +2426,7 @@ mod tests {
                 kind: "npm".into(),
                 args: Vec::new(),
                 target: None,
+                config_id: String::new(),
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
@@ -2327,6 +2438,7 @@ mod tests {
                 kind: "npm".into(),
                 args: Vec::new(),
                 target: None,
+                config_id: String::new(),
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
@@ -2338,6 +2450,7 @@ mod tests {
                 kind: "npm".into(),
                 args: Vec::new(),
                 target: None,
+                config_id: String::new(),
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,

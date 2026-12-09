@@ -8869,5 +8869,13 @@
   "Specify Inspection Scope": "Specify Inspection Scope",
   "Structural Replace": "Structural Replace",
   "Structural Search": "Structural Search",
-  "{count} selected items": "{count} selected items"
+  "{count} selected items": "{count} selected items",
+  "Stop and Rerun": "Stop and Rerun",
+  "Do not ask again": "Do not ask again",
+  "Password or passphrase": "Password or passphrase",
+  "Process '{name}' Is Running": "Process '{name}' Is Running",
+  "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?": "'{name}' is not allowed to run in parallel.\nWould you like to stop {count} running instances?",
+  "'{name}' is not allowed to run in parallel.\nWould you like to stop the running one?": "'{name}' is not allowed to run in parallel.\nWould you like to stop the running one?",
+  "Unknown SSH Host": "Unknown SSH Host",
+  "Trust and Connect": "Trust and Connect"
 }
