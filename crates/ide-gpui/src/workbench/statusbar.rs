@@ -859,6 +859,7 @@ mod tests {
                 "editor.indent",
                 "vim.mode",
                 "python.interpreter",
+                "macros.recording",
             ]
         );
         // Defaults match the reference declarations.
