@@ -8,8 +8,9 @@ use gpui_kit::gpui::{
     IntoElement, Pixels, Point, TitlebarOptions, WindowAppearance, WindowBounds, prelude::FluentBuilder, size,
 };
 use gpui_kit::{
-    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, KeyDownEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, WindowOptions, div, px,
+    App, AppContext, Bounds, ClickEvent, Context, Div, Entity, Focusable, ImageSource, InteractiveElement,
+    KeyDownEvent, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Task, Window, WindowOptions, div, img, px,
 };
 use ide_build::compile::BuildKind;
 use ide_core::event::DebugEvent;
@@ -193,6 +194,15 @@ struct Shell {
     /// The interpreter widget's menu (PythonStatus.tsx's Menu).
     interpreter_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     interpreter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// Appearance › Background Image: the effective config
+    /// (appearanceRuntime.ts applyBackgroundImage's source of truth).
+    background_image: ide_core::settings::BackgroundImageSettings,
+    /// The decoded image behind the workbench; `None` when the path is
+    /// empty or the file cannot be read or decoded.
+    background_pixels: Option<std::sync::Arc<gpui_kit::RenderImage>>,
+    /// The in-flight image load (fs_read_image + decode); replaces the
+    /// previous task so a path change cancels the stale read.
+    background_load: Option<gpui_kit::gpui::Task<()>>,
     /// The line-separator widget's menu (StatusItems.tsx LineEndingStatus).
     line_ending_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     line_ending_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
@@ -2272,6 +2282,9 @@ impl Shell {
                 // theme, so the boot theme already carries the zoom.
                 shell.zoom = ide_gpui_shell::zoom::normalize_zoom(mode_and_zoom.1);
                 shell.apply_theme(mode_and_zoom.0, cx);
+                // The workbench's background image loads on boot like the
+                // theme (appearanceRuntime.ts runs on mount too).
+                shell.refresh_background_image(cx);
             })
             .ok();
         })
@@ -3934,7 +3947,65 @@ impl Shell {
         cx.subscribe_in(&dialog, window, |shell, _, event: &InterpreterEvent, window, cx| match event {
             InterpreterEvent::Added(path) => {
                 shell.add_interpreter_dialog = None;
-                let _ = path;
+                // PythonInterpreterPage.tsx:483-485 onAdded: the picked
+                // path leaves languages.python.hiddenInterpreters (a
+                // re-added interpreter becomes visible again) and joins the
+                // IDE-wide languages.python.interpreters list, then becomes
+                // the project interpreter (interpreters/status.rs select).
+                let host = ipc::host(cx).clone();
+                let runtime = host.runtime.clone();
+                let message = i18n::text_catalogs(cx).tx("Cannot select Python interpreter", &[]);
+                let path = path.clone();
+                runtime.spawn_blocking(move || {
+                    let set_list = |key: &str, list: Vec<String>| {
+                        let raw = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+                        let _ = ide_host::ops::project::settings_set(
+                            &host,
+                            WindowRegistry::MAIN,
+                            ide_workspace::settings::SettingsScope::Global,
+                            key.to_string(),
+                            raw,
+                        );
+                    };
+                    let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
+                    let same = |candidate: &str| {
+                        candidate.trim_end_matches('/').eq_ignore_ascii_case(path.trim_end_matches('/'))
+                    };
+                    let hidden: Vec<String> = settings
+                        .languages
+                        .python
+                        .hidden_interpreters
+                        .iter()
+                        .filter(|candidate| !same(candidate))
+                        .cloned()
+                        .collect();
+                    let mut interpreters: Vec<String> = settings
+                        .languages
+                        .python
+                        .interpreters
+                        .iter()
+                        .filter(|candidate| !same(candidate))
+                        .cloned()
+                        .collect();
+                    interpreters.push(path.clone());
+                    set_list("languages.python.hiddenInterpreters", hidden);
+                    set_list("languages.python.interpreters", interpreters);
+                    let raw_path = serde_json::to_string(&path).unwrap_or_default();
+                    if let Err(e) = ide_host::ops::project::settings_set(
+                        &host,
+                        WindowRegistry::MAIN,
+                        ide_workspace::settings::SettingsScope::Project,
+                        "languages.python.interpreter".to_string(),
+                        raw_path,
+                    ) {
+                        let body = e.to_string();
+                        ide_gpui_shell::notifications::notify(
+                            ide_gpui_shell::notifications::NotificationLevel::Error,
+                            &message,
+                            Some(body),
+                        );
+                    }
+                });
                 shell.focus_editor_after_overlay(window, cx);
                 cx.notify();
             }
@@ -5906,6 +5977,37 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Re-reads appearance.backgroundImage and reloads the painted image
+    /// (appearanceRuntime.ts applyBackgroundImage). The image decodes off
+    /// the UI thread; the config itself applies on the next render. A
+    /// failing or empty path clears the pixels (no image painted).
+    fn refresh_background_image(&mut self, cx: &mut Context<Self>) {
+        let settings = settings_get_global(&ide_gpui::platform::ipc::host(cx));
+        self.background_image = settings.appearance.background_image.clone();
+        let path = std::path::PathBuf::from(&self.background_image.path);
+        if self.background_image.path.is_empty() {
+            self.background_pixels = None;
+            cx.notify();
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        self.background_load = Some(cx.spawn(async move |this, cx| {
+            let read_host = host.clone();
+            let read_path = path.clone();
+            let data_url = ide_host::ops::bytes::fs_read_image(&read_host, read_path).await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                shell.background_load = None;
+                shell.background_pixels = match data_url {
+                    Ok(data_url) => ide_gpui_shell::viewers::image::decode_data_url(&data_url)
+                        .map(|pixels| ide_gpui_shell::diff::image_diff::render_image_of(&pixels)),
+                    Err(_) => None,
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// One memory-indicator refresh (MemoryStatus.tsx's startPolling →
@@ -22919,7 +23021,38 @@ impl Render for Shell {
         // The dispatcher consumes keys through the registered actions
         // (commit B); the attached element records the focus path dispatch
         // walks to resolve a binding's target pane.
-        let mut root = key_adapter::attach(div().id("shell-root").relative().size_full().child(shell));
+        // Workbench background image (appearance.backgroundImage in the
+        // TypeScript IDE): an image layer behind everything, honoring the
+        // opacity / fill / anchor values from the appearance settings.
+        // gpui's img has no tiling, so the TypeScript "tile" fill falls
+        // back to a scaled cover.
+        let background_layer = self.background_pixels.as_ref().map(|render_image| {
+            let bg = &self.background_image;
+            let opacity = (bg.opacity.min(100) as f32) / 100.0;
+            let fit = match bg.fill.as_str() {
+                "plain" => ObjectFit::ScaleDown,
+                "tile" => ObjectFit::Cover,
+                _ => ObjectFit::Cover, // "scale" and unknown values
+            };
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .map(|d| match bg.anchor.as_str() {
+                    "top-left" => d.items_start().justify_start(),
+                    "top" => d.items_start().justify_center(),
+                    "top-right" => d.items_start().justify_end(),
+                    "left" => d.items_center().justify_start(),
+                    "right" => d.items_center().justify_end(),
+                    "bottom-left" => d.items_end().justify_start(),
+                    "bottom" => d.items_end().justify_center(),
+                    "bottom-right" => d.items_end().justify_end(),
+                    _ => d.items_center().justify_center(), // "center" and unknown
+                })
+                .child(img(ImageSource::Render(render_image.clone())).object_fit(fit).size_full().opacity(opacity))
+        });
+        let mut root =
+            key_adapter::attach(div().id("shell-root").relative().size_full().children(background_layer).child(shell));
         // Bare Shift never reaches on_key_down (GPUI delivers it as a
         // ModifiersChanged event), so the double-shift detector hooks the
         // modifiers stream; the gesture opens the overlay here.
@@ -24108,6 +24241,43 @@ fn main() {
                         }
                     })
                     .detach();
+                    // appearance.backgroundImage (appearanceRuntime.ts's
+                    // settingsChanged): a row commit repaints the workbench
+                    // image. Same queue/notify drain as the interpreter's.
+                    type BackgroundImageQueue = Arc<Mutex<bool>>;
+                    let bg_pending: BackgroundImageQueue = Arc::default();
+                    let bg_handler_pending = bg_pending.clone();
+                    let bg_wake = Arc::new(tokio::sync::Notify::new());
+                    let bg_handler_wake = bg_wake.clone();
+                    let _bg_events = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "settingsChanged",
+                            Arc::new(move |event: &IdeEvent| {
+                                if let IdeEvent::SettingsChanged { key } = event
+                                    && key.starts_with("appearance.backgroundImage")
+                                {
+                                    *bg_handler_pending.lock().unwrap() = true;
+                                    bg_handler_wake.notify_one();
+                                }
+                            }),
+                        );
+                    let bg_drain_pending = bg_pending.clone();
+                    let bg_drain_wake = bg_wake.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            bg_drain_wake.notified().await;
+                            if !*bg_drain_pending.lock().unwrap() {
+                                continue;
+                            }
+                            *bg_drain_pending.lock().unwrap() = false;
+                            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                shell.refresh_background_image(cx);
+                            });
+                        }
+                    })
+                    .detach();
                     let shell = Shell {
                         theme: ide_gpui::platform::theme::theme(cx).clone(),
                         state: ShellState::Opening,
@@ -24147,6 +24317,9 @@ fn main() {
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            background_image: Default::default(),
+            background_pixels: None,
+            background_load: None,
             memory_label: None,
             memory_poll: None,
             interpreter_menu: None,
@@ -25112,6 +25285,9 @@ mod tests {
             statusbar_more_menu: None,
             statusbar_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             interpreter_status: ide_gpui_shell::interpreters::status::InterpreterStatus::default(),
+            background_image: Default::default(),
+            background_pixels: None,
+            background_load: None,
             memory_label: None,
             memory_poll: None,
             interpreter_menu: None,

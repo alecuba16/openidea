@@ -144,7 +144,7 @@ fn cx_tx_unavailable() -> String {
 /// A `data:` URL from `fs_read_image` to pixels: base64 body (or the
 /// percent-encoded one) through the `image` crate; SVG is already
 /// rasterized by the backend (read_data_url renders it to PNG).
-fn decode_data_url(data_url: &str) -> Option<PixelImage> {
+pub fn decode_data_url(data_url: &str) -> Option<PixelImage> {
     let payload = data_url.split_once(',')?.1;
     if !data_url.starts_with("data:") {
         return None;

@@ -13519,8 +13519,15 @@
   "Rearrange on Save": "保存时重新排列代码",
   "Reformat Files": "重新格式化多个文件",
   "Reformat on Save": "保存时重新格式化",
-  "No sbt build in this project": "No sbt build in this project",
+  "No sbt build in this project": "没有 sbt 构建",
   "Open the Containing Folder as a Project": "将所在文件夹作为项目打开",
   "Creating worktree for #{n}…": "正在为 #{n} 创建工作树…",
-  "Couldn't create the worktree for #{n}": "无法为 #{n} 创建工作树"
+  "Couldn't create the worktree for #{n}": "无法为 #{n} 创建工作树",
+  "IDE": "IDE",
+  "image file shown behind the IDE; empty = none": "IDE 背景图像文件；留空表示无背景",
+  "percent of the image, 0-100": "图像不透明度百分比，0-100",
+  "scale covers the window, plain keeps the size, tile repeats": "scale 铺满窗口，plain 保持原尺寸，tile 平铺重复",
+  "where the image sits when it does not fill the window": "图像未铺满窗口时停靠的位置",
+  "text smoothing of the interface; subpixel is ClearType on Windows": "界面文本平滑度；subpixel 即 Windows 的 ClearType",
+  "text smoothing of editor text; subpixel is ClearType on Windows": "编辑器文本平滑度；subpixel 即 Windows 的 ClearType"
 }

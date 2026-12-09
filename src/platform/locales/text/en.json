@@ -8553,5 +8553,13 @@
   "Refresh Review Data": "Refresh Review Data",
   "Open in Worktree": "Open in Worktree",
   "Creating worktree for #{n}…": "Creating worktree for #{n}…",
-  "Couldn't create the worktree for #{n}": "Couldn't create the worktree for #{n}"
+  "Couldn't create the worktree for #{n}": "Couldn't create the worktree for #{n}",
+  "IDE": "IDE",
+  "Antialiasing": "Antialiasing",
+  "image file shown behind the IDE; empty = none": "image file shown behind the IDE; empty = none",
+  "percent of the image, 0-100": "percent of the image, 0-100",
+  "scale covers the window, plain keeps the size, tile repeats": "scale covers the window, plain keeps the size, tile repeats",
+  "where the image sits when it does not fill the window": "where the image sits when it does not fill the window",
+  "text smoothing of the interface; subpixel is ClearType on Windows": "text smoothing of the interface; subpixel is ClearType on Windows",
+  "text smoothing of editor text; subpixel is ClearType on Windows": "text smoothing of editor text; subpixel is ClearType on Windows"
 }
