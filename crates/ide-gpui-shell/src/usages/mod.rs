@@ -251,6 +251,10 @@ pub struct UsagesQuery {
     pub doc: DocId,
     pub pos: Pos,
     pub symbol: String,
+    /// The searched document's path, the pytest usage provider's `.py`
+    /// gate (pytest/index.ts:183). Empty when the caller has no file
+    /// (a virtual document).
+    pub path: Option<String>,
 }
 
 impl UsagesToolWindow {
@@ -418,8 +422,42 @@ impl UsagesToolWindow {
         cx.notify();
 
         let queue: RefsQueue = Arc::default();
+        // pytest/index.ts:182 registerUsageProvider: a fixture's usages
+        // come from `nav_pytest_fixture_usages` (every place that gets
+        // it, beyond what the language server sees); None lets the
+        // plain `lsp_references` search stay in charge.
+        let is_py = query.path.as_deref().is_some_and(|p| p.ends_with(".py"));
+        let fixtures = if is_py {
+            let host = ipc::host(cx);
+            let runtime = host.runtime.clone();
+            let doc = query.doc;
+            let pos = query.pos;
+            let request2 = request;
+            Some((runtime.spawn(async move {
+                crate::language_features::pytest_fixture_usages(&host, request2, doc, pos).await
+            }),))
+        } else {
+            None
+        };
         let search = spawn_usages_search(cx, request, query.doc, query.pos, queue.clone());
         let drain = cx.spawn_in(window, async move |this, cx| {
+            // The fixture usages, when the op answers, replace the
+            // server's search wholesale (the reference's provider answer
+            // wins over the LSP path).
+            if let Some((fixtures,)) = fixtures {
+                let found = fixtures.await;
+                if let Some(usages) = found.ok().flatten() {
+                    let _ = this.update_in(cx, move |usages_win, _window, cx| {
+                        if usages_win.running != Some(request) {
+                            return;
+                        }
+                        usages_win.running = None;
+                        let refs = References { locations: usages.clone(), ..Default::default() };
+                        usages_win.fold_refs(&refs, cx);
+                    });
+                    return;
+                }
+            }
             let result = search.await.unwrap_or_else(|e| Err(IdeError::internal(e.to_string())));
             let partials: Vec<References> = std::mem::take(&mut *queue.lock().unwrap());
             let _ = this.update_in(cx, move |usages, _window, cx| {

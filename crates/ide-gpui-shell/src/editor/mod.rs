@@ -4442,7 +4442,41 @@ impl EditorPane {
         let Some((doc_id, cursor)) = ctx else { return };
         let host = self.host.clone();
         let runtime = self.runtime.clone();
+        // pytest/index.ts:162 registerNavigationProvider: a Python caret
+        // naming a fixture jumps to the definition pytest uses for it
+        // (conftest.py, plugins, pytest's own fixtures), ahead of the
+        // language server's answer.
+        let is_python = self.doc_meta().is_some_and(|(language, ..)| language.as_str() == "python");
+        let host_fixtures = host.clone();
+        let runtime_fixtures = runtime.clone();
         let goto = cx.spawn_in(window, async move |this, cx| {
+            let fixtures = if is_python {
+                runtime_fixtures
+                    .spawn(async move {
+                        crate::language_features::pytest_fixture_definition(
+                            &host_fixtures,
+                            doc_id,
+                            ide_core::text::Pos::new(cursor.line, cursor.character),
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap_or(None)
+            } else {
+                None
+            };
+            if let Some(definition) = fixtures {
+                let _ = this.update_in(cx, move |pane, _window, cx| {
+                    let target = goto_definition::GotoTarget::from_location(&definition);
+                    pane.goto_position(target.line, target.col, _window, cx);
+                    cx.emit(EditorPaneEvent::DefinitionGotoRequested {
+                        path: target.path,
+                        line: target.line,
+                        col: target.col,
+                    });
+                });
+                return;
+            }
             let result = runtime
                 .spawn(async move {
                     goto_definition::goto_definition_at(&host, doc_id, cursor.line, cursor.character).await

@@ -21,6 +21,7 @@ pub mod history;
 pub mod http;
 pub mod interpreters;
 pub mod jupyter;
+pub mod language_features;
 pub mod libraries;
 pub mod logcat;
 pub mod macros;

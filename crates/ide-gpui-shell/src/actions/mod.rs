@@ -1273,6 +1273,10 @@ pub enum ShellAction {
     MacroPlayLast,
     MacroPlaySaved,
     MacroEdit,
+    /// `django.runManageTask` (django/index.ts:38): locates the
+    /// project's manage.py, notifies without one, else opens Run
+    /// Anything prefilled with "manage.py ".
+    DjangoRunManageTask,
 }
 
 /// The per-tab menu's payload rows (controller.ts tabMenu:2694-2821), the
@@ -6589,10 +6593,19 @@ fn install_lane_h(cx: &App) {
     // GAP: needs a drain arm to the project tree entity's refresh.
     register(cx, hidden_spec("libraries.reload", "Reload External Libraries"));
     // django.runManageTask (django/index.ts:29): the Run Anything
-    // prefill plus the locateManage probe; Run Anything has no shell
-    // surface this round.
-    // GAP: runAnything.show is not a registered action in the shell.
-    register(cx, hidden_spec_when("django.runManageTask", "Run manage.py Task…", "projectOpen"));
+    // prefill plus the manage.py locate probe (find_files_named +
+    // pickManage, platform/django.ts); the "No manage.py in this
+    // project" notice, else Run Anything opens on "manage.py ".
+    register(
+        cx,
+        spec(
+            "django.runManageTask",
+            "Run manage.py Task…",
+            Some("projectOpen"),
+            None,
+            ShellAction::DjangoRunManageTask,
+        ),
+    );
     // codeInsight.eslint (code-insight/index.ts:89): the editor popup's
     // Fix ESLint / Stylelint Problems pair, gated on the linter's
     // server coverage state the port does not track (linters live
