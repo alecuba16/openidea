@@ -174,6 +174,9 @@ struct Shell {
     /// The settings dialogs' overlay slot (SettingsDialog mounts any of
     /// the family; one at a time like refactor_dialog).
     settings_dialog: Option<Entity<SettingsDialog>>,
+    /// The Import Sessions dialog (ImportSessionsDialog.tsx),
+    /// agents.importSessions.
+    import_sessions_dialog: Option<Entity<ide_gpui_shell::agents::import_sessions::ImportSessionsDialog>>,
     /// Search Everywhere overlay (SearchEverywhere.tsx), opened with double
     /// shift like the reference's "Shift Shift" binding.
     search_everywhere: Option<Entity<SearchEverywhereOverlay>>,
@@ -6142,11 +6145,34 @@ impl Shell {
         cx.notify();
     }
 
-    /// file.overrideFileType: the picker over the tree's selected file
-    /// (OverrideFileTypePopup.tsx); the current override marks the row.
+    /// agents.importSessions (taskActions.ts:319 showImportSessions):
+    /// the Import Sessions dialog (ImportSessionsDialog.tsx) scans
+    /// `agent_external_sessions` on open; the batch runs import/fork per
+    /// chosen row.
+    fn open_import_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.import_sessions_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| ide_gpui_shell::agents::import_sessions::ImportSessionsDialog::new(window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            |shell, _, _: &ide_gpui_shell::agents::import_sessions::ImportSessionsEvent, _window, cx| {
+                shell.import_sessions_dialog = None;
+                cx.notify();
+            },
+        )
+        .detach();
+        dialog.update(cx, |dialog, cx| window.focus(&dialog.focus_handle(cx), cx));
+        self.import_sessions_dialog = Some(dialog);
+        cx.notify();
+    }
+
     /// Choosing writes files.fileTypeOverrides through settings_set
     /// (fileTypesRuntime.ts writeOverride), scope project when a project
     /// is open, else global.
+    /// file.overrideFileType: the picker over the tree's selected file
+    /// (OverrideFileTypePopup.tsx); the current override marks the row.
     fn open_override_file_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = match &self.state {
             ShellState::Ready { tree, .. } => tree.read(cx).selected().map(Path::to_path_buf),
@@ -19784,6 +19810,7 @@ impl Shell {
         use ide_gpui_shell::actions::ShellAction as A;
         match action {
             A::OpenSettings => self.open_settings(window, cx),
+            A::ImportSessions => self.open_import_sessions(window, cx),
             A::OverrideFileType => self.open_override_file_type(window, cx),
             A::RevertFileTypeOverride => {
                 // file.revertFileTypeOverride: the write happens without a
@@ -24728,6 +24755,11 @@ impl Render for Shell {
                 self.settings_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.import_sessions_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.prompt_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -25840,6 +25872,7 @@ fn main() {
                         highlighting_level_menu: None,
                         settings_window: None,
                         settings_dialog: None,
+                        import_sessions_dialog: None,
                         search_everywhere: None,
                         run_anything: None,
                         execute_popup: None,
@@ -26832,6 +26865,7 @@ mod tests {
             highlighting_level_menu: None,
             settings_window: None,
             settings_dialog: None,
+            import_sessions_dialog: None,
             search_everywhere: None,
             run_anything: None,
             execute_popup: None,
