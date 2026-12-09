@@ -20,6 +20,7 @@ pub mod model;
 pub mod plugins_page;
 pub mod scopes_page;
 pub mod spelling_page;
+pub mod swarm_page;
 pub mod system_pages;
 pub mod templates_builtins;
 pub mod templates_pages;
@@ -102,6 +103,8 @@ pub struct SettingsWindow {
     automations_page: Option<gpui_kit::Entity<crate::agents::automations::AutomationsPane>>,
     registry_page: Option<gpui_kit::Entity<crate::agents::registry::RegistryPage>>,
     plugins_page: Option<gpui_kit::Entity<crate::agents::registry::PluginsPage>>,
+    /// The Agents › Swarm machines page entity (SwarmSettingsPage.tsx).
+    swarm_page: Option<gpui_kit::Entity<swarm_page::SwarmPage>>,
     /// The File Colors page entity, mounted while that page is selected
     /// (scopes.ts:10, ScopesBody.tsx FileColorsEditor).
     file_colors_page: Option<gpui_kit::Entity<scopes_page::FileColorsPage>>,
@@ -216,6 +219,7 @@ impl SettingsWindow {
             automations_page: None,
             registry_page: None,
             plugins_page: None,
+            swarm_page: None,
             file_colors_page: None,
             scopes_page: None,
             build_toolchains_page: None,
@@ -368,6 +372,24 @@ impl SettingsWindow {
                 page.fetch(cx);
                 page
             }))
+        } else {
+            None
+        };
+        // The Swarm machines page (SwarmSettingsPage.tsx): mounted the
+        // same way; its settings writes ride the window's settings
+        // connection (its SwarmPageEvent).
+        self.swarm_page = if self.page == PageId::AgentsSwarm {
+            let page = cx.new(|cx| {
+                let mut page = swarm_page::SwarmPage::new(window, cx);
+                page.settings_updated(&self.settings);
+                page.fetch(cx);
+                page
+            });
+            cx.subscribe_in(&page, window, |this, _, event: &swarm_page::SwarmPageEvent, window, cx| {
+                this.commit_swarm_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
         } else {
             None
         };
@@ -756,6 +778,44 @@ impl SettingsWindow {
                 if let Some(page) = this.file_types_page.clone() {
                     let settings = this.settings.clone();
                     page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The Swarm machines page's settings write (SwarmSettingsPage.tsx:31-32):
+    /// `agents.swarm.machines` / `agents.swarm.memberModels`, user scope
+    /// (ide-core marks `[agents.swarm]` user-only, settings.rs:207).
+    fn commit_swarm_page(&mut self, event: &swarm_page::SwarmPageEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, raw) = match event {
+            swarm_page::SwarmPageEvent::SetMachines(raw) => ("agents.swarm.machines", raw.clone()),
+            swarm_page::SwarmPageEvent::SetMemberModels(raw) => ("agents.swarm.memberModels", raw.clone()),
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result = runtime.spawn_blocking(move || {
+            settings_set(&host, WindowRegistry::MAIN, SettingsScope::Global, key.to_owned(), raw)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.footer_error = None;
+                    }
+                    Err(message) => this.error = Some(("agents.swarm", message)),
+                }
+                if let Some(page) = this.swarm_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| {
+                        page.settings_updated(&settings);
+                        cx.notify();
+                    });
                 }
                 cx.notify();
             });
@@ -2279,6 +2339,7 @@ impl Render for SettingsWindow {
                                     .children(self.automations_page.iter().cloned())
                                     .children(self.registry_page.iter().cloned())
                                     .children(self.plugins_page.iter().cloned())
+                                    .children(self.swarm_page.iter().cloned())
                                     .children(self.file_colors_page.iter().cloned())
                                     .children(self.scopes_page.iter().cloned())
                                     .children(self.build_toolchains_page.iter().cloned())

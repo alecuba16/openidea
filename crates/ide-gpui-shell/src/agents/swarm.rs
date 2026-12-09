@@ -193,6 +193,35 @@ pub fn strip_swarm_command(text: &str) -> Option<&str> {
     (trimmed.len() < rest.len()).then_some(trimmed)
 }
 
+// ---------------------------
+// SwarmAvatar.tsx
+
+/// `colors`, SwarmAvatar.tsx:5: the palette a member's hash picks from.
+const AVATAR_COLORS: [&str; 6] = ["blue", "green", "orange", "rose", "violet", "yellow"];
+
+/// `SwarmAvatar`'s hash (:7): `name` folded into a palette slot; the
+/// coordinator pins to orange (:8).
+pub fn avatar_color(name: &str) -> &'static str {
+    if name == "coordinator" {
+        "orange"
+    } else {
+        let hash = name.chars().fold(0u32, |n, c| n.wrapping_mul(31).wrapping_add(c as u32));
+        AVATAR_COLORS[(hash as usize) % AVATAR_COLORS.len()]
+    }
+}
+
+/// `SwarmAvatar`'s initials (:9-10): first letters of the first and last
+/// dash part, else the name's first two characters.
+pub fn avatar_initials(name: &str) -> String {
+    let parts: Vec<&str> = name.split('-').filter(|p| !p.is_empty()).collect();
+    let chars: String = if parts.len() > 1 {
+        [parts[0].chars().next(), parts[parts.len() - 1].chars().next()].into_iter().flatten().collect()
+    } else {
+        name.chars().take(2).collect()
+    };
+    chars.to_uppercase()
+}
+
 // ---------------------------------------------------------------------------------------------
 // swarmBoard.ts
 
@@ -503,6 +532,22 @@ pub fn shared_store() -> &'static Mutex<SwarmStore> {
 mod tests {
     use super::*;
     use ide_agent::swarm::{SwarmMember, SwarmWorkspace};
+
+    /// SwarmAvatar.tsx:7-10's pins: the JS hash and initials on the TS
+    /// names (its `charCodeAt` is the UTF-16 unit; these names are ASCII).
+    #[test]
+    fn avatar_color_and_initials_match_ts() {
+        assert_eq!(avatar_color("coordinator"), "orange");
+        assert_eq!(avatar_initials("coordinator"), "CO");
+        // red-team = r + t
+        assert_eq!(avatar_initials("red-team"), "RT");
+        // One word: the name's first two characters.
+        assert_eq!(avatar_initials("writer"), "WR");
+        // Same name keeps its color; every color is from the palette.
+        assert_eq!(avatar_color("red-team"), avatar_color("red-team"));
+        assert!(AVATAR_COLORS.contains(&avatar_color("red-team")));
+        assert!(AVATAR_COLORS.contains(&avatar_color("reviewer")));
+    }
 
     fn member(name: &str, brief_seq: u32) -> SwarmMember {
         SwarmMember {

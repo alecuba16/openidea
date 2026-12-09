@@ -8984,5 +8984,15 @@
   "This Computer": "This Computer",
   "{label} · {free} of {parallel} free": "{label} · {free} of {parallel} free",
   "{count} posts over {duration}": "{count} posts over {duration}",
-  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request."
+  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.",
+  "Machines": "Machines",
+  "Other machines are the hosts of": "Other machines are the hosts of",
+  "SSH Configurations": "SSH Configurations",
+  ". A member there works in a copy of its branch; its commits come back here.": ". A member there works in a copy of its branch; its commits come back here.",
+  "Member Models": "Member Models",
+  "Members at once": "Members at once",
+  "Agents": "Agents",
+  "Check Agents": "Check Agents",
+  "No agent found": "No agent found",
+  "Coordinator's or Agent's Default": "Coordinator's or Agent's Default"
 }

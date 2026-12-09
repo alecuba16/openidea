@@ -21,8 +21,8 @@
 
 use super::model;
 use super::swarm::{
-    MEMBER_GROUPS, group_label, mention_counts, shared_store, state_of_member, swarm_progress, work_at, work_label,
-    work_threads,
+    MEMBER_GROUPS, avatar_color, avatar_initials, group_label, mention_counts, shared_store, state_of_member,
+    swarm_progress, work_at, work_label, work_threads,
 };
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable;
@@ -332,6 +332,43 @@ impl SwarmPane {
         }));
     }
 
+    /// `SwarmAvatar`, SwarmAvatar.tsx:6-20: the member's color-tinted
+    /// initials chip (24px, Swarm.module.css:477-485's `.avatar` with
+    /// `color-mix` 20% on `--bg-editor`); the coordinator shows the swarm
+    /// icon instead of initials (:17).
+    fn render_avatar(theme: &IslandsTheme, name: &str) -> AnyElement {
+        let member_color = match avatar_color(name) {
+            "blue" => theme.palette.file_color_blue,
+            "green" => theme.palette.file_color_green,
+            "orange" => theme.palette.file_color_orange,
+            "rose" => theme.palette.file_color_rose,
+            "violet" => theme.palette.file_color_violet,
+            _ => theme.palette.file_color_yellow,
+        };
+        let face = if name == "coordinator" {
+            gpui_kit::component::Icon::default()
+                .data(super::icons::provider_icon(name, None).unwrap_or(super::icons::AGENTS_WINDOW_SVG))
+                .with_size(gpui_kit::px(14.0))
+                .into_any_element()
+        } else {
+            Label::new(avatar_initials(name))
+                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                .text_color(member_color)
+                .into_any_element()
+        };
+        div()
+            .id(gpui_kit::gpui::SharedString::from(format!("swarm-avatar-{name}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(24.0))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .bg(member_color.opacity(0.2).blend(theme.palette.bg_editor))
+            .child(face)
+            .into_any_element()
+    }
+
     /// The header row (SwarmPanel.tsx:83-122): icon, title, state badge,
     /// Stop All / Resume. `summaryText` (:160-175) rides the progress
     /// counters below.
@@ -518,6 +555,7 @@ impl SwarmPane {
                                     .items_center()
                                     .gap(px(spacing.one))
                                     .py(px(spacing.half))
+                                    .child(Self::render_avatar(&theme, &i.item.owner))
                                     .child(
                                         Label::new(i.item.title.clone())
                                             .font_family(typography.font_ui)
@@ -637,6 +675,7 @@ impl SwarmPane {
         for post in shown {
             let system = post.author == "openidea";
             let author = if system { "OpenIDEA".to_owned() } else { post.author.clone() };
+            let avatar = if system { None } else { Some(Self::render_avatar(&theme, &post.author)) };
             let mentions = post
                 .mentions
                 .iter()
@@ -657,6 +696,7 @@ impl SwarmPane {
                             .flex()
                             .items_center()
                             .gap(px(spacing.one))
+                            .when_some(avatar, |el, a| el.child(a))
                             .child(
                                 Label::new(author)
                                     .font_family(typography.font_ui)
@@ -810,6 +850,7 @@ impl SwarmPane {
                             .items_center()
                             .gap(px(spacing.one))
                             .py(px(spacing.half))
+                            .child(Self::render_avatar(&theme, &member.name))
                             .child(
                                 Label::new(member.name.clone())
                                     .font_family(typography.font_ui)
