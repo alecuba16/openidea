@@ -1573,6 +1573,11 @@ impl Shell {
                 ide_gpui_shell::agents::home::HomeEvent::OpenAgentSettings => {
                     shell.open_settings_page(ide_gpui_shell::settings::model::PageId::AgentRegistry, window, cx);
                 }
+                // The pickers' settings links (SessionPicker.tsx:113):
+                // the family's page (MCP Connections… / Skills… / Memory…).
+                ide_gpui_shell::agents::home::HomeEvent::OpenPickerSettings(page) => {
+                    shell.open_settings_page(*page, window, cx);
+                }
             },
         )
         .detach();

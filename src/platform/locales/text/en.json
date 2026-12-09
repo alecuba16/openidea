@@ -6528,6 +6528,7 @@
   "{count} notes": "{count} notes",
   "{count} rollouts": "{count} rollouts",
   "~{tokens} tokens": "~{tokens} tokens",
+  "{tokens} tokens": "{tokens} tokens",
   "Saved directly in this agent's native config file": "Saved directly in this agent's native config file",
   "Native config": "Native config",
   "Auto-memory mode for {provider}": "Auto-memory mode for {provider}",
