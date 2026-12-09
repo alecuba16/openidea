@@ -8,20 +8,24 @@
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, Stateful, Styled, Window, div, px,
+    App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement, KeyDownEvent,
+    ParentElement, Render, Stateful, Styled, Window, div, px,
 };
 use ide_core::inspection_settings::CustomInspectionProfile;
 use ide_core::proxy_settings::{ProxyKind, ProxyMode};
 use ide_core::settings::{NotificationGroupSettings, ProxySettings, Settings};
-use ide_gpui::platform::i18n;
+
+use ide_gpui::platform::i18n::{self, TextCatalogs};
 use std::collections::BTreeMap;
 
 use ide_workspace::settings::SettingsScope;
@@ -235,6 +239,24 @@ fn value_input(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputSt
     })
 }
 
+/// value_input plus a placeholder (the TS fields' placeholder props).
+fn value_input_with_placeholder(
+    value: &str,
+    placeholder: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        let mut state = InputState::new(window, cx);
+        state.set_value(value.to_string(), window, cx);
+        state.set_placeholder(placeholder.to_string(), window, cx);
+        state
+    })
+}
+
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
+const CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+
 /// The event every page here emits. The window owns the host runtime: it
 /// persists `Commit` keys, runs the Sync Now / Check Connection host calls
 /// and answers the interpreter queries.
@@ -263,6 +285,33 @@ pub enum SystemPageEvent {
     ProfileNameConfirm,
     /// Remove the selected interpreter.
     RemoveInterpreter,
+    /// Refresh the Language Servers page's tool list (tools_list), then
+    /// ask for updates (tools_updates).
+    ToolsList,
+    /// Install (or reinstall) the tool (tools_install); `request` is the
+    /// streaming id the Cancel button calls cancel_request with.
+    ToolsInstall(String),
+    /// Cancel the running install `request` (Host::cancel_request).
+    ToolsCancel(ide_core::RequestId),
+    /// Remove the tool the IDE installed (tools_uninstall).
+    ToolsUninstall(String),
+    /// Browse for the selected server's executable (chooseExecutable): the
+    /// window owns the platform file prompt and commits the picked path.
+    BrowseServerExecutable(String),
+}
+
+/// One language row of the Language Servers page: the tools that serve it
+/// and what is missing (LanguageServersPage.tsx LanguageEntry).
+#[derive(Clone, Debug)]
+pub struct LanguageEntry {
+    pub name: String,
+    pub tools: Vec<ide_tools::ToolInfo>,
+    /// Tools to install so the language works (a server with no available
+    /// one, likewise a debugger).
+    pub missing: Vec<ide_tools::ToolInfo>,
+    /// ready / partial / none (LanguageServersPage.tsx state).
+    pub ready: bool,
+    pub partial: bool,
 }
 
 /// Which name dialog the Inspections page holds open
@@ -1893,6 +1942,2402 @@ impl Render for TodoSettingsPage {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Language Servers (LanguageServersPage.tsx, ServerSettings.tsx).
+
+/// The POPULAR list of LanguageServersPage.tsx: widely used languages first.
+const POPULAR_LANGUAGES: [&str; 27] = [
+    "JavaScript",
+    "TypeScript",
+    "Python",
+    "Java",
+    "C#",
+    "HTML",
+    "CSS",
+    "SQL",
+    "Shell Script",
+    "C++",
+    "C",
+    "Go",
+    "PHP",
+    "Rust",
+    "Kotlin",
+    "Swift",
+    "Ruby",
+    "Dart",
+    "Lua",
+    "Scala",
+    "PowerShell",
+    "Vue",
+    "Svelte",
+    "Astro",
+    "Elixir",
+    "Haskell",
+    "Zig",
+];
+
+/// Tools that serve no language are listed under this name (LanguageServersPage.tsx OTHER).
+const OTHER_TOOLS: &str = "Other Tools";
+
+/// A language's place in the list: JSX variants right after their language
+/// (LanguageServersPage.tsx popularity).
+fn language_popularity(name: &str) -> usize {
+    let base = name.strip_suffix(" JSX").unwrap_or(name);
+    match POPULAR_LANGUAGES.iter().position(|l| *l == base) {
+        Some(i) if base == name => i,
+        Some(i) => i + 1,
+        None => POPULAR_LANGUAGES.len() + 1,
+    }
+}
+
+/// One entry per language the tools serve, popular languages first; tools
+/// serving none come last (LanguageServersPage.tsx groupByLanguage).
+pub fn group_by_language(tools: Vec<ide_tools::ToolInfo>) -> Vec<LanguageEntry> {
+    let mut by_name: BTreeMap<String, Vec<ide_tools::ToolInfo>> = BTreeMap::new();
+    for tool in tools {
+        let langs: Vec<String> =
+            if tool.languages.is_empty() { vec![OTHER_TOOLS.into()] } else { tool.languages.clone() };
+        for lang in langs {
+            by_name.entry(lang).or_default().push(tool.clone());
+        }
+    }
+    let mut entries: Vec<LanguageEntry> = by_name
+        .into_iter()
+        .map(|(name, tools)| {
+            // The servers that can be the primary one: the alternatives
+            // chains among this language's servers (state.ts primaryOf);
+            // the rest run alongside as additional servers.
+            let servers: Vec<&ide_tools::ToolInfo> =
+                tools.iter().filter(|t| t.kind == ide_tools::ToolKind::LanguageServer).collect();
+            let _names: std::collections::BTreeSet<&str> = servers.iter().map(|t| t.name.as_str()).collect();
+            let primary: Vec<ide_tools::ToolInfo> = servers
+                .iter()
+                .filter(|t| {
+                    // A chain member lists the whole chain (>1) or itself
+                    // alone; a fallback pointing outside this language
+                    // keeps its own row (state.ts primaryOf).
+                    t.alternatives.len() > 1 || t.alternatives.iter().all(|a| a == &t.name)
+                })
+                .map(|t| (*t).clone())
+                .collect();
+            let debuggers: Vec<&ide_tools::ToolInfo> =
+                tools.iter().filter(|t| t.kind == ide_tools::ToolKind::Debugger).collect();
+            let available = |t: &ide_tools::ToolInfo| t.status != ide_tools::ToolStatus::Missing;
+            let no_server = !primary.is_empty() && !primary.iter().any(available);
+            let no_debugger = !debuggers.is_empty() && !debuggers.iter().any(|t| available(t));
+            // What Install Missing would install: the first installable
+            // candidate, else the first one (state.ts missingTools).
+            let first_to_install = |list: &[&ide_tools::ToolInfo]| -> Option<ide_tools::ToolInfo> {
+                list.iter().find(|t| t.can_install).copied().or_else(|| list.first().copied()).cloned()
+            };
+            let mut missing: Vec<ide_tools::ToolInfo> = Vec::new();
+            if no_server {
+                if let Some(t) = first_to_install(&primary.iter().collect::<Vec<_>>()) {
+                    missing.push(t.clone());
+                }
+            }
+            if no_debugger {
+                if let Some(t) = first_to_install(&debuggers) {
+                    missing.push(t.clone());
+                }
+            }
+            let ready = missing.is_empty();
+            // state.ts stateOf: neither is ready, only one of the two is partial.
+            let partial = !ready && no_server != no_debugger;
+            LanguageEntry { name, tools, missing, ready, partial }
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        let a_other = a.name == OTHER_TOOLS;
+        let b_other = b.name == OTHER_TOOLS;
+        a_other
+            .cmp(&b_other)
+            .then_with(|| language_popularity(&a.name).cmp(&language_popularity(&b.name)))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    entries
+}
+
+/// Languages whose name or one of whose tools matches `query`
+/// (LanguageServersPage.tsx filterLanguages); `needs_setup` keeps only the
+/// ones missing tools.
+pub fn filter_languages(langs: Vec<LanguageEntry>, query: &str, needs_setup: bool) -> Vec<LanguageEntry> {
+    let q = query.trim().to_ascii_lowercase();
+    let rank = |l: &LanguageEntry| -> i32 {
+        if q.is_empty() {
+            return 0;
+        }
+        let name = l.name.to_ascii_lowercase();
+        if name.starts_with(&q) {
+            return if name == q { 0 } else { 1 };
+        }
+        if name.contains(&q) {
+            return 2;
+        }
+        l.tools
+            .iter()
+            .any(|t| {
+                [t.name.as_str(), t.display_name.as_str(), t.command.as_str()]
+                    .iter()
+                    .any(|s| s.to_ascii_lowercase().contains(&q))
+            })
+            .then_some(3)
+            .unwrap_or(-1)
+    };
+    let mut ranked: Vec<(i32, LanguageEntry)> = langs.into_iter().map(|l| (rank(&l), l)).collect();
+    ranked.retain(|(r, l)| *r >= 0 && (!needs_setup || !l.missing.is_empty()));
+    ranked.sort_by_key(|(r, _)| *r);
+    ranked.into_iter().map(|(_, l)| l).collect()
+}
+
+/// Shell-like split of a command line (serverConfig.ts parseArgs):
+/// whitespace separates, quotes group, backslash escapes; None on an
+/// unclosed quote or when nothing is left.
+pub(crate) fn parse_args(text: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' && chars.peek().is_some() {
+                current.push(chars.next().unwrap());
+            } else {
+                current.push(c);
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+            started = true;
+        } else if c == '\\' && chars.peek().is_some() {
+            current.push(chars.next().unwrap());
+            started = true;
+        } else if c.is_whitespace() {
+            if started {
+                out.push(std::mem::take(&mut current));
+            }
+            started = false;
+        } else {
+            current.push(c);
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if started {
+        out.push(current);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Formats arguments back into one command line (serverConfig.ts formatArgs).
+pub(crate) fn format_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.is_empty() || a.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\') {
+                format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `NAME=value` pairs separated by `;` or new lines (serverConfig.ts parseEnv).
+pub(crate) fn parse_env(text: &str) -> Result<Option<BTreeMap<String, String>>, String> {
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
+    for raw in text.split([';', '\n']) {
+        let pair = raw.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        let eq = pair.find('=');
+        let key = eq.map(|i| pair[..i].trim()).unwrap_or_default();
+        let valid = !key.is_empty()
+            && key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        // The error text is internal only: the page skips the commit.
+        if !valid {
+            return Err(format!("expected NAME=value: {}", pair));
+        }
+        let value = eq.map(|i| pair[i + 1..].trim().to_string()).unwrap_or_default();
+        env.insert(key.to_string(), value);
+    }
+    Ok((!env.is_empty()).then_some(env))
+}
+
+/// Comma / whitespace separated names (serverConfig.ts parseList).
+pub(crate) fn parse_list(text: &str) -> Option<Vec<String>> {
+    let mut items: Vec<String> =
+        text.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+    items.sort();
+    items.dedup();
+    (!items.is_empty()).then_some(items)
+}
+
+/// A JSON object without nulls (serverConfig.ts parseJsonObject).
+pub(crate) fn parse_json_object(text: &str) -> Result<Option<serde_json::Value>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| if e.is_syntax() { "expected a JSON object".to_string() } else { e.to_string() })?;
+    if !value.is_object() {
+        return Err("expected a JSON object".to_string());
+    }
+    // Nested nulls cannot be merged (parseJsonObject's walk).
+    fn find_null(v: &serde_json::Value) -> Option<String> {
+        if v.is_null() {
+            return Some(String::new());
+        }
+        let obj = v.as_object()?;
+        for (k, child) in obj {
+            if let Some(mut path) = find_null(child) {
+                if !path.is_empty() {
+                    path = format!("{}.{}", k, path);
+                } else {
+                    path = k.clone();
+                }
+                return Some(path);
+            }
+        }
+        None
+    }
+    if let Some(at) = find_null(&value) {
+        return Err(format!("null is not supported at: {}", at));
+    }
+    Ok(Some(value))
+}
+/// The server's name proposed for an executable (serverConfig.ts nameFromCommand).
+pub(crate) fn name_from_command(command: &str) -> String {
+    let base = command.trim().rsplit(['/', '\\']).next().unwrap_or_default();
+    let base = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .unwrap_or(base);
+    base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-' { c } else { '-' }).collect()
+}
+
+/// A valid server name for a settings key (serverConfig.ts SERVER_NAME).
+pub(crate) fn valid_server_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-')
+}
+
+/// A Vue Language Server version (VueVersionRow's parse): latest, 3.0.x or
+/// an exact semver.
+pub(crate) fn valid_vue_version(value: &str) -> bool {
+    if value == "latest" || value == "3.0.x" {
+        return true;
+    }
+    let core = value.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// One server entry from settings (serverConfig.ts ServerEntry): the fields
+/// the page edits for a language server.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ServerEntry {
+    enabled: bool,
+    command: String,
+    args: Option<Vec<String>>,
+    env: BTreeMap<String, String>,
+    initialization_options: Option<serde_json::Value>,
+    settings: Option<serde_json::Value>,
+    languages: Vec<String>,
+    root_markers: Vec<String>,
+}
+
+impl ServerEntry {
+    fn from_settings(name: &str, settings: &Settings) -> Self {
+        settings
+            .language_servers
+            .get(name)
+            .map(|ls| ServerEntry {
+                enabled: ls.enabled,
+                command: ls.command.clone(),
+                args: ls.args.clone(),
+                env: ls.env.clone(),
+                initialization_options: ls.initialization_options.clone(),
+                settings: ls.settings.clone(),
+                languages: ls.languages.clone(),
+                root_markers: ls.root_markers.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    fn is_custom(&self) -> bool {
+        !self.languages.is_empty()
+    }
+
+    /// The default (no settings entry) shows as an enabled server with
+    /// nothing set (serverConfig.ts serverEntry).
+    fn is_default(&self) -> bool {
+        self.command.is_empty()
+            && self.args.is_none()
+            && self.env.is_empty()
+            && self.initialization_options.is_none()
+            && self.settings.is_none()
+            && self.languages.is_empty()
+            && self.root_markers.is_empty()
+            && self.enabled
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert("enabled".into(), self.enabled.into());
+        if !self.command.is_empty() {
+            map.insert("command".into(), self.command.clone().into());
+        }
+        if let Some(args) = &self.args {
+            map.insert("args".into(), serde_json::json!(args));
+        }
+        if !self.env.is_empty() {
+            map.insert("env".into(), serde_json::json!(self.env));
+        }
+        if let Some(options) = &self.initialization_options {
+            map.insert("initializationOptions".into(), options.clone());
+        }
+        if let Some(settings) = &self.settings {
+            map.insert("settings".into(), settings.clone());
+        }
+        if !self.languages.is_empty() {
+            map.insert("languages".into(), serde_json::json!(self.languages));
+        }
+        if !self.root_markers.is_empty() {
+            map.insert("rootMarkers".into(), serde_json::json!(self.root_markers));
+        }
+        serde_json::Value::Object(map)
+    }
+}
+
+/// The state of the New Language Server dialog (NewServerDialog).
+#[derive(Clone)]
+struct NewServerDialog {
+    command: Entity<InputState>,
+    name_typed: Entity<InputState>,
+    languages: std::collections::BTreeSet<String>,
+    /// The language picker's filter (LanguagePicker's SearchField).
+    filter: Entity<InputState>,
+}
+
+/// One install in flight (store.ts jobs): the request Cancel stops. The
+/// installer lines drain from the stream's queue at completion, like the
+/// JDK download's LogQueue.
+#[derive(Clone, Debug)]
+struct InstallJob {
+    request: ide_core::RequestId,
+    message: String,
+}
+
+/// The install log collector behind the stream (the JDK download's
+/// LogQueue pattern: the handler thread pushes, the completion drains).
+#[derive(Default)]
+pub struct InstallLogQueue(std::sync::Mutex<Vec<String>>);
+
+impl InstallLogQueue {
+    pub fn push(&self, line: String) {
+        self.0.lock().unwrap().push(line);
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// The selected tool's settings fields (ServerSettings' Field rows), rebuilt
+/// on every selection or commit.
+struct ToolFields {
+    executable: Option<Entity<InputState>>,
+    vue_version: Option<Entity<InputState>>,
+    args: Option<Entity<InputState>>,
+    env: Option<Entity<InputState>>,
+    initialization_options: Option<Entity<InputState>>,
+    workspace_settings: Option<Entity<InputState>>,
+    root_markers: Option<Entity<InputState>>,
+}
+
+impl Default for ToolFields {
+    fn default() -> Self {
+        Self {
+            executable: None,
+            vue_version: None,
+            args: None,
+            env: None,
+            initialization_options: None,
+            workspace_settings: None,
+            root_markers: None,
+        }
+    }
+}
+
+/// Settings › Languages & Frameworks › Language Servers
+/// (LanguageServersPage.tsx): languages on the left, the selected language's
+/// tools on the right grouped by kind; the selected tool shows its install
+/// actions and settings under its table. Commits ride the settings window's
+/// `settings_set` route at Global scope: like InterpretersPage the page
+/// writes through instead of staging for an Apply round trip, and
+/// setServerEnabled's own project write (on = null there) matches a global
+/// commit too. Installs run on the host runtime through the window.
+pub struct LanguageServersPage {
+    theme: IslandsTheme,
+    settings: Settings,
+    /// host.languages.all(): the New Server dialog's language picker
+    /// (useLanguageChoices).
+    known_languages: Vec<(String, String)>,
+    entries: Vec<LanguageEntry>,
+    /// The flat tools list, kept to answer "{name} already exists." and to
+    /// rebuild fields after a commit.
+    tools: Vec<ide_tools::ToolInfo>,
+    updates: Vec<ide_tools::ToolUpdate>,
+    selected_language: Option<String>,
+    selected_tool: Option<String>,
+    query: Entity<InputState>,
+    needs_setup: bool,
+    loading: bool,
+    checking_updates: bool,
+    error: Option<String>,
+    /// name -> install job (store.ts jobs).
+    jobs: BTreeMap<String, InstallJob>,
+    /// name -> the finished install's log and error (store.ts logs).
+    logs: BTreeMap<String, (Vec<String>, Option<String>)>,
+    /// The tool whose install log is expanded (ToolDetails logOpen).
+    log_open: Option<String>,
+    dialog: Option<NewServerDialog>,
+    fields: ToolFields,
+    /// The collapsible sections' open state (Section collapsible): Startup
+    /// and Workspace Configuration per selected tool.
+    startup_open: bool,
+    workspace_open: bool,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<SystemPageEvent> for LanguageServersPage {}
+
+impl LanguageServersPage {
+    pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let query = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_placeholder(i18n::text_catalogs(cx).tx("Language or tool", &[]), window, cx);
+            state
+        });
+        cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        // The backend's list arrives through the settings window, which owns
+        // the host runtime (the DetectInterpreters route).
+        cx.emit(SystemPageEvent::ToolsList);
+        Self {
+            theme,
+            settings: settings.clone(),
+            known_languages: Vec::new(),
+            entries: Vec::new(),
+            tools: Vec::new(),
+            updates: Vec::new(),
+            selected_language: None,
+            selected_tool: None,
+            query,
+            needs_setup: false,
+            loading: true,
+            checking_updates: true,
+            error: None,
+            jobs: BTreeMap::new(),
+            logs: BTreeMap::new(),
+            log_open: None,
+            dialog: None,
+            fields: ToolFields::default(),
+            startup_open: true,
+            workspace_open: true,
+            focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// The language choices arrived (useLanguageChoices resolved).
+    pub fn languages_updated(&mut self, known: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.known_languages = known;
+        cx.notify();
+    }
+
+    /// tools_list resolved (refreshTools): the entries rebuild; selections
+    /// that no longer exist drop.
+    pub fn tools_updated(
+        &mut self,
+        tools: Vec<ide_tools::ToolInfo>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        self.error = error;
+        if self.error.is_some() {
+            cx.notify();
+            return;
+        }
+        self.tools = tools.clone();
+        self.entries = group_by_language(tools);
+        if let Some(lang) = &self.selected_language
+            && !self.entries.iter().any(|e| &e.name == lang)
+        {
+            self.selected_language = None;
+            self.selected_tool = None;
+        }
+        if let Some(tool) = &self.selected_tool
+            && !self.tools.iter().any(|t| &t.name == tool)
+        {
+            self.selected_tool = None;
+        }
+        if self.selected_language.is_none() {
+            self.selected_language = self.entries.first().map(|e| e.name.clone());
+        }
+        self.rebuild_fields(window, cx);
+        cx.notify();
+    }
+
+    /// tools_updates resolved (checkToolUpdates).
+    pub fn updates_updated(&mut self, updates: Vec<ide_tools::ToolUpdate>, cx: &mut Context<Self>) {
+        self.checking_updates = false;
+        self.updates = updates;
+        cx.notify();
+    }
+
+    /// The effective settings after a commit (settingsChanged).
+    pub fn settings_updated(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = settings;
+        self.rebuild_fields(window, cx);
+        cx.notify();
+    }
+
+    /// tools_install started for `name` (store.ts installTool).
+    pub fn install_started(&mut self, name: &str, request: ide_core::RequestId, cx: &mut Context<Self>) {
+        let message = i18n::text_catalogs(cx).tx("Starting…", &[]);
+        self.jobs.insert(name.to_string(), InstallJob { request, message });
+        cx.notify();
+    }
+
+    /// A re-list begins (refresh / uninstall set the loading hint).
+    pub fn refresh_started(&mut self) {
+        self.loading = true;
+    }
+
+    /// tools_install finished (store.ts's job completion): the log stays
+    /// for Show install log, the tool's status refreshes through a new list.
+    pub fn install_finished(
+        &mut self,
+        name: &str,
+        lines: Vec<String>,
+        result: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jobs.remove(name);
+        let error = result.filter(|e| e != "Cancelled");
+        self.logs.insert(name.to_string(), (lines, error));
+        self.tools_updated(self.tools.clone(), None, window, cx);
+        cx.emit(SystemPageEvent::ToolsList);
+        cx.notify();
+    }
+
+    /// The settings key of one server field (serverConfig.ts serverKey).
+    fn server_key(name: &str, field: &str) -> String {
+        format!("languageServers.{}.{}", name, field)
+    }
+
+    /// The selected language's entry.
+    fn current_entry(&self) -> Option<&LanguageEntry> {
+        self.entries.iter().find(|e| Some(&e.name) == self.selected_language.as_ref())
+    }
+
+    /// The selected tool (the entry's first when nothing is picked).
+    fn current_tool(&self) -> Option<&ide_tools::ToolInfo> {
+        let entry = self.current_entry()?;
+        let selected = self.selected_tool.as_ref().and_then(|name| entry.tools.iter().find(|t| &t.name == name));
+        Some(selected.or_else(|| entry.tools.first())?)
+    }
+
+    fn commit(&mut self, key: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        let raw = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
+        cx.emit(SystemPageEvent::Commit(SettingsScope::Global, key, raw));
+    }
+
+    /// Stages a server on or off (ServerSettings.tsx setServerEnabled): on
+    /// keeps the entry without `enabled` (a null write makes the default
+    /// visible), off writes false.
+    fn set_server_enabled(&mut self, name: &str, on: bool, cx: &mut Context<Self>) {
+        let entry = ServerEntry::from_settings(name, &self.settings);
+        if entry.is_default() {
+            if on {
+                return;
+            }
+            self.commit(Self::server_key(name, "enabled"), false.into(), cx);
+            return;
+        }
+        let mut entry = entry;
+        entry.enabled = on;
+        if on {
+            let mut map = entry.to_json();
+            if let Some(obj) = map.as_object_mut() {
+                obj.remove("enabled");
+            }
+            self.commit(Self::server_key(name, ""), map, cx);
+        } else {
+            self.commit(Self::server_key(name, "enabled"), false.into(), cx);
+        }
+    }
+
+    /// Remove Language Server: the whole entry goes (form.set(serverKey, null)).
+    fn remove_server(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.commit(Self::server_key(name, ""), serde_json::Value::Null, cx);
+        self.selected_tool = None;
+        cx.emit(SystemPageEvent::ToolsList);
+    }
+
+    /// Rebuilds the selected tool's text fields from the effective settings
+    /// (ServerSettings renders its Fields from the staged entry).
+    fn rebuild_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut fields = ToolFields::default();
+        if let Some(tool) = self.current_tool() {
+            let entry = ServerEntry::from_settings(&tool.name, &self.settings);
+            let custom = entry.is_custom();
+            let executable_placeholder = if custom {
+                i18n::text_catalogs(cx).tx("Executable name or path", &[])
+            } else {
+                i18n::text_catalogs(cx).tx("Auto-detect", &[])
+            };
+            fields.executable = Some(value_input_with_placeholder(
+                &if custom {
+                    entry.command.clone()
+                } else {
+                    self.settings.tools.get(&tool.command).map(|t| t.path.clone()).unwrap_or_default()
+                },
+                &executable_placeholder,
+                window,
+                cx,
+            ));
+            if tool.name == "vue-language-server" {
+                fields.vue_version = Some(value_input_with_placeholder(
+                    &self.settings.tool_downloads.vue_language_server_version.clone(),
+                    "latest",
+                    window,
+                    cx,
+                ));
+            }
+            if custom {
+                fields.root_markers = Some(value_input_with_placeholder(
+                    &entry.root_markers.join(", "),
+                    "pyproject.toml, .git",
+                    window,
+                    cx,
+                ));
+            }
+            fields.args = Some(value_input_with_placeholder(
+                &format_args(entry.args.as_deref().unwrap_or(&tool.default_args)),
+                &format_args(&tool.default_args),
+                window,
+                cx,
+            ));
+            fields.env = Some(value_input_with_placeholder(
+                &entry.env.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("; "),
+                "NAME=value; OTHER=value",
+                window,
+                cx,
+            ));
+            fields.initialization_options = Some(value_input(
+                &entry
+                    .initialization_options
+                    .as_ref()
+                    .map(serde_json_str)
+                    .or_else(|| tool.default_initialization_options.as_ref().map(|s| pretty_json(s)))
+                    .unwrap_or_default(),
+                window,
+                cx,
+            ));
+            fields.workspace_settings =
+                Some(value_input(&entry.settings.as_ref().map(serde_json_str).unwrap_or_default(), window, cx));
+            // Collapsible sections open when they hold something (Section
+            // defaultOpen).
+            self.startup_open = entry.args.is_some() || !entry.env.is_empty() || entry.initialization_options.is_some();
+            self.workspace_open = entry.settings.is_some();
+        }
+        self.fields = fields;
+    }
+
+    /// Opens the New Language Server dialog (NewServerDialog).
+    fn open_new_server_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let command = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_placeholder("pylyzer --server", window, cx);
+            state
+        });
+        let name_typed = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_placeholder(i18n::text_catalogs(cx).tx("Name", &[]), window, cx);
+            state
+        });
+        let filter = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_placeholder(i18n::text_catalogs(cx).tx("Choose languages…", &[]), window, cx);
+            state
+        });
+        cx.subscribe(&command, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&name_typed, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        self.dialog = Some(NewServerDialog { command, name_typed, languages: Default::default(), filter });
+        cx.notify();
+    }
+
+    /// The dialog's problem text (NewServerDialog's `problem`), None = valid.
+    fn dialog_problem(&self, dialog: &NewServerDialog, cx: &Context<Self>) -> Option<String> {
+        let tx = i18n::text_catalogs(cx);
+        let command_line = dialog.command.read(cx).value().to_string();
+        let Some(words) = parse_args(&command_line) else {
+            return Some(tx.tx("Enter the command that starts the server.", &[]));
+        };
+        let typed = dialog.name_typed.read(cx).value().to_string();
+        let name = if typed.trim().is_empty() {
+            name_from_command(words.first().map(String::as_str).unwrap_or_default())
+        } else {
+            typed.trim().to_string()
+        };
+        if !valid_server_name(&name) {
+            return Some(tx.tx("Name: letters, digits, - _ + only.", &[]));
+        }
+        if self.tools.iter().any(|t| t.name == name) || self.settings.language_servers.contains_key(&name) {
+            return Some(tx.tx("{effectiveName} already exists.", &[("effectiveName", &name)]));
+        }
+        if dialog.languages.is_empty() {
+            return Some(tx.tx("Choose the languages it serves.", &[]));
+        }
+        None
+    }
+
+    /// The dialog's OK: stages the new server (NewServerDialog add).
+    fn confirm_new_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.clone() else { return };
+        if self.dialog_problem(&dialog, cx).is_some() {
+            return;
+        }
+        let command_line = dialog.command.read(cx).value().to_string();
+        let Some(words) = parse_args(&command_line) else { return };
+        let command = words[0].clone();
+        let args = words[1..].to_vec();
+        let typed = dialog.name_typed.read(cx).value().trim().to_string();
+        let name = if typed.is_empty() { name_from_command(&command) } else { typed.to_string() };
+        let mut entry = ServerEntry {
+            enabled: true,
+            command,
+            languages: dialog.languages.iter().cloned().collect(),
+            ..Default::default()
+        };
+        if !args.is_empty() {
+            entry.args = Some(args);
+        }
+        self.commit(Self::server_key(&name, ""), entry.to_json(), cx);
+        self.dialog = None;
+        self.query.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        self.selected_language = None;
+        self.selected_tool = Some(name);
+        cx.emit(SystemPageEvent::ToolsList);
+        cx.notify();
+    }
+
+    /// The Executable field's commit: custom servers write their own command,
+    /// the rest the tool's `tools.<command>.path` (ExecutableRow set).
+    fn commit_executable(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.executable.clone() else { return };
+        let text = input.read(cx).value().trim().to_string();
+        if ServerEntry::from_settings(&tool.name, &self.settings).is_custom() {
+            self.commit(Self::server_key(&tool.name, "command"), text.into(), cx);
+        } else if !tool.command.contains('.') {
+            self.commit(format!("tools.{}.path", tool.command), text.into(), cx);
+        } else {
+            // A command with dots cannot be a key segment: replace the map.
+            let mut tools = self.settings.tools.clone();
+            if text.is_empty() {
+                tools.remove(&tool.command);
+            } else {
+                tools.insert(tool.command.clone(), ide_core::settings::ToolSettings { path: text });
+            }
+            let map: serde_json::Map<String, serde_json::Value> =
+                tools.into_iter().map(|(k, t)| (k, serde_json::json!({ "path": t.path }))).collect();
+            self.commit("tools".into(), serde_json::Value::Object(map), cx);
+        }
+    }
+
+    fn commit_vue_version(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.fields.vue_version.clone() else { return };
+        let value = input.read(cx).value().trim().to_string();
+        if valid_vue_version(&value) {
+            self.commit("toolDownloads.vueLanguageServerVersion".into(), value.into(), cx);
+        }
+    }
+
+    fn commit_root_markers(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.root_markers.clone() else { return };
+        let list = parse_list(&input.read(cx).value());
+        self.commit(Self::server_key(&tool.name, "rootMarkers"), serde_json::json!(list), cx);
+    }
+
+    fn commit_args(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.args.clone() else { return };
+        let args = parse_args(&input.read(cx).value());
+        self.commit(Self::server_key(&tool.name, "args"), serde_json::json!(args), cx);
+    }
+
+    fn commit_env(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.env.clone() else { return };
+        if let Ok(env) = parse_env(&input.read(cx).value()) {
+            self.commit(Self::server_key(&tool.name, "env"), serde_json::json!(env), cx);
+        }
+    }
+
+    fn commit_initialization_options(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.initialization_options.clone() else { return };
+        if let Ok(value) = parse_json_object(&input.read(cx).value()) {
+            self.commit(Self::server_key(&tool.name, "initializationOptions"), value.into(), cx);
+        }
+    }
+
+    fn commit_workspace_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        let Some(input) = self.fields.workspace_settings.clone() else { return };
+        if let Ok(value) = parse_json_object(&input.read(cx).value()) {
+            self.commit(Self::server_key(&tool.name, "settings"), value.into(), cx);
+        }
+    }
+
+    /// Restore Defaults: the whole entry goes (form.set(serverKey(name), null)).
+    fn restore_defaults(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = self.current_tool().cloned() else { return };
+        self.commit(Self::server_key(&tool.name, ""), serde_json::Value::Null, cx);
+        cx.emit(SystemPageEvent::ToolsList);
+    }
+
+    /// Browse picked `value` for the selected server's executable
+    /// (chooseExecutable): the field takes it and the commit goes out at
+    /// once, like ExecutableRow's set.
+    pub fn executable_picked(&mut self, name: &str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_tool.as_deref() != Some(name) {
+            self.selected_tool = Some(name.to_string());
+        }
+        if let Some(input) = self.fields.executable.clone() {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        self.commit_executable(cx);
+        cx.notify();
+    }
+}
+
+/// serde_json::Value rendered as indented JSON (formatJson).
+fn serde_json_str(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+/// The default initializationOptions string, pretty like formatJson.
+fn pretty_json(text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text).ok().map(|v| serde_json_str(&v)).unwrap_or_else(|| text.to_string())
+}
+
+impl Render for LanguageServersPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = filter_languages(self.entries.clone(), &self.query.read(cx).value().to_string(), self.needs_setup);
+        // Keep a valid selection over the filtered view.
+        let selected = shown
+            .iter()
+            .find(|e| Some(&e.name) == self.selected_language.as_ref())
+            .cloned()
+            .or_else(|| {
+                self.selected_tool
+                    .as_ref()
+                    .and_then(|tool| shown.iter().find(|e| e.tools.iter().any(|t| &t.name == tool)))
+                    .cloned()
+            })
+            .or_else(|| shown.first().cloned());
+        if selected.as_ref().map(|e| e.name.clone()) != self.selected_language {
+            self.selected_language = selected.as_ref().map(|e| e.name.clone());
+            self.rebuild_fields(window, cx);
+        }
+
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+
+        let mut page = div()
+            .id("language-servers-page")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            // The intro (LanguageServersPage.tsx intro paragraph).
+            .child(
+                Label::new(tx.tx(
+                    "Language servers, formatters and debug adapters for each language. Missing tools can be installed into the IDE's own tools folder; nothing is downloaded until you click Install.",
+                    &[],
+                ))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.ink_secondary()),
+            );
+        if let Some(error) = self.error.clone() {
+            page = page.child(
+                Label::new(error)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger()),
+            );
+        }
+
+        let mut body = div().id("language-servers-body").flex().gap(px(spacing.two)).flex_1();
+
+        // The left side: toolbar, search, language list.
+        let removable = self
+            .current_tool()
+            .map(|t| ServerEntry::from_settings(&t.name, &self.settings).is_custom())
+            .unwrap_or(false);
+        let mut toolbar = div()
+            .id("language-servers-toolbar")
+            .role(Role::Toolbar)
+            .aria_label(tx.tx("Language Servers", &[]))
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(spacing.half))
+            .child(page_button(
+                cx,
+                "language-servers-add".into(),
+                "Add Language Server…",
+                false,
+                cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_server_dialog(window, cx)),
+            ))
+            .child(page_button(
+                cx,
+                "language-servers-remove".into(),
+                "Remove Language Server",
+                !removable,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if let Some(tool) = this.current_tool().map(|t| t.name.clone()) {
+                        this.remove_server(&tool, cx);
+                    }
+                }),
+            ))
+            .child(div().w(px(spacing.one)).flex_none())
+            .child(page_button(
+                cx,
+                "language-servers-refresh".into(),
+                "Re-check installed tools",
+                self.loading || self.checking_updates,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.loading = true;
+                    this.checking_updates = true;
+                    cx.emit(SystemPageEvent::ToolsList);
+                }),
+            ))
+            .child(page_button(
+                cx,
+                "language-servers-needs-setup".into(),
+                "Show Only Languages Missing Tools",
+                false,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.needs_setup = !this.needs_setup;
+                    cx.notify();
+                }),
+            ));
+        if self.checking_updates {
+            toolbar = toolbar.child(
+                Label::new(tx.tx("Checking tools", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+        }
+        let mut list = div()
+            .id("language-servers-list")
+            .role(Role::ListBox)
+            .aria_label(tx.tx("Languages", &[]))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .mt(px(spacing.half));
+        for entry in &shown {
+            let on = Some(&entry.name) == self.selected_language.as_ref();
+            let name = entry.name.clone();
+            let mut row = div()
+                .id(SharedString::from(format!("language-row-{}", entry.name)))
+                .role(Role::Button)
+                .aria_label(SharedString::from(if entry.name == OTHER_TOOLS {
+                    tx.tx(OTHER_TOOLS, &[])
+                } else {
+                    entry.name.clone()
+                }))
+                .tab_index(0)
+                .h(px(26.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .rounded(px(IslandsTheme::RADIUS.small))
+                .on_click(cx.listener({
+                    let name = name.clone();
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.selected_language = Some(name.clone());
+                        this.selected_tool = None;
+                        this.rebuild_fields(window, cx);
+                        cx.notify();
+                    }
+                }))
+                .on_key_down(cx.listener({
+                    let name = name.clone();
+                    move |this, event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            this.selected_language = Some(name.clone());
+                            this.selected_tool = None;
+                            this.rebuild_fields(window, cx);
+                        }
+                    }
+                }))
+                .child(
+                    Label::new(SharedString::from(if entry.name == OTHER_TOOLS {
+                        tx.tx(OTHER_TOOLS, &[])
+                    } else {
+                        entry.name.clone()
+                    }))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+                )
+                .child(div().flex_1());
+            if !entry.missing.is_empty() {
+                // state.ts stateOf: "Not set up" or "{length} missing".
+                let hint = if entry.partial {
+                    tx.tx("{length} missing", &[("length", &entry.missing.len().to_string())])
+                } else {
+                    tx.tx("Not set up", &[])
+                };
+                row = row.child(
+                    Label::new(hint)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.warning()),
+                );
+            }
+            list = list.child(row.bg(if on { theme.palette.bg_tree_selected } else { theme.palette.bg_tree_hover }));
+        }
+        if self.loading && self.error.is_none() {
+            list = list.child(
+                Label::new(tx.tx("Checking installed tools…", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+        } else if shown.is_empty() {
+            list = list.child(
+                Label::new(tx.tx("No languages match.", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+        }
+        let side = div()
+            .id("language-servers-side")
+            .flex()
+            .flex_col()
+            .w(px(240.0))
+            .flex_none()
+            .child(toolbar)
+            // The search field (SearchField).
+            .child(
+                div()
+                    .id("language-servers-search")
+                    .role(Role::Search)
+                    .aria_label(tx.tx("Filter languages", &[]))
+                    .child(
+                        Input::new(&self.query)
+                            .h(px(FIELD_HEIGHT))
+                            .bordered(true)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui)),
+                    ),
+            )
+            .child(list);
+        body = body.child(side);
+
+        // The right side: the language's tools (LanguageDetails).
+        if let Some(entry) = &selected {
+            body = body.child(self.language_details(entry.clone(), &tx, window, cx));
+        } else {
+            body = body.child(
+                div().id("language-servers-empty").flex_1().flex().items_center().justify_center().child(
+                    Label::new(if self.loading {
+                        tx.tx("Checking installed tools…", &[])
+                    } else {
+                        tx.tx("No languages match.", &[])
+                    })
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_faint()),
+                ),
+            );
+        }
+        page = page.child(body);
+
+        // The New Language Server dialog (NewServerDialog), inline like the
+        // TODO filter dialog.
+        if let Some(dialog) = self.dialog.clone() {
+            page = page.child(self.new_server_dialog(dialog, &tx, window, cx));
+        }
+        page.track_focus(&self.focus_handle)
+    }
+}
+
+/// A page button with a runtime label (page_button's shape for a tool name).
+fn page_button_dynamic(
+    cx: &App,
+    id: SharedString,
+    label: SharedString,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme = ide_gpui::platform::theme::theme(cx).clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .h(px(IslandsTheme::SPACING.four))
+        .px(px(IslandsTheme::SPACING.three))
+        .flex()
+        .items_center()
+        .rounded(px(IslandsTheme::RADIUS.control))
+        .text_color(if disabled { theme.ink_faint() } else { theme.ink_secondary() })
+        .when(!disabled, |b| {
+            b.hover(|s| s.bg(theme.palette.bg_tree_hover))
+                .focus_visible(|s| s.bg(theme.palette.bg_stripe_hover).border_1().border_color(theme.focus_ring()))
+                .on_click(move |e, window, cx| on_click(e, window, cx))
+        })
+        .child(
+            Label::new(label)
+                .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small)),
+        )
+}
+
+/// The status label of a tool row (store.ts STATUS_LABEL).
+fn status_label(tx: &TextCatalogs, status: ide_tools::ToolStatus) -> String {
+    match status {
+        ide_tools::ToolStatus::Installed => tx.tx("Installed", &[]),
+        ide_tools::ToolStatus::OnPath => tx.tx("On PATH", &[]),
+        ide_tools::ToolStatus::Custom => tx.tx("Custom", &[]),
+        ide_tools::ToolStatus::Missing => tx.tx("Missing", &[]),
+    }
+}
+
+impl LanguageServersPage {
+    /// The right pane (LanguageDetails): header, missing banner, the kind
+    /// sections with their tool tables, the selected tool's details.
+    fn language_details(
+        &mut self,
+        entry: LanguageEntry,
+        tx: &TextCatalogs,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut pane = div()
+            .id(SharedString::from(format!("language-details-{}", entry.name)))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one));
+
+        // The header: language name, state badge, Install Missing.
+        let state = if entry.ready {
+            (theme.success(), tx.tx("Ready", &[]))
+        } else if entry.partial {
+            (theme.warning(), tx.tx("Partly set up", &[]))
+        } else {
+            (theme.warning(), tx.tx("Not set up", &[]))
+        };
+        let installable: Vec<String> = entry
+            .missing
+            .iter()
+            .filter(|t| t.can_install && !self.jobs.contains_key(&t.name))
+            .map(|t| t.name.clone())
+            .collect();
+        let mut header = div()
+            .id("language-details-header")
+            .flex()
+            .items_center()
+            .gap(px(spacing.two))
+            .child(
+                Label::new(SharedString::from(if entry.name == OTHER_TOOLS {
+                    tx.tx(OTHER_TOOLS, &[])
+                } else {
+                    entry.name.clone()
+                }))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink()),
+            )
+            .child(
+                Label::new(state.1)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(state.0),
+            )
+            .child(div().flex_1());
+        if !installable.is_empty() {
+            let names = installable.clone();
+            header = header.child(page_button(
+                cx,
+                "language-details-install-missing".into(),
+                "Install Missing ({count})",
+                false,
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    for name in names.clone() {
+                        cx.emit(SystemPageEvent::ToolsInstall(name));
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        pane = pane.child(header);
+
+        // The Not installed banner; each link selects its tool.
+        if !entry.missing.is_empty() {
+            let mut banner =
+                div().id("language-details-missing").flex().items_center().gap(px(spacing.half)).flex_wrap().child(
+                    Label::new(tx.tx("Not installed:", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                );
+            for tool in &entry.missing {
+                let name = tool.name.clone();
+                banner = banner.child(page_button_dynamic(
+                    cx,
+                    SharedString::from(format!("missing-tool-{}", tool.name)),
+                    SharedString::from(tool.display_name.clone()),
+                    false,
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.selected_tool = Some(name.clone());
+                        this.rebuild_fields(window, cx);
+                        cx.notify();
+                    }),
+                ));
+            }
+            pane = pane.child(banner);
+        }
+
+        // The kind sections (KINDS), each with its tables.
+        for (kind, title) in [
+            (ide_tools::ToolKind::LanguageServer, "Language Servers"),
+            (ide_tools::ToolKind::Formatter, "Formatters"),
+            (ide_tools::ToolKind::Debugger, "Debuggers"),
+            (ide_tools::ToolKind::Plugin, "Plugins"),
+            (ide_tools::ToolKind::Cli, "Command-Line Tools"),
+        ] {
+            let tools: Vec<ide_tools::ToolInfo> = entry.tools.iter().filter(|t| t.kind == kind).cloned().collect();
+            if tools.is_empty() {
+                continue;
+            }
+            let mut section = div()
+                .id(SharedString::from(format!("language-kind-{:?}", kind)))
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .child(
+                    Label::new(tx.tx(title, &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                );
+            if kind == ide_tools::ToolKind::LanguageServer {
+                // Interchangeable servers as radio groups (ServerChoice).
+                let names: std::collections::BTreeSet<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+                let mut groups: Vec<Vec<String>> = Vec::new();
+                let mut grouped: std::collections::BTreeSet<String> = Default::default();
+                for tool in &tools {
+                    if tool.alternatives.len() > 1 && tool.alternatives.iter().all(|a| names.contains(a.as_str())) {
+                        let key = tool.alternatives.join("\n");
+                        if !groups.iter().any(|g| g.join("\n") == key) {
+                            groups.push(tool.alternatives.clone());
+                            grouped.extend(tool.alternatives.iter().cloned());
+                        }
+                    }
+                }
+                for group in &groups {
+                    section = section.child(self.server_choice(group, &tools, tx, window, cx));
+                }
+                let rest: Vec<ide_tools::ToolInfo> =
+                    tools.iter().filter(|t| !grouped.contains(&t.name)).cloned().collect();
+                if !rest.is_empty() {
+                    if !groups.is_empty() {
+                        // Additional servers (ServerSettings.tsx 220).
+                        section = section.child(
+                            div()
+                                .id("language-additional-servers")
+                                .flex()
+                                .items_center()
+                                .gap(px(spacing.two))
+                                .child(
+                                    Label::new(tx.tx("Additional servers", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_secondary()),
+                                )
+                                .child(
+                                    Label::new(tx.tx("Run alongside the one above", &[]))
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_faint()),
+                                ),
+                        );
+                    }
+                    section = section.child(self.tool_table(rest.clone(), kind, tx, cx));
+                }
+            } else {
+                section = section.child(self.tool_table(tools.clone(), kind, tx, cx));
+            }
+            // The selected tool's details under its table (ToolDetails).
+            let selected_here = self.selected_tool.as_ref().filter(|name| entry.tools.iter().any(|t| &t.name == *name));
+            if let Some(name) = selected_here
+                && let Some(tool) = entry.tools.iter().find(|t| t.name == name.as_str()).cloned()
+            {
+                section = section.child(self.tool_details(tool, &entry.name, tx, window, cx));
+            }
+            pane = pane.child(section);
+        }
+        pane
+    }
+
+    /// One interchangeable-server radio group (ServerChoice): Automatic, the
+    /// members, None; the running member tagged "In use".
+    fn server_choice(
+        &mut self,
+        names: &[String],
+        tools: &[ide_tools::ToolInfo],
+        tx: &TextCatalogs,
+        _window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let members: Vec<ide_tools::ToolInfo> =
+            names.iter().filter_map(|n| tools.iter().find(|t| &t.name == n)).cloned().collect();
+        // The languages every member serves label the group
+        // (ServerChoice title).
+        let common: Vec<String> = members
+            .first()
+            .map(|first| first.languages.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| members.iter().all(|t| t.languages.contains(l)))
+            .collect();
+        let label = if common.is_empty() {
+            tx.tx("Language server", &[])
+        } else {
+            tx.tx("Language server for {languages}", &[("languages", &common.join(", "))])
+        };
+        let enabled: Vec<String> =
+            names.iter().filter(|n| ServerEntry::from_settings(n, &self.settings).enabled).cloned().collect();
+        // Automatic = all enabled, None = none, else the single enabled one
+        // (ServerChoice value).
+        let value = if enabled.len() == names.len() {
+            "auto".to_string()
+        } else if enabled.is_empty() {
+            "none".to_string()
+        } else if enabled.len() == 1 {
+            enabled[0].clone()
+        } else {
+            String::new()
+        };
+        let running = members.iter().find(|t| enabled.contains(&t.name) && t.status != ide_tools::ToolStatus::Missing);
+        let mut group = div()
+            .id(SharedString::from(format!("server-choice-{}", names.join("-"))))
+            .role(Role::RadioGroup)
+            .aria_label(SharedString::from(label.clone()))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .child(
+                div()
+                    .id("server-choice-title")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .child(
+                        Label::new(label)
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        Label::new(tx.tx("Only one runs at a time", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    ),
+            );
+        // Automatic.
+        let order = members.iter().map(|t| short_name(t, &common)).collect::<Vec<_>>().join(", ");
+        let auto_names = names.to_vec();
+        group = group.child(
+            div()
+                .id("server-choice-automatic")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    Radio::new("server-choice-automatic-radio")
+                        .label(tx.tx("Automatic", &[]))
+                        .checked(value == "auto")
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                            for name in auto_names.clone() {
+                                this.set_server_enabled(&name, true, cx);
+                            }
+                            cx.emit(SystemPageEvent::ToolsList);
+                        })),
+                )
+                .child(
+                    Label::new(tx.tx("First available: {order}", &[("order", &order)]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+        );
+        // The members.
+        for tool in &members {
+            let name = tool.name.clone();
+            let display = tool.display_name.clone();
+            let on = value == tool.name;
+            let member_names = names.to_vec();
+            let mut row = div()
+                .id(SharedString::from(format!("server-choice-{}", tool.name)))
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    Radio::new(SharedString::from(format!("server-choice-radio-{}", tool.name)))
+                        .accessibility_label(tx.tx("Use only {displayName}", &[("displayName", &display)]))
+                        .checked(on)
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                            for member in member_names.clone() {
+                                this.set_server_enabled(&member, member == name, cx);
+                            }
+                            cx.emit(SystemPageEvent::ToolsList);
+                        })),
+                )
+                .child(
+                    Label::new(status_label(tx, tool.status))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(status_tone(&theme, tool.status)),
+                )
+                .child(
+                    Label::new(SharedString::from(display))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                );
+            if running.is_some_and(|r| r.name == tool.name) {
+                row = row.child(
+                    Label::new(tx.tx("In use", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.success()),
+                );
+            }
+            row = row.child(div().flex_1()).child(
+                Label::new(status_text(tx, tool))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+            group = group.child(row);
+        }
+        // None.
+        let none_names = names.to_vec();
+        group = group.child(
+            div()
+                .id("server-choice-none")
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .child(
+                    Radio::new("server-choice-none-radio").label(tx.tx("None", &[])).checked(value == "none").on_click(
+                        cx.listener(move |this, _: &bool, _, cx| {
+                            for name in none_names.clone() {
+                                this.set_server_enabled(&name, false, cx);
+                            }
+                            cx.emit(SystemPageEvent::ToolsList);
+                        }),
+                    ),
+                )
+                .child(
+                    Label::new(tx.tx("No language server for these files", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                ),
+        );
+        group
+    }
+
+    /// The kind's table (ToolTable): status badge, name, Disabled / Update
+    /// tags, status text; language servers lead with their enable checkbox.
+    fn tool_table(
+        &mut self,
+        tools: Vec<ide_tools::ToolInfo>,
+        kind: ide_tools::ToolKind,
+        tx: &TextCatalogs,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut table = div()
+            .id(SharedString::from(format!("tool-table-{:?}", kind)))
+            .role(Role::List)
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half));
+        for tool in &tools {
+            let entry = ServerEntry::from_settings(&tool.name, &self.settings);
+            let disabled = !entry.enabled;
+            let update =
+                self.updates.iter().find(|u| u.name == tool.name && tool.status == ide_tools::ToolStatus::Installed);
+            let selected = self.selected_tool.as_ref() == Some(&tool.name);
+            let name = tool.name.clone();
+            let key_name = tool.name.clone();
+            let mut row = div()
+                .id(SharedString::from(format!("tool-row-{}", tool.name)))
+                .role(Role::Button)
+                .aria_label(SharedString::from(tool.display_name.clone()))
+                .tab_index(0)
+                .h(px(26.0))
+                .px(px(spacing.two))
+                .flex()
+                .items_center()
+                .gap(px(spacing.two))
+                .rounded(px(IslandsTheme::RADIUS.small))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.selected_tool = Some(name.clone());
+                    this.rebuild_fields(window, cx);
+                    cx.notify();
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if key_activates(event) {
+                        this.selected_tool = Some(key_name.clone());
+                        this.rebuild_fields(window, cx);
+                    }
+                }));
+            if kind == ide_tools::ToolKind::LanguageServer {
+                // Additional servers checkbox (ServerSettings.tsx 229).
+                let tool_name = tool.name.clone();
+                row = row.child(
+                    Checkbox::new(SharedString::from(format!("tool-enabled-{}", tool.name)))
+                        .label(SharedString::default())
+                        .accessibility_label(SharedString::from(
+                            tx.tx("Use {displayName}", &[("displayName", &tool.display_name.clone())]),
+                        ))
+                        .checked(!disabled)
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                            let on = !ServerEntry::from_settings(&tool_name, &this.settings).enabled;
+                            this.set_server_enabled(&tool_name, on, cx);
+                            cx.emit(SystemPageEvent::ToolsList);
+                        })),
+                );
+            }
+            row = row
+                .child(
+                    Label::new(status_label(tx, tool.status))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(status_tone(&theme, tool.status)),
+                )
+                .child(
+                    Label::new(SharedString::from(tool.display_name.clone()))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(if disabled { theme.ink_faint() } else { theme.ink() }),
+                );
+            if disabled && kind != ide_tools::ToolKind::LanguageServer {
+                row = row.child(
+                    Label::new(tx.tx("Disabled", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                );
+            }
+            if let Some(update) = update {
+                row = row
+                    .child(
+                        Label::new(tx.tx("Update", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.accent()),
+                    )
+                    .child(
+                        Label::new(tx.tx("Version {latest} is available.", &[("latest", &update.latest)]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint()),
+                    );
+            }
+            row = row.child(div().flex_1()).child(
+                Label::new(status_text(tx, tool))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+            table = table.child(row.bg(if selected {
+                theme.palette.bg_tree_selected
+            } else {
+                theme.palette.bg_tree_hover
+            }));
+        }
+        table
+    }
+
+    /// The selected tool under its table (ToolDetails): install actions,
+    /// notices, the install job, the log, then ServerSettings / ToolSettings.
+    fn tool_details(
+        &mut self,
+        tool: ide_tools::ToolInfo,
+        language: &str,
+        tx: &TextCatalogs,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let job = self.jobs.get(&tool.name).cloned();
+        let update = self
+            .updates
+            .iter()
+            .find(|u| u.name == tool.name && tool.status == ide_tools::ToolStatus::Installed)
+            .cloned();
+        let last = self.logs.get(&tool.name).cloned();
+        let shared: Vec<String> = tool.languages.iter().filter(|l| *l != language).cloned().collect();
+        let mut details = div()
+            .id(SharedString::from(format!("tool-details-{}", tool.name)))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .p(px(spacing.two))
+            .rounded(px(IslandsTheme::RADIUS.small))
+            .bg(theme.island())
+            .border_1()
+            .border_color(theme.hairline());
+        // The header: name, homepage, install actions (ToolDetails).
+        let mut header = div().id("tool-details-header").flex().items_center().gap(px(spacing.two)).child(
+            Label::new(SharedString::from(tool.display_name.clone()))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink()),
+        );
+        if let Some(homepage) = tool.homepage.clone() {
+            let url = homepage.clone();
+            header = header.child(
+                div()
+                    .id("tool-details-homepage")
+                    .role(Role::Link)
+                    .aria_label(tx.tx("Homepage", &[]))
+                    .tab_index(0)
+                    .child(
+                        Label::new(tx.tx("Homepage", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.link()),
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        header = header.child(div().flex_1());
+        if tool.can_install {
+            let busy = job.is_some();
+            let install_name = tool.name.clone();
+            header = header.child(page_button(
+                cx,
+                "tool-details-install".into(),
+                if update.is_some() {
+                    "Update"
+                } else if tool.status == ide_tools::ToolStatus::Installed {
+                    "Reinstall"
+                } else if tool.status == ide_tools::ToolStatus::OnPath {
+                    "Install IDE Copy"
+                } else {
+                    "Install"
+                },
+                busy,
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(SystemPageEvent::ToolsInstall(install_name.clone()));
+                }),
+            ));
+        }
+        if tool.can_uninstall {
+            let uninstall_name = tool.name.clone();
+            header = header.child(page_button(
+                cx,
+                "tool-details-uninstall".into(),
+                "Uninstall",
+                false,
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(SystemPageEvent::ToolsUninstall(uninstall_name.clone()));
+                }),
+            ));
+        }
+        details = details.child(header);
+        if !shared.is_empty() {
+            details = details.child(
+                Label::new(
+                    tx.tx("Also used for {others}; settings apply to all of them.", &[("others", &shared.join(", "))]),
+                )
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.ink_secondary()),
+            );
+        }
+        if let Some(update) = &update
+            && job.is_none()
+        {
+            details = details.child(
+                Label::new(tx.tx("Version {latest} is available.", &[("latest", &update.latest)]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            );
+        }
+        // The install job row (JobRow): indeterminate progress while the
+        // install runs (per-event fractions would need a main-thread feed
+        // the stream API does not give the page).
+        if let Some(job) = &job {
+            let request = job.request;
+            let progress = Progress::new("tool-install-progress").loading(true).h(px(4.0));
+            details = details.child(
+                div()
+                    .id("tool-details-job")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.two))
+                    .child(progress)
+                    .child(
+                        Label::new(job.message.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .child(div().flex_1())
+                    .child(page_button(
+                        cx,
+                        "tool-details-cancel".into(),
+                        "Cancel",
+                        false,
+                        cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            cx.emit(SystemPageEvent::ToolsCancel(request));
+                        }),
+                    )),
+            );
+        } else if let Some((_, Some(error))) = &last {
+            details = details.child(
+                Label::new(error.clone())
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.danger()),
+            );
+        }
+        // The manual hint for tools that cannot be installed here
+        // (ToolDetails manualHint).
+        if tool.status == ide_tools::ToolStatus::Missing && !tool.can_install {
+            let hint = tool
+                .unavailable_reason
+                .clone()
+                .or_else(|| (tool.kind == ide_tools::ToolKind::Plugin).then(|| tool.install_hint.clone()).flatten());
+            if let Some(hint) = hint {
+                details = details.child(
+                    Label::new(hint)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                );
+            }
+        }
+        // The install log (ToolDetails log), available once the install
+        // finished and its lines drained.
+        let lines = last.map(|(l, _)| l).unwrap_or_default();
+        if !lines.is_empty() {
+            let open = self.log_open.as_ref() == Some(&tool.name);
+            let tool_name = tool.name.clone();
+            let log = div()
+                .id("tool-details-log-toggle")
+                .child(page_button(
+                    cx,
+                    "tool-details-log".into(),
+                    if open { "Hide install log" } else { "Show install log" },
+                    false,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.log_open =
+                            if this.log_open.as_deref() == Some(&tool_name) { None } else { Some(tool_name.clone()) };
+                        cx.notify();
+                    }),
+                ))
+                .when(open, |log| {
+                    log.child(
+                        Label::new(lines.join("\n"))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    )
+                });
+            details = details.child(log);
+        }
+        // The settings: ServerSettings for servers, the executable for the rest.
+        if tool.kind == ide_tools::ToolKind::LanguageServer {
+            details = details.child(self.server_settings(tool, tx, window, cx));
+        } else {
+            details = details.child(self.tool_settings(tool, tx, window, cx));
+        }
+        details
+    }
+
+    /// The Executable section alone (ToolSettings).
+    fn tool_settings(
+        &mut self,
+        tool: ide_tools::ToolInfo,
+        tx: &TextCatalogs,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let mut section = section_header("tool-settings-executable", "Executable", &theme, tx);
+        if let Some(input) = self.fields.executable.clone() {
+            section = section.child(executable_row(self, tool, input, tx, window, cx));
+        }
+        section
+    }
+
+    /// Executable, Startup and Workspace Configuration (ServerSettings).
+    fn server_settings(
+        &mut self,
+        tool: ide_tools::ToolInfo,
+        tx: &TextCatalogs,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let entry = ServerEntry::from_settings(&tool.name, &self.settings);
+        let custom = entry.is_custom();
+        let mut form = div()
+            .id(SharedString::from(format!("server-settings-{}", tool.name)))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one));
+
+        // Executable.
+        let mut executable = section_header("server-settings-executable", "Executable", &theme, tx);
+        if let Some(input) = self.fields.executable.clone() {
+            executable = executable.child(executable_row(self, tool.clone(), input, tx, window, cx));
+        }
+        if tool.name == "vue-language-server"
+            && let Some(input) = self.fields.vue_version.clone()
+        {
+            executable = executable.child(field_row(
+                "server-settings-vue",
+                "Vue Language Server version",
+                input,
+                "latest".to_string(),
+                Some(tx.tx("Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.", &[])),
+                Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_vue_version(cx)))),
+                &theme,
+                tx,
+            ));
+        }
+        if custom && let Some(input) = self.fields.root_markers.clone() {
+            executable = executable.child(field_row(
+                "server-settings-root-markers",
+                "Root markers",
+                input,
+                "pyproject.toml, .git".to_string(),
+                Some(tx.tx("Files marking the workspace root.", &[])),
+                Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_root_markers(cx)))),
+                &theme,
+                tx,
+            ));
+        }
+        form = form.child(executable);
+
+        // Startup (collapsible).
+        let mut startup = div().id("server-settings-startup").flex().flex_col().gap(px(spacing.half));
+        startup = startup.child(section_toggle(
+            "server-settings-startup-toggle",
+            "Startup",
+            tx.tx("Changing these restarts the server.", &[]),
+            self.startup_open,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.startup_open = !this.startup_open;
+                cx.notify();
+            }),
+            &theme,
+            tx,
+        ));
+        if self.startup_open {
+            if let Some(input) = self.fields.args.clone() {
+                startup = startup.child(field_row(
+                    "server-settings-args",
+                    "Arguments",
+                    input,
+                    format_args(&tool.default_args),
+                    None,
+                    Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_args(cx)))),
+                    &theme,
+                    tx,
+                ));
+            }
+            if let Some(input) = self.fields.env.clone() {
+                startup = startup.child(field_row(
+                    "server-settings-env",
+                    "Environment variables",
+                    input,
+                    "NAME=value; OTHER=value".to_string(),
+                    None,
+                    Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_env(cx)))),
+                    &theme,
+                    tx,
+                ));
+            }
+            if let Some(input) = self.fields.initialization_options.clone() {
+                let hint = tool
+                    .default_initialization_options
+                    .as_ref()
+                    .map(|_| tx.tx("Merged over the defaults shown when empty.", &[]));
+                startup = startup.child(field_row(
+                    "server-settings-init",
+                    "Initialization options",
+                    input,
+                    tool.default_initialization_options
+                        .as_ref()
+                        .map(|s| pretty_json(s))
+                        .unwrap_or_else(|| "{ \"key\": \"value\" }".into()),
+                    hint,
+                    Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_initialization_options(cx)))),
+                    &theme,
+                    tx,
+                ));
+            }
+        }
+        form = form.child(startup);
+
+        // Workspace Configuration (collapsible).
+        let mut workspace = div().id("server-settings-workspace").flex().flex_col().gap(px(spacing.half));
+        workspace = workspace.child(section_toggle(
+            "server-settings-workspace-toggle",
+            "Workspace Configuration",
+            tx.tx("Sent to the running server; no restart needed.", &[]),
+            self.workspace_open,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.workspace_open = !this.workspace_open;
+                cx.notify();
+            }),
+            &theme,
+            tx,
+        ));
+        if self.workspace_open
+            && let Some(input) = self.fields.workspace_settings.clone()
+        {
+            workspace = workspace.child(field_row(
+                "server-settings-settings",
+                "Settings",
+                input,
+                "{ \"section\": { \"key\": \"value\" } }".to_string(),
+                None,
+                Some(Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_workspace_settings(cx)))),
+                &theme,
+                tx,
+            ));
+        }
+        form = form.child(workspace);
+
+        // Restore Defaults when the entry holds anything (ServerSettings).
+        if !entry.is_default() {
+            form = form.child(page_button(
+                cx,
+                "server-settings-restore".into(),
+                "Restore Defaults",
+                false,
+                cx.listener(|this, _: &ClickEvent, _, cx| this.restore_defaults(cx)),
+            ));
+        }
+        form
+    }
+
+    /// The New Language Server dialog (NewServerDialog).
+    fn new_server_dialog(
+        &mut self,
+        dialog: NewServerDialog,
+        tx: &TextCatalogs,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let problem = self.dialog_problem(&dialog, cx);
+        let command_line = dialog.command.read(cx).value().to_string();
+        let proposed = parse_args(&command_line)
+            .and_then(|words| words.first().cloned())
+            .map(|c| name_from_command(&c))
+            .unwrap_or_default();
+        let typed = dialog.name_typed.read(cx).value().to_string();
+        let mut body = div()
+            .id("new-server-dialog")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .p(px(spacing.three))
+            .rounded(px(IslandsTheme::RADIUS.island))
+            .bg(theme.island())
+            .border_1()
+            .border_color(theme.hairline())
+            .child(
+                Label::new(tx.tx("New Language Server", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(field_row(
+                "new-server-command",
+                "Command",
+                dialog.command.clone(),
+                "pylyzer --server".to_string(),
+                None,
+                None,
+                &theme,
+                tx,
+            ))
+            // The Name field's placeholder follows the command until typed
+            // (NewServerDialog nameField).
+            .child(field_row(
+                "new-server-name",
+                "Name",
+                dialog.name_typed.clone(),
+                if typed.trim().is_empty() { proposed } else { String::new() },
+                None,
+                None,
+                &theme,
+                tx,
+            ));
+        // The language picker (LanguagePicker): a filter and checkboxes.
+        let filter = dialog.filter.read(cx).value().to_ascii_lowercase();
+        let mut picker = div()
+            .id("new-server-languages")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.half))
+            .child(
+                Label::new(tx.tx("Languages", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(
+                Input::new(&dialog.filter)
+                    .h(px(FIELD_HEIGHT))
+                    .bordered(true)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui)),
+            );
+        let shown: Vec<(String, String)> = self
+            .known_languages
+            .iter()
+            .filter(|(name, id)| {
+                filter.trim().is_empty()
+                    || name.to_ascii_lowercase().contains(filter.trim())
+                    || id.contains(filter.trim())
+            })
+            .cloned()
+            .collect();
+        let mut any = false;
+        for (name, id) in &shown {
+            any = true;
+            let id = id.clone();
+            let checked = dialog.languages.contains(&id);
+            picker = picker.child(
+                Checkbox::new(SharedString::from(format!("new-server-language-{}", id)))
+                    .label(name.clone())
+                    .checked(checked)
+                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
+                        let Some(dialog) = this.dialog.as_mut() else { return };
+                        if !dialog.languages.remove(&id) {
+                            dialog.languages.insert(id.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if !any {
+            picker = picker.child(
+                Label::new(tx.tx("No languages match.", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            );
+        }
+        body = body
+            .child(picker)
+            // The problem or the note (NewServerDialog footer).
+            .child(
+                Label::new(problem.unwrap_or_else(|| {
+                    tx.tx("Any language server that talks LSP over stdio, with its arguments.", &[])
+                }))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.ink_faint()),
+            );
+        let invalid = self.dialog.as_ref().map(|d| self.dialog_problem(d, cx).is_some()).unwrap_or(true);
+        body = body.child(
+            div()
+                .id("new-server-buttons")
+                .flex()
+                .gap(px(spacing.one))
+                .child(page_button(
+                    cx,
+                    "new-server-ok".into(),
+                    "OK",
+                    invalid,
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.confirm_new_server(window, cx)),
+                ))
+                .child(page_button(
+                    cx,
+                    "new-server-cancel".into(),
+                    "Cancel",
+                    false,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                )),
+        );
+        window.prevent_default();
+        body
+    }
+}
+
+/// "ty (Python)" is just "ty" next to "Language server for Python"
+/// (LanguageServersPage.tsx shortName).
+fn short_name(tool: &ide_tools::ToolInfo, languages: &[String]) -> String {
+    let suffix =
+        tool.display_name.rfind(" (").and_then(|i| tool.display_name[i + 2..].strip_suffix(')')).map(str::to_string);
+    match suffix {
+        Some(s) if languages.contains(&s) => tool.display_name[..tool.display_name.len() - s.len() - 3].to_string(),
+        _ => tool.display_name.clone(),
+    }
+}
+
+/// "{version} · {status}" or the status alone (statusText).
+fn status_text(tx: &TextCatalogs, tool: &ide_tools::ToolInfo) -> String {
+    let status = status_label(tx, tool.status);
+    match &tool.version {
+        Some(version) if !version.is_empty() => format!("{} · {}", version, status),
+        _ => status,
+    }
+}
+
+/// The status tone (STATUS_TONE: success / accent / warning).
+fn status_tone(theme: &IslandsTheme, status: ide_tools::ToolStatus) -> Hsla {
+    match status {
+        ide_tools::ToolStatus::Installed => theme.success(),
+        ide_tools::ToolStatus::OnPath | ide_tools::ToolStatus::Custom => theme.accent(),
+        ide_tools::ToolStatus::Missing => theme.warning(),
+    }
+}
+
+/// A titled section header (Section's title).
+fn section_header(id: &'static str, title: &'static str, theme: &IslandsTheme, tx: &TextCatalogs) -> Stateful<Div> {
+    let typography = IslandsTheme::TYPOGRAPHY;
+    div().id(id).flex().flex_col().gap(px(IslandsTheme::SPACING.half)).child(
+        Label::new(tx.tx(title, &[]))
+            .font_family(typography.font_ui)
+            .text_size(px(typography.fs_ui))
+            .text_color(theme.ink()),
+    )
+}
+
+/// A collapsible section's toggle header (Section collapsible).
+fn section_toggle(
+    id: &'static str,
+    title: &'static str,
+    note: String,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &IslandsTheme,
+    tx: &TextCatalogs,
+) -> Stateful<Div> {
+    let typography = IslandsTheme::TYPOGRAPHY;
+    let spacing = IslandsTheme::SPACING;
+    let icon = if open { CHEVRON_DOWN_SVG } else { CHEVRON_RIGHT_SVG };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(tx.tx(title, &[]))
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap(px(spacing.half))
+        .on_click(on_click)
+        .child(Icon::default().data(icon).with_size(px(14.0)).text_color(theme.ink_faint()))
+        .child(
+            Label::new(tx.tx(title, &[]))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink()),
+        )
+        .child(
+            Label::new(note)
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.ink_faint()),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(theme.hairline()))
+}
+
+/// "Label: [input]" with an optional hint under it (Row + Field). Enter in
+/// the field commits it through `on_enter` (the TS page's field set).
+fn field_row(
+    id: &'static str,
+    label: &'static str,
+    input: Entity<InputState>,
+    _placeholder: String,
+    hint: Option<String>,
+    on_enter: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    theme: &IslandsTheme,
+    tx: &TextCatalogs,
+) -> Stateful<Div> {
+    let typography = IslandsTheme::TYPOGRAPHY;
+    let spacing = IslandsTheme::SPACING;
+    let mut row = div().id(id).flex().items_start().gap(px(spacing.two)).child(
+        Label::new(tx.tx(label, &[]))
+            .font_family(typography.font_ui)
+            .text_size(px(typography.fs_ui))
+            .text_color(theme.ink_secondary())
+            .w(px(150.0))
+            .flex_none()
+            .mt(px(4.0)),
+    );
+    let mut wrap = div().flex_1().flex().flex_col().gap(px(spacing.half));
+    let field = Input::new(&input).h(px(FIELD_HEIGHT)).bordered(true);
+    if let Some(on_enter) = on_enter {
+        wrap = wrap
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter" {
+                    on_enter(&ClickEvent::default(), window, cx);
+                }
+            })
+            .child(field);
+    } else {
+        wrap = wrap.child(field);
+    }
+    if let Some(hint) = hint {
+        wrap = wrap.child(
+            Label::new(hint)
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_small))
+                .text_color(theme.ink_faint()),
+        );
+    }
+    row = row.child(wrap);
+    row
+}
+
+/// The Command / Path field with its hint and Browse button (ExecutableRow).
+fn executable_row(
+    page: &LanguageServersPage,
+    tool: ide_tools::ToolInfo,
+    input: Entity<InputState>,
+    tx: &TextCatalogs,
+    _window: &mut Window,
+    cx: &Context<LanguageServersPage>,
+) -> Stateful<Div> {
+    let theme = page.theme.clone();
+    let spacing = IslandsTheme::SPACING;
+    let typography = IslandsTheme::TYPOGRAPHY;
+    let entry = ServerEntry::from_settings(&tool.name, &page.settings);
+    let custom = entry.is_custom();
+    let label = if custom { "Command" } else { "Path" };
+    // Where the executable was found, or what is wrong with it
+    // (executableHint).
+    let hint = if let Some(error) = tool.custom_error.clone() {
+        error
+    } else if let Some(path) = tool.path.as_ref() {
+        let text = path.to_string_lossy().to_string();
+        match &tool.version {
+            Some(version) if !version.is_empty() => format!("{} {} ({})", tx.tx("Using", &[]), text, version),
+            _ => format!("{} {}", tx.tx("Using", &[]), text),
+        }
+    } else {
+        tool.install_hint.clone().unwrap_or_else(|| tx.tx("Not found on PATH.", &[]))
+    };
+    let mut wrap = div()
+        .id("executable-field")
+        .flex()
+        .items_center()
+        .gap(px(spacing.half))
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "enter" {
+                this.commit_executable(cx);
+            }
+        }))
+        .child(Input::new(&input).bordered(true).font_family(typography.font_ui).text_size(px(typography.fs_ui)));
+    // Browse: the platform file prompt (chooseExecutable). The window owns
+    // the prompt (no App-level window in the page callback), so the page
+    // emits an event and settings/mod.rs picks the path and commits it.
+    let browse_tool = tool.name.clone();
+    wrap = wrap.child(page_button(
+        cx,
+        "executable-browse".into(),
+        "Browse…",
+        false,
+        cx.listener(move |_, _: &ClickEvent, _, cx| {
+            cx.emit(SystemPageEvent::BrowseServerExecutable(browse_tool.clone()));
+        }),
+    ));
+    div()
+        .id("executable-row")
+        .flex()
+        .items_start()
+        .gap(px(spacing.two))
+        .child(
+            Label::new(tx.tx(label, &[]))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink_secondary())
+                .w(px(150.0))
+                .flex_none()
+                .mt(px(4.0)),
+        )
+        .child(
+            div().flex_1().flex().flex_col().gap(px(spacing.half)).child(wrap).child(
+                Label::new(hint)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(if tool.custom_error.is_some() { theme.danger() } else { theme.ink_faint() }),
+            ),
+        )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

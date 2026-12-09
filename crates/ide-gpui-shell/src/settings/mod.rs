@@ -43,6 +43,7 @@ use ide_sdk::SdkKind;
 use ide_workspace::settings::SettingsScope;
 use model::{PageId, active_page_rows, encode_value, page_list, theme_mode_of};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::welcome::set_global_setting;
 use gpui_kit::App;
@@ -124,6 +125,8 @@ pub struct SettingsWindow {
     todo_page: Option<gpui_kit::Entity<system_pages::TodoSettingsPage>>,
     /// The Project Trust page entity (project-trust index.tsx TrustSettings).
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
+    /// The Language Servers page entity (LanguageServersPage.tsx).
+    languages_servers_page: Option<gpui_kit::Entity<system_pages::LanguageServersPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -198,6 +201,7 @@ impl SettingsWindow {
             inspections_page: None,
             todo_page: None,
             trust_page: None,
+            languages_servers_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -545,6 +549,22 @@ impl SettingsWindow {
                 let _ = page_for_load.update(cx, |page, cx| page.refreshed(decisions, cx));
             })
             .detach();
+            Some(page)
+        } else {
+            None
+        };
+        self.languages_servers_page = if self.page == PageId::LanguagesServers {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::LanguageServersPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            // The page emitted ToolsList in new(); answer it with the host's
+            // language list right away.
+            let host = ide_gpui::platform::ipc::host(cx);
+            let langs = host.languages.all().into_iter().map(|l| (l.name, l.id.to_string())).collect();
+            page.update(cx, |page, cx| page.languages_updated(langs, cx));
             Some(page)
         } else {
             None
@@ -1137,6 +1157,135 @@ impl SettingsWindow {
                 })
                 .detach();
             }
+            system_pages::SystemPageEvent::ToolsList => {
+                // refreshTools + checkToolUpdates (store.ts).
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let list_host = host.clone();
+                let result = runtime.spawn_blocking(move || {
+                    list_host.runtime.block_on(ide_host::ops::tools::tools_list(&list_host, WindowRegistry::MAIN))
+                });
+                let updates_request = ide_gpui::platform::ipc::next_request_id();
+                let updates_host = host.clone();
+                let updates = host.runtime.spawn_blocking(move || {
+                    updates_host.runtime.block_on(ide_host::ops::tools::tools_updates(
+                        &updates_host,
+                        WindowRegistry::MAIN,
+                        updates_request,
+                    ))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let tools = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message));
+                    let found_updates = updates.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        if let Some(page) = this.languages_servers_page.clone() {
+                            let (list, error) = match tools {
+                                Ok(list) => (list, None),
+                                Err(message) => (Vec::new(), Some(message)),
+                            };
+                            page.update(cx, |page, cx| page.tools_updated(list, error, window, cx));
+                            if let Ok(list) = found_updates {
+                                page.update(cx, |page, cx| page.updates_updated(list, cx));
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::ToolsInstall(name) => {
+                // tools_install with the streamed log (store.ts installTool);
+                // lines drain at completion like the JDK download overlay.
+                let name = name.clone();
+                let request = ide_gpui::platform::ipc::next_request_id();
+                let stream = ide_gpui::platform::ipc::Stream::new(cx, request);
+                let queue = Arc::new(system_pages::InstallLogQueue::default());
+                let log_queue = queue.clone();
+                let subscription = stream.subscribe(Arc::new(move |value: &serde_json::Value| {
+                    if value.get("type").and_then(serde_json::Value::as_str) == Some("line")
+                        && let Some(text) = value.get("text").and_then(serde_json::Value::as_str)
+                    {
+                        log_queue.push(text.to_string());
+                    }
+                }));
+                let channel = stream.ops_channel::<ide_tools::InstallEvent>();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let install_name = name.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::tools::tools_install(
+                        &host,
+                        WindowRegistry::MAIN,
+                        install_name,
+                        request,
+                        channel,
+                    ))
+                });
+                if let Some(page) = self.languages_servers_page.clone() {
+                    page.update(cx, |page, cx| page.install_started(&name, request, cx));
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message));
+                    let drained = queue.take();
+                    let _ = subscription;
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        if let Some(page) = this.languages_servers_page.clone() {
+                            let error = outcome.err();
+                            page.update(cx, |page, cx| page.install_finished(&name, drained, error, window, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::ToolsCancel(request) => {
+                ide_gpui::platform::ipc::host(cx).cancel_request(*request);
+            }
+            system_pages::SystemPageEvent::ToolsUninstall(name) => {
+                let name = name.clone();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || {
+                    host.runtime.block_on(ide_host::ops::tools::tools_uninstall(&host, WindowRegistry::MAIN, name))
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let _ = result.await;
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
+                        // The status refreshes through a new list.
+                        if let Some(page) = this.languages_servers_page.clone() {
+                            page.update(cx, |page, cx| {
+                                page.refresh_started();
+                                cx.emit(system_pages::SystemPageEvent::ToolsList);
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::BrowseServerExecutable(name) => {
+                // chooseExecutable: the picked path writes the field's commit
+                // (ExecutableRow set).
+                let prompt = i18n::text_catalogs(cx).tx("Select the server executable", &[]);
+                let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some(prompt.into()),
+                });
+                let name = name.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = receiver.await else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    let value = path.to_string_lossy().to_string();
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                        if let Some(page) = this.languages_servers_page.clone() {
+                            page.update(cx, |page, cx| page.executable_picked(&name, value, window, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
             system_pages::SystemPageEvent::AddInterpreter => {
                 crate::actions::push(crate::actions::ShellAction::OpenAddInterpreterDialog);
             }
@@ -1279,7 +1428,10 @@ impl SettingsWindow {
             page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
         }
         if let Some(page) = self.inspections_page.clone() {
-            page.update(cx, |page, cx| page.settings_updated(settings, cx));
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), cx));
+        }
+        if let Some(page) = self.languages_servers_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
         }
     }
 
@@ -1890,6 +2042,7 @@ impl Render for SettingsWindow {
                                     .children(self.inspections_page.iter().cloned())
                                     .children(self.todo_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
+                                    .children(self.languages_servers_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())

@@ -163,6 +163,9 @@ pub enum PageId {
     Markdown,
     /// Settings › Languages & Frameworks › Prettier (languages.tsx:248).
     Prettier,
+    /// Settings › Languages & Frameworks › Language Servers
+    /// (tools/settingsPages.ts order 400).
+    LanguagesServers,
     /// Settings › Languages & Frameworks › oxfmt (languages.tsx:258).
     Oxfmt,
     /// Settings › Languages & Frameworks › Biome (languages.tsx:268).
@@ -269,6 +272,7 @@ impl PageId {
             Self::Ruby => "Ruby",
             Self::Flutter => "Flutter",
             Self::Markdown => "Markdown",
+            Self::LanguagesServers => "Language Servers",
             Self::Prettier => "Prettier",
             Self::Oxfmt => "oxfmt",
             Self::Biome => "Biome",
@@ -313,6 +317,7 @@ impl PageId {
                 | Self::EditorInspections
                 | Self::EditorTodo
                 | Self::ProjectTrust
+                | Self::LanguagesServers
         )
     }
 }
@@ -408,6 +413,9 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         // Zig 406) after the four earlier language pages.
         (PageId::Flutter, "Flutter"),
         (PageId::Markdown, "Markdown"),
+        // tools/settingsPages.ts order 400, Languages & Frameworks: after
+        // Markdown (400, id localeCompare wins the tie) and before Prettier.
+        (PageId::LanguagesServers, "Language Servers"),
         (PageId::Prettier, "Prettier"),
         (PageId::Oxfmt, "oxfmt"),
         (PageId::Biome, "Biome"),
@@ -460,6 +468,19 @@ pub fn search_pages(query: &str) -> Vec<(PageId, &'static str)> {
 pub fn search_labels(page: PageId) -> Vec<&'static str> {
     match page {
         PageId::Keymap => vec!["Actions", "Shortcuts"],
+        // tools/settingsPages.ts keywords.
+        PageId::LanguagesServers => vec![
+            "lsp",
+            "language server",
+            "debugger",
+            "adapter",
+            "dap",
+            "install",
+            "initialization options",
+            "rust-analyzer",
+            "gopls",
+            "pyright",
+        ],
         PageId::FileTypes => vec!["File name patterns", "Ignored files and folders", "Hashbang patterns"],
         PageId::AgentsMemory => vec!["Memory"],
         PageId::AgentsSkills => vec!["Skills"],
@@ -3622,6 +3643,7 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::PythonInterpreter => python_dependencies_rows(),
         PageId::EditorInspections => vec![],
         PageId::EditorTodo => vec![],
+        PageId::LanguagesServers => vec![],
         PageId::Behavior => behavior_rows(),
         PageId::Keymap => vec![],
         PageId::FileTypes => vec![],
@@ -5077,8 +5099,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            184,
-            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages and TODO, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust"
+            185,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages and TODO, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
@@ -5140,12 +5162,15 @@ mod tests {
         // The W10-B pages: language/formatter pages in languages.tsx order,
         // then Code Style, Other File Types and the 94 language pages.
         assert_eq!(all[72], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[86], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[87], (PageId::Zig, "Zig"));
-        assert_eq!(all[88], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[89], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[90], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[183], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[73], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[74], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[75], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[87], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[88], (PageId::Zig, "Zig"));
+        assert_eq!(all[89], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[90], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[91], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[184], (PageId::CodeStyleLanguage(93), "Zig"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
