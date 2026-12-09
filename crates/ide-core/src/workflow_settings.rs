@@ -47,11 +47,27 @@ pub struct DiffViewerSettings {
     /// policy (IgnorePolicy, diffOptions.ts:14); the reference's default is
     /// none (diffOptions.ts:43).
     pub ignore_whitespace: String,
+    /// `words` | `lines` | `none`: the inner-change highlighting
+    /// (HighlightPolicy, diffOptions.ts:16); the reference's default is
+    /// words (diffOptions.ts:42).
+    pub highlight: String,
+    /// Collapse Unchanged Fragments (diffOptions.ts:19); on by default
+    /// (diffOptions.ts:44).
+    pub collapse_fragments: bool,
+    /// Synchronize Scrolling, side-by-side panes scroll together
+    /// (diffOptions.ts:21); on by default (diffOptions.ts:45).
+    pub sync_scroll: bool,
 }
 
 impl Default for DiffViewerSettings {
     fn default() -> Self {
-        Self { viewer_mode: "split".into(), ignore_whitespace: "none".into() }
+        Self {
+            viewer_mode: "split".into(),
+            ignore_whitespace: "none".into(),
+            highlight: "words".into(),
+            collapse_fragments: true,
+            sync_scroll: true,
+        }
     }
 }
 

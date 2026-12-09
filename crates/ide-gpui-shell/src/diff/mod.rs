@@ -16,6 +16,7 @@ pub use actions::DiffAction;
 pub use split::{SplitCell, SplitRow};
 
 use crate::theme::IslandsTheme;
+use gpui_kit::ClickEvent;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::{AnyElement, FocusHandle, ScrollHandle, SharedString, Task};
@@ -30,7 +31,7 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::project::{settings_get_global, settings_set};
 use ide_workspace::settings::SettingsScope;
 use parser::{ParsedDiff, RowKind};
-use split::split_rows;
+use split::SplitLine;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -187,6 +188,17 @@ pub struct DiffView {
     /// Whitespace policy the next load applies (the gear menu's option,
     /// diffOptions.ts ignore).
     whitespace: WhitespacePolicy,
+    /// Highlighting policy (diffOptions.ts highlight): words, lines or none;
+    /// words mark inner changed ranges inside changed lines.
+    highlight: HighlightPolicy,
+    /// Collapse Unchanged Fragments (diffOptions.ts collapse): long runs of
+    /// unchanged lines fold (split mode) or collapse (unified mode).
+    collapse: bool,
+    /// Synchronize Scrolling (diffOptions.ts syncScroll): the reference's
+    /// panes scroll together; the port's split rows live in one scroller
+    /// (synchronized by construction), the flag is the honest toggle state
+    /// the toolbar shows (split mode only, DiffEditor.tsx:2183-2192).
+    sync_scroll: bool,
     /// The layout (diffOptions.ts mode); in-memory here, the reference
     /// persists it via saveDiffOptions (localStorage, diffOptions.ts:66-72)
     /// which this shell has no counterpart of yet.
@@ -201,6 +213,9 @@ pub struct DiffView {
     unstageable: bool,
     /// Row index under an open hunk popup, None when closed.
     hunk_popup: Option<usize>,
+    /// Unified-mode collapse: the run a fold's Expand click opened (the run
+    /// index in the collapse layout); None means the collapsed layout.
+    expanded_run: Option<usize>,
     /// A staging action is in flight (the popup's buttons disable).
     staging: bool,
     /// The diff chain, the change's files (withChain, diffInput.ts:179-182,
@@ -276,6 +291,21 @@ const VIEWER_MODE_KEY: &str = "vcs.diff.viewerMode";
 /// as this shell's settings-store key.
 const IGNORE_WHITESPACE_KEY: &str = "vcs.diff.ignoreWhitespace";
 
+/// The settings key of the diff viewer's highlighting policy, the reference's
+/// localStorage highlight entry (openidea.vcs.diffOptions, diffOptions.ts:66-72)
+/// as this shell's settings-store key.
+const HIGHLIGHT_KEY: &str = "vcs.diff.highlight";
+
+/// The settings key of the Collapse Unchanged Fragments toggle
+/// (diffOptions.ts collapse), the reference's localStorage entry as this
+/// shell's settings-store key.
+const COLLAPSE_KEY: &str = "vcs.diff.collapseFragments";
+
+/// The settings key of the Synchronize Scrolling toggle (diffOptions.ts
+/// syncScroll), the reference's localStorage entry as this shell's
+/// settings-store key.
+const SYNC_SCROLL_KEY: &str = "vcs.diff.syncScroll";
+
 /// The layout the settings store names, mapped to the enum. Unknown
 /// values fall back to the reference default, split (diffOptions.ts:41),
 /// like the reference's parseDiffOptions one-of fallback.
@@ -295,6 +325,43 @@ fn whitespace_from_setting(raw: &str) -> WhitespacePolicy {
     }
 }
 
+/// The view's highlighting policy, the reference's HighlightPolicy
+/// (diffOptions.ts:16: words | lines | none): words mark the inner changed
+/// fragments over the line bands (diffWords, cm.ts:361-367), lines keep the
+/// whole-line bands only, none shows no inner marks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HighlightPolicy {
+    /// `words`: inner changed word ranges marked inside changed lines
+    /// (the reference's default, diffOptions.ts:42).
+    #[default]
+    Words,
+    /// `lines`: whole changed lines only, no inner marks.
+    Lines,
+    /// `none`: no marks at all.
+    None,
+}
+
+/// The highlighting policy the settings store names, mapped to the enum.
+/// Unknown values fall back to the reference default, words (diffOptions.ts:42),
+/// like parseDiffOptions' one-of (diffOptions.ts:53-66).
+fn highlight_from_setting(raw: &str) -> HighlightPolicy {
+    match raw {
+        "lines" => HighlightPolicy::Lines,
+        "none" => HighlightPolicy::None,
+        _ => HighlightPolicy::Words,
+    }
+}
+
+/// The policy's settings-store spelling (HIGHLIGHT_OPTIONS values,
+/// diffOptions.ts:33-36).
+fn highlight_setting(policy: HighlightPolicy) -> &'static str {
+    match policy {
+        HighlightPolicy::Words => "words",
+        HighlightPolicy::Lines => "lines",
+        HighlightPolicy::None => "none",
+    }
+}
+
 /// The policy's settings-store spelling (IGNORE_OPTIONS values,
 /// diffOptions.ts:33-38).
 fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
@@ -304,6 +371,157 @@ fn whitespace_setting(policy: WhitespacePolicy) -> &'static str {
         WhitespacePolicy::Whitespace => "whitespace",
         WhitespacePolicy::WhitespaceAndLines => "whitespaceAndLines",
     }
+}
+
+/// One line of the unified body: a parsed row index, or the fold standing
+/// for a collapsed run of unchanged rows. The run index drives the Expand
+/// click (the reference's `cm-collapsedLines` widget, collapsedDiffLines.ts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnifiedLine {
+    /// The parsed-row index this line renders.
+    Row(usize),
+    /// The fold standing for `hidden` rows of run `run` ("$ unchanged lines",
+    /// collapsedDiffLines.ts).
+    Fold { run: usize, hidden: usize },
+}
+
+/// The unified body's view lines under the Collapse Unchanged Fragments
+/// setting: maximal runs of unchanged rows (context, the meta header block,
+/// the no-newline notes) fold into one line keeping margin rows at each
+/// edge, when the hidden interior reaches the reference's minSize
+/// (`collapseUnchanged: { margin: 3, minSize: 6 }`, DiffEditor.tsx:905).
+/// `expanded` names a run the user opened: its rows all stay visible.
+/// Pure, unit-testable without a view.
+pub fn unified_view_lines(rows: &[DiffRow], collapse: bool, expanded: Option<usize>) -> Vec<UnifiedLine> {
+    const MARGIN: usize = 3;
+    const MIN_FOLD: usize = 6;
+    let is_unchanged = |row: &DiffRow| matches!(row.kind, RowKind::Context | RowKind::Meta | RowKind::Note);
+    if !collapse {
+        return (0..rows.len()).map(UnifiedLine::Row).collect();
+    }
+    let mut lines: Vec<UnifiedLine> = Vec::new();
+    let mut gap_start: Option<usize> = None;
+    let mut run_index = 0usize;
+    let mut open_fold_at: Option<usize> = None;
+    for (i, row) in rows.iter().enumerate() {
+        if is_unchanged(row) {
+            gap_start.get_or_insert(i);
+            continue;
+        }
+        if let Some(start) = gap_start.take() {
+            let gap_len = i - start;
+            let interior = gap_len.saturating_sub(MARGIN);
+            if interior >= MIN_FOLD {
+                if expanded == Some(run_index) {
+                    // Left open: every row of the run stays visible.
+                    for offset in 0..gap_len {
+                        lines.push(UnifiedLine::Row(start + offset));
+                    }
+                } else {
+                    for offset in 0..MARGIN {
+                        lines.push(UnifiedLine::Row(start + offset));
+                    }
+                    open_fold_at = Some(lines.len());
+                    lines.push(UnifiedLine::Fold { run: run_index, hidden: interior });
+                    for offset in 0..MARGIN {
+                        lines.push(UnifiedLine::Row(start + interior + offset));
+                    }
+                }
+                run_index += 1;
+            } else {
+                for offset in 0..gap_len {
+                    lines.push(UnifiedLine::Row(start + offset));
+                }
+            }
+        }
+        lines.push(UnifiedLine::Row(i));
+    }
+    // A trailing run folds the same way, with no tail margin under it.
+    if let Some(start) = gap_start.take() {
+        let gap_len = rows.len() - start;
+        let interior = gap_len.saturating_sub(MARGIN);
+        if interior >= MIN_FOLD {
+            if expanded == Some(run_index) {
+                for offset in 0..gap_len {
+                    lines.push(UnifiedLine::Row(start + offset));
+                }
+            } else {
+                for offset in 0..MARGIN {
+                    lines.push(UnifiedLine::Row(start + offset));
+                }
+                lines.push(UnifiedLine::Fold { run: run_index, hidden: interior });
+            }
+        } else {
+            for offset in 0..gap_len {
+                lines.push(UnifiedLine::Row(start + offset));
+            }
+        }
+    }
+    let _ = open_fold_at;
+    lines
+}
+
+/// One inner range of a changed line the Highlight words policy marks
+/// (diffWordPieces, cm.ts:361): the parts of a removed/added pair that do
+/// not match each other, as character offsets into each line's text. Pure
+/// Myers over the two lines' character sequences, the pairwise rule the
+/// reference's word comparison draws pieces with. Returns (before ranges,
+/// after ranges), in order, empty when the texts match.
+pub fn word_pieces(before: &str, after: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    let diff = similar::TextDiff::configure().algorithm(similar::Algorithm::Myers).diff_chars(before, after);
+    let mut before_ranges = Vec::new();
+    let mut after_ranges = Vec::new();
+    for op in diff.ops() {
+        let (old_start, old_len) = (op.old_range().start, op.old_range().len());
+        let (new_start, new_len) = (op.new_range().start, op.new_range().len());
+        match op.tag() {
+            similar::DiffTag::Equal => {}
+            similar::DiffTag::Delete => before_ranges.push((old_start, old_start + old_len)),
+            similar::DiffTag::Insert => after_ranges.push((new_start, new_start + new_len)),
+            similar::DiffTag::Replace => {
+                before_ranges.push((old_start, old_start + old_len));
+                after_ranges.push((new_start, new_start + new_len));
+            }
+        }
+    }
+    (before_ranges, after_ranges)
+}
+
+/// The Highlight words marks for the unified rows (the reference computes
+/// pieces per chunk pair, diffWordPieces over a change block): each removed
+/// row pairs with the added row at its position in the run, and both get
+/// their non-matching ranges. Rows without a counterpart get no marks (a
+/// wholly new line has nothing inner to show). Pure, keyed by row index.
+pub fn word_marks(rows: &[DiffRow]) -> std::collections::HashMap<usize, Vec<(usize, usize)>> {
+    let mut marks = std::collections::HashMap::new();
+    let mut removed: Vec<usize> = Vec::new();
+    let mut added: Vec<usize> = Vec::new();
+    let flush = |removed: &mut Vec<usize>,
+                 added: &mut Vec<usize>,
+                 marks: &mut std::collections::HashMap<usize, Vec<(usize, usize)>>| {
+        for i in 0..removed.len().max(added.len()) {
+            if let (Some(&li), Some(&ri)) = (removed.get(i), added.get(i)) {
+                let (old, new) = word_pieces(&rows[li].text, &rows[ri].text);
+                if !old.is_empty() {
+                    marks.insert(li, old);
+                }
+                if !new.is_empty() {
+                    marks.insert(ri, new);
+                }
+            }
+        }
+        removed.clear();
+        added.clear();
+    };
+    for (i, row) in rows.iter().enumerate() {
+        match row.kind {
+            RowKind::Removed => removed.push(i),
+            RowKind::Added => added.push(i),
+            _ => flush(&mut removed, &mut added, &mut marks),
+        }
+    }
+    flush(&mut removed, &mut added, &mut marks);
+    marks
 }
 
 impl EventEmitter<DiffViewEvent> for DiffView {}
@@ -330,10 +548,14 @@ impl DiffView {
             current_hunk: None,
             pending_file: 0,
             whitespace: whitespace_from_setting(&stored.ignore_whitespace),
+            highlight: highlight_from_setting(&stored.highlight),
+            collapse: stored.collapse_fragments,
+            sync_scroll: stored.sync_scroll,
             mode: mode_from_setting(&stored.viewer_mode),
             stageable: false,
             unstageable: false,
             hunk_popup: None,
+            expanded_run: None,
             staging: false,
             chain: Vec::new(),
             published_focus: false,
@@ -477,6 +699,72 @@ impl DiffView {
         self.whitespace
     }
 
+    /// The highlighting option (the gear menu's Highlighting rows,
+    /// HIGHLIGHT_OPTIONS, diffOptions.ts:33-36). No reload: the marks are
+    /// computed at render from the parsed rows. Persists like set_whitespace
+    /// (saveDiffOptions, diffOptions.ts:66-72).
+    pub fn set_highlight(&mut self, policy: HighlightPolicy, cx: &mut Context<Self>) {
+        if policy == self.highlight {
+            return;
+        }
+        self.highlight = policy;
+        self.persist_setting(cx, HIGHLIGHT_KEY, serde_json::json!(highlight_setting(policy)).to_string());
+        cx.notify();
+    }
+
+    /// Which highlighting policy is active.
+    pub fn highlight(&self) -> HighlightPolicy {
+        self.highlight
+    }
+
+    /// Collapse Unchanged Fragments (diffOptions.ts collapse, the toolbar's
+    /// pressed toggle, DiffEditor.tsx:2164-2171). No reload: the fold runs
+    /// recompute at render. Persists like set_whitespace.
+    pub fn set_collapse(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.collapse {
+            return;
+        }
+        self.collapse = on;
+        self.expanded_run = None;
+        self.persist_setting(cx, COLLAPSE_KEY, serde_json::json!(on).to_string());
+        cx.notify();
+    }
+
+    /// Whether unchanged fragments collapse.
+    pub fn collapse(&self) -> bool {
+        self.collapse
+    }
+
+    /// Synchronize Scrolling (diffOptions.ts syncScroll, the toolbar's
+    /// pressed toggle in split mode, DiffEditor.tsx:2183-2192). The port's
+    /// split body is one scroller, both sides move together by construction
+    /// (mod.rs split_body); the flag is the toggle's honest state and
+    /// persists like set_whitespace. Unified mode has no toggle (it is a
+    /// single pane).
+    pub fn set_sync_scroll(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.sync_scroll {
+            return;
+        }
+        self.sync_scroll = on;
+        self.persist_setting(cx, SYNC_SCROLL_KEY, serde_json::json!(on).to_string());
+        cx.notify();
+    }
+
+    /// Whether scrolling syncs (split mode).
+    pub fn sync_scroll(&self) -> bool {
+        self.sync_scroll
+    }
+
+    /// One settings-store write off the render thread (the detached pattern
+    /// set_whitespace and set_mode use; ADR-001 D1).
+    fn persist_setting(&self, cx: &mut Context<Self>, key: &'static str, value: String) {
+        let inner = ipc::host(cx);
+        let runtime = inner.runtime.clone();
+        runtime.spawn_blocking(move || {
+            let _ = settings_set(&inner, WindowRegistry::MAIN, SettingsScope::Global, key.to_string(), value);
+        });
+    }
+
     /// The viewer's layout (diffOptions.ts mode). Switching costs no
     /// reload: both layouts read the same parsed rows, only the body's
     /// render changes (the reference swaps MergeView/unifiedMergeView).
@@ -488,6 +776,9 @@ impl DiffView {
             return;
         }
         self.mode = mode;
+        // Fold keys differ per layout (unified run index vs split
+        // position), so a switch drops any open fold.
+        self.expanded_run = None;
         let inner = ipc::host(cx);
         let runtime = inner.runtime.clone();
         // Detached: the write runs on the host runtime's blocking pool,
@@ -776,6 +1067,34 @@ impl DiffView {
             .unwrap_or_default()
     }
 
+    /// The unified body's view lines under the current collapse setting
+    /// (the pure [unified_view_lines] over the parsed rows).
+    fn unified_lines(&self) -> Vec<UnifiedLine> {
+        match self.state.rows() {
+            Some(rows) => unified_view_lines(rows, self.collapse, self.expanded_run),
+            None => Vec::new(),
+        }
+    }
+
+    /// The view index the parsed row `row` renders at (or the fold before
+    /// it), so hunk navigation can scroll to a chunk under collapse.
+    fn unified_view_of_row(&self, lines: &[UnifiedLine], row: usize) -> usize {
+        for (i, line) in lines.iter().enumerate() {
+            match line {
+                UnifiedLine::Row(r) if *r >= row => return i,
+                UnifiedLine::Fold { .. } if i + 1 < lines.len() => {
+                    if let UnifiedLine::Row(r) = &lines[i + 1] {
+                        if *r > row {
+                            return i;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        lines.len().saturating_sub(1)
+    }
+
     /// The row index of the first row of the hunk a right-side line falls
     /// in (the review hook's Moved line -> the hunk's header row; the
     /// parser's numbers are 1-based, the hook's line 0-based).
@@ -829,7 +1148,11 @@ impl DiffView {
         };
         if let Some(hunk) = next {
             self.current_hunk = Some(hunk);
-            self.scroll.scroll_to_top_of_item(starts[hunk]);
+            // Under collapse the chunk header may render at a different view
+            // index (folds hide rows above it); both bodies map the row.
+            let lines = self.unified_lines();
+            let view = self.unified_view_of_row(&lines, starts[hunk]);
+            self.scroll.scroll_to_top_of_item(view);
             window.prevent_default();
             cx.stop_propagation();
             cx.notify();
@@ -867,31 +1190,52 @@ impl DiffView {
         }
     }
 
-    /// The header's chunk counter, the reference's `count` element
-    /// (DiffEditor.module.css:48-56: fg-subtle, fs-small, tabular, after the
-    /// title). "1/3" while navigating, "…" marks the armed file-chain press.
-    fn chunk_counter(&self) -> Option<String> {
+    /// The header's status counter, the reference's `count` element
+    /// (DiffEditor.tsx:2202-2234): "N of M differences" while a chunk is
+    /// current, "M differences" before the first jump, and the 0-count
+    /// branches: identical under a whitespace policy that hides everything
+    /// reads "Whitespace-only changes", a clean pair "Contents are
+    /// identical", anything else "No differences". Pure parts, the tx call
+    /// happens at render. " · N moved blocks" and the line-separator and
+    /// mode-change variants stay out: the parser has no move/eol/mode
+    /// detection (declared gap, stated in w12-lane-l13).
+    fn chunk_counter_parts(&self) -> Option<(String, Vec<(&'static str, String)>)> {
         let starts = self.hunk_starts();
         if starts.is_empty() {
-            return None;
+            return match self.whitespace {
+                // A diff whose every change a whitespace policy removed
+                // (the whitespaceAndLines drop, or trim collapsing it) reads
+                // like the reference's whitespaceOnly branch.
+                WhitespacePolicy::Trim | WhitespacePolicy::Whitespace | WhitespacePolicy::WhitespaceAndLines => {
+                    Some(("Whitespace-only changes".into(), vec![]))
+                }
+                WhitespacePolicy::None => {
+                    // No hunks and no rows: the sides are identical; no
+                    // hunks with rows left (meta only) still means no
+                    // content change.
+                    Some(("Contents are identical".into(), vec![]))
+                }
+            };
         }
         Some(match self.current_hunk {
-            Some(i) if self.pending_file != 0 => format!("{}/{} …", i + 1, starts.len()),
-            Some(i) => format!("{}/{}", i + 1, starts.len()),
-            None => format!("{}/{}", 0, starts.len()),
+            Some(i) => (
+                "{current} of {count} differences".into(),
+                vec![("current", (i + 1).to_string()), ("count", starts.len().to_string())],
+            ),
+            None => ("{count} differences".into(), vec![("count", starts.len().to_string())]),
         })
     }
 
-    /// The whitespace option's three rows, the gear popup the reference
-    /// opens with ⇧⌘D (diff.showSettings, intellij-macos.ts:456; its options
-    /// are diffOptions.ts IGNORE_OPTIONS:33-38). Rendered as a small menu
-    /// under a header button here; clicking a row applies and reloads.
+    /// The gear popup's rows (diff.showSettings, the reference's toolbar
+    /// Selects: Ignore whitespace then Highlighting, diffOptions.ts:33-38 and
+    /// :33-36). Rendered as a small menu under a header button here; clicking
+    /// a row applies (whitespace reloads, highlighting repaints).
     fn whitespace_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
-        let current = self.whitespace;
-        let row = |label: &str, policy: WhitespacePolicy, cx: &mut Context<Self>| {
-            let selected = policy == current;
+        let current_ws = self.whitespace;
+        let ws_row = |label: &str, policy: WhitespacePolicy, cx: &mut Context<Self>| {
+            let selected = policy == current_ws;
             div()
                 .id(SharedString::from(format!("ws-{policy:?}")))
                 .px(px(IslandsTheme::SPACING.two))
@@ -910,12 +1254,41 @@ impl DiffView {
                     cx.notify();
                 }))
         };
+        let current_hl = self.highlight;
+        let hl_row = |label: &str, policy: HighlightPolicy, cx: &mut Context<Self>| {
+            let selected = policy == current_hl;
+            div()
+                .id(SharedString::from(format!("hl-{policy:?}")))
+                .px(px(IslandsTheme::SPACING.two))
+                .py(px(IslandsTheme::SPACING.one))
+                .cursor_pointer()
+                .when(selected, |s| s.bg(theme.palette.bg_elev))
+                .child(
+                    Label::new(label)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(if selected { theme.ink() } else { theme.ink_muted() }),
+                )
+                .on_click(cx.listener(move |view, _event, _window, cx| {
+                    view.set_highlight(policy, cx);
+                    view.hunk_popup = None;
+                    cx.notify();
+                }))
+        };
+        let section = |label: &str| {
+            div().px(px(IslandsTheme::SPACING.two)).pt(px(IslandsTheme::SPACING.one)).child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_muted()),
+            )
+        };
         div()
             .id("diff-whitespace-menu")
             .absolute()
             .top_4()
             .right_2()
-            .w(px(180.0))
+            .w(px(220.0))
             .flex()
             .flex_col()
             .py(px(IslandsTheme::SPACING.one))
@@ -924,10 +1297,17 @@ impl DiffView {
             .border_1()
             .border_color(theme.hairline())
             .shadow_md()
-            .child(row("Do not ignore", WhitespacePolicy::None, cx))
-            .child(row("Trim spaces", WhitespacePolicy::Trim, cx))
-            .child(row("Ignore whitespace", WhitespacePolicy::Whitespace, cx))
-            .child(row("Ignore whitespace and empty lines", WhitespacePolicy::WhitespaceAndLines, cx))
+            // IGNORE_OPTIONS labels, TS-verbatim (diffOptions.ts:33-38).
+            .child(section("Ignore whitespace"))
+            .child(ws_row("Do not ignore", WhitespacePolicy::None, cx))
+            .child(ws_row("Trim whitespaces", WhitespacePolicy::Trim, cx))
+            .child(ws_row("Ignore whitespaces", WhitespacePolicy::Whitespace, cx))
+            .child(ws_row("Ignore whitespaces and empty lines", WhitespacePolicy::WhitespaceAndLines, cx))
+            // HIGHLIGHT_OPTIONS labels, TS-verbatim (diffOptions.ts:33-36).
+            .child(section("Highlighting"))
+            .child(hl_row("Highlight words", HighlightPolicy::Words, cx))
+            .child(hl_row("Highlight lines", HighlightPolicy::Lines, cx))
+            .child(hl_row("Do not highlight", HighlightPolicy::None, cx))
     }
 
     /// The stage button of one row's hunk, the reference's hunk gutter
@@ -1001,6 +1381,60 @@ impl DiffView {
         }
     }
 
+    /// The row text with its Highlight words marks drawn (the reference's
+    /// `cm-diffWordPiece` styling, cm.ts:461-482: the marked ranges take a
+    /// stronger tint over the line band). The marked character ranges render
+    /// as segments with the stripe tint over the band, the rest of the line
+    /// keeps the row's band. Lines keeps the whole line band as-is, None
+    /// renders no marks.
+    fn marked_text(&self, text: &str, marks: Option<&[(usize, usize)]>, kind: RowKind) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let plain = div().flex_1().min_w_0().overflow_hidden().child(
+            Label::new(text.to_string())
+                .font_family(typography.font_mono)
+                .text_size(px(typography.fs_code))
+                .line_height(relative(typography.lh_code / typography.fs_code))
+                .text_color(theme.ink()),
+        );
+        let Some(ranges) = marks.filter(|r| !r.is_empty()) else { return plain.into_any_element() };
+        let chars: Vec<char> = text.chars().collect();
+        // The piece tint per side, the reference's fine stripe over the
+        // band (cm-diffChunkRows-fine, cm.ts:482).
+        let piece = match kind {
+            RowKind::Added => theme.palette.diff_inserted_stripe,
+            _ => theme.palette.diff_deleted_stripe,
+        };
+        let mut segments = Vec::new();
+        let mut at = 0usize;
+        for &(from, to) in ranges {
+            let from = from.min(chars.len());
+            let to = to.min(chars.len()).max(from);
+            if at < from {
+                segments.push((at..from, false));
+            }
+            if from < to {
+                segments.push((from..to, true));
+            }
+            at = to;
+        }
+        if at < chars.len() {
+            segments.push((at..chars.len(), false));
+        }
+        let line =
+            div().flex_1().min_w_0().flex().overflow_hidden().children(segments.into_iter().map(|(range, marked)| {
+                let slice: String = chars[range].iter().collect();
+                div().when(marked, |s| s.bg(piece)).child(
+                    Label::new(slice)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .line_height(relative(typography.lh_code / typography.fs_code))
+                        .text_color(theme.ink()),
+                )
+            }));
+        line.into_any_element()
+    }
+
     /// One row's render: gutter numbers both sides (the unified gutters'
     /// matching numbers), the text in the mono font, and the row's band color
     /// (DiffEditor.module.css: --diff-inserted, --diff-deleted, separators).
@@ -1009,11 +1443,13 @@ impl DiffView {
     /// gutters inherit it; each number column is 24px + 4/8px padding
     /// (DiffEditor.module.css:313-316). Added/removed rows carry the 1px
     /// gutter stripe (--gutter-added/-deleted, DiffEditor.module.css:433-442),
-    /// drawn as a leading 1px band on the row here.
-    fn row(&self, row: &DiffRow) -> impl IntoElement {
+    /// drawn as a leading 1px band on the row here. `marks` carries the
+    /// Highlight words ranges for this row, None when the policy is off or
+    /// the row has no counterpart.
+    fn row(&self, row: &DiffRow, marks: Option<&[(usize, usize)]>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
-        let (bg, fg) = match row.kind {
+        let (bg, _fg) = match row.kind {
             RowKind::Added => (theme.palette.diff_inserted, theme.ink()),
             RowKind::Removed => (theme.palette.diff_deleted, theme.ink()),
             RowKind::HunkHeader => (theme.palette.diff_modified, theme.ink()),
@@ -1035,13 +1471,7 @@ impl DiffView {
                     .text_color(theme.palette.fg_line_number),
             )
         };
-        let text = div().flex_1().overflow_hidden().child(
-            Label::new(row.text.clone())
-                .font_family(typography.font_mono)
-                .text_size(px(typography.fs_code))
-                .line_height(relative(typography.lh_code / typography.fs_code))
-                .text_color(fg),
-        );
+        let text = self.marked_text(&row.text.clone(), marks, row.kind);
         div()
             .flex()
             .h(px(typography.lh_code))
@@ -1055,13 +1485,14 @@ impl DiffView {
     /// One split cell: its side's number column, the row's band, and the
     /// 1px gutter stripe (same tokens as the unified rows). A filler cell
     /// keeps its height but paints nothing (the padded short side of a
-    /// change block, PaddedPanes, DiffEditor.tsx:929).
-    fn split_cell(&self, cell: &SplitCell, side_old: bool) -> impl IntoElement {
+    /// change block, PaddedPanes, DiffEditor.tsx:929). `marks` carries the
+    /// cell's Highlight words ranges (the unified row index keys them).
+    fn split_cell(&self, cell: &SplitCell, side_old: bool, marks: Option<&[(usize, usize)]>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let empty = div().h(px(typography.lh_code));
         let Some(row) = cell.row.as_ref() else { return empty.into_any_element() };
-        let (bg, fg) = match row.kind {
+        let (bg, _fg) = match row.kind {
             RowKind::Added => (theme.palette.diff_inserted, theme.ink()),
             RowKind::Removed => (theme.palette.diff_deleted, theme.ink()),
             _ => (gpui_kit::gpui::Hsla::default(), theme.ink()),
@@ -1087,29 +1518,146 @@ impl DiffView {
                         .text_color(theme.palette.fg_line_number),
                 ),
             )
+            .child(self.marked_text(&row.text.clone(), marks, row.kind))
+            .into_any_element()
+    }
+
+    /// The fold line, the reference's `cm-collapsedLines` widget
+    /// (collapsedDiffLines.ts): "N unchanged lines" with the expand chevron
+    /// glyph; a click opens the run. `run` is the fold's key in the active
+    /// layout (unified: the run index, split: the fold's split-list
+    /// position), stored in expanded_run for the next render.
+    fn fold_line(&self, cx: &mut Context<Self>, hidden: usize, run: usize, id: SharedString) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .h(px(typography.lh_code))
+            .px(px(IslandsTheme::SPACING.two))
+            .gap(px(IslandsTheme::SPACING.one))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
             .child(
-                div().flex_1().min_w_0().overflow_hidden().child(
-                    Label::new(row.text.clone())
-                        .font_family(typography.font_mono)
-                        .text_size(px(typography.fs_code))
-                        .line_height(relative(typography.lh_code / typography.fs_code))
-                        .text_color(fg),
-                ),
+                Label::new("⌄")
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_muted()),
             )
+            .child(
+                // The "$" is the line count, filled after the catalog like
+                // CodeMirror fills the phrase (collapsedDiffLines.ts:33).
+                Label::new(tx(cx, "$ unchanged lines", &[]).replacen('$', &hidden.to_string(), 1))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(theme.ink_muted()),
+            )
+            .on_click(cx.listener(move |view, _event, _window, cx| {
+                view.expanded_run = Some(run);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The unified body: the view lines under the current collapse setting
+    /// (rows and folds), or the honest note. The scroller lists view lines,
+    /// so hunk navigation maps rows through the same layout.
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let stageable = self.stageable;
+        let popup = self.hunk_popup;
+        let Some(rows) = self.state.rows() else {
+            let note = self.state.empty_note(cx).unwrap_or_else(|| tx(cx, "No changes", &[]));
+            let color = match self.state {
+                DiffState::Failed(_) => theme.danger(),
+                _ => theme.ink_muted(),
+            };
+            return div()
+                .flex_1()
+                .p(px(IslandsTheme::SPACING.two))
+                .child(
+                    Label::new(note).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(color),
+                )
+                .into_any_element();
+        };
+        if rows.is_empty() {
+            let note = self.state.empty_note(cx).unwrap_or_else(|| tx(cx, "No changes", &[]));
+            let color = match self.state {
+                DiffState::Failed(_) => theme.danger(),
+                _ => theme.ink_muted(),
+            };
+            return div()
+                .flex_1()
+                .p(px(IslandsTheme::SPACING.two))
+                .child(
+                    Label::new(note).font_family(typography.font_ui).text_size(px(typography.fs_ui)).text_color(color),
+                )
+                .into_any_element();
+        }
+        let marks = (self.highlight == HighlightPolicy::Words).then(|| word_marks(rows));
+        let lines = self.unified_lines();
+        div()
+            .id("diff-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_key_down(cx.listener(Self::handle_key))
+            .flex()
+            .flex_col()
+            .children(lines.into_iter().enumerate().map(|(view, line)| {
+                match line {
+                    UnifiedLine::Fold { run, hidden } => {
+                        self.fold_line(cx, hidden, run, SharedString::from(format!("diff-fold-{run}")))
+                    }
+                    UnifiedLine::Row(i) => {
+                        let row = &rows[i];
+                        let row_marks = marks.as_ref().and_then(|m| m.get(&i)).map(|v| v.as_slice());
+                        let mut element = self.row(row, row_marks).into_any_element();
+                        // The stage action rides the hunk header row, like the
+                        // reference's hunk gutter popup on the first row of a
+                        // change (HunkPopup.tsx on the chunk's start line).
+                        if (stageable || self.unstageable) && row.kind == RowKind::HunkHeader {
+                            let hunk = self.hunk_of_row(i);
+                            if let Some(hunk) = hunk {
+                                element = div()
+                                    .id(SharedString::from(format!("hunk-row-{i}")))
+                                    .when(popup == Some(i), |s| s.child(self.hunk_action_button(hunk, cx)))
+                                    .child(element)
+                                    .on_click(cx.listener(move |view, _event, _window, cx| {
+                                        view.hunk_popup = if view.hunk_popup == Some(i) { None } else { Some(i) };
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                            }
+                        }
+                        let _ = view;
+                        element
+                    }
+                }
+            }))
             .into_any_element()
     }
 
     /// The split body: one hunk-header band per chunk (full width, the
     /// same row the stage popup and F7's scroll anchor use), then aligned
-    /// left/right pairs (side-by-side MergeView, DiffEditor.tsx:910-985).
-    /// The two sides live in one row element each, so they scroll together
-    /// by construction (the reference's syncScroll default, diffOptions.ts:42).
+    /// left/right pairs (side-by-side MergeView, DiffEditor.tsx:910-985),
+    /// with unchanged runs folded under the Collapse setting. The two
+    /// sides live in one row element each, so they scroll together by
+    /// construction (the reference's syncScroll default, diffOptions.ts:42).
     fn split_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let stageable = self.stageable;
         let popup = self.hunk_popup;
         let Some(rows) = self.state.rows() else { return div().into_any_element() };
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        let marks = (self.highlight == HighlightPolicy::Words).then(|| word_marks(rows));
+        let (lines, _folds) = split::split_lines(rows, self.collapse, self.expanded_run);
         div()
             .id("diff-rows-split")
             .flex_1()
@@ -1119,109 +1667,63 @@ impl DiffView {
             .on_key_down(cx.listener(Self::handle_key))
             .flex()
             .flex_col()
-            .children(split_rows(rows).into_iter().enumerate().map(|(i, line)| {
+            .children(lines.into_iter().enumerate().map(|(view, line)| {
                 match line {
-                    SplitRow::Header { index, row } => {
-                        let mut element = div()
-                            .id(SharedString::from(format!("split-hunk-{i}")))
-                            .flex()
-                            .h(px(typography.lh_code))
-                            .bg(theme.palette.diff_modified)
-                            .child(
-                                Label::new(row.text.clone())
-                                    .font_family(typography.font_mono)
-                                    .text_size(px(typography.fs_code))
-                                    .line_height(relative(typography.lh_code / typography.fs_code))
-                                    .text_color(theme.ink()),
-                            )
-                            .into_any_element();
-                        // The stage action rides the header band like the
-                        // unified mode's hunk row (HunkPopup.tsx anchor).
-                        if (stageable || self.unstageable)
-                            && let Some(hunk) = self.hunk_of_row(index)
-                        {
-                            element = div()
-                                .id(SharedString::from(format!("split-hunk-row-{i}")))
-                                .when(popup == Some(index), |s| s.child(self.hunk_action_button(hunk, cx)))
-                                .child(element)
-                                .on_click(cx.listener(move |view, _event, _window, cx| {
-                                    view.hunk_popup = if view.hunk_popup == Some(index) { None } else { Some(index) };
-                                    cx.notify();
-                                }))
-                                .into_any_element();
-                        }
-                        element
+                    SplitLine::Fold { at, hidden } => {
+                        self.fold_line(cx, hidden, at, SharedString::from(format!("split-fold-{at}")))
                     }
-                    SplitRow::Pair { left, right } => div()
-                        .id(SharedString::from(format!("split-pair-{i}")))
-                        .flex()
-                        .child(self.split_cell(&left, true))
-                        // The center divider, the panes' hairline
-                        // (DiffEditor.module.css split separators).
-                        .child(div().w(px(1.0)).flex_none().bg(theme.hairline()))
-                        .child(self.split_cell(&right, false))
-                        .into_any_element(),
+                    SplitLine::Row { at, row } => match row {
+                        SplitRow::Header { index, row } => {
+                            let mut element = div()
+                                .id(SharedString::from(format!("split-hunk-{at}")))
+                                .flex()
+                                .h(px(typography.lh_code))
+                                .bg(theme.palette.diff_modified)
+                                .child(
+                                    Label::new(row.text.clone())
+                                        .font_family(typography.font_mono)
+                                        .text_size(px(typography.fs_code))
+                                        .line_height(relative(typography.lh_code / typography.fs_code))
+                                        .text_color(theme.ink()),
+                                )
+                                .into_any_element();
+                            // The stage action rides the header band like the
+                            // unified mode's hunk row (HunkPopup.tsx anchor).
+                            if (stageable || self.unstageable)
+                                && let Some(hunk) = self.hunk_of_row(index)
+                            {
+                                element = div()
+                                    .id(SharedString::from(format!("split-hunk-row-{at}")))
+                                    .when(popup == Some(index), |s| s.child(self.hunk_action_button(hunk, cx)))
+                                    .child(element)
+                                    .on_click(cx.listener(move |view, _event, _window, cx| {
+                                        view.hunk_popup =
+                                            if view.hunk_popup == Some(index) { None } else { Some(index) };
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                            }
+                            let _ = view;
+                            element
+                        }
+                        SplitRow::Pair { left, right } => {
+                            let marks_for = |cell: &SplitCell| {
+                                marks.as_ref().and_then(|m| cell.index.and_then(|i| m.get(&i))).map(|v| v.as_slice())
+                            };
+                            div()
+                                .id(SharedString::from(format!("split-pair-{at}")))
+                                .flex()
+                                .child(self.split_cell(&left, true, marks_for(&left)))
+                                // The center divider, the panes' hairline
+                                // (DiffEditor.module.css split separators).
+                                .child(div().w(px(1.0)).flex_none().bg(theme.hairline()))
+                                .child(self.split_cell(&right, false, marks_for(&right)))
+                                .into_any_element()
+                        }
+                    },
                 }
             }))
             .into_any_element()
-    }
-
-    /// The body: rows, or the honest note.
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme.clone();
-        let typography = IslandsTheme::TYPOGRAPHY;
-        let stageable = self.stageable;
-        let popup = self.hunk_popup;
-        match self.state.rows() {
-            Some(rows) if !rows.is_empty() => div()
-                .id("diff-rows")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .on_key_down(cx.listener(Self::handle_key))
-                .flex()
-                .flex_col()
-                .children(rows.iter().enumerate().map(|(i, row)| {
-                    let mut element = self.row(row).into_any_element();
-                    // The stage action rides the hunk header row, like the
-                    // reference's hunk gutter popup on the first row of a
-                    // change (HunkPopup.tsx on the chunk's start line).
-                    if (stageable || self.unstageable) && row.kind == RowKind::HunkHeader {
-                        let hunk = self.hunk_of_row(i);
-                        if let Some(hunk) = hunk {
-                            element = div()
-                                .id(SharedString::from(format!("hunk-row-{i}")))
-                                .when(popup == Some(i), |s| s.child(self.hunk_action_button(hunk, cx)))
-                                .child(element)
-                                .on_click(cx.listener(move |view, _event, _window, cx| {
-                                    view.hunk_popup = if view.hunk_popup == Some(i) { None } else { Some(i) };
-                                    cx.notify();
-                                }))
-                                .into_any_element();
-                        }
-                    }
-                    element
-                }))
-                .into_any_element(),
-            _ => {
-                let note = self.state.empty_note(cx).unwrap_or_else(|| tx(cx, "No changes", &[]));
-                let color = match self.state {
-                    DiffState::Failed(_) => theme.danger(),
-                    _ => theme.ink_muted(),
-                };
-                div()
-                    .flex_1()
-                    .p(px(IslandsTheme::SPACING.two))
-                    .child(
-                        Label::new(note)
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_ui))
-                            .text_color(color),
-                    )
-                    .into_any_element()
-            }
-        }
     }
 }
 
@@ -1428,11 +1930,11 @@ impl Render for DiffView {
         }
         let theme = self.theme.clone();
         let title = self.title(cx).unwrap_or_else(|| tx(cx, "Diff", &[]));
-        let counter = self.chunk_counter();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let counter = self.chunk_counter_parts();
         // hunk_popup doubles as the gear-menu flag: Some(usize::MAX) means the
         // whitespace menu is open, the row popups never reach MAX_ROWS.
         let menu_open = self.hunk_popup == Some(usize::MAX);
-        let typography = IslandsTheme::TYPOGRAPHY;
         // --h-header 40px, the reference toolbar's min-height
         // (DiffEditor.module.css:16); padding --space-0-5 --space-1-5 like it.
         let header = div()
@@ -1451,23 +1953,133 @@ impl Render for DiffView {
                     .text_size(px(typography.fs_small))
                     .text_color(theme.ink_secondary()),
             )
-            .when_some(counter, |h, count| {
+            .when_some(counter, |h, (template, params)| {
                 // The chunk counter, margin-inline-start auto in the
-                // reference's status tools (DiffEditor.module.css:40-45).
+                // reference's status tools (DiffEditor.module.css:40-45),
+                // interpolated through the catalog like the reference's
+                // message() (diffMessages.ts:23-31).
+                let borrowed: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let text = i18n::text_catalogs(cx).tx(&template, &borrowed);
                 h.child(
                     div().ml_auto().child(
-                        Label::new(count)
+                        Label::new(text)
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(theme.ink_muted()),
                     ),
                 )
             })
+            // Prev/Next Difference, the reference header's leftmost pair
+            // (DiffEditor.tsx:1364-1368), stepping current_hunk under
+            // diff.prevDifference / diff.nextDifference.
+            .child(
+                div()
+                    .id("diff-prev-difference")
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .child(
+                        Label::new(tx(cx, "Previous Difference", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .on_click(cx.listener(|view, _event: &ClickEvent, window, cx| {
+                        view.navigate_hunk(false, window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("diff-next-difference")
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .child(
+                        Label::new(tx(cx, "Next Difference", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .on_click(cx.listener(|view, _event: &ClickEvent, window, cx| {
+                        view.navigate_hunk(true, window, cx);
+                    })),
+            )
             // The layout toggles, the reference toolbar's two pressed-state
             // buttons "Side-by-side Viewer" / "Unified Viewer"
             // (DiffEditor.tsx:1946-1962).
             .child(mode_button("Side-by-side", DiffMode::Split, self.mode, theme.clone(), typography, cx))
             .child(mode_button("Unified", DiffMode::Unified, self.mode, theme.clone(), typography, cx))
+            // Swap Sides, the reference toolbar's swap action
+            // (diff.swapSides, DiffEditor.tsx:1730-1734).
+            .child(
+                div()
+                    .id("diff-swap-sides")
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .child(
+                        Label::new(tx(cx, "Swap Sides", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .when(self.mode == DiffMode::Unified, |s| s.opacity(0.5))
+                    .on_click(cx.listener(|view, _event, _window, cx| {
+                        view.swap_sides(cx);
+                    })),
+            )
+            // Collapse Unchanged Fragments, the reference toolbar's collapse
+            // toggle (DiffEditor.tsx:1764-1768, diff.collapseUnchangedFragments).
+            .child(
+                div()
+                    .id("diff-collapse")
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .when(self.collapse, |s| s.bg(theme.palette.bg_toolbar_hover))
+                    .child(
+                        Label::new(tx(cx, "Collapse Unchanged Fragments", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .on_click(cx.listener(|view, _event, _window, cx| {
+                        let next = !view.collapse;
+                        view.set_collapse(next, cx);
+                    })),
+            )
+            // Synchronize Scrolling, the reference toolbar's sync toggle
+            // (DiffEditor.tsx:1697-1700, diff.syncScroll). The split sides
+            // scroll together by construction, so the port's toggle only
+            // states the default; the unified body ignores it.
+            .child(
+                div()
+                    .id("diff-sync-scroll")
+                    .px(px(IslandsTheme::SPACING.one))
+                    .py(px(IslandsTheme::SPACING.half))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.palette.bg_toolbar_hover))
+                    .when(self.sync_scroll, |s| s.bg(theme.palette.bg_toolbar_hover))
+                    .child(
+                        Label::new(tx(cx, "Synchronize Scrolling", &[]))
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .on_click(cx.listener(|view, _event, _window, cx| {
+                        let next = !view.sync_scroll;
+                        view.set_sync_scroll(next, cx);
+                    })),
+            )
             // The gear, diff.showSettings's trigger in the reference's
             // toolbar (intellij-macos.ts:456); here it opens the whitespace
             // menu, the options that live in the header.
@@ -1980,5 +2592,77 @@ index 111..222 100644
         assert_eq!(neighbour(&source("d.rs"), &chain, false).unwrap().path, PathBuf::from("/repo/c.rs"));
         assert_eq!(neighbour(&source("b.rs"), &chain, false).unwrap().path, PathBuf::from("/repo/a.rs"));
         assert_eq!(neighbour(&a, &chain, false), None, "no wrap before the first");
+    }
+
+    #[test]
+    fn word_pieces_find_the_changed_inner_ranges() {
+        // diffWordPieces (cm.ts:361) over a removed/added pair: only the
+        // non-matching parts of each line come back as char ranges.
+        let (before, after) = word_pieces("same prefix ALPHA suffix", "same prefix BETA suffix");
+        // Myers aligns the shared 'A's, so the pieces cover what is left.
+        assert_eq!(before, vec![(12, 16)]);
+        assert_eq!(after, vec![(12, 15)]);
+        // Identical lines carry no pieces on either side.
+        let (none_a, none_b) = word_pieces("equal", "equal");
+        assert!(none_a.is_empty());
+        assert!(none_b.is_empty());
+    }
+
+    #[test]
+    fn word_marks_key_the_pairs_of_a_change_run() {
+        // One change block: each removed row pairs with the added row at its
+        // position in the run, both get the pairwise pieces; a wholly new
+        // line (no counterpart) gets none.
+        let text = "\
+--- a/f
++++ b/f
+@@ -1,2 +1,2 @@
+-keep ALPHA keep
++keep BETA keep
++new line
+";
+        let parsed = parser::parse_diff(text);
+        let rows = &parsed.rows;
+        let marks = word_marks(rows);
+        let changed: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RowKind::Removed || r.kind == RowKind::Added)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(changed.len(), 3);
+        assert!(marks.contains_key(&changed[0]), "the removed row is marked");
+        assert!(marks.contains_key(&changed[1]), "its added pair is marked");
+        assert!(!marks.contains_key(&changed[2]), "the unpaired added row is not");
+    }
+
+    #[test]
+    fn unified_folds_keep_margins_and_open_one_run() {
+        // collapseUnchanged { margin: 3, minSize: 6 } (DiffEditor.tsx:905):
+        // a long unchanged run folds keeping 3 rows at each edge; the
+        // expanded run stays fully visible. Same shape as the split test's
+        // context_run(12,12).
+        let mut rows: Vec<DiffRow> = Vec::new();
+        rows.push(DiffRow { kind: RowKind::Context, text: "c".into(), old_line: Some(1), new_line: Some(1) });
+        rows.push(DiffRow { kind: RowKind::Removed, text: "a".into(), old_line: Some(2), new_line: None });
+        rows.push(DiffRow { kind: RowKind::Added, text: "b".into(), old_line: None, new_line: Some(2) });
+        for i in 0..12 {
+            rows.push(DiffRow {
+                kind: RowKind::Context,
+                text: format!("c{i}"),
+                old_line: Some(3 + i),
+                new_line: Some(3 + i),
+            });
+        }
+        let lines = unified_view_lines(&rows, true, None);
+        // 1 leading context, change pair, then the trailing run folds:
+        // 3 head-margin rows and the fold stand for its 12 rows.
+        assert_eq!(lines.len(), 7, "change pair + head margin + fold");
+        let folded = lines.iter().filter(|l| matches!(l, UnifiedLine::Fold { .. })).count();
+        assert_eq!(folded, 1);
+        // Opening the fold (run 0) shows all twelve context rows again.
+        let open = unified_view_lines(&rows, true, Some(0));
+        assert_eq!(open.len(), rows.len(), "every row of the run back");
+        assert!(open.iter().all(|l| matches!(l, UnifiedLine::Row(_))));
     }
 }

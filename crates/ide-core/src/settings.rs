@@ -2907,9 +2907,15 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
         assert_eq!(old.vcs.diff.viewer_mode, "split");
         assert_eq!(old.vcs.diff.ignore_whitespace, "none", "the ignore default is none (diffOptions.ts:43)");
+        assert_eq!(old.vcs.diff.highlight, "words", "the highlight default is words (diffOptions.ts:42)");
+        assert!(old.vcs.diff.collapse_fragments, "collapse default on (diffOptions.ts:44)");
+        assert!(old.vcs.diff.sync_scroll, "syncScroll default on (diffOptions.ts:45)");
         let json = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
         assert_eq!(json["vcs"]["diff"]["ignoreWhitespace"], "none");
+        assert_eq!(json["vcs"]["diff"]["highlight"], "words");
+        assert_eq!(json["vcs"]["diff"]["collapseFragments"], true);
+        assert_eq!(json["vcs"]["diff"]["syncScroll"], true);
         for mode in ["split", "unified"] {
             let mut settings = Settings::default();
             settings.vcs.diff.viewer_mode = mode.into();
@@ -2928,6 +2934,26 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.vcs.diff.ignore_whitespace, ignore);
         }
+        // The highlight policy round-trips its three spellings
+        // (HIGHLIGHT_OPTIONS, diffOptions.ts:33-36).
+        for highlight in ["words", "lines", "none"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.highlight = highlight.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["highlight"], highlight);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.highlight, highlight);
+        }
+        // The two toggles round-trip off (on is the default shape).
+        let mut settings = Settings::default();
+        settings.vcs.diff.collapse_fragments = false;
+        settings.vcs.diff.sync_scroll = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["vcs"]["diff"]["collapseFragments"], false);
+        assert_eq!(json["vcs"]["diff"]["syncScroll"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.vcs.diff.collapse_fragments);
+        assert!(!restored.vcs.diff.sync_scroll);
     }
 
     #[test]
