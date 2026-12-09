@@ -26684,6 +26684,31 @@ impl Shell {
             // (no shell prompt surface yet); pane.rename_selected(title)
             // is ready once one exists.
             A::RenameAgentTask => {}
+            // agents.openTask (taskActions.ts:363): the selected task's
+            // session tab, the pane row-click path (AgentsPaneEvent::OpenTask).
+            A::OpenAgentTaskTab => {
+                let task = if let ShellState::Ready { agents, .. } = &self.state {
+                    agents.read(cx).selected().map(str::to_owned)
+                } else {
+                    None
+                };
+                if let Some(task) = task {
+                    self.open_kind_tab(TabKind::AgentSession { task }, window, cx);
+                }
+            }
+            // agents.retryConversation (taskActions.ts:327): loadEntries
+            // on the open session's task (fetch, stream.rs:1020).
+            A::RetryAgentConversation => {
+                if let Some(stream) = self.open_session_stream(cx) {
+                    stream.update(cx, |stream, cx| stream.fetch(cx));
+                }
+            }
+            // agents.unarchiveTasks (taskActions.ts:468): the selected
+            // archived task unarchived (list.rs unarchive_selected).
+            A::UnarchiveAgentTasks => {
+                let agents = self.ready_agents();
+                agents.update(cx, |pane, cx| pane.unarchive_selected(cx));
+            }
             A::JumpToLatest => {
                 let agents = self.ready_agents();
                 agents.update(cx, |pane, cx| pane.jump_to_latest(cx));

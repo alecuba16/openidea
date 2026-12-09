@@ -944,6 +944,15 @@ pub enum ShellAction {
     DismissInterruptedTasks,
     /// replyActions.ts:75, hidden: the reply target resolves at the drain.
     RollBackToMessage,
+    /// agents.openTask (taskActions.ts:363, hidden): the selected task's
+    /// session tab, the same drain as openTaskInEditor's selection read.
+    OpenAgentTaskTab,
+    /// agents.retryConversation (taskActions.ts:327, hidden): the open
+    /// session's entries refetched (loadEntries).
+    RetryAgentConversation,
+    /// agents.unarchiveTasks (taskActions.ts:468, hidden): the selected
+    /// archived task unarchived (agent_unarchive).
+    UnarchiveAgentTasks,
     /// github/index.ts:128/:137/:239 (open.ts openCreatePullRequest /
     /// the list's checkout / selectOpenedPullRequest).
     CreatePullRequest,
@@ -6285,6 +6294,142 @@ fn install_agents_parity(cx: &App) {
     // index.ts:403 (addAgent): executeAction("file.settings",
     // REGISTRY_PAGE); same drain-arm gap as mcpServers, flagged.
     register(cx, hidden_spec("agents.addAgent", "More Agents…"));
+    // BL39 tail. Wired rows first: openTask (taskActions.ts:363, hidden)
+    // opens the selected task's session tab, the same drain path the
+    // pane's row click (AgentsPaneEvent::OpenTask) takes; RunFn carries
+    // no arg, the Agents pane's selection stands in for the task arg.
+    register(
+        cx,
+        ActionSpec {
+            id: "agents.openTask".into(),
+            title: "Open Agent Task".into(),
+            category: Some("Agents".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::OpenAgentTaskTab))),
+            ..Default::default()
+        },
+    );
+    // taskActions.ts:327 (retryConversation, hidden): loadEntries on the
+    // open session's task; the drain refetches the session stream.
+    register(
+        cx,
+        ActionSpec {
+            id: "agents.retryConversation".into(),
+            title: "Retry Loading Conversation".into(),
+            category: Some("Agents".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::RetryAgentConversation))),
+            ..Default::default()
+        },
+    );
+    // taskActions.ts:468 (unarchiveTasks, hidden): the archived-only
+    // filter then unarchiveTask; the pane's unarchive_selected is that
+    // filter over the selected task.
+    register(
+        cx,
+        ActionSpec {
+            id: "agents.unarchiveTasks".into(),
+            title: "Unarchive Agent Tasks".into(),
+            category: Some("Agents".into()),
+            hidden: true,
+            run: Some(Box::new(move |_| push(ShellAction::UnarchiveAgentTasks))),
+            ..Default::default()
+        },
+    );
+    // taskActions.ts:292 (chooseReplyAgent): pickItems over the installed
+    // providers then updateComposer targetProvider; no provider-picker
+    // shell surface exists (pickers.rs has no agents picker), inert.
+    register(cx, spec_noop("agents.chooseReplyAgent", "Choose Agent for Next Message", Some("agentInputAvailable")));
+    // replyActions.ts:16 (copyReplyMarkdown, hidden): writeClipboardText
+    // on the reply arg; RunFn carries no arg and the open session has no
+    // selected-reply notion, inert.
+    register(cx, hidden_spec("agents.copyReplyMarkdown", "Copy Markdown"));
+    // imageActions.ts:40 (copyImage, hidden): writeClipboardPng on the
+    // image arg; same no-arg gap, inert.
+    register(cx, hidden_spec("agents.copyImage", "Copy Image"));
+    // taskActions.ts:377 (dockTask, hidden): dockTask moves the session
+    // into the tool window; the shell keeps sessions in tabs with no
+    // docked-session state, inert.
+    register(cx, hidden_spec("agents.dockTask", "Open Agent Task in Tool Window"));
+    // AgentCli.tsx:72 (installCli): installs the agent CLI binary
+    // through the IDE MCP backend; no CLI-install op exists in
+    // ide-host ops/agent.rs, inert.
+    register(cx, spec_noop("agents.installCli", "Install CLI", None));
+    // index.ts:348 (openSwarm): opens the swarm's editor input; the port
+    // has no swarm editor kind (session.rs has no swarm input), inert.
+    register(cx, spec_noop("agents.openSwarm", "Open Swarm", None));
+    // taskActions.ts:489 (pinTasks, hidden) / :500 (unpinTasks, hidden):
+    // pinTasks ids true/false; no pin op exists in ide-host ops/agent.rs
+    // and TaskStore has no pinned fold, inert.
+    register(cx, hidden_spec("agents.pinTasks", "Pin Agent Tasks"));
+    register(cx, hidden_spec("agents.unpinTasks", "Unpin Agent Tasks"));
+    // replyActions.ts:123 (quoteReply, hidden): quoteInComposer on the
+    // reply arg; the composer has no quote seam, inert.
+    register(cx, hidden_spec("agents.quoteReply", "Quote Reply"));
+    // replyActions.ts:64 (readReplyAloud, hidden): toggleReadAloud, the
+    // system TTS; no speech surface exists in the shell, inert.
+    register(cx, hidden_spec("agents.readReplyAloud", "Read Aloud"));
+    // replyActions.ts:136 (regenerateReply, hidden): rerunFrom on the
+    // reply arg; no rerun op exists in ide-host ops/agent.rs, inert.
+    register(cx, hidden_spec("agents.regenerateReply", "Regenerate Response"));
+    // taskActions.ts:550 (removeTaskGroup, hidden): confirmRemoveGroup;
+    // no task-group store or remove op exists, inert.
+    register(cx, hidden_spec("agents.removeTaskGroup", "Remove Agent Task Group"));
+    // taskActions.ts:541 (renameTaskGroup, hidden): promptRenameGroup;
+    // same missing group surface, inert.
+    register(cx, hidden_spec("agents.renameTaskGroup", "Rename Agent Task Group"));
+    // taskActions.ts:533 (newTaskGroup, hidden): promptNewGroup; same
+    // missing group surface, inert.
+    register(cx, hidden_spec("agents.newTaskGroup", "New Agent Task Group"));
+    // taskActions.ts:386 (undockTask, hidden): undockTask moves the
+    // docked session back to the editor; no docked-session state, inert.
+    register(cx, hidden_spec("agents.undockTask", "Open Agent Task in Editor"));
+    // taskActions.ts:338 (useToolWindow) / :346 (useEditor):
+    // setSessionLocation toolWindow/editor; the shell has no location
+    // switcher for sessions, inert. when verbatim.
+    register(cx, spec_noop("agents.useToolWindow", "Chat in Tool Window", Some("formFactor != 'phone'")));
+    register(cx, spec_noop("agents.useEditor", "Chat in Editor", Some("formFactor != 'phone'")));
+    // appActions.ts:128 (startDictation): macOS Dictation typing into
+    // the focused field; no dictation surface exists in the shell,
+    // inert. Desktop-gated in TS, the port has no phone build.
+    register(
+        cx,
+        ActionSpec {
+            id: "edit.startDictation".into(),
+            title: "Start Dictation".into(),
+            category: Some("Edit".into()),
+            keywords: vec![
+                "voice".into(),
+                "speech".into(),
+                "speak".into(),
+                "talk".into(),
+                "microphone".into(),
+                "voice typing".into(),
+                "speech to text".into(),
+            ],
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    // windows.ts:653 (openPaths, hidden): openPaths on the dropped files
+    // and folders; RunFn carries no arg and the welcome pane has no
+    // multi-path open seam (open_from_welcome takes one folder), inert.
+    register(
+        cx,
+        ActionSpec {
+            id: "file.openPaths".into(),
+            title: "Open Paths".into(),
+            category: Some("File".into()),
+            hidden: true,
+            run: Some(Box::new(|_| {})),
+            ..Default::default()
+        },
+    );
+    // Not registered, by class: agents.automationDialog is a
+    // registerOverlay id (agents/index.ts:187), agents.send a
+    // registerMenuGroup id (agents/index.ts:310), agents.mcp.server a
+    // settings PageSpec id (settings/pages/mcpServer.tsx:290) - none
+    // are registerActions rows.
 }
 
 /// One action per saved macro (macros/index.ts:102-131
@@ -8497,6 +8642,28 @@ mod tests {
                 "agents.resumeAllInterrupted",
                 "agents.dismissInterrupted",
                 "agents.rollBackToMessage",
+                "agents.openTask",
+                "agents.retryConversation",
+                "agents.unarchiveTasks",
+                "agents.chooseReplyAgent",
+                "agents.copyReplyMarkdown",
+                "agents.copyImage",
+                "agents.dockTask",
+                "agents.installCli",
+                "agents.openSwarm",
+                "agents.pinTasks",
+                "agents.unpinTasks",
+                "agents.quoteReply",
+                "agents.readReplyAloud",
+                "agents.regenerateReply",
+                "agents.removeTaskGroup",
+                "agents.renameTaskGroup",
+                "agents.newTaskGroup",
+                "agents.undockTask",
+                "agents.useToolWindow",
+                "agents.useEditor",
+                "edit.startDictation",
+                "file.openPaths",
                 "github.createPullRequest",
                 "github.checkoutPullRequest",
                 "github.selectOpenedPullRequest",
