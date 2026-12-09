@@ -28,6 +28,12 @@ pub fn is_svg_path(path: &Path) -> bool {
     extension(path) == "svg"
 }
 
+/// fileKinds.ts:34-37 (RST_EXTENSIONS): an reStructuredText source file
+/// under Settings › File Types.
+pub fn is_rst_path(path: &Path) -> bool {
+    extension(path) == "rst"
+}
+
 /// previewMedia.ts:33-44: the media MIME types the media viewer plays.
 fn media_mime(path: &Path) -> Option<&'static str> {
     Some(match extension(path).as_str() {

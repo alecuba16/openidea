@@ -4,15 +4,20 @@
 //! decided by the same `fs_probe` classification the TS `wantsHexView` /
 //! provider orders (viewers.image 10, viewers.media 20, viewers.hex 50)
 //! encode. The layout-mode family (Editor / Editor and Preview / Preview
-//! Only) of Markdown, SVG and reStructuredText keeps its registered action
-//! rows; Markdown now mounts its split-preview surface (viewers/markdown.rs,
-//! the native TextView render), SVG and RST stay editor-only with the gap
-//! stated at each registration site.
+//! Only) of Markdown, SVG and reStructuredText mounts its split-preview
+//! surface: Markdown renders the document natively (viewers/markdown.rs),
+//! RST keeps its honest HTML-as-text pane (viewers/rst.rs) and SVG states
+//! its missing renderer the same way (viewers/svg.rs); the three kinds
+//! keep per-tab layout modes (viewers/layout.rs) riding the existing
+//! markdown.* action ids.
 
 pub mod hex;
 pub mod image;
 pub mod kinds;
+pub mod layout;
 pub mod markdown;
 pub mod rst;
+pub mod svg;
 
 pub use kinds::*;
+pub use layout::{LayoutMode, LayoutModes};

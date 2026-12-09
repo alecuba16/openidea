@@ -3,9 +3,17 @@
 //! the edited text into HTML (`rst_preview`, cancellable per render).
 //! Scope gap, stated honestly: GPUI has no HTML renderer, so the pane
 //! shows the rendered HTML as text plus the renderer's error surface;
-//! a rich preview surface is a later slice. The layout-mode family keeps
-//! its registered action rows (viewers.rst).
+//! a rich preview surface is a later slice. The layout modes (Editor /
+//! Editor and Preview / Preview Only, RstLayoutActions.tsx's
+//! createLayoutModes("openidea.rst.defaultMode")) ride the EXISTING
+//! markdown.editorOnly / editorAndPreview / previewOnly action ids
+//! (LayoutActions.tsx:14-33 dispatches them; no rst.* action ids exist
+//! in the TS), routed by the active tab's file kind in the shell. The
+//! split drag (SPLIT_STORAGE_KEY openidea.rst.split, RstEditor.tsx:19)
+//! has no port drag handle yet and stays a gap.
 
+use super::kinds::is_rst_path;
+use super::layout::LayoutModes;
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -17,6 +25,18 @@ use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::ops::rst::rst_preview;
 use std::path::{Path, PathBuf};
+
+/// The RST modes store (RstLayoutActions.tsx:7
+/// createLayoutModes("openidea.rst.defaultMode")).
+pub fn rst_modes(stored: Option<&str>) -> LayoutModes {
+    LayoutModes::new("openidea.rst.defaultMode", stored)
+}
+
+/// fileKinds.ts isRstPath, for the shell's wrapper decision
+/// (registerTextEditorWrapper viewers.rst, index.ts:250-255).
+pub fn wrapper_matches(path: &Path) -> bool {
+    is_rst_path(path)
+}
 
 /// What the pane tells the shell about (surface parity; no events yet).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,7 +63,7 @@ pub struct RstPane {
 }
 
 impl RstPane {
-    pub fn new(path: PathBuf, text: String, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, text: String, cx: &mut Context<Self>) -> Self {
         let mut pane = Self {
             path,
             rendered: Rendered::Pending,
@@ -58,6 +78,12 @@ impl RstPane {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the file this pane previews is `path` (the shell keeps one
+    /// pane and remounts it on a non-rst tab, the markdown pane's shape).
+    pub fn previews(&self, path: &Path) -> bool {
+        self.path == path
     }
 
     /// RstPreview's effect: one cancellable render per text change.
@@ -158,5 +184,24 @@ mod tests {
         assert!(matches!(html, Rendered::Html(_)));
         assert!(matches!(error, Rendered::Error(_)));
         assert!(matches!(Rendered::Pending, Rendered::Pending));
+    }
+
+    #[test]
+    fn rst_paths_match_the_filekinds_extension() {
+        // fileKinds.ts:34-37: the RST_EXTENSIONS set under File Types.
+        assert!(wrapper_matches(Path::new("/p/index.rst")));
+        assert!(wrapper_matches(Path::new("/p/notes.RST")));
+        assert!(!wrapper_matches(Path::new("/p/readme.md")));
+        assert!(!wrapper_matches(Path::new("/p/noext")));
+    }
+
+    #[test]
+    fn rst_modes_take_the_stored_fallback() {
+        // RstLayoutActions.tsx:7: createLayoutModes("openidea.rst.defaultMode").
+        let modes = rst_modes(Some("preview"));
+        assert_eq!(modes.storage_key, "openidea.rst.defaultMode");
+        assert_eq!(modes.mode_of("t1"), super::super::layout::LayoutMode::Preview);
+        let fresh = rst_modes(None);
+        assert_eq!(fresh.mode_of("t1"), super::super::layout::LayoutMode::Split);
     }
 }
