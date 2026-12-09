@@ -21,6 +21,7 @@ pub mod system_pages;
 pub mod tools_pages;
 pub mod trust_page;
 pub mod vcs_pages;
+pub mod vim_page;
 
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -131,6 +132,8 @@ pub struct SettingsWindow {
     trust_page: Option<gpui_kit::Entity<trust_page::TrustPage>>,
     /// The Language Servers page entity (LanguageServersPage.tsx).
     languages_servers_page: Option<gpui_kit::Entity<system_pages::LanguageServersPage>>,
+    /// The Vim page entity (VimSettingsPage.tsx).
+    vim_page: Option<gpui_kit::Entity<vim_page::VimSettingsPage>>,
     /// The External Tools page entity (tools.tsx ExternalToolsEditor).
     tools_external_tools_page: Option<gpui_kit::Entity<tools_pages::ExternalToolsPage>>,
     /// The SSH Configurations page entity (SshBody.tsx SshConfigsEditor).
@@ -207,6 +210,7 @@ impl SettingsWindow {
             color_scheme_page: None,
             trust_page: None,
             languages_servers_page: None,
+            vim_page: None,
             tools_external_tools_page: None,
             tools_ssh_configs_page: None,
             build_deployment_page: None,
@@ -582,6 +586,12 @@ impl SettingsWindow {
             let langs = host.languages.all().into_iter().map(|l| (l.name, l.id.to_string())).collect();
             page.update(cx, |page, cx| page.languages_updated(langs, cx));
             Some(page)
+        } else {
+            None
+        };
+        self.vim_page = if self.page == PageId::EditorVim {
+            let settings = self.settings.clone();
+            Some(cx.new(|cx| vim_page::VimSettingsPage::new(&settings, window, cx)))
         } else {
             None
         };
@@ -1480,6 +1490,14 @@ impl SettingsWindow {
         self.keymap_page.clone()
     }
 
+    /// The session Vim state moved (vim.toggle from outside the page);
+    /// the open Vim page re-reads it.
+    pub fn vim_state_updated(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.vim_page.clone() {
+            page.update(cx, |page, cx| page.state_updated(cx));
+        }
+    }
+
     pub fn select_page(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
@@ -2063,6 +2081,7 @@ impl Render for SettingsWindow {
                                     .children(self.color_scheme_page.iter().cloned())
                                     .children(self.trust_page.iter().cloned())
                                     .children(self.languages_servers_page.iter().cloned())
+                                    .children(self.vim_page.iter().cloned())
                                     .children(self.tools_external_tools_page.iter().cloned())
                                     .children(self.tools_ssh_configs_page.iter().cloned())
                                     .children(self.build_deployment_page.iter().cloned())
