@@ -68,6 +68,10 @@ pub enum PageId {
     EditorGeneralGutterIcons,
     /// Settings › Editor › General › Inline Completion (general.tsx:955).
     EditorGeneralInlineCompletion,
+    /// Settings › Editor › General › Postfix Completion
+    /// (templates/settingsPages.ts order 7; general.tsx:958 registers
+    /// Inline Completion with the same order, first).
+    EditorGeneralPostfixCompletion,
     /// Settings › Editor › General › Rich-Text Copy (general.tsx:810).
     EditorGeneralRichTextCopy,
     /// Settings › Editor › General › Smart Keys (general.tsx:828).
@@ -78,6 +82,12 @@ pub enum PageId {
     EditorCodeEditing,
     /// Settings › Editor › Inlay Hints (general.tsx:1069).
     EditorInlayHints,
+    /// Settings › Editor › File and Code Templates
+    /// (templates/settingsPages.ts order 26).
+    EditorFileTemplates,
+    /// Settings › Editor › Live Templates (templates/settingsPages.ts
+    /// order 28).
+    EditorLiveTemplates,
     /// Settings › Editor › TODO (todo/settingsPages.tsx order 40).
     EditorTodo,
     /// Settings › Editor › Color Scheme (colorScheme.tsx order 23; TS's 30+
@@ -229,11 +239,14 @@ impl PageId {
             Self::EditorGeneralEditorTabs => "Editor Tabs",
             Self::EditorGeneralGutterIcons => "Gutter Icons",
             Self::EditorGeneralInlineCompletion => "Inline Completion",
+            Self::EditorGeneralPostfixCompletion => "Postfix Completion",
             Self::EditorGeneralRichTextCopy => "Rich-Text Copy",
             Self::EditorGeneralSmartKeys => "Smart Keys",
             Self::EditorGeneralStickyLines => "Sticky Lines",
             Self::EditorCodeEditing => "Code Editing",
             Self::EditorInlayHints => "Inlay Hints",
+            Self::EditorFileTemplates => "File and Code Templates",
+            Self::EditorLiveTemplates => "Live Templates",
             Self::EditorTodo => "TODO",
             Self::EditorColorScheme => "Color Scheme",
             Self::BuildCompiler => "Compiler",
@@ -321,6 +334,9 @@ impl PageId {
                 | Self::EditorInspections
                 | Self::EditorTodo
                 | Self::EditorColorScheme
+                | Self::EditorFileTemplates
+                | Self::EditorLiveTemplates
+                | Self::EditorGeneralPostfixCompletion
                 | Self::ProjectTrust
                 | Self::LanguagesServers
         )
@@ -349,11 +365,14 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::EditorGeneralEditorTabs, "Editor Tabs"),
         (PageId::EditorGeneralGutterIcons, "Gutter Icons"),
         (PageId::EditorGeneralInlineCompletion, "Inline Completion"),
+        (PageId::EditorGeneralPostfixCompletion, "Postfix Completion"),
         (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"),
         (PageId::EditorGeneralSmartKeys, "Smart Keys"),
         (PageId::EditorGeneralStickyLines, "Sticky Lines"),
         (PageId::EditorCodeEditing, "Code Editing"),
         (PageId::EditorInlayHints, "Inlay Hints"),
+        (PageId::EditorFileTemplates, "File and Code Templates"),
+        (PageId::EditorLiveTemplates, "Live Templates"),
         (PageId::EditorTodo, "TODO"),
         // TS order 23 in the Editor group (colorScheme.tsx:39); the
         // port's flat list keeps it after TODO, before File Types.
@@ -3674,6 +3693,9 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         // The Color Scheme page owns its body (the scheme picker and the
         // attribute sections); its own search labels are below.
         PageId::EditorColorScheme => vec![],
+        PageId::EditorGeneralPostfixCompletion => vec![],
+        PageId::EditorFileTemplates => vec![],
+        PageId::EditorLiveTemplates => vec![],
         PageId::LanguagesServers => vec![],
         PageId::Behavior => behavior_rows(),
         PageId::Keymap => vec![],
@@ -5130,8 +5152,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            186,
-            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages and TODO, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme"
+            189,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
@@ -5140,7 +5162,10 @@ mod tests {
         assert_eq!(all[4], (PageId::Keymap, "Keymap"));
         assert_eq!(all[5], (PageId::Editor, "Editor"));
         // general.tsx's GENERAL_PAGES order: General, then its subpages by
-        // order 0-10, then Code Editing (order 21) and Inlay Hints (33).
+        // order 0-10 (Postfix Completion shares order 7 with Inline
+        // Completion, registered first), then Code Editing (order 21),
+        // Inlay Hints (33), File and Code Templates (26) and Live Templates
+        // (28) after it, and TODO (40).
         assert_eq!(all[6], (PageId::EditorGeneral, "General"));
         assert_eq!(all[7], (PageId::EditorGeneralAutoImport, "Auto Import"));
         assert_eq!(all[8], (PageId::EditorGeneralAppearance, "Appearance"));
@@ -5150,59 +5175,62 @@ mod tests {
         assert_eq!(all[12], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
         assert_eq!(all[13], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
         assert_eq!(all[14], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
-        assert_eq!(all[15], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
-        assert_eq!(all[16], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
-        assert_eq!(all[17], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
-        assert_eq!(all[18], (PageId::EditorCodeEditing, "Code Editing"));
-        assert_eq!(all[19], (PageId::EditorInlayHints, "Inlay Hints"));
-        assert_eq!(all[20], (PageId::EditorTodo, "TODO"));
-        assert_eq!(all[21], (PageId::EditorColorScheme, "Color Scheme"));
-        assert_eq!(all[22], (PageId::FileTypes, "File Types"));
-        assert_eq!(all[27], (PageId::Python, "Python"));
-        assert_eq!(all[28], (PageId::PythonInterpreter, "Dependencies"));
-        assert_eq!(all[29], (PageId::PythonInterpreters, "All Interpreters"));
-        assert_eq!(all[30], (PageId::Java, "Java"));
-        assert_eq!(all[31], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
-        assert_eq!(all[32], (PageId::Go, "Go"));
-        assert_eq!(all[33], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[34], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[35], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[36], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[37], (PageId::AgentPlugins, "Agent Plugins"));
-        assert_eq!(all[38], (PageId::HttpProxy, "HTTP Proxy"));
-        assert_eq!(all[39], (PageId::SettingsSync, "Settings Sync"));
-        assert_eq!(all[40], (PageId::ProjectTrust, "Project Trust"));
-        assert_eq!(all[41], (PageId::FileColors, "File Colors"));
-        assert_eq!(all[42], (PageId::ScopesPage, "Scopes"));
-        assert_eq!(all[43], (PageId::BuildCompiler, "Compiler"));
-        assert_eq!(all[45], (PageId::BuildToolchains, "Toolchains"));
-        assert_eq!(all[52], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[53], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[54], (PageId::BuildMaven, "Maven"));
-        assert_eq!(all[55], (PageId::BuildDeployment, "Deployment"));
-        assert_eq!(all[56], (PageId::BuildDeploymentOptions, "Options"));
-        assert_eq!(all[57], (PageId::ToolsActionsOnSave, "Actions on Save"));
-        assert_eq!(all[58], (PageId::ToolsDownloadSources, "Download Mirrors"));
-        assert_eq!(all[59], (PageId::ToolsExternalTools, "External Tools"));
-        assert_eq!(all[60], (PageId::ToolsExternalDiff, "External Diff Tools"));
-        assert_eq!(all[61], (PageId::ToolsRemoteDevelopment, "Remote Development"));
-        assert_eq!(all[62], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[63], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[66], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[67], (PageId::EditorInspections, "Inspections"));
-        assert_eq!(all[72], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[15], (PageId::EditorGeneralPostfixCompletion, "Postfix Completion"));
+        assert_eq!(all[16], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
+        assert_eq!(all[17], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
+        assert_eq!(all[18], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
+        assert_eq!(all[19], (PageId::EditorCodeEditing, "Code Editing"));
+        assert_eq!(all[20], (PageId::EditorInlayHints, "Inlay Hints"));
+        assert_eq!(all[21], (PageId::EditorFileTemplates, "File and Code Templates"));
+        assert_eq!(all[22], (PageId::EditorLiveTemplates, "Live Templates"));
+        assert_eq!(all[23], (PageId::EditorTodo, "TODO"));
+        assert_eq!(all[24], (PageId::EditorColorScheme, "Color Scheme"));
+        assert_eq!(all[25], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[30], (PageId::Python, "Python"));
+        assert_eq!(all[31], (PageId::PythonInterpreter, "Dependencies"));
+        assert_eq!(all[32], (PageId::PythonInterpreters, "All Interpreters"));
+        assert_eq!(all[33], (PageId::Java, "Java"));
+        assert_eq!(all[34], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[35], (PageId::Go, "Go"));
+        assert_eq!(all[36], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[37], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[38], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[39], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[40], (PageId::AgentPlugins, "Agent Plugins"));
+        assert_eq!(all[41], (PageId::HttpProxy, "HTTP Proxy"));
+        assert_eq!(all[42], (PageId::SettingsSync, "Settings Sync"));
+        assert_eq!(all[43], (PageId::ProjectTrust, "Project Trust"));
+        assert_eq!(all[44], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[45], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[46], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[48], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[55], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[56], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[57], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[58], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[59], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[60], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[61], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[62], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[63], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[64], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[65], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[66], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[69], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[70], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[75], (PageId::VcsSvn, "Subversion"));
         // The W10-B pages: language/formatter pages in languages.tsx order,
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[73], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[74], (PageId::Markdown, "Markdown"));
-        assert_eq!(all[75], (PageId::LanguagesServers, "Language Servers"));
-        assert_eq!(all[76], (PageId::Prettier, "Prettier"));
-        assert_eq!(all[88], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[89], (PageId::Zig, "Zig"));
-        assert_eq!(all[90], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[91], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[92], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[185], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[76], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[77], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[78], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[79], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[91], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[92], (PageId::Zig, "Zig"));
+        assert_eq!(all[93], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[94], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[95], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[188], (PageId::CodeStyleLanguage(93), "Zig"));
 
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
