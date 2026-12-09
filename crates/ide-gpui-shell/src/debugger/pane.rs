@@ -74,6 +74,10 @@ struct DebugModel {
     /// Per-session Memory View entries (memoryViewState.ts
     /// `bySession`), keyed like the TS store.
     memory: BTreeMap<DebugSessionId, MemoryViewEntry>,
+    /// Per-session JVM Memory tables (memoryState.ts `bySession`).
+    jvm_memory: BTreeMap<DebugSessionId, super::memory::MemoryEntry>,
+    /// Per-session instance trees (instancesState.ts `bySession`).
+    instances: BTreeMap<DebugSessionId, super::memory::InstancesEntry>,
     /// Per-session Disassembly entries (disassemblyState.ts
     /// `bySession`).
     disassembly: BTreeMap<DebugSessionId, DisassemblyEntry>,
@@ -91,6 +95,8 @@ impl Default for DebugModel {
             history_pos: -1,
             notice: None,
             memory: BTreeMap::new(),
+            jvm_memory: BTreeMap::new(),
+            instances: BTreeMap::new(),
             disassembly: BTreeMap::new(),
         }
     }
@@ -205,6 +211,19 @@ impl DebugModel {
         self.sessions.iter().find(|s| s.state.is_live())
     }
 
+    /// The session's JVM Memory table, created on first read
+    /// (memoryState.ts's `emptyEntry`).
+    fn memory_table(&mut self, id: DebugSessionId) -> &mut super::memory::MemoryEntry {
+        self.jvm_memory.entry(id).or_default()
+    }
+
+    /// The session's instance tree (instancesState.ts's `showInstances`
+    /// writes a fresh one).
+    #[allow(dead_code)]
+    fn instance_tree(&mut self, id: DebugSessionId) -> &mut super::memory::InstancesEntry {
+        self.instances.entry(id).or_insert_with(|| super::memory::InstancesEntry::new(String::new(), 0))
+    }
+
     fn paused_session(&self) -> Option<&DebugSession> {
         self.sessions.iter().find(|s| s.state.is_paused())
     }
@@ -309,6 +328,7 @@ pub struct DebugPane {
     view_frames_focus: FocusHandle,
     view_memory_focus: FocusHandle,
     view_disassembly_focus: FocusHandle,
+    view_jvm_memory_focus: FocusHandle,
     /// The Memory View's address field (MemoryViewPane's Input).
     memory_input: Entity<InputState>,
     /// One in-flight memory read or expression evaluate
@@ -317,6 +337,20 @@ pub struct DebugPane {
     _memory_fetch: Option<Task<()>>,
     /// One in-flight disassembly read (disassemblyState.ts's token).
     _disassembly_fetch: Option<Task<()>>,
+    /// The JVM Memory table's filter field (MemoryView.tsx:168's
+    /// SearchField) and the per-session fetches' generation guard.
+    jvm_memory_filter: Entity<InputState>,
+    /// One in-flight class table read (memoryState.ts `refreshMemory`,
+    /// the inflight token; a newer one drops the old reply).
+    _jvm_memory_fetch: Option<Task<()>>,
+    /// One in-flight instances list (instancesState.ts `showInstances`).
+    _instances_fetch: Option<Task<()>>,
+    /// The in-flight heap capture's request id, for the Cancel button
+    /// (heapState.ts `captures[session].request`).
+    heap_capture_request: Option<(DebugSessionId, ide_core::RequestId)>,
+    /// The running heap capture's progress (heapState.ts
+    /// `captures[session].progress`) and its refusal or error.
+    heap_capture: Option<super::memory::CaptureState>,
     /// The pinned watch expressions (S3's WatchList, pane-wired here).
     watches: WatchList,
     /// The watch input field (DebugToolWindow.tsx:884's Add to Watches).
@@ -398,6 +432,9 @@ enum DebugView {
     Frames,
     Memory,
     Disassembly,
+    /// The JVM classes table (the TS "memory" tab, MemoryView.tsx);
+    /// `Memory` above is the native Memory View ("memoryView").
+    JvmMemory,
 }
 
 // The attach popup's decisions are drained by the pane (the shell only
@@ -419,6 +456,45 @@ pub enum DebugPaneEvent {
     ToggleBreakpointsMute,
     BreakpointsDialog(Box<BreakpointsDialogEvent>),
     BreakpointsDialogDrafts(BTreeMap<SharedString, breakpoints_dialog::DraftFields>),
+    /// debug.memory.refresh (actions.ts's run, memoryState.ts
+    /// `refreshMemory`): re-read the live session's class table.
+    RefreshJvmMemory,
+    /// debug.memory.showInstances (instancesState.ts `showInstances`):
+    /// list `class_name`'s live instances under the table.
+    ShowInstances {
+        class_name: String,
+    },
+    /// debug.memory.closeInstances (instancesState.ts `closeInstances`).
+    CloseInstances,
+    /// debug.memory.jumpToSource (jumpToClass.ts): open the source of
+    /// `class_name` (the shell owns the workspace-symbol search and
+    /// the editor).
+    JumpToSource {
+        class_name: String,
+    },
+    /// The Memory tab's Capture Heap Snapshot click (debug.heap.capture,
+    /// HeapCaptureButton): the shell owns the request and the snapshot
+    /// registry; progress folds back through
+    /// [`DebugPane::fold_heap_progress`].
+    CaptureHeapSnapshot,
+    /// The capture row's Cancel click (cancelCapture, heapState.ts:129).
+    CancelHeapCapture {
+        request: ide_core::RequestId,
+    },
+    /// debug.memory.showReferrers (instancesState.ts `showReferrers`):
+    /// open `key`'s object with its fields and referrers.
+    ShowReferrers {
+        key: String,
+        reference: ide_dap::JvmObjectRef,
+    },
+    /// A tree row expanded (ensureFields) or a Retry click
+    /// (loadFields/loadReferrers).
+    LoadNodeFields {
+        reference: ide_dap::JvmObjectRef,
+    },
+    LoadNodeReferrers {
+        reference: ide_dap::JvmObjectRef,
+    },
 }
 
 impl EventEmitter<DebugPaneEvent> for DebugPane {}
@@ -435,6 +511,22 @@ impl DebugPane {
             InputState::new(window, cx)
                 .placeholder(i18n::text_catalogs(cx).tx("Address or expression, such as &buffer[0]", &[]))
         });
+        let jvm_memory_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Filter classes", &[])));
+        cx.subscribe_in(&jvm_memory_filter, window, |pane, _, event: &InputEvent, _window, cx| {
+            match event {
+                InputEvent::Change => {
+                    // MemoryView.tsx:169's onChange writes the query's filter.
+                    let filter = pane.jvm_memory_filter.read(cx).text().to_string();
+                    if let Some(id) = pane.model.live_session().map(|s| s.id) {
+                        pane.model.memory_table(id).query.filter = filter;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            }
+        })
+        .detach();
         cx.subscribe_in(&memory_input, window, |pane, _, event: &InputEvent, window, cx| match event {
             // Enter goes to the address (MemoryViewPane's submit).
             InputEvent::PressEnter { .. } => pane.submit_memory_address(window, cx),
@@ -491,9 +583,15 @@ impl DebugPane {
             view_frames_focus: cx.focus_handle(),
             view_memory_focus: cx.focus_handle(),
             view_disassembly_focus: cx.focus_handle(),
+            view_jvm_memory_focus: cx.focus_handle(),
             memory_input,
             _memory_fetch: None,
             _disassembly_fetch: None,
+            jvm_memory_filter,
+            _jvm_memory_fetch: None,
+            _instances_fetch: None,
+            heap_capture_request: None,
+            heap_capture: None,
             watches: WatchList::new(),
             watch_input,
             watch_generation: 0,
@@ -1033,6 +1131,22 @@ impl DebugPane {
     /// view (`sessionSupports("disassemble", active)`, :291).
     fn has_disassembly(&self) -> bool {
         self.model.paused_session().is_some_and(|s| s.caps.disassemble)
+    }
+
+    /// DebugToolWindow.tsx:284-286: a JVM session shows the Memory tab
+    /// from the start (before the caps fetch lands), later kept by the
+    /// `jvmMemory` capability. `JVM_MEMORY_ADAPTERS` (jvm_memory/mod.rs)
+    /// is the TS `JVM_ADAPTERS` list.
+    fn has_jvm_memory_tab(&self) -> bool {
+        self.model
+            .live_session()
+            .is_some_and(|s| s.caps.jvm_memory || ide_dap::JVM_MEMORY_ADAPTERS.contains(&s.adapter.as_str()))
+    }
+
+    /// The live session's instance-listing capability
+    /// (`sessionSupports("jvmInstances", session)`).
+    fn lists_instances(&self) -> bool {
+        self.model.live_session().is_some_and(|s| s.caps.jvm_instances)
     }
 
     /// Fetches the paused session's capabilities (state.ts:1283's
@@ -2138,10 +2252,16 @@ impl DebugPane {
         // DebugToolWindow.tsx:289-291: the Memory and Disassembly tabs only
         // exist while the paused adapter supports them.
         if self.has_memory_view() {
-            tabs.push((DebugView::Memory, "Memory", self.view_memory_focus.clone()));
+            tabs.push((DebugView::Memory, "Memory View", self.view_memory_focus.clone()));
         }
         if self.has_disassembly() {
             tabs.push((DebugView::Disassembly, "Disassembly", self.view_disassembly_focus.clone()));
+        }
+        // DebugToolWindow.tsx:284-286: a JVM session shows the Memory tab
+        // from the start, before the caps fetch says what it supports
+        // (memoryPending); later the capability keeps it.
+        if self.has_jvm_memory_tab() {
+            tabs.push((DebugView::JvmMemory, "Memory", self.view_jvm_memory_focus.clone()));
         }
         let mut row = crate::tab_strip::strip_row(&theme, "debug-view-strip");
         for (view, label, focus) in tabs {
@@ -2164,6 +2284,829 @@ impl DebugPane {
         }
         row.into_any_element()
     }
+    /// `refreshMemory` (memoryState.ts:47-71): the live session's class
+    /// table. Only the first visit loads; later calls come from the
+    /// Refresh button or the overtaken re-check, and a loading entry
+    /// never refetches (the inflight token).
+    fn refresh_jvm_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.model.live_session().cloned() else { return };
+        if self.model.memory_table(session.id).loading {
+            return;
+        }
+        let lists_instances = session.caps.jvm_instances;
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let id = session.id;
+        let stop = session.stops;
+        {
+            let entry = self.model.memory_table(id);
+            entry.loading = true;
+            entry.error = None;
+        }
+        self._jvm_memory_fetch = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = match runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_jvm_memory_classes(&host, super::breakpoints::MAIN_WINDOW, id).await
+                })
+                .await
+            {
+                Ok(result) => result,
+                Err(e) => Err(ide_core::IdeError::new(ide_core::error::ErrorKind::Internal, e.to_string())),
+            };
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                let Some(session) = pane.model.live_session().filter(|s| s.id == id).cloned() else { return };
+                let entry = pane.model.memory_table(id);
+                entry.loading = false;
+                entry.asked_stop = stop;
+                entry.asked_lists_instances = lists_instances;
+                match answer {
+                    Ok(ide_dap::JvmMemoryResult::Ready { snapshot }) => {
+                        entry.result = Some(super::memory::MemoryAnswer::Ready(snapshot.clone()));
+                        entry.snapshot = Some(snapshot);
+                        entry.taken_at_stop = stop;
+                    }
+                    Ok(ide_dap::JvmMemoryResult::Unavailable { reason, can_count_when_paused }) => {
+                        entry.result = Some(super::memory::MemoryAnswer::Unavailable { reason, can_count_when_paused });
+                    }
+                    Err(e) => entry.error = Some(e.to_string()),
+                }
+                // isOvertaken (memoryState.ts:90-96): a refusal the
+                // session has since moved past asks again at once.
+                let entry = pane.model.memory_table(id);
+                let overtaken = super::memory::is_overtaken(
+                    entry,
+                    session.state.is_paused(),
+                    session.stops,
+                    session.caps.jvm_instances,
+                );
+                cx.notify();
+                if overtaken {
+                    pane.refresh_jvm_memory(_window, cx);
+                }
+            });
+        }));
+    }
+
+    /// A one-line status row the view bodies share: small UI text with
+    /// the given ink, no interaction.
+    fn status_row(text: &str, color: gpui_kit::Hsla) -> gpui_kit::Stateful<Div> {
+        div()
+            .id("debug-status-row")
+            .flex_none()
+            .px(px(IslandsTheme::SPACING.two))
+            .py(px(IslandsTheme::SPACING.one))
+            .child(
+                Label::new(text.to_string())
+                    .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                    .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                    .text_color(color),
+            )
+    }
+
+    /// The first visit effect (MemoryView.tsx:135-138): a tab with no
+    /// answer yet loads once.
+    fn ensure_jvm_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.model.live_session().map(|s| s.id) else { return };
+        let fresh = self.model.jvm_memory.get(&id).is_none_or(|e| e.result.is_none() && !e.loading);
+        if fresh {
+            self.refresh_jvm_memory(window, cx);
+        }
+    }
+
+    /// The shell drains the tab's events through these: the private
+    /// fetch methods above with a public name.
+    pub fn refresh_jvm_memory_public(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_jvm_memory(window, cx);
+    }
+
+    pub fn show_instances_public(&mut self, class_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_instances(class_name, window, cx);
+    }
+
+    /// `closeInstances` (instancesState.ts:112): the tree drops.
+    pub fn close_instances(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.model.live_session().map(|s| s.id) {
+            self.model.instances.remove(&id);
+        }
+        cx.notify();
+    }
+
+    pub fn show_referrers(
+        &mut self,
+        key: String,
+        reference: ide_dap::JvmObjectRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = key;
+        self.load_node(reference, super::memory::NodeKind::Referrers, window, cx);
+    }
+
+    pub fn load_node_public(
+        &mut self,
+        reference: ide_dap::JvmObjectRef,
+        what: super::memory::NodeKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_node(reference, what, window, cx);
+    }
+
+    /// The live session's id, for the shell's event drain.
+    pub fn live_session_id(&self) -> Option<DebugSessionId> {
+        self.model.live_session().map(|s| s.id)
+    }
+
+    /// jumpToSource's argument (actions.ts:976): the open tree's class,
+    /// else the table's selected row.
+    pub fn selected_memory_class(&self) -> Option<String> {
+        let id = self.model.live_session()?.id;
+        self.model
+            .instances
+            .get(&id)
+            .map(|e| e.class_name.clone())
+            .or_else(|| self.model.jvm_memory.get(&id).and_then(|e| e.selected.clone()))
+    }
+
+    /// `showInstances` (instancesState.ts:80-110): a fresh tree for
+    /// `class_name`, replacing any earlier one.
+    fn show_instances(&mut self, class_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.model.live_session().cloned() else { return };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let id = session.id;
+        let stop = session.stops;
+        let same_loading = self
+            .model
+            .instances
+            .get(&id)
+            .is_some_and(|e| e.loading && e.class_name == class_name && e.taken_at_stop == stop);
+        if same_loading {
+            return;
+        }
+        self.model.instances.insert(id, super::memory::InstancesEntry::new(class_name.clone(), stop));
+        cx.notify();
+        self._instances_fetch = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = match runtime
+                .spawn(async move {
+                    ide_host::ops::debug::debug_jvm_memory_instances(
+                        &host,
+                        super::breakpoints::MAIN_WINDOW,
+                        id,
+                        class_name.clone(),
+                        super::memory::INSTANCE_LIMIT,
+                    )
+                    .await
+                })
+                .await
+            {
+                Ok(result) => result,
+                Err(e) => Err(ide_core::IdeError::new(ide_core::error::ErrorKind::Internal, e.to_string())),
+            };
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                let Some(entry) = pane.model.instances.get_mut(&id) else { return };
+                match result {
+                    Ok(result) => entry.result = Some(result),
+                    Err(e) => entry.error = Some(e.to_string()),
+                }
+                entry.loading = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// `loadNode` (instancesState.ts:139-156) for one object's fields
+    /// or referrers: a loading flag guards the double click.
+    fn load_node(
+        &mut self,
+        reference: ide_dap::JvmObjectRef,
+        what: super::memory::NodeKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.model.live_session().map(|s| s.id) else { return };
+        {
+            let Some(entry) = self.model.instances.get_mut(&id) else { return };
+            let node = entry.nodes.entry(super::memory::ref_key(&reference)).or_default();
+            let busy = match what {
+                super::memory::NodeKind::Fields => node.loading_fields || node.fields.is_some(),
+                super::memory::NodeKind::Referrers => node.loading_referrers || node.referrers.is_some(),
+            };
+            if busy {
+                return;
+            }
+            match what {
+                super::memory::NodeKind::Fields => {
+                    node.loading_fields = true;
+                    node.error = None;
+                }
+                super::memory::NodeKind::Referrers => {
+                    node.loading_referrers = true;
+                    node.error = None;
+                }
+            }
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        self._instances_fetch = Some(cx.spawn_in(window, async move |this, cx| {
+            /// One node read's answer, either kind (loadNode's fetch).
+            enum NodeAnswer {
+                Fields(ide_core::IdeResult<ide_dap::JvmFieldsResult>),
+                Referrers(ide_core::IdeResult<ide_dap::JvmReferrersResult>),
+            }
+            let answer = runtime
+                .spawn(async move {
+                    match what {
+                        super::memory::NodeKind::Fields => NodeAnswer::Fields(
+                            ide_host::ops::debug::debug_jvm_memory_fields(
+                                &host,
+                                super::breakpoints::MAIN_WINDOW,
+                                id,
+                                reference,
+                            )
+                            .await,
+                        ),
+                        super::memory::NodeKind::Referrers => NodeAnswer::Referrers(
+                            ide_host::ops::debug::debug_jvm_memory_referrers(
+                                &host,
+                                super::breakpoints::MAIN_WINDOW,
+                                id,
+                                reference,
+                                super::memory::REFERRER_LIMIT,
+                            )
+                            .await,
+                        ),
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |pane, _window, cx| {
+                let Some(entry) = pane.model.instances.get_mut(&id) else { return };
+                let Some(node) = entry.nodes.get_mut(&super::memory::ref_key(&reference)) else { return };
+                match what {
+                    super::memory::NodeKind::Fields => node.loading_fields = false,
+                    super::memory::NodeKind::Referrers => node.loading_referrers = false,
+                }
+                match answer {
+                    Ok(NodeAnswer::Fields(Ok(result))) => node.fields = Some(result),
+                    Ok(NodeAnswer::Referrers(Ok(result))) => node.referrers = Some(result),
+                    Ok(NodeAnswer::Fields(Err(e))) | Ok(NodeAnswer::Referrers(Err(e))) => {
+                        node.error = Some(e.to_string())
+                    }
+                    Err(e) => node.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The heap capture's progress fold (the Channel callback hops to
+    /// the pane).
+    pub fn fold_heap_progress(&mut self, progress: ide_host::ops::heap::HeapProgress, cx: &mut Context<Self>) {
+        self.heap_capture.get_or_insert_with(super::memory::CaptureState::default).progress = Some(progress);
+        cx.notify();
+    }
+
+    /// The capture's refusal or error fold (HeapCaptureStatus's rows).
+    pub fn fold_heap_refusal(&mut self, reason: ide_dap::JvmHeapUnavailable, cx: &mut Context<Self>) {
+        let capture = self.heap_capture.get_or_insert_with(super::memory::CaptureState::default);
+        capture.progress = None;
+        capture.unavailable = Some(reason);
+        self.heap_capture_request = None;
+        cx.notify();
+    }
+
+    pub fn fold_heap_error(&mut self, message: String, cx: &mut Context<Self>) {
+        let capture = self.heap_capture.get_or_insert_with(super::memory::CaptureState::default);
+        capture.progress = None;
+        capture.error = Some(message);
+        self.heap_capture_request = None;
+        cx.notify();
+    }
+
+    /// The capture finished (Ready or Cancelled): the row clears
+    /// (removeCapture, heapState.ts:126).
+    pub fn fold_heap_finished(&mut self, cx: &mut Context<Self>) {
+        self.heap_capture = None;
+        self.heap_capture_request = None;
+        cx.notify();
+    }
+
+    /// The JVM Memory tab body (MemoryView.tsx): toolbar (Refresh, heap
+    /// capture, filter, Changed only), the state rows (backend banner,
+    /// counting note, error, capture status, outdated banner,
+    /// unavailable), the class table and the footer, then the instances
+    /// pane (InstancesPane.tsx).
+    fn jvm_memory_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut body = div().id("debug-jvm-memory-body").flex_1().min_h_0().flex().flex_col();
+        // The first visit loads once (MemoryView.tsx:135-138).
+        self.ensure_jvm_memory(window, cx);
+        let Some(id) = self.model.live_session().map(|s| s.id) else {
+            return empty_note(cx, "The Memory view is available once the program has started.", &theme);
+        };
+        let session_stops = self.model.live_session().map(|s| s.stops).unwrap_or(0);
+        let paused = self.model.paused_session().is_some();
+        let lists_instances = self.lists_instances();
+        let backend = self.model.live_session().and_then(|s| s.jvm_backend.clone());
+        let (loading, error, snapshot, outdated, unavailable) = {
+            let entry = self.model.memory_table(id);
+            (
+                entry.loading,
+                entry.error.clone(),
+                entry.snapshot.clone(),
+                entry.snapshot.is_some() && super::memory::is_outdated(entry, session_stops),
+                match &entry.result {
+                    Some(super::memory::MemoryAnswer::Unavailable { reason, can_count_when_paused }) => {
+                        Some((reason.clone(), *can_count_when_paused))
+                    }
+                    _ => None,
+                },
+            )
+        };
+        // Toolbar (MemoryView.tsx:155-198): Refresh, Capture, filter,
+        // Changed only.
+        let mut toolbar = div()
+            .id("debug-jvm-memory-toolbar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.one))
+            .px(px(IslandsTheme::SPACING.two))
+            .h(px(30.0))
+            .border_b_1()
+            .border_color(theme.palette.border);
+        {
+            let disabled = loading;
+            toolbar = toolbar.child(memory_tool_button(
+                cx,
+                &theme,
+                "debug-jvm-memory-refresh",
+                "Refresh Memory View",
+                disabled,
+                |pane, window, cx| {
+                    pane.refresh_jvm_memory(window, cx);
+                },
+            ));
+        }
+        // HeapCaptureButton: Capture while idle, Cancel while running
+        // (HeapCapture.tsx:63-89); only a session that can dump shows it.
+        let can_heap = self.model.live_session().is_some_and(|s| s.caps.jvm_heap);
+        if can_heap {
+            let running = self.heap_capture.as_ref().is_some_and(|c| c.is_running());
+            let (label, on_cancel) =
+                if running { ("Cancel Heap Snapshot", true) } else { ("Capture Heap Snapshot", false) };
+            let request = self.heap_capture_request.map(|(_, r)| r);
+            toolbar = toolbar.child(memory_tool_button(
+                cx,
+                &theme,
+                "debug-jvm-memory-capture",
+                label,
+                false,
+                move |_pane, _window, cx| {
+                    if on_cancel {
+                        if let Some(request) = request {
+                            cx.emit(DebugPaneEvent::CancelHeapCapture { request });
+                        }
+                    } else {
+                        cx.emit(DebugPaneEvent::CaptureHeapSnapshot);
+                    }
+                },
+            ));
+        }
+        toolbar =
+            toolbar.child(div().id("debug-jvm-memory-filter").flex_1().min_w(px(40.0)).child(
+                Input::new(&self.jvm_memory_filter).bordered(true).text_size(px(typography.fs_small)).h(px(22.0)),
+            ));
+        let changed_only = self.model.memory_table(id).query.changed_only;
+        let changed_button = memory_tool_button(
+            cx,
+            &theme,
+            "debug-jvm-memory-changed",
+            "Changed only",
+            false,
+            move |pane, _window, cx| {
+                let entry = pane.model.memory_table(id);
+                entry.query.changed_only = !entry.query.changed_only;
+                cx.notify();
+            },
+        );
+        toolbar = toolbar.child(changed_button.when(changed_only, |b| b.bg(theme.palette.bg_tree_hover)));
+        body = body.child(toolbar);
+        // backendText's banner (MemoryView.tsx:199-203).
+        if let Some((key, detail)) = super::memory::backend_text(backend.as_ref()) {
+            let params: Vec<(&str, &str)> = detail.as_deref().map(|d| vec![("detail", d)]).unwrap_or_default();
+            body = body.child(Self::status_row(&i18n::text_catalogs(cx).tx(key, &params), theme.ink_muted()));
+        }
+        if loading && lists_instances && paused {
+            body = body.child(Self::status_row(
+                &i18n::text_catalogs(cx)
+                    .tx("Counting objects through the debugger. This can take several seconds on a large heap.", &[]),
+                theme.ink_muted(),
+            ));
+        }
+        if let Some(error) = error {
+            body = body.child(Self::status_row(&error, theme.danger()));
+        }
+        // HeapCaptureStatus (HeapCapture.tsx:92-112).
+        if let Some(capture) = &self.heap_capture {
+            if let Some(reason) = &capture.unavailable {
+                let (key, params) = super::memory::heap_refusal_text(reason);
+                let params: Vec<(&str, &str)> = params.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                body = body.child(Self::status_row(&i18n::text_catalogs(cx).tx(key, &params), theme.danger()));
+            } else if let Some(error) = &capture.error {
+                body = body.child(Self::status_row(error, theme.danger()));
+            } else {
+                body = body.child(Self::status_row(
+                    &i18n::text_catalogs(cx).tx(super::memory::progress_text(capture.progress.as_ref()), &[]),
+                    theme.ink_muted(),
+                ));
+            }
+        }
+        if outdated {
+            body = body.child(Self::status_row(
+                &i18n::text_catalogs(cx).tx("Taken before the last stop. Refresh to update.", &[]),
+                theme.ink_muted(),
+            ));
+        }
+        if let Some((reason, can_count_when_paused)) = unavailable {
+            let (key, detail) = super::memory::unavailable_text(&reason);
+            let params: Vec<(&str, &str)> = detail.as_deref().map(|d| vec![("detail", d)]).unwrap_or_default();
+            let mut text = i18n::text_catalogs(cx).tx(key, &params);
+            if can_count_when_paused {
+                text.push(' ');
+                text.push_str(
+                    &i18n::text_catalogs(cx).tx("Pause the program to count objects through the debugger.", &[]),
+                );
+            }
+            body = body.child(Self::status_row(&text, theme.ink_muted()));
+        }
+        // The class table (MemoryView.tsx:233-281) with the footer.
+        if let Some(snapshot) = snapshot {
+            let entry = self.model.memory_table(id);
+            let query = super::memory::query_for(&entry.query, snapshot.source, false);
+            let rows = super::memory::visible_rows(&snapshot.rows, &query, None);
+            let columns = super::memory::columns_of(snapshot.source, false);
+            let mut table = div().id("debug-jvm-memory-rows").flex_1().min_h_0().overflow_y_scroll();
+            let sizes = snapshot.source != ide_dap::JvmMemorySource::Debugger;
+            for (row_index, row) in rows.iter().enumerate() {
+                let name = row.name.clone();
+                let show = lists_instances && paused;
+                let mut line = div()
+                    .id(("debug-jvm-memory-row", row_index))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.two))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .h(px(22.0))
+                    .child(
+                        div().id("debug-jvm-memory-class").flex().flex_1().min_w(px(80.0)).child(
+                            Label::new(row.name.clone())
+                                .font_family(typography.font_mono)
+                                .text_size(px(typography.fs_code))
+                                .text_color(theme.ink()),
+                        ),
+                    )
+                    .child(
+                        Label::new(super::memory::format_count(row.instances))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink_secondary()),
+                    )
+                    .child(
+                        Label::new(super::memory::format_delta(row.delta_instances))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(if row.delta_instances == Some(0) {
+                                theme.ink_faint()
+                            } else {
+                                theme.ink_secondary()
+                            }),
+                    );
+                if sizes {
+                    line = line.child(
+                        Label::new(super::memory::format_bytes(row.bytes))
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink_secondary()),
+                    );
+                }
+                let _ = columns;
+                if show {
+                    line = line.child(memory_tool_button(
+                        cx,
+                        &theme,
+                        "debug-jvm-memory-show-instances",
+                        "Show Instances",
+                        false,
+                        move |pane, window, cx| {
+                            pane.show_instances(name.clone(), window, cx);
+                        },
+                    ));
+                }
+                table = table.child(line);
+            }
+            if rows.is_empty() {
+                table =
+                    table.child(Self::status_row(&i18n::text_catalogs(cx).tx("No matches", &[]), theme.ink_faint()));
+            }
+            body = body.child(table);
+            // FooterTotals (MemoryView.tsx:288-305).
+            let counted = snapshot.source == ide_dap::JvmMemorySource::Debugger;
+            let totals = if counted {
+                i18n::text_catalogs(cx).tx(
+                    "{n} classes · {m} objects",
+                    &[
+                        ("n", super::memory::format_count(snapshot.rows.len() as u64).as_str()),
+                        ("m", super::memory::format_count(snapshot.total_instances).as_str()),
+                    ],
+                )
+            } else {
+                i18n::text_catalogs(cx).tx(
+                    "{n} classes · {m} objects · {size}",
+                    &[
+                        ("n", super::memory::format_count(snapshot.rows.len() as u64).as_str()),
+                        ("m", super::memory::format_count(snapshot.total_instances).as_str()),
+                        ("size", super::memory::format_bytes(snapshot.total_bytes).as_str()),
+                    ],
+                )
+            };
+            body = body.child(Self::status_row(&totals, theme.ink_faint()));
+        }
+        // InstancesPane (InstancesPane.tsx:33-121).
+        if let Some(entry) = self.model.instances.get(&id).cloned() {
+            let name = entry.class_name.clone();
+            let title = i18n::text_catalogs(cx).tx("Instances of {name}", &[("name", name.as_str())]);
+            let mut pane = div()
+                .id("debug-jvm-memory-instances")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .max_h(px(240.0))
+                .border_t_1()
+                .border_color(theme.palette.border)
+                .child(
+                    div()
+                        .id("debug-jvm-memory-instances-header")
+                        .flex()
+                        .items_center()
+                        .gap(px(IslandsTheme::SPACING.one))
+                        .px(px(IslandsTheme::SPACING.two))
+                        .h(px(26.0))
+                        .child(
+                            Label::new(title.clone())
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink()),
+                        )
+                        .child(div().id("debug-jvm-memory-instances-spacer").flex_1())
+                        .child(memory_tool_button(
+                            cx,
+                            &theme,
+                            "debug-jvm-memory-instances-jump",
+                            "Jump to Source",
+                            false,
+                            {
+                                let name = name.clone();
+                                move |_pane, _window, cx| {
+                                    cx.emit(DebugPaneEvent::JumpToSource { class_name: name.clone() });
+                                }
+                            },
+                        ))
+                        .child(memory_tool_button(
+                            cx,
+                            &theme,
+                            "debug-jvm-memory-instances-close",
+                            "Close Instances",
+                            false,
+                            move |_pane, _window, cx| {
+                                cx.emit(DebugPaneEvent::CloseInstances);
+                            },
+                        )),
+                );
+            if entry.loading {
+                pane = pane.child(Self::status_row(&i18n::text_catalogs(cx).tx("Loading…", &[]), theme.ink_muted()));
+            }
+            if let Some(error) = &entry.error {
+                pane = pane.child(Self::status_row(error, theme.danger()));
+            }
+            match &entry.result {
+                Some(ide_dap::JvmInstancesResult::Unavailable { reason }) => {
+                    let text = if matches!(reason, ide_dap::JvmInspectUnavailable::NotSuspended) && paused {
+                        i18n::text_catalogs(cx).tx(
+                            "This debugger lists instances only when the program stops at a breakpoint or after a step, not after Pause.",
+                            &[],
+                        )
+                    } else {
+                        let (key, detail) = super::memory::inspect_unavailable_key(reason);
+                        let params: Vec<(&str, &str)> =
+                            detail.as_deref().map(|d| vec![("detail", d)]).unwrap_or_default();
+                        i18n::text_catalogs(cx).tx(key, &params)
+                    };
+                    pane = pane.child(Self::status_row(&text, theme.ink_muted()));
+                }
+                Some(ide_dap::JvmInstancesResult::Ready { instances, generation, truncated }) => {
+                    if *truncated {
+                        pane = pane.child(Self::status_row(
+                            &i18n::text_catalogs(cx).tx(
+                                "Showing the first {n} instances.",
+                                &[("n", super::memory::format_count(instances.len() as u64).as_str())],
+                            ),
+                            theme.ink_muted(),
+                        ));
+                    }
+                    if super::memory::instances_outdated(&entry, session_stops) {
+                        pane = pane.child(Self::status_row(
+                            &i18n::text_catalogs(cx).tx(
+                                "These values are from before the last stop. Show the instances again to update them.",
+                                &[],
+                            ),
+                            theme.ink_muted(),
+                        ));
+                    }
+                    let mut list = div().id("debug-jvm-memory-instance-rows").flex_1().min_h_0().overflow_y_scroll();
+                    let roots = super::memory::instance_nodes(*generation, instances);
+                    let nodes = entry.nodes.clone();
+                    for node in &roots {
+                        list = list.child(self.instance_row(node, &nodes, *generation, paused, window, cx));
+                    }
+                    if instances.is_empty() {
+                        list = list.child(Self::status_row(
+                            &i18n::text_catalogs(cx).tx("Nothing to show", &[]),
+                            theme.ink_faint(),
+                        ));
+                    }
+                    pane = pane.child(list);
+                }
+                None => {}
+            }
+            body = body.child(pane);
+        }
+        body.into_any_element()
+    }
+
+    /// A stable numeric id for a tree key (`ElementId` takes numbers,
+    /// the TS keys are paths like `#3/fields`).
+    fn tree_key_id(key: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// One instance tree row and, recursively, its loaded children
+    /// (InstanceTree/NodeRow, InstancesPane.tsx:129-263): the value's
+    /// text with the field name, the Show Referrers button, the
+    /// Referrers group, the message rows with Retry.
+    fn instance_row(
+        &mut self,
+        node: &super::memory::PaneNode,
+        nodes: &BTreeMap<String, super::memory::NodeEntry>,
+        _generation: u64,
+        paused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        match node {
+            super::memory::PaneNode::Value { key, value, ref_, name, via } => {
+                let text = super::memory::format_jvm_value(value, |chars| {
+                    i18n::text_catalogs(cx)
+                        .tx("String ({chars} chars)", &[("chars", super::memory::format_count(chars as u64).as_str())])
+                });
+                let label = match via {
+                    Some(via) if !via.is_empty() => format!("{text} · {}", via.join(", ")),
+                    _ => text,
+                };
+                let mut row = div()
+                    .id(("debug-instance-row", Self::tree_key_id(key)))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .h(px(20.0));
+                if let Some(name) = name {
+                    row = row.child(
+                        Label::new(name.clone())
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_code))
+                            .text_color(theme.ink_muted()),
+                    );
+                }
+                row = row.child(
+                    Label::new(label)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_code))
+                        .text_color(theme.ink()),
+                );
+                if let Some(reference) = ref_ {
+                    let reference = *reference;
+                    let key = key.clone();
+                    row = row.child(memory_tool_button(
+                        cx,
+                        &theme,
+                        "debug-instance-referrers",
+                        "Show Referrers",
+                        !paused,
+                        move |_pane, _window, cx| {
+                            cx.emit(DebugPaneEvent::ShowReferrers { key: key.clone(), reference });
+                        },
+                    ));
+                }
+                // The loaded children render indented under the row.
+                if let Some(children) = super::memory::children_of(node, nodes) {
+                    let mut stack = div().id(("debug-instance-children", Self::tree_key_id(key))).flex().flex_col();
+                    for child in &children {
+                        stack = stack.child(self.child_row(child, nodes, paused, window, cx));
+                    }
+                    return row.child(stack.pl(px(IslandsTheme::SPACING.three)));
+                }
+                row
+            }
+            super::memory::PaneNode::Referrers { key, .. } => div()
+                .id(("debug-instance-referrers-row", Self::tree_key_id(key)))
+                .px(px(IslandsTheme::SPACING.two))
+                .child(
+                    Label::new(i18n::text_catalogs(cx).tx("Referrers", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted()),
+                ),
+            super::memory::PaneNode::Message { key, text, retry } => {
+                let mut row = div()
+                    .id(("debug-instance-message", Self::tree_key_id(key)))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .px(px(IslandsTheme::SPACING.two))
+                    .h(px(20.0))
+                    .child(
+                        Label::new(text.clone())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_muted()),
+                    );
+                if let Some(retry) = retry {
+                    let retry = *retry;
+                    row = row.child(memory_tool_button(
+                        cx,
+                        &theme,
+                        "debug-instance-retry",
+                        "Retry",
+                        false,
+                        move |_pane, _window, cx| match retry.what {
+                            super::memory::NodeKind::Fields => {
+                                cx.emit(DebugPaneEvent::LoadNodeFields { reference: retry.ref_ })
+                            }
+                            super::memory::NodeKind::Referrers => {
+                                cx.emit(DebugPaneEvent::LoadNodeReferrers { reference: retry.ref_ })
+                            }
+                        },
+                    ));
+                }
+                row
+            }
+        }
+    }
+
+    /// A child row of the instance tree: the loaded children carry real
+    /// nodes, the messages carry text (childrenOf's ChildText).
+    fn child_row(
+        &mut self,
+        child: &super::memory::ChildText,
+        nodes: &BTreeMap<String, super::memory::NodeEntry>,
+        paused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        match child {
+            super::memory::ChildText::Loaded(node) => self.instance_row(node, nodes, 0, paused, window, cx),
+            super::memory::ChildText::Loading => {
+                Self::status_row(&i18n::text_catalogs(cx).tx("Loading…", &[]), theme.ink_muted())
+            }
+            super::memory::ChildText::Error(text, retry) => {
+                let node =
+                    super::memory::PaneNode::Message { key: "!error".to_string(), text: text.clone(), retry: *retry };
+                self.instance_row(&node, nodes, 0, paused, window, cx)
+            }
+            super::memory::ChildText::Unavailable(reason, retry) => {
+                let (key, detail) = super::memory::inspect_unavailable_key(reason);
+                let params: Vec<(&str, &str)> = detail.as_deref().map(|d| vec![("detail", d)]).unwrap_or_default();
+                let node = super::memory::PaneNode::Message {
+                    key: "!reason".to_string(),
+                    text: i18n::text_catalogs(cx).tx(key, &params),
+                    retry: *retry,
+                };
+                self.instance_row(&node, nodes, 0, paused, window, cx)
+            }
+            super::memory::ChildText::NoReferrers => {
+                Self::status_row(&i18n::text_catalogs(cx).tx("No referrers", &[]), theme.ink_muted())
+            }
+        }
+    }
+
     /// The Memory View body (MemoryViewPane.tsx): address field plus the
     /// page as address, hex and ASCII rows; the reference's byte marked,
     /// unreadable bytes dimmed. The note while running and the empty
@@ -3111,7 +4054,7 @@ impl DebugPane {
 }
 
 impl Render for DebugPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         div()
             .id("debug-tool-window")
@@ -3128,6 +4071,7 @@ impl Render for DebugPane {
             .child(match self.view {
                 DebugView::Console => self.body(cx),
                 DebugView::Memory => self.memory_body(cx),
+                DebugView::JvmMemory => self.jvm_memory_body(window, cx),
                 DebugView::Disassembly => self.disassembly_body(cx),
                 DebugView::Variables => self.variables_body(cx),
                 DebugView::Watches => self.watches_body(cx),
@@ -3208,7 +4152,7 @@ fn memory_tool_button(
     id: &'static str,
     label: &'static str,
     disabled: bool,
-    on_activate: impl Fn(&mut DebugPane, &mut Window, &mut Context<DebugPane>) + Copy + 'static,
+    on_activate: impl Fn(&mut DebugPane, &mut Window, &mut Context<DebugPane>) + Clone + 'static,
 ) -> gpui_kit::Stateful<Div> {
     let typography = IslandsTheme::TYPOGRAPHY;
     div()
@@ -3224,14 +4168,20 @@ fn memory_tool_button(
         .when(!disabled, |b| b.text_color(theme.ink_secondary()))
         .hover(|s| if disabled { s } else { s.bg(theme.palette.bg_tree_hover) })
         .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-        .on_click(cx.listener(move |pane, _e: &gpui_kit::ClickEvent, window, cx| {
-            if !disabled {
-                on_activate(pane, window, cx);
+        .on_click(cx.listener({
+            let on_activate = on_activate.clone();
+            move |pane, _e: &gpui_kit::ClickEvent, window, cx| {
+                if !disabled {
+                    on_activate(pane, window, cx);
+                }
             }
         }))
-        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
-            if key_activates(event) && !disabled {
-                on_activate(pane, window, cx);
+        .on_key_down(cx.listener({
+            let on_activate = on_activate.clone();
+            move |pane, event: &KeyDownEvent, window, cx| {
+                if key_activates(event) && !disabled {
+                    on_activate(pane, window, cx);
+                }
             }
         }))
         .child(

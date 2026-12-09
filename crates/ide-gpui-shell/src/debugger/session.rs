@@ -249,6 +249,14 @@ pub struct DebugSession {
     /// feeds its own console model from these; kept here so the drain can
     /// batch them, state.ts's `console` map).
     pub output: String,
+    /// How many `Stopped` events the session has had (`stops`,
+    /// state.ts:114/1751): the Memory table and the instances tree
+    /// stamp their data with it and refuse to refetch on their own.
+    pub stops: u32,
+    /// The instance backend's last state (JvmBackend events, the TS
+    /// `jvmBackend`); `None` until one arrives. The Memory tab's banner
+    /// reads it (backendText).
+    pub jvm_backend: Option<ide_core::event::JvmBackendState>,
     /// The adapter's capabilities, false until the fetch lands (the TS
     /// `caps`, state.ts:1283 fetch; `sessionSupports` reads them).
     pub caps: DebugCapabilities,
@@ -371,6 +379,8 @@ impl DebugSession {
             execution_point: None,
             scopes: Vec::new(),
             output: String::new(),
+            stops: 0,
+            jvm_backend: None,
             caps: DebugCapabilities::default(),
         }
     }
@@ -399,6 +409,7 @@ impl DebugSession {
             }
             DebugEvent::Stopped { thread_id, reason, .. } => {
                 let new_state = self.state.clone().on_stopped(*thread_id, reason.clone());
+                self.stops += 1;
                 if new_state != self.state {
                     self.state = new_state;
                     self.current_thread = Some(*thread_id);
@@ -436,13 +447,16 @@ impl DebugSession {
             }
             // C7+ surfaces: the console (evaluate, ProgramInput) and the
             // JVM/Flutter/js extras ride their chunks; no state moves.
+            DebugEvent::JvmBackend { state } => {
+                self.jvm_backend = Some(state.clone());
+                EventOutcome::Unchanged
+            }
             DebugEvent::ProgramInput
             | DebugEvent::Capabilities
             | DebugEvent::HotCodeReplace { .. }
             | DebugEvent::FlutterAppStarted
             | DebugEvent::FlutterVmService { .. }
             | DebugEvent::FlutterNavigate { .. }
-            | DebugEvent::JvmBackend { .. }
             | DebugEvent::JsNetwork { .. }
             | DebugEvent::JsNetworkUnavailable => EventOutcome::Unchanged,
         }

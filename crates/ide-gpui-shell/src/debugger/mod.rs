@@ -18,6 +18,7 @@ pub mod breakpoints;
 pub mod breakpoints_dialog;
 pub mod console;
 pub mod frames;
+pub mod memory;
 pub mod pane;
 pub mod session;
 pub mod special;

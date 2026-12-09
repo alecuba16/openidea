@@ -6692,6 +6692,7 @@ dependencies = [
  "ide-docker",
  "ide-github",
  "ide-gpui",
+ "ide-heap",
  "ide-host",
  "ide-http",
  "ide-index",
