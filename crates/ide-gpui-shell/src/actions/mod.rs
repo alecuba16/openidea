@@ -198,6 +198,12 @@ pub enum ShellAction {
     /// The port has no SSH settings page, the drain arm routes to the
     /// settings window's Version Control page as the honest fallback.
     OpenSshSettings,
+    /// vim.toggle (vim/index.ts:76): flips the Vim surface state. No vim
+    /// emulation engine or keymap interception exists in this port; the arm
+    /// flips the session flag only.
+    ToggleVim,
+    /// vim.settings (vim/index.ts:86): Settings › Editor › Vim.
+    OpenVimSettings,
     /// gh's interactive sign-in (CliSignInDialog with SignInTarget::Gh,
     /// the GithubConnectionGate's button); hidden until the shell's
     /// GitHub gate mounts.
@@ -7084,12 +7090,15 @@ fn install_f1_registry(cx: &App) {
             ShellAction::OpenPythonSettings,
         ),
     );
-    // vim.toggle / vim.reloadRc / vim.settings (vim/index.ts:71-99): the
-    // port has no vim emulation engine, so the ids resolve for bindings
-    // while nothing runs (the vim.mode widget stays data-dark too).
-    register(cx, hidden_spec("vim.toggle", "Enabled"));
+    // vim.toggle / vim.reloadRc / vim.settings (vim/index.ts:71-99). The
+    // port has no vim emulation engine, so vim.mode stays unfed; toggle and
+    // settings still run the surface state and the settings page.
+    register(cx, spec("vim.toggle", "Vim", None, None, ShellAction::ToggleVim));
+    // reloadRc's real work lives in the Vim settings page's Reload
+    // button; no engine consumes mappings elsewhere, so the id stays inert
+    // with its preset binding resolving.
     register(cx, hidden_spec("vim.reloadRc", "Reload .ideavimrc"));
-    register(cx, hidden_spec("vim.settings", "Vim Settings…"));
+    register(cx, spec("vim.settings", "Vim Settings…", None, None, ShellAction::OpenVimSettings));
     // java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION,
     // ServerStatus.tsx's JDK rows): the Download JDK dialog.
     register(

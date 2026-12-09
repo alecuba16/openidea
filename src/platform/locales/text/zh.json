@@ -13560,5 +13560,8 @@
   "outputs hidden": "个输出已隐藏",
   "outputs": "个输出",
   "Bookmarks list": "书签列表",
-  "List name:": "列表名称："
+  "List name:": "列表名称：",
+  "Exit to Normal mode; copy a Visual selection": "返回 Normal 模式；复制可视选区",
+  "Enter a digraph in Insert mode": "在插入模式输入二合字母",
+  "Visual block; paste in Insert mode": "可视块；插入模式粘贴"
 }

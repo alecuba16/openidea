@@ -20180,6 +20180,22 @@ impl Shell {
         use ide_gpui_shell::actions::ShellAction as A;
         match action {
             A::OpenSettings => self.open_settings(window, cx),
+            A::ToggleVim => {
+                // vim.toggle flips the session flag only (no emulation
+                // engine, no keymap interception); the balloon says which
+                // way it went (VimStatus.tsx's enabled/disabled labels).
+                let enabled = ide_gpui_shell::settings::vim_page::toggle_vim_enabled();
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                let title = if enabled { tx.tx("Vim", &[]) } else { tx.tx("Vim (disabled)", &[]) };
+                ide_gpui_shell::notifications::notify(NotificationLevel::Info, &title, None);
+                if let Some(settings) = self.settings_window.clone() {
+                    settings.update(cx, |settings, cx| settings.vim_state_updated(cx));
+                }
+                cx.notify();
+            }
+            A::OpenVimSettings => {
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::EditorVim, window, cx)
+            }
             A::ImportSessions => self.open_import_sessions(window, cx),
             A::OverrideFileType => self.open_override_file_type(window, cx),
             A::RevertFileTypeOverride => {

@@ -90,6 +90,8 @@ pub enum PageId {
     EditorLiveTemplates,
     /// Settings › Editor › TODO (todo/settingsPages.tsx order 40).
     EditorTodo,
+    /// Settings › Editor › Vim (vim/settingsPages.ts order 45).
+    EditorVim,
     /// Settings › Editor › Color Scheme (colorScheme.tsx order 23; TS's 30+
     /// scheme subpages fold into this one page).
     EditorColorScheme,
@@ -251,6 +253,7 @@ impl PageId {
             Self::EditorFileTemplates => "File and Code Templates",
             Self::EditorLiveTemplates => "Live Templates",
             Self::EditorTodo => "TODO",
+            Self::EditorVim => "Vim",
             Self::EditorColorScheme => "Color Scheme",
             Self::Plugins => "Plugins",
             Self::BuildCompiler => "Compiler",
@@ -337,6 +340,7 @@ impl PageId {
                 | Self::PythonInterpreters
                 | Self::EditorInspections
                 | Self::EditorTodo
+                | Self::EditorVim
                 | Self::EditorColorScheme
                 | Self::EditorFileTemplates
                 | Self::EditorLiveTemplates
@@ -382,6 +386,9 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         // TS order 23 in the Editor group (colorScheme.tsx:39); the
         // port's flat list keeps it after TODO, before File Types.
         (PageId::EditorColorScheme, "Color Scheme"),
+        // vim/settingsPages.ts order 45: the Editor group's last page in
+        // the TS tree (after TODO's 40), so it sits before File Types.
+        (PageId::EditorVim, "Vim"),
         // TS order 250 (settingsPages.ts:29), after the Editor group, as in
         // IntelliJ IDEA.
         (PageId::Plugins, "Plugins"),
@@ -546,6 +553,8 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
         PageId::ScopesPage => vec!["Name", "Pattern", "scope", "file set", "pattern"],
         // colorScheme.tsx:41 keywords plus the section titles the folded
         // subpages (colorSchemeMeta.ts:22) contribute.
+        // vim/settingsPages.ts keywords.
+        PageId::EditorVim => vec!["vim", "ideavim", "ideavimrc", "emulation", "shortcut conflicts", "handler"],
         PageId::EditorColorScheme => vec![
             "colors",
             "syntax highlighting",
@@ -3703,6 +3712,9 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::PythonInterpreter => python_dependencies_rows(),
         PageId::EditorInspections => vec![],
         PageId::EditorTodo => vec![],
+        // The Vim page renders its own body (the toggle, the rc file
+        // status and the conflicts table).
+        PageId::EditorVim => vec![],
         // The Color Scheme page owns its body (the scheme picker and the
         // attribute sections); its own search labels are below.
         PageId::EditorColorScheme => vec![],
@@ -5166,8 +5178,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            190,
-            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
+            191,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
@@ -5199,52 +5211,53 @@ mod tests {
         assert_eq!(all[22], (PageId::EditorLiveTemplates, "Live Templates"));
         assert_eq!(all[23], (PageId::EditorTodo, "TODO"));
         assert_eq!(all[24], (PageId::EditorColorScheme, "Color Scheme"));
-        assert_eq!(all[25], (PageId::Plugins, "Plugins"));
-        assert_eq!(all[26], (PageId::FileTypes, "File Types"));
-        assert_eq!(all[31], (PageId::Python, "Python"));
-        assert_eq!(all[32], (PageId::PythonInterpreter, "Dependencies"));
-        assert_eq!(all[33], (PageId::PythonInterpreters, "All Interpreters"));
-        assert_eq!(all[34], (PageId::Java, "Java"));
-        assert_eq!(all[35], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
-        assert_eq!(all[36], (PageId::Go, "Go"));
-        assert_eq!(all[37], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[38], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[39], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[40], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[41], (PageId::AgentPlugins, "Agent Plugins"));
-        assert_eq!(all[42], (PageId::HttpProxy, "HTTP Proxy"));
-        assert_eq!(all[43], (PageId::SettingsSync, "Settings Sync"));
-        assert_eq!(all[44], (PageId::ProjectTrust, "Project Trust"));
-        assert_eq!(all[45], (PageId::FileColors, "File Colors"));
-        assert_eq!(all[46], (PageId::ScopesPage, "Scopes"));
-        assert_eq!(all[47], (PageId::BuildCompiler, "Compiler"));
-        assert_eq!(all[49], (PageId::BuildToolchains, "Toolchains"));
-        assert_eq!(all[56], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[57], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[58], (PageId::BuildMaven, "Maven"));
-        assert_eq!(all[59], (PageId::BuildDeployment, "Deployment"));
-        assert_eq!(all[60], (PageId::BuildDeploymentOptions, "Options"));
-        assert_eq!(all[61], (PageId::ToolsActionsOnSave, "Actions on Save"));
-        assert_eq!(all[62], (PageId::ToolsDownloadSources, "Download Mirrors"));
-        assert_eq!(all[63], (PageId::ToolsExternalTools, "External Tools"));
-        assert_eq!(all[64], (PageId::ToolsExternalDiff, "External Diff Tools"));
-        assert_eq!(all[65], (PageId::ToolsRemoteDevelopment, "Remote Development"));
-        assert_eq!(all[66], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[67], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[70], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[71], (PageId::EditorInspections, "Inspections"));
-        assert_eq!(all[76], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[25], (PageId::EditorVim, "Vim"));
+        assert_eq!(all[26], (PageId::Plugins, "Plugins"));
+        assert_eq!(all[27], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[32], (PageId::Python, "Python"));
+        assert_eq!(all[33], (PageId::PythonInterpreter, "Dependencies"));
+        assert_eq!(all[34], (PageId::PythonInterpreters, "All Interpreters"));
+        assert_eq!(all[35], (PageId::Java, "Java"));
+        assert_eq!(all[36], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[37], (PageId::Go, "Go"));
+        assert_eq!(all[38], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[39], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[40], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[41], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[42], (PageId::AgentPlugins, "Agent Plugins"));
+        assert_eq!(all[43], (PageId::HttpProxy, "HTTP Proxy"));
+        assert_eq!(all[44], (PageId::SettingsSync, "Settings Sync"));
+        assert_eq!(all[45], (PageId::ProjectTrust, "Project Trust"));
+        assert_eq!(all[46], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[47], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[48], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[50], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[57], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[58], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[59], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[60], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[61], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[62], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[63], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[64], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[65], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[66], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[67], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[68], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[71], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[72], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[77], (PageId::VcsSvn, "Subversion"));
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[77], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[78], (PageId::Markdown, "Markdown"));
-        assert_eq!(all[79], (PageId::LanguagesServers, "Language Servers"));
-        assert_eq!(all[80], (PageId::Prettier, "Prettier"));
-        assert_eq!(all[92], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[93], (PageId::Zig, "Zig"));
-        assert_eq!(all[94], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[95], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[96], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[189], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[78], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[79], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[80], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[81], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[93], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[94], (PageId::Zig, "Zig"));
+        assert_eq!(all[95], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[96], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[97], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[190], (PageId::CodeStyleLanguage(93), "Zig"));
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
