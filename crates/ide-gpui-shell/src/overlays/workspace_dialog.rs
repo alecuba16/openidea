@@ -6,9 +6,9 @@
 //! `workspace_update` through `ide_host::ops::project::save_workspace`)
 //! belongs to the shell, which drives it through `set_*` and reacts to
 //! `WorkspaceDialogEvent` - the same split the TS dialog's async handlers
-//! imply. Discovery results land through `show_discovery`; the picker's
-//! native folder dialogs are not available headless, so Add Projects stays
-//! an inert notice until the shell wires a picker.
+//! imply. Discovery results land through `show_discovery`; Add Projects…
+//! emits `WorkspaceDialogEvent::AddProjects` and the shell picks the
+//! folders and runs the discovery (the picker stays an OS dialog).
 
 use crate::tabbable;
 use crate::theme::IslandsTheme;
@@ -47,6 +47,9 @@ pub enum WorkspaceDialogEvent {
     /// Create (create mode) or Apply (manage mode): save the workspace
     /// with this name, location and projects.
     Save { name: String, location: PathBuf, projects: Vec<PathBuf> },
+    /// Add Projects… (`browse("project")`, :61): the shell picks folders
+    /// and runs `workspace_discover_projects`, feeding `show_discovery`.
+    AddProjects,
     /// Cancel, Escape or Close.
     Cancelled,
 }
@@ -151,6 +154,18 @@ impl WorkspaceDialog {
     /// True when the shell must keep the dialog open after a save.
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// The discovery's direct-add folders (`found.direct`, :79): paths
+    /// that are projects (or folders with nothing inside) join the linked
+    /// list right away.
+    pub fn add_direct(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if !self.projects.contains(&path) {
+                self.projects.push(path);
+            }
+        }
+        cx.notify();
     }
 
     /// Focus lands in the name field (the first input).
@@ -528,10 +543,29 @@ impl Render for WorkspaceDialog {
                             .text_color(theme.ink()),
                     )
                     .child(
-                        Label::new(add_projects_label)
+                        div()
+                            .id("workspace-add-projects")
+                            .role(Role::Button)
+                            .aria_label(add_projects_label.clone())
+                            .tab_index(0)
+                            .py(px(spacing.half))
+                            .px(px(spacing.one))
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_faint()),
+                            .text_color(theme.ink_secondary())
+                            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(WorkspaceDialogEvent::AddProjects);
+                            }))
+                            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_ref(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    cx.emit(WorkspaceDialogEvent::AddProjects);
+                                }
+                            }))
+                            .child(Label::new(add_projects_label)),
                     ),
             );
 

@@ -9,7 +9,7 @@
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::AnyElement;
 use gpui_kit::gpui::SharedString;
@@ -65,6 +65,9 @@ pub struct PromptSpec {
     /// renders masked and the checkbox reads Save. When set, the input
     /// is the secret and `PromptResult.checked` carries the checkbox.
     pub secret: bool,
+    /// Multi-line prompt (stackTrace.tsx:157 textarea): the field renders
+    /// as a kit Textarea, plain Enter edits, Ctrl/Meta+Enter confirms.
+    pub multi_line: bool,
 }
 
 impl PromptSpec {
@@ -82,7 +85,16 @@ impl PromptSpec {
             custom_label: None,
             confirm_message: None,
             secret: false,
+            multi_line: false,
         }
+    }
+
+    /// A multi-line text prompt (stackTrace.tsx:150-207): titled
+    /// textarea, OK label set by the caller, empty value keeps the dialog.
+    pub fn text_area(title: impl Into<String>, label: Option<String>, initial: impl Into<String>) -> Self {
+        let mut spec = Self::text(title, label, initial);
+        spec.multi_line = true;
+        spec
     }
 
     /// `promptValue` (run/dialogs.tsx:58): the External Tools `$Prompt$`
@@ -119,6 +131,7 @@ impl PromptSpec {
             custom_label: None,
             confirm_message: Some(message.into()),
             secret: false,
+            multi_line: false,
         }
     }
 
@@ -142,6 +155,7 @@ impl PromptSpec {
             custom_label,
             confirm_message: None,
             secret: false,
+            multi_line: false,
         }
     }
 
@@ -180,10 +194,13 @@ fn chosen(options: &[String], checked: &BTreeSet<String>, custom: &[String], has
 const PANEL_WIDTH: f32 = 420.0;
 const INPUT_HEIGHT: f32 = 26.0;
 const LIST_HEIGHT: f32 = 180.0;
+const AREA_HEIGHT: f32 = 180.0;
 
 pub struct PromptDialog {
     spec: PromptSpec,
     input: Entity<InputState>,
+    /// The multi-line variant's field.
+    area: Entity<TextareaState>,
     /// `chooseMany`'s Filter row.
     filter: Entity<InputState>,
     /// `chooseMany`'s free-text row.
@@ -210,6 +227,11 @@ impl PromptDialog {
             }
             state
         });
+        let area = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx);
+            state.set_value(spec.initial.clone(), window, cx);
+            state
+        });
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Filter", &[])));
         let custom = cx.new(|cx| {
             let initial = spec
@@ -226,11 +248,13 @@ impl PromptDialog {
         let checked =
             spec.initial_checked.iter().filter(|v| spec.options.contains(v)).cloned().collect::<BTreeSet<_>>();
         cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&area, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&custom, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         Self {
             spec,
             input,
+            area,
             filter,
             custom,
             checked,
@@ -267,7 +291,11 @@ impl PromptDialog {
         } else if self.spec.confirm_message.is_some() {
             PromptResult { value: String::new(), checked: false }
         } else {
-            let text = self.input.read(cx).value().trim().to_string();
+            let text = if self.spec.multi_line {
+                self.area.read(cx).value().trim().to_string()
+            } else {
+                self.input.read(cx).value().trim().to_string()
+            };
             // promptText's non-empty guard (dialogs.tsx:144): an empty
             // value confirms nothing.
             if text.is_empty() {
@@ -289,12 +317,16 @@ impl PromptDialog {
     /// Focuses the first field so the dialog is keyboard-operable the
     /// moment it opens (data-autofocus, dialogs.tsx:207/:361).
     pub fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if self.is_chooser() { &self.filter } else { &self.input };
         if self.spec.confirm_message.is_some() {
             let ok = self.ok_focus_handle.clone();
             window.focus(&ok, cx);
             return;
         }
+        if self.spec.multi_line {
+            self.area.update(cx, |state, cx| state.focus(window, cx));
+            return;
+        }
+        let target = if self.is_chooser() { &self.filter } else { &self.input };
         target.update(cx, |state, cx| {
             state.focus(window, cx);
             let len = state.value().len();
@@ -338,6 +370,9 @@ impl PromptDialog {
         }
         if self.is_chooser() {
             return false;
+        }
+        if self.spec.multi_line {
+            return self.area.read(cx).value().trim().is_empty();
         }
         self.input.read(cx).value().trim().is_empty()
     }
@@ -431,6 +466,8 @@ impl PromptDialog {
 
         let mut body = div().id("prompt-body").flex().flex_col().gap(px(spacing.one)).p(px(spacing.two));
 
+        let is_multi = !chooser && !is_confirm && self.spec.multi_line;
+
         if let Some(message) = &confirm_message {
             body = body.child(
                 div().id("prompt-message").child(
@@ -496,6 +533,43 @@ impl PromptDialog {
                             ),
                     );
             }
+        } else if is_multi {
+            if let Some(label) = &label {
+                body = body.child(
+                    div()
+                        .id("prompt-area-label")
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink())
+                        .child(Label::new(label.clone())),
+                );
+            }
+            let area = self.area.clone();
+            let area_label = label.clone().unwrap_or_else(|| title.clone());
+            body = body.child(
+                div()
+                    .id("prompt-area-wrap")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        // Plain Enter edits the multiline text; the
+                        // primary modifier confirms (stackTrace.tsx's OK).
+                        if event.keystroke.key == "enter"
+                            && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                        {
+                            cx.stop_propagation();
+                            this.submit(window, cx);
+                        }
+                    }))
+                    .child(
+                        gpui_kit::component::input::Textarea::new(&area)
+                            .h(px(AREA_HEIGHT))
+                            .bordered(true)
+                            // The trace text is code, the reference styles
+                            // the textarea with the editor's mono font.
+                            .font_family(typography.font_mono)
+                            .text_size(px(typography.fs_ui))
+                            .aria_label(SharedString::from(area_label)),
+                    ),
+            );
         } else if !is_confirm {
             if let Some(label) = &label {
                 body = body.child(
@@ -672,5 +746,14 @@ mod tests {
         let spec = PromptSpec::confirm("Title", "Really?");
         assert_eq!(spec.confirm_message.as_deref(), Some("Really?"));
         assert!(spec.options.is_empty());
+    }
+
+    #[test]
+    fn text_area_spec_sets_multi_line() {
+        let spec = PromptSpec::text_area("Analyze Stack Trace", Some("Trace".into()), "");
+        assert!(spec.multi_line);
+        assert!(!spec.secret);
+        let plain = PromptSpec::text("Title", None, "");
+        assert!(!plain.multi_line);
     }
 }
