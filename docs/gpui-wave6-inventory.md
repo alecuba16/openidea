@@ -91,5 +91,10 @@ keep effective last-wins values).
 
 ## Merged-tip gates
 
-(pending; chain discipline: cancel and relaunch whenever a merge lands
-mid-battery)
+Wave closed at `36ffdcf7b` (board `2e606ec81`): fmt EXIT=0, clippy
+EXIT=0, battery 10085 run / 10082 passed / 3 failed, the 3 = the known
+environmental set (agent_automations pair + ide-sdk virtualenv).
+Isolated reruns during the wave re-classified direnv, plugins api14,
+ide-android, ide-agent claude_commands, remote_plugins stage3 + views,
+ide-run xcode as load flakes (all pass isolated).
+(Chain discipline: gates relaunched on every tip move during the wave.)
