@@ -2271,6 +2271,11 @@ fn install_run(cx: &App) {
     // registry or coverage gutter, the gap is declared here.
     register(cx, hidden_spec_when("run.coverage", "Run with Coverage", "projectOpen"));
     register(cx, hidden_spec_when("run.coverageContext", "Run Context Configuration with Coverage", "projectOpen"));
+    // coverage.importReport (coverage/index.ts:56): the import flow
+    // needs the coverage suite store the shell does not own yet
+    // (coverage_import exists in ide-host ops, nothing shows the
+    // collected suite), the gap is declared here.
+    register(cx, hidden_spec_when("coverage.importReport", "Import a Coverage Report…", "projectOpen"));
     // The profiler rows (profiler/index.ts:57-123) route through
     // run.withExecutor's profiler executors; the port has no profiler
     // surface, the gap is declared here.
@@ -6543,6 +6548,10 @@ fn install_app_chrome(cx: &App) {
     // coverage.hide (coverage/index.ts:77): coverageVisible never
     // publishes in the port.
     register(cx, hidden_spec_when("coverage.hide", "Hide Coverage", "coverageVisible"));
+    // coverage.show (coverage/index.ts:86): needs the coverageSuites
+    // context key the port's coverage store would publish; no suite
+    // surface exists yet, the gap is declared here.
+    register(cx, hidden_spec_when("coverage.show", "Show Coverage", "coverageSuites && !coverageVisible"));
 
     // templates.saveFileAsTemplate (templates/index.ts:238): no template
     // engine (declared non-goal).

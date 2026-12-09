@@ -1,9 +1,15 @@
 //! The Coverage tool window shell (coverage window, z6-30): "No coverage
 //! data" with the "Run a configuration with coverage to see which lines
 //! its tests execute." hint and the two inert actions "Run with
-//! Coverage" and "Import a report collected in CI from disk". The
-//! coverage backend is a known skip; only the window shell and empty
-//! state are in scope.
+//! Coverage" and "Import a report collected in CI from disk".
+//!
+//! Port gaps vs src/features/coverage (the suites surface stays out):
+//! the suite tree (CoverageView.tsx), the editor gutter contribution
+//! (gutter.ts, `coverage.gutter`), the import/manage-reports flows
+//! (reports.tsx) and the run-with-coverage executor all need the
+//! coverage-suite store the shell does not own; ide-host's ops
+//! (coverage_prepare/collect/import) have no consumer yet, so the pane
+//! keeps the empty state and the actions stay inert here.
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
