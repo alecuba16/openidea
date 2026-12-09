@@ -7985,5 +7985,12 @@
   "Branch": "Branch",
   "Commit graph": "Commit graph",
   "Changes between {from} and Local Working Tree": "Changes between {from} and Local Working Tree",
-  "Changes between {from} and {to}": "Changes between {from} and {to}"
+  "Changes between {from} and {to}": "Changes between {from} and {to}",
+  "Add Service": "Add Service",
+  "Remove from Services": "Remove from Services",
+  "Stopped": "Stopped",
+  "{count} running": "{count} running",
+  "Not started": "Not started",
+  "Copy Rows as CSV": "Copy Rows as CSV",
+  "No configurations of this type": "No configurations of this type"
 }

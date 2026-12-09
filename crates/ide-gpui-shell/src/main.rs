@@ -653,6 +653,9 @@ pub(crate) enum ShellState {
         /// Mounted `agent-changes` kind tabs (the session's Changes pane),
         /// keyed by the tab's synthetic path (AgentsView's Changes entry).
         changes: BTreeMap<PathBuf, Entity<ide_gpui_shell::agents::changes::ChangesPane>>,
+        /// The Services tool window (W9-5): the run/services.tsx tree
+        /// port, riding the Run pane's session model.
+        services: Entity<ide_gpui_shell::run::ServicesPane>,
         status: Box<StatusData>,
     },
     Failed(String),
@@ -739,6 +742,9 @@ pub(crate) enum GitTab {
 pub(crate) enum BottomWindow {
     Find,
     Run,
+    /// The Services tool window (services/index.ts:83 registerToolWindow,
+    /// anchor bottom, order 8).
+    Services,
     Terminal,
     Problems,
     Git,
@@ -781,13 +787,15 @@ impl DockKind {
 impl BottomWindow {
     /// The reference tool-window ids, the strings setFocusedToolWindow
     /// publishes as activeToolWindow (store.ts:869): search/index.ts:274
-    /// "find", run/index.ts:576 "run", terminal/index.ts:43 "terminal",
+    /// "find", run/index.ts:576 "run", services/index.ts:85 "services",
+    /// terminal/index.ts:43 "terminal",
     /// code-insight/index.ts:72 "problems", vcsToolWindow.ts:36 "git",
     /// debugger/index.ts:107 "debug".
     fn context_id(self) -> String {
         match self {
             Self::Find => "find",
             Self::Run => "run",
+            Self::Services => "services",
             Self::Terminal => "terminal",
             Self::Problems => "problems",
             Self::Git => "git",
@@ -1500,6 +1508,8 @@ impl Shell {
         })
         .detach();
         let run: Entity<RunPane> = cx.new(|cx| RunPane::new(window, cx));
+        let services: Entity<ide_gpui_shell::run::ServicesPane> =
+            cx.new(|cx| ide_gpui_shell::run::ServicesPane::new(run.clone(), window, cx));
         let run_host = ide_gpui::platform::ipc::host(cx);
         let run_pane = run.clone();
         cx.spawn(async move |this, cx| {
@@ -1787,6 +1797,7 @@ impl Shell {
             compare: None,
             structure,
             run,
+            services,
             terminal,
             debug,
             agents,
@@ -2104,12 +2115,14 @@ impl Shell {
     /// Whether the dock's pane subtree holds focus: the pane root or any of
     /// its controls (isFocusWithinToolWindow, store.ts:607-612).
     fn bottom_window_focused(&self, window_id: BottomWindow, window: &Window, cx: &App) -> bool {
-        let ShellState::Ready { find, run, terminal, problems, todo, history, debug, .. } = &self.state else {
+        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        else {
             return false;
         };
         match window_id {
             BottomWindow::Find => find.read(cx).is_focused(window, cx),
             BottomWindow::Run => run.read(cx).is_focused(window, cx),
+            BottomWindow::Services => services.read(cx).is_focused(window, cx),
             BottomWindow::Terminal => terminal.read(cx).is_focused(window, cx),
             BottomWindow::Problems => problems.read(cx).is_focused(window, cx),
             BottomWindow::Todo => todo.read(cx).is_focused(window, cx),
@@ -2128,10 +2141,14 @@ impl Shell {
     /// already models; Problems/History expose no autofocus and no
     /// non-button focusable either, so they fall to the body/root too.
     fn focus_bottom_window(&mut self, window_id: BottomWindow, window: &mut Window, cx: &mut Context<Self>) {
-        let ShellState::Ready { find, run, terminal, problems, todo, history, debug, .. } = &self.state else { return };
+        let ShellState::Ready { find, run, services, terminal, problems, todo, history, debug, .. } = &self.state
+        else {
+            return;
+        };
         let focus = match window_id {
             BottomWindow::Find => find.read(cx).autofocus_handle(cx),
             BottomWindow::Run => run.read(cx).focus_handle(),
+            BottomWindow::Services => services.read(cx).focus_handle(),
             BottomWindow::Terminal => terminal.read(cx).focus_handle(),
             BottomWindow::Problems => problems.read(cx).focus_handle(),
             BottomWindow::Todo => todo.read(cx).focus_handle(),
@@ -2263,11 +2280,12 @@ impl Shell {
         if !self.badges_enabled(cx) {
             return stripes::BottomStripeBadges::default();
         }
-        let ShellState::Ready { run, problems, todo, vcs, .. } = &self.state else {
+        let ShellState::Ready { run, services, problems, todo, vcs, .. } = &self.state else {
             return stripes::BottomStripeBadges::default();
         };
         stripes::BottomStripeBadges {
             run: run.read(cx).live_tab_count().map(stripes::BadgeValue::Number),
+            services: services.read(cx).running_count(cx).map(stripes::BadgeValue::Number),
             debug: self.debug_badge(cx),
             problems: {
                 let n = problems.read(cx).project_error_count();
@@ -9005,6 +9023,7 @@ impl Shell {
     fn reload_run_configs(&mut self, cx: &mut Context<Self>) {
         let host = ipc::host(cx);
         let run = if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None };
+        let services = if let ShellState::Ready { services, .. } = &self.state { Some(services.clone()) } else { None };
         let debug = if let ShellState::Ready { debug, .. } = &self.state { Some(debug.clone()) } else { None };
         if run.is_none() && debug.is_none() {
             return;
@@ -9013,8 +9032,12 @@ impl Shell {
             let inner = host.clone();
             let configs = host.blocking(move || ide_host::ops::run::configs(&inner, WindowRegistry::MAIN)).await.ok();
             let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                let configs = configs.unwrap_or_default();
                 if let Some(run) = &run {
-                    run.update(cx, |pane, cx| pane.replace_configs(configs.unwrap_or_default(), cx));
+                    run.update(cx, |pane, cx| pane.replace_configs(configs.clone(), cx));
+                }
+                if let Some(services) = &services {
+                    services.update(cx, |pane, cx| pane.set_configs(configs, cx));
                 }
             });
         })
@@ -15758,6 +15781,30 @@ impl Shell {
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
+            A::ActivateServices => self.activate_bottom_window(BottomWindow::Services, window, cx),
+            A::ServicesRunAll | A::ServicesRestartAll => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                services.update(cx, |pane, cx| {
+                    if matches!(action, A::ServicesRestartAll) {
+                        pane.restart_all(window, cx);
+                    } else {
+                        pane.run_all(window, cx);
+                    }
+                });
+            }
+            A::ServicesStopAll => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                services.update(cx, |pane, cx| pane.stop_all(cx));
+            }
+            A::ServicesAddType => {
+                let ShellState::Ready { services, run, .. } = &self.state else { return };
+                let configs = run.read(cx).config_list();
+                services.update(cx, |pane, cx| pane.add_selected_type(&configs, cx));
+            }
+            A::ServicesHideConfig => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                services.update(cx, |pane, cx| pane.hide_selected(cx));
+            }
             A::ActivateProblems => self.activate_bottom_window(BottomWindow::Problems, window, cx),
             A::ActivateTodo => self.activate_bottom_window(BottomWindow::Todo, window, cx),
             A::ActivateStructure => self.activate_structure(window, cx),
@@ -18745,6 +18792,7 @@ impl Render for Shell {
                 compare,
                 structure,
                 run,
+                services,
                 terminal,
                 debug,
                 github,
@@ -18966,6 +19014,7 @@ impl Render for Shell {
                     let pane: AnyElement = match window_id {
                         BottomWindow::Find => find.clone().into_any_element(),
                         BottomWindow::Run => run.clone().into_any_element(),
+                        BottomWindow::Services => services.clone().into_any_element(),
                         BottomWindow::Terminal => terminal.clone().into_any_element(),
                         BottomWindow::Problems => problems.clone().into_any_element(),
                         BottomWindow::Todo => todo.clone().into_any_element(),
@@ -18999,6 +19048,7 @@ impl Render for Shell {
                         &stripe_focus,
                         self.bottom_window.as_ref().and_then(|w| match w {
                             BottomWindow::Run => Some("run"),
+                            BottomWindow::Services => Some("services"),
                             BottomWindow::Debug => Some("debug"),
                             BottomWindow::Problems => Some("problems"),
                             BottomWindow::Todo => Some("todo"),
@@ -19011,6 +19061,7 @@ impl Render for Shell {
                             move |id, window, cx| {
                                 let target = match id {
                                     "run" => BottomWindow::Run,
+                                    "services" => BottomWindow::Services,
                                     "debug" => BottomWindow::Debug,
                                     "problems" => BottomWindow::Problems,
                                     "todo" => BottomWindow::Todo,

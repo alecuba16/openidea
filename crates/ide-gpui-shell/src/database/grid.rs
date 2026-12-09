@@ -111,6 +111,31 @@ pub struct GridModel {
     visible_count: usize,
     /// The kit table state this model renders through, created lazily.
     table: Option<Entity<TableState<GridTable>>>,
+    /// The cell being edited in place (Grid.tsx:227-236 `editing`): its
+    /// input state renders over the cell in the delegate.
+    editing: Option<EditingCellState>,
+}
+
+/// The in-place editor's runtime state: the input the delegate renders and
+/// the raw value it seeded from (NULL's empty text stays NULL on a plain
+/// Enter, Grid.tsx:402).
+pub struct EditingCellState {
+    pub row: usize,
+    pub col: usize,
+    pub input: Entity<InputState>,
+    pub was_null: bool,
+}
+
+impl Clone for EditingCellState {
+    fn clone(&self) -> Self {
+        Self { row: self.row, col: self.col, input: self.input.clone(), was_null: self.was_null }
+    }
+}
+
+impl std::fmt::Debug for EditingCellState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditingCellState").field("row", &self.row).field("col", &self.col).finish()
+    }
 }
 
 impl GridModel {
@@ -141,6 +166,61 @@ impl GridModel {
 
     pub fn selection(&self) -> Option<Sel> {
         self.sel
+    }
+
+    /// The editing cell, if one is open.
+    pub fn editing(&self) -> Option<&EditingCellState> {
+        self.editing.as_ref()
+    }
+
+    /// The kit table state the model renders through, created on first
+    /// use (the render path's lazy init, hoisted for subscribers).
+    pub fn table(
+        &mut self,
+        model: Entity<GridModel>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<TableState<GridTable>> {
+        if let Some(table) = self.table.clone() {
+            return table;
+        }
+        let state = new_table_state(model, window, cx);
+        self.table = Some(state.clone());
+        state
+    }
+
+    /// Grid.tsx:414 `startEdit`: open the in-place editor over (row, col)
+    /// seeded with the cell's display text.
+    pub fn start_editing(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|e| e.row == row && e.col == col) {
+            return;
+        }
+        let display = self.data.cell(row, col).map(|c| c.preview()).unwrap_or_default();
+        let was_null = self.data.cell(row, col).is_some_and(|c| c.is_null());
+        let input = cx.new(|cx| {
+            let mut s = InputState::new(window, cx);
+            s.set_value(display, window, cx);
+            s
+        });
+        self.editing = Some(EditingCellState { row, col, input, was_null });
+        cx.notify();
+    }
+
+    /// Grid.tsx:436 `cancel`: the editor closes, the cell keeps its value.
+    pub fn cancel_editing(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        cx.notify();
+    }
+
+    /// Grid.tsx:386-405 `commit`: the editor's text as the pending value -
+    /// `None` keeps a NULL cell NULL when the text is empty; `Some` hands
+    /// the text over. The caller applies it to its `PendingEdits`.
+    pub fn commit_editing(&mut self, cx: &mut Context<Self>) -> Option<(usize, usize, Option<String>)> {
+        let e = self.editing.take()?;
+        let text = e.input.read(cx).value().to_string();
+        let value = if text.is_empty() && e.was_null { None } else { Some(text) };
+        cx.notify();
+        Some((e.row, e.col, value))
     }
 
     /// Grid.tsx:562-565 ⌘A: the whole grid.
@@ -349,6 +429,8 @@ impl TableDelegate for GridTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let model = self.model.read(cx);
+        // Grid.tsx:728-751: the open editor's input replaces the cell.
+        let editing = model.editing().filter(|e| e.row == row_ix && e.col == col_ix).map(|e| e.input.clone());
         let cell = model.data().cell(row_ix, col_ix);
         let text = match &cell {
             Some(CellValue::Null) => super::model::NULL_TEXT.to_string(),
@@ -358,6 +440,14 @@ impl TableDelegate for GridTable {
         let cut = model.data().cut_len(row_ix, col_ix).is_some();
         // NULL shows in the muted null colour, Grid.tsx:993 `styles.null`.
         let null = matches!(cell, Some(CellValue::Null));
+        if let Some(input) = editing {
+            return div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .size_full()
+                .child(Input::new(&input).h(px(20.0)).bordered(true).xsmall());
+        }
         div()
             .flex()
             .min_w_0()

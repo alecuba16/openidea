@@ -124,6 +124,23 @@ pub enum ShellAction {
     ActivateProject,
     ActivateFind,
     ActivateRun,
+    /// toolwindow.services (contributions.ts SERVICES_WINDOW): the
+    /// Services tool window, the run provider's tree over the run
+    /// configurations (run/services.tsx).
+    ActivateServices,
+    /// run.services.runAll (services.tsx:707): Run All on the Services
+    /// tree's selected group.
+    ServicesRunAll,
+    /// run.services.restartAll (services.tsx:708).
+    ServicesRestartAll,
+    /// run.services.stopAll (services.tsx:709).
+    ServicesStopAll,
+    /// run.services.addType (services.tsx:729): Add Service on the
+    /// selected group.
+    ServicesAddType,
+    /// run.services.hideConfig (services.tsx:739): Remove from Services
+    /// on the selected configuration.
+    ServicesHideConfig,
     ActivateProblems,
     ActivateTodo,
     /// Structure's View Options menu (StructureView.tsx:49-91) and the
@@ -1650,15 +1667,60 @@ fn install_run(cx: &App) {
     register(cx, hidden_spec("run.closeOtherTabs", "Close Other Tabs"));
     register(cx, hidden_spec("run.closeAllTabs", "Close All Tabs"));
     register(cx, hidden_spec("run.pinTab", "Pin / Unpin Tab"));
-    // The services rows (services.tsx:694-729): no Services tool window
-    // or service-session tree exists in the shell; the gap is declared
-    // here.
-    register(cx, hidden_spec("run.services.runAll", "Run All"));
-    register(cx, hidden_spec("run.services.restartAll", "Restart All"));
-    register(cx, hidden_spec("run.services.stopAll", "Stop All"));
+    // The services rows (services.tsx:694-729) over the Services tool
+    // window's tree: the group trio and the add/hide pair chain; the TS
+    // takes a tree key as the action's arg, the port acts on the pane's
+    // selection instead (the arg-carrying call sites are tree context
+    // menus the port has not built yet).
+    register(
+        cx,
+        hidden_chain(
+            "run.services.runAll",
+            "Run All",
+            "projectOpen && activeToolWindow == 'services'",
+            ShellAction::ServicesRunAll,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "run.services.restartAll",
+            "Restart All",
+            "projectOpen && activeToolWindow == 'services'",
+            ShellAction::ServicesRestartAll,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "run.services.stopAll",
+            "Stop All",
+            "projectOpen && activeToolWindow == 'services'",
+            ShellAction::ServicesStopAll,
+        ),
+    );
+    // run.services.openBrowser (services.tsx:710): the reference opens a
+    // running web application's HTTP address; RunInfo carries no http
+    // port, the gap stays declared here.
     register(cx, hidden_spec("run.services.openBrowser", "Open in Browser"));
-    register(cx, hidden_spec("run.services.addType", "Add Service"));
-    register(cx, hidden_spec("run.services.hideConfig", "Remove from Services"));
+    register(
+        cx,
+        hidden_chain(
+            "run.services.addType",
+            "Add Service",
+            "projectOpen && activeToolWindow == 'services'",
+            ShellAction::ServicesAddType,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain(
+            "run.services.hideConfig",
+            "Remove from Services",
+            "projectOpen && activeToolWindow == 'services'",
+            ShellAction::ServicesHideConfig,
+        ),
+    );
     // The thread-dump rows (threadDump/actions.ts:111-123): no JVM
     // thread-dump surface exists in the shell; the gap is declared
     // here.
@@ -5272,8 +5334,8 @@ fn install_f1_registry(cx: &App) {
     register(cx, hidden_spec_when("terminal.unsplit", "Unsplit", "projectOpen"));
     // toolwindow.services (contributions.ts SERVICES_WINDOW, registered
     // from the tool-window table like the family in install_toolwindows,
-    // toolwindows/actions.ts:193): no Services view exists in the port.
-    register(cx, hidden_spec("toolwindow.services", "Services"));
+    // toolwindows/actions.ts:193).
+    register(cx, spec("toolwindow.services", "Services", None, None, ShellAction::ActivateServices));
     // toolwindow.hideAll (toolwindows/actions.ts:230): the port's docks are
     // single-slot, hiding them all is the honest equivalent.
     register(cx, spec("toolwindow.hideAll", "Hide All Tool Windows", None, None, ShellAction::HideAllToolWindows));

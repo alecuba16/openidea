@@ -141,6 +141,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "problems" => Some(problems_slot()),
         "todo" => Some(todo_slot()),
         "git" => Some(git_slot()),
+        "services" => Some(services_slot()),
         _ => None,
     }
 }
@@ -509,7 +510,8 @@ pub fn stripe_column(theme: Theme, focus: &FocusHandle, entries: Vec<StripeEntry
 }
 
 /// The bottom-anchored stripe (ToolWindows.tsx's bottom bar): Run,
-/// Problems, TODO and Git, the windows with pane state in the shell; their
+/// Problems, TODO, Git and Services, the windows with pane state in the
+/// shell (services/index.ts:83 registers Services bottom, order 8); their
 /// badges and active states come from the shell's bottom-window slot.
 pub fn bottom_stripe(
     theme: Theme,
@@ -519,7 +521,7 @@ pub fn bottom_stripe(
     on_activate: impl Fn(&str, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> Stateful<Div> {
     let on_activate = Rc::new(on_activate);
-    let entries = [run_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot()]
+    let entries = [run_slot(), debug_slot(), problems_slot(), todo_slot(), git_slot(), services_slot()]
         .into_iter()
         .map(|slot| {
             let id = slot.id;
@@ -528,6 +530,7 @@ pub fn bottom_stripe(
                 "debug" => badges.debug.clone(),
                 "problems" => badges.problems.clone(),
                 "todo" => badges.todo.clone(),
+                "services" => badges.services.clone(),
                 _ => badges.git.clone(),
             };
             let on_activate = {
@@ -550,6 +553,9 @@ pub struct BottomStripeBadges {
     pub problems: Option<BadgeValue>,
     pub todo: Option<BadgeValue>,
     pub git: Option<BadgeValue>,
+    /// The Services window's running count (services/index.ts:163
+    /// useServicesBadge, the run/services.tsx tree's live count).
+    pub services: Option<BadgeValue>,
 }
 
 #[cfg(test)]
@@ -578,7 +584,7 @@ mod tests {
         assert_eq!(slot_by_id("agents"), Some(agents_slot()));
         assert_eq!(slot_by_id("terminal"), None);
         assert_eq!(slot_by_id("vcs"), None);
-        assert_eq!(slot_by_id("services"), None);
+        assert_eq!(slot_by_id("docker"), None);
     }
 
     #[test]
