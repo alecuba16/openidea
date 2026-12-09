@@ -125,6 +125,19 @@ pub enum ShellAction {
     ActivateRun,
     ActivateProblems,
     ActivateTodo,
+    /// Structure's View Options menu (StructureView.tsx:49-91) and the
+    /// expand/collapse toolbar pair: each toggle routes through the pane's
+    /// own option state so the menu, action and any keymap agree.
+    StructureExpandAll,
+    StructureCollapseAll,
+    StructureSortAlphabetically,
+    StructureSortByVisibility,
+    StructureShowFields,
+    StructureShowNonPublic,
+    StructureShowInherited,
+    /// The badge-visibility setting gate (appearance.showToolWindowBadges,
+    /// ToolWindows.tsx:381): hidden badges need a repaint of the stripes.
+    /// (No drain arm needed: render reads the setting every frame.)
     ActivateStructure,
     ActivateCommit,
     ActivateGit,
@@ -1187,6 +1200,78 @@ fn install_toolwindows(cx: &App) {
     register(cx, spec("toolwindow.problems", "Problems", None, None, ShellAction::ActivateProblems));
     register(cx, spec("toolwindow.todo", "TODO", None, None, ShellAction::ActivateTodo));
     register(cx, spec("toolwindow.structure", "Structure", None, None, ShellAction::ActivateStructure));
+    // StructureView.tsx:225-227's expand/collapse pair and :49-91's View
+    // Options toggles; keyWhen gates any chord to the focused pane.
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.expandAll",
+            "Expand All",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureExpandAll,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.collapseAll",
+            "Collapse All",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureCollapseAll,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.sortAlphabetically",
+            "Sort Alphabetically",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureSortAlphabetically,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.sortByVisibility",
+            "Sort by Visibility",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureSortByVisibility,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.showFields",
+            "Show Fields",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureShowFields,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.showNonPublic",
+            "Show Non-Public",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureShowNonPublic,
+        ),
+    );
+    register(
+        cx,
+        hidden_chain_gated(
+            "structure.showInherited",
+            "Show Inherited",
+            "projectOpen",
+            "structureViewFocus",
+            ShellAction::StructureShowInherited,
+        ),
+    );
     register(cx, spec("toolwindow.commit", "Commit", None, None, ShellAction::ActivateCommit));
     register(cx, spec("toolwindow.git", "Git", None, None, ShellAction::ActivateGit));
     register(cx, spec("toolwindow.terminal", "Terminal", None, None, ShellAction::ActivateTerminal));
