@@ -1,0 +1,49 @@
+# Wave-7 inventory board
+
+Base: tip `36ffdcf7b` (wave-6 closed: fmt 0, clippy 0, battery
+10082/10085, 3 failures = known environmental set).
+
+Wave-7 folds three censuses:
+
+- C1 deferred re-triage (census-w7-c1-deferred.md): 33 rows re-grepped
+  at tip; 15 buildable now; 3 newly unblocked (SE Endpoints tab via W6-2
+  model, provider icons via kit PopupMenuItem::icon, TODO Changelist via
+  vcs/changelists.rs); key find: dotted run.* when-clause keys registered
+  but never published by publish_context_keys.
+- C2 fresh surfaces (census-w7-c2-surfaces.md): settings 18 pages vs 60+
+  TS (L), welcome groups/row menu/plugins page (M), DB console defers
+  (M), VCS log graph/log tabs/comparison tree (L), agents inline diff
+  cards/attachments/thought rows (M).
+- C3 editor chrome (census-w7-c3-editorchrome.md): gutter glyph tooltips
+  zero at source, breadcrumbs per-segment dropdown, statusbar pickers
+  display-only, editor context menu Go To rows, sticky quick-doc popup.
+
+| Lane | Worker | Branch | Scope                                                                                                                                                                                                                         | Status   |
+| ---- | ------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| W7-1 | -      | uiw71  | Run/gutter polish: gutter tooltips + per-row Run/Debug menu, PM detection (lockfile/packageManager), config matching (scriptConfigIds), dotted run.* context key publication, chooser pin persistence, vim target labels      | building |
+| W7-2 | -      | uiw72  | SE + structure polish: SE Endpoints tab (endpoints model landed), File Structure popup checkboxes + narrow-down toggle                                                                                                        | building |
+| W7-3 | -      | uiw73  | TODO/vcs bridge: Changelist chooser UI over vcs/changelists.rs (ChangelistState), Changes scope per-changelist filter                                                                                                         | building |
+| W7-4 | -      | uiw74  | Build-tools extension: Gradle arm (BuildToolKind::Gradle), build_tools tree context menu (Run/Debug config, Edit Configuration…) over selected_node/selected_pom                                                              | building |
+| W7-5 | -      | uiw75  | Agents stream polish: provider icons in menus (kit .icon()), Tool EditCard inline diff lines, ThoughtEntry row render, TurnRail, session FindBar                                                                              | building |
+| W7-6 | -      | uiw76  | Overlays/DB polish: multi-line prompt primitive (stack-trace dialog), DB Schemas/Options dialog tabs, empty-editor Navigation Bar + drop hint rows, workspace connect arm verify, statusbar encoding/EOL/indent click pickers | building |
+
+Stays-open (named machinery, not dispatched): split-editor surface /
+GroupLayout (right-split, Move to Editor, Split Right/Down), Services
+tool window, review flow, action arg plumbing, ICU formatter,
+drag-reorder, file-color model, Settings L-family (60+ pages),
+VCS log graph + log tabs + comparison tree, agents image attachments,
+TS-only surfaces (~110 catalog keys).
+
+## Lane landings
+
+(pending)
+
+## Locale ledger
+
+Base at dispatch: EN 7892, ZH 13390, 0 dups (verified at 36ffdcf7b).
+Unions on merge; dedupe check after every landing (last-wins values).
+
+## Merged-tip gates
+
+(pending; chain discipline: cancel and relaunch whenever a merge lands
+mid-battery)
