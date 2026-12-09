@@ -1020,19 +1020,17 @@ mod tests {
             "inspection",
             "duplicates",
             "githubIssues",
-            "databaseOutput",
             "profiler",
             "logcat",
             "nuget",
             "coverage",
-            "hierarchy",
             "jupyterVariables",
-            "documentation",
         ] {
             assert!(rows.iter().any(|r| r.id == id), "more menu missing {id}");
         }
         // Windows with a port stripe button are filtered out (TS
-        // moreWindows = windows not onStripe).
+        // moreWindows = windows not onStripe). L17 gave databaseOutput and
+        // documentation their stripe slots, so they left the More list.
         for striped in [
             "project",
             "agents",
@@ -1042,6 +1040,9 @@ mod tests {
             "problems",
             "todo",
             "git",
+            "hierarchy",
+            "databaseOutput",
+            "documentation",
             "services",
             "remote.ports",
             "graphql",
