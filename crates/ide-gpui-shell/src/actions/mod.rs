@@ -2137,11 +2137,29 @@ fn install_dotnet(cx: &App) {
         ),
     );
     // The Assembly view rows (assembly/actions.ts:36): Decompile and Show
-    // IL need the Assembly editor kind and the host's assemblyProbe /
-    // assemblyTypes / assemblyMembers / assemblyDecompile ops, none of
-    // which the port host carries, the gap is declared here.
-    register(cx, hidden_spec_when("dotnet.assembly.decompile", "Decompile", "assemblyViewFocus"));
-    register(cx, hidden_spec_when("dotnet.assembly.showIl", "Show IL", "assemblyViewFocus"));
+    // IL open the focused assembly's lead type/member. The port has no
+    // Assembly editor kind (the tree surface of AssemblyView.tsx), so
+    // neither has a target to act on; the ids stay registered for preset
+    // bindings and resolve to the same dotnet.assembly.* drain arms, whose
+    // "no .NET assembly in focus" notice names the gap.
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.assembly.decompile",
+            "Decompile",
+            "assemblyViewFocus",
+            ShellAction::BuildToolAction { id: "dotnet.assembly.decompile".into() },
+        ),
+    );
+    register(
+        cx,
+        hidden_spec_when_action(
+            "dotnet.assembly.showIl",
+            "Show IL",
+            "assemblyViewFocus",
+            ShellAction::BuildToolAction { id: "dotnet.assembly.showIl".into() },
+        ),
+    );
 }
 
 /// The deployment surface's activation rows (deployment/index.ts:86-88):

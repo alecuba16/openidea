@@ -6070,6 +6070,15 @@ impl Shell {
                 }
                 self.dotnet_manage_user_secrets(file, window, cx);
             }
+            // dotnet.assembly.decompile / dotnet.assembly.showIl (assembly/
+            // actions.ts:30-43, the AssemblyView's lead row): without the
+            // Assembly editor kind (the tree surface of AssemblyView.tsx)
+            // there is no lead node, so the arm resolves a .NET assembly in
+            // focus (isAssemblyCandidate, model.ts:15) and asks for the type
+            // the TS tree would have supplied.
+            "assembly.decompile" | "assembly.showIl" => {
+                self.dotnet_decompile_prompt(arm == "assembly.showIl", window, cx)
+            }
             "audit" => self.build_tool_notice("dotnet.audit", window, cx),
             "packages" => self.build_tool_notice("dotnet.packages", window, cx),
             "checkUpdates" => self.build_tool_notice("dotnet.checkUpdates", window, cx),
@@ -6233,6 +6242,201 @@ impl Shell {
             Some(error.trim().to_owned()),
         );
         self.refresh_notifications(cx);
+    }
+
+    /// dotnet.assembly.decompile / dotnet.assembly.showIl without an Assembly view:
+    /// a .NET assembly in focus (the editor's or tree's selected `.dll`/`.exe`/`.winmd`,
+    /// the isAssemblyCandidate of model.ts:15, probe-checked on the host), then the type's
+    /// metadata name in the prompt the TS tree's lead row would carry straight to
+    /// openDecompiled.
+    fn dotnet_decompile_prompt(&mut self, il: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let assembly = self.active_editor_path(cx).filter(|p| is_assembly_candidate(p)).or_else(|| {
+            if let ShellState::Ready { tree, .. } = &self.state {
+                tree.read(cx).selected().filter(|p| is_assembly_candidate(p)).map(|p| p.to_path_buf())
+            } else {
+                None
+            }
+        });
+        let Some(assembly) = assembly else {
+            self.build_tool_notice("dotnet: no .NET assembly in focus", window, cx);
+            return;
+        };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let probe = assembly.clone();
+        let il_probe = il;
+        cx.spawn_in(window, async move |this, cx| {
+            let is = runtime
+                .spawn(async move { ide_host::ops::assembly::assembly_probe(probe).await })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, |shell, window, cx| match is {
+                Ok(true) => shell.dotnet_decompile_ask(assembly, il_probe, window, cx),
+                Ok(false) => {
+                    shell.build_tool_notice("dotnet: no .NET assembly in focus", window, cx);
+                }
+                Err(_) => shell.build_tool_notice("dotnet: no .NET assembly in focus", window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// The type-name prompt of the armless port: the metadata name of the type to
+    /// decompile (`Ns.Box`1`), the argument the TS tree's lead row passes to
+    /// openDecompiled; empty keeps the prompt, OK runs the decompile.
+    fn dotnet_decompile_ask(&mut self, assembly: PathBuf, il: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let title = if il { tx.tx("Show IL", &[]) } else { tx.tx("Decompile", &[]) }.to_string();
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(title, None, String::new())
+            .with_placeholder("System.String");
+        let assembly = assembly.to_string_lossy().into_owned();
+        self.open_prompt(
+            spec,
+            move |shell, result, window, cx| {
+                let type_name = result.value.trim().to_owned();
+                if type_name.is_empty() {
+                    return;
+                }
+                shell.dotnet_open_decompiled(assembly, type_name, None, il, window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// openDecompiled (AssemblyView.tsx:31-53) for the Assembly tree's rows: the
+    /// host's assembly_decompile writes the read-only `.cs` (or `.il`) cache file, then it
+    /// opens in the editor at the line the host located (openCodeLocation with scroll center).
+    /// The tree lead row itself has no port surface (the Assembly editor kind), so the
+    /// assembly and type names arrive as arguments; a missing ilspycmd runs the installer
+    /// instead of erroring (the TS promptInstall route).
+    fn dotnet_open_decompiled(
+        &mut self,
+        assembly: String,
+        type_name: String,
+        member: Option<String>,
+        il: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let label = label_of(&type_name, member.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::assembly::assembly_decompile(
+                        &host,
+                        ide_gpui::platform::ipc::next_request_id(),
+                        assembly.into(),
+                        type_name,
+                        member,
+                        il,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let _ = this.update_in(cx, |shell, window, cx| match result {
+                Ok(target) => {
+                    shell.open_editor_at(target.path.into_path_buf(), target.line, 0, window, cx);
+                }
+                Err(e) => {
+                    // missing_tool(TOOL) routes to the installer (tools.promptInstall);
+                    // the backend's other errors surface like the TS catch.
+                    let missing_ilspy = matches!(
+                        e.data.as_ref(),
+                        Some(ide_core::error::ErrorData::Tool { tool, missing: true }) if tool == ide_host::ops::assembly::TOOL
+                    );
+                    if missing_ilspy {
+                        shell.open_ilspy_install_prompt(window, cx);
+                    } else {
+                        let tx = i18n::text_catalogs(cx);
+                        let title = if il {
+                            tx.tx("Cannot show the IL of {label}", &[("label", &label)]).to_string()
+                        } else {
+                            tx.tx("Cannot decompile {label}", &[("label", &label)]).to_string()
+                        };
+                        ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e.to_string()));
+                        shell.refresh_notifications(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The Assembly view's Install button (AssemblyView.tsx:88-96 install): confirm, then
+    /// tools_install of ilspycmd, the same host op the Settings window's Languages &amp; Servers
+    /// page runs; the completion notice carries the streamed log's tail like install_finished.
+    fn open_ilspy_install_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tx = i18n::text_catalogs(cx);
+        let title = tx.tx("ILSpy is not installed", &[]).to_string();
+        let message = tx
+            .tx("Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).", &[])
+            .to_string();
+        let ok = tx.tx("Install ILSpy", &[]).to_string();
+        let spec = ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message).with_ok_label(ok);
+        self.open_prompt(
+            spec,
+            move |shell, _result, window, cx| {
+                shell.install_ilspycmd(window, cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// The Install ILSpy run itself: tools_install streamed per line, the done / failed
+    /// notice at completion (the TS flow reloads the view; without an Assembly view the
+    /// notice is the honest end).
+    fn install_ilspycmd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let stream = ide_gpui::platform::ipc::Stream::new(cx, request);
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let subscription = stream.subscribe(std::sync::Arc::new(move |value: &serde_json::Value| {
+            if value.get("type").and_then(serde_json::Value::as_str) == Some("line")
+                && let Some(text) = value.get("text").and_then(serde_json::Value::as_str)
+            {
+                if let Ok(mut queue) = sink.lock() {
+                    queue.push(text.to_string());
+                }
+            }
+        }));
+        let channel = stream.ops_channel::<ide_tools::InstallEvent>();
+        let install = runtime.spawn_blocking(move || {
+            host.runtime.block_on(ide_host::ops::tools::tools_install(
+                &host,
+                WindowRegistry::MAIN,
+                ide_host::ops::assembly::TOOL.to_owned(),
+                request,
+                channel,
+            ))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = install.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.message.clone()));
+            let tail = lines.lock().map(|q| q.last().cloned()).ok().flatten().unwrap_or_default();
+            let _ = subscription;
+            let _ = this.update_in(cx, |shell, _window, cx| {
+                let message = match outcome {
+                    Ok(_) => tail,
+                    Err(e) => e,
+                };
+                ide_gpui_shell::notifications::notify(
+                    NotificationLevel::Info,
+                    &i18n::text_catalogs(cx).tx("Install ILSpy", &[]),
+                    (!message.is_empty()).then_some(message),
+                );
+                shell.refresh_notifications(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The maven.* family's arms (build-tools/index.ts:349-481): the pane
@@ -32292,6 +32496,43 @@ fn dotnet_run(args: &[&str], cwd: &Path) -> Result<String, String> {
 /// evaluates the properties, so one in `Directory.Build.props` counts.
 fn dotnet_msbuild_get_property(project: &str, cwd: &Path) -> Result<String, String> {
     dotnet_run(&["msbuild", project, "-nologo", "-getProperty:UserSecretsId,MSBuildProjectName"], cwd)
+}
+
+/// isAssemblyCandidate (dotnet/assembly/model.ts:15): files that may be .NET assemblies;
+/// the backend's assembly_probe checks for a CLI header before claiming one.
+fn is_assembly_candidate(path: &Path) -> bool {
+    let lower = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    matches!(lower.as_str(), "dll" | "exe" | "winmd")
+}
+
+/// The label openDecompiled's notifications use (AssemblyView.tsx:40, model.ts's node
+/// label): a type's own name, a member's name.
+fn label_of(type_name: &str, member: Option<&str>) -> String {
+    match member {
+        Some(".ctor") | Some(".cctor") => type_name
+            .rsplit('+')
+            .next()
+            .unwrap_or(type_name)
+            .rsplit('.')
+            .next_back()
+            .unwrap_or(type_name)
+            .split('`')
+            .next()
+            .unwrap_or(type_name)
+            .to_owned(),
+        Some(m) => m.rsplit('.').next().unwrap_or(m).to_owned(),
+        None => type_name
+            .rsplit('+')
+            .next()
+            .unwrap_or(type_name)
+            .rsplit('.')
+            .next_back()
+            .unwrap_or(type_name)
+            .split('`')
+            .next()
+            .unwrap_or(type_name)
+            .to_owned(),
+    }
 }
 
 /// `dotnet user-secrets init --project` (userSecrets.ts:41): rewrites the project

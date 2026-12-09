@@ -8984,5 +8984,14 @@
   "This Computer": "This Computer",
   "{label} · {free} of {parallel} free": "{label} · {free} of {parallel} free",
   "{count} posts over {duration}": "{count} posts over {duration}",
-  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request."
+  "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.": "Where a swarm's members run and which agents they can be. How many members a task needs and who reviews is up to the coordinator: say it in your request.",
+  "Decompile": "Decompile",
+  "Decompiling {label}": "Decompiling {label}",
+  "Disassembling {label}": "Disassembling {label}",
+  "Cannot decompile {label}": "Cannot decompile {label}",
+  "Cannot show the IL of {label}": "Cannot show the IL of {label}",
+  "{target} is not next to {name}": "{target} is not next to {name}",
+  "ILSpy is not installed": "ILSpy is not installed",
+  "Install ILSpy": "Install ILSpy",
+  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK)."
 }
