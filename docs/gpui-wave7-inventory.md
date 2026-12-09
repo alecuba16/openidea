@@ -49,11 +49,26 @@ TS-only surfaces (~110 catalog keys).
 
 Base at dispatch: EN 7892, ZH 13390, 0 dups (verified at 36ffdcf7b).
 Unions on merge; dedupe check after every landing (last-wins values).
-After W7-5 merge (tip 1cf4d49d1): EN 7909, ZH 13392, 0 dups in both
-files (raw-text scan); W7-4 union left 11 ZH + 1 EN tail dups that the
-base already carried, removed at 93176faac with values identical.
+After W7-6 merge (final tip 317d4ff2d): EN 7937, ZH 13392, 0 dups in
+both files (raw-text scan); the +27 W7-6 EN keys completed zh-only
+entries, same pattern as W7-2's "Structure actions".
 
 ## Merged-tip gates
 
-(pending; chain discipline: cancel and relaunch whenever a merge lands
-mid-battery)
+Wave-7 close (tip 317d4ff2d, board 7e444d8a1): cargo fmt --all 0,
+cargo clippy -p ide-gpui-shell --all-targets -D warnings 0,
+cargo nextest run --workspace --no-fail-fast: 10110 run, 10107 passed,
+3 failed = the known environmental set (agent_automations pair,
+ide-sdk virtualenv), 284 skipped. Battery totals grew 10086 (W7-3
+mid-wave) to 10110 (+24 tests across the wave).
+Frontend note: textCatalog.test.ts carries 4 pre-existing failures at
+this tip (placeholder-mismatch keys, 125 stale entries invisible to
+the TSX-source scanner since the Rust shell owns those surfaces);
+verified by a baseline run before the W7-6 merge; not introduced by
+wave 7.
+Interim verdicts: 642d5aa5a battery 10086/10080 pass, 6 failures all
+classified (3 environmental + xcode/long_lines/virtualenv load flakes,
+both isolated reruns 1/1); a61d29e49 and 1cf4d49d1 batteries were
+superseded mid-run by later merges (chain discipline) and one silent
+death (flat log, no nextest process) was diagnosed and relaunched
+rather than trusted.
