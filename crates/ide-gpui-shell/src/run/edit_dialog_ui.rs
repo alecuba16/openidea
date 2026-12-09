@@ -1364,6 +1364,52 @@ impl EditConfigsDialog {
                         FieldControl::BeforeLaunch => {
                             form = form.child(self.before_launch_section(cx));
                         }
+                        FieldControl::Output => {
+                            // The read-only value row (`control: "output"`):
+                            // the computed hint line (jdwp args, dlv command)
+                            // plus the field's hint below it.
+                            let value = f.value_fn.map(|vf| vf(&config.extras.params)).unwrap_or_default();
+                            let hint = f.hint;
+                            let mut col = div()
+                                .id(SharedString::from(format!("edit-dialog-field-{}", f.key)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(spacing.half))
+                                .child(
+                                    Label::new(label)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_secondary()),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edit-dialog-output-{}", f.key)))
+                                        .flex()
+                                        .items_center()
+                                        .h(px(28.0))
+                                        .w_full()
+                                        .px(px(spacing.one))
+                                        .border_1()
+                                        .border_color(theme.palette.border)
+                                        .rounded(px(crate::theme::IslandsTheme::RADIUS.control))
+                                        .child(
+                                            Label::new(value)
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small))
+                                                .text_color(theme.ink_muted())
+                                                .truncate(),
+                                        ),
+                                );
+                            if !hint.is_empty() {
+                                col = col.child(
+                                    Label::new(hint)
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_muted()),
+                                );
+                            }
+                            form = form.child(col);
+                        }
                         FieldControl::Checkbox => {
                             // The checkbox control: a row whose value is
                             // "true"; clicking toggles it (set + commit).

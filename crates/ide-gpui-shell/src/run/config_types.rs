@@ -3,9 +3,8 @@
 //! `command_line` derivation, ported from `BUILTIN_TYPES`
 //! (src/features/run/types.ts:606) and the per-language *Types.ts files.
 //! Slice 2 adds the remaining builtin kinds; the declared gaps (needing
-//! data the shell does not have, or custom forms) are junit (cross-config
-//! test bases, context.ts), dotnet-test (MTP/VSTest argument placement),
-//! tomcat (custom form) and the plugin/docker types (services/runTypes.ts).
+//! data the shell does not have, or custom forms) are tomcat (custom
+//! form) and the plugin/docker types (services/runTypes.ts).
 //!
 //! `params` (ide-run `RunExtras.params`) hold the type's own field values
 //! and `command`/`args` derive from them (`withParams`, types.ts:702); the
@@ -26,6 +25,9 @@ pub enum FieldControl {
     Env,
     /// The before-launch rows with their add popup (slice 3).
     BeforeLaunch,
+    /// A read-only computed value (`control: "output"` in the reference):
+    /// the hint line a remote kind shows (jdwp agent args, dlv command).
+    Output,
 }
 
 /// One declarative field of a type's form.
@@ -48,9 +50,13 @@ pub struct TypeField {
     pub visible_not: Option<(&'static str, &'static str)>,
     /// Visible when any of these (key, value) pairs matches (junit's
     /// class/method kinds share one key).
+    pub visible_any: &'static [(&'static str, &'static str)],
     /// A dynamic visibility check the static pairs can't express
     /// (gradle/maven vm options depend on the task list).
     pub visible_fn: Option<VisibilityFn>,
+    /// The value an Output control paints from the current params
+    /// (`value:` on `control: "output"` fields, debugger/remote.ts).
+    pub value_fn: Option<fn(&BTreeMap<String, String>) -> String>,
     /// An extra visibility guard: the field also needs this param key
     /// non-empty (shell's interpreter options, types.ts:73 `!!p.interpreter`).
     pub visible_non_empty: &'static str,
@@ -70,7 +76,9 @@ impl TypeField {
             required: false,
             visible_when: None,
             visible_not: None,
+            visible_any: &[],
             visible_fn: None,
+            value_fn: None,
             visible_non_empty: "",
         }
     }
@@ -105,8 +113,21 @@ impl TypeField {
         self
     }
 
+    /// Visible when any listed (key, value) pair matches (junit's
+    /// class/method kinds share the `testKind` key).
+    pub const fn visible_any(mut self, pairs: &'static [(&'static str, &'static str)]) -> Self {
+        self.visible_any = pairs;
+        self
+    }
+
     pub const fn visible_fn(mut self, f: fn(&BTreeMap<String, String>) -> bool) -> Self {
         self.visible_fn = Some(f);
+        self
+    }
+
+    /// The value the Output control paints (`value:` in the reference).
+    pub const fn value_fn(mut self, f: fn(&BTreeMap<String, String>) -> String) -> Self {
+        self.value_fn = Some(f);
         self
     }
 
@@ -155,6 +176,11 @@ impl TypeField {
         {
             return false;
         }
+        if !self.visible_any.is_empty()
+            && !self.visible_any.iter().any(|(key, value)| params.get(*key).map(String::as_str) == Some(*value))
+        {
+            return false;
+        }
         self.visible_fn.map(|f| f(params)).unwrap_or(true)
     }
 
@@ -198,6 +224,10 @@ pub struct ConfigType {
     /// kind itself, title-cased only when it has no label in the table).
     pub debug_only: bool,
     pub command_optional: bool,
+    /// The debug adapter id the TS type names (`debugAdapter`), so a new
+    /// config of the kind can run Debug; the port's debug adapter registry
+    /// lives in ide-debug, registration is a runtime concern.
+    pub debug_adapter: Option<&'static str>,
     /// Whether the type's `command_line` produces anything at all; false
     /// for compound, whose members are ids not a command line.
     pub has_command_line: bool,
@@ -216,7 +246,15 @@ impl ConfigType {
             command_optional: false,
             has_command_line: true,
             owns_working_directory: false,
+            debug_adapter: None,
         }
+    }
+
+    /// A debug-only type (`debugOnly`): remote kinds launch no process, the
+    /// debugger attaches to one started elsewhere.
+    const fn debug_only(mut self) -> Self {
+        self.debug_only = true;
+        self
     }
 
     /// The type's default params (`newConfigDefaults`, types.ts:814).
@@ -1490,11 +1528,289 @@ const JAR_FIELDS: &[TypeField] = &[
     TypeField::text("jre", "JRE").select(&[("", "Default (the project's JDK)")]),
 ];
 
+/// `jdwpAgentArgs` (debugger/remote.ts:54): the agent the remote JVM is
+/// started with. Attach: the JVM listens (`server=y`); JDK 9+ binds only to
+/// localhost unless the address names a host, hence `*:`. Listen: the JVM
+/// connects to the IDE.
+fn jdwp_agent_args(params: &BTreeMap<String, String>) -> String {
+    let p = |key: &str| params.get(key).map(String::as_str).unwrap_or_default();
+    let mode = if p("mode") == "listen" { "listen" } else { "attach" };
+    let jdk = {
+        let j = p("jdk");
+        if j.is_empty() { "9" } else { j }
+    };
+    let port = parse_port(p("port")).unwrap_or(5005);
+    let host = {
+        let h = p("host").trim();
+        if h.is_empty() { "localhost" } else { h }
+    };
+    let opts = if mode == "listen" {
+        format!("transport=dt_socket,server=n,address={host}:{port},suspend=y")
+    } else {
+        format!(
+            "transport=dt_socket,server=y,suspend=n,address={prefix}{port}",
+            prefix = if jdk == "9" { "*:" } else { "" }
+        )
+    };
+    if jdk == "1.4" { format!("-Xdebug -Xrunjdwp:{opts}") } else { format!("-agentlib:jdwp={opts}") }
+}
+
+/// `parsePort` (debugger/remote.ts:24): a TCP port, or `None`.
+fn parse_port(value: &str) -> Option<u16> {
+    let v = value.trim();
+    if v.is_empty() || !v.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    v.parse::<u16>().ok().filter(|n| (1..=65535).contains(n))
+}
+
+/// `delveServerCommand` (debugger/remote.ts:121).
+fn delve_server_command(params: &BTreeMap<String, String>) -> String {
+    let port = params.get("port").map(String::as_str).unwrap_or_default();
+    let port = parse_port(port).unwrap_or(2345);
+    format!("dlv debug --headless --listen=:{port} --api-version=2 --accept-multiclient")
+}
+
+/// `debugpyServerCommand` (debugger/remote.ts:168).
+fn debugpy_server_command(params: &BTreeMap<String, String>) -> String {
+    let port = parse_port(params.get("port").map(String::as_str).unwrap_or_default()).unwrap_or(5678);
+    format!("python -m debugpy --listen 0.0.0.0:{port} --wait-for-client app.py")
+}
+
+/// `debugpyConnectLine` (debugger/remote.ts:201); the host normalisation
+/// (`connectHost`, remote.ts:230) is a launch-path concern, the field paints
+/// the given host verbatim.
+fn debugpy_connect_line(params: &BTreeMap<String, String>) -> String {
+    let port = parse_port(params.get("port").map(String::as_str).unwrap_or_default()).unwrap_or(5678);
+    let host = {
+        let h = params.get("host").map(String::as_str).unwrap_or_default().trim();
+        if h.is_empty() { "localhost" } else { h }
+    };
+    format!("import debugpy; debugpy.connect((\"{host}\", {port})); debugpy.wait_for_client()")
+}
+
+/// `nodeInspectCommand` (debugger/remote.ts:271).
+fn node_inspect_command(params: &BTreeMap<String, String>) -> String {
+    let port = parse_port(params.get("port").map(String::as_str).unwrap_or_default()).unwrap_or(9229);
+    let tool = if params.get("restart").map(String::as_str) == Some("true") { "nodemon" } else { "node" };
+    format!("{tool} --inspect=0.0.0.0:{port} app.js")
+}
+
+/// `xdebugCommand` (debugger/remote.ts:309).
+fn xdebug_command(params: &BTreeMap<String, String>) -> String {
+    let port = parse_port(params.get("port").map(String::as_str).unwrap_or_default()).unwrap_or(9003);
+    format!("php -dxdebug.mode=debug -dxdebug.start_with_request=yes -dxdebug.client_port={port} script.php")
+}
+
+/// The remote/debug kinds' shared `host`/`port` fields and the local/remote
+/// root pair (debugger/remote.ts:31-40, :125-138).
+/// The shared `host` field (remote.ts:31).
+const fn remote_host_field() -> TypeField {
+    TypeField::text("host", "Host").mono().required()
+}
+
+/// The shared `port` field (remote.ts:32); the range check lives in the
+/// hint text, the form validates on its own surface.
+const fn remote_port_field() -> TypeField {
+    TypeField::text("port", "Port").mono().required().hint("Port must be a number from 1 to 65535")
+}
+const LOCAL_ROOT_FIELD: TypeField = TypeField::text("localRoot", "Local root").mono().placeholder("Project root");
+/// The remote root field (`remoteRootField`, remote.ts:132) is a builder at
+/// use sites: a const fn cannot be a method chain here, so each kind's fields
+/// spell it out.
+const fn remote_root(placeholder: &'static str) -> TypeField {
+    TypeField::text("remoteRoot", "Remote root")
+        .mono()
+        .placeholder(placeholder)
+        .hint("Where the project's sources are on the remote machine, when the paths differ")
+}
+
+// remote-jvm (debugger/remote.ts:67)
+const JDWP_MODES: &[(&str, &str)] = &[("attach", "Attach to remote JVM"), ("listen", "Listen to remote JVM")];
+const JDK_VERSIONS: &[(&str, &str)] = &[("9", "JDK 9 or later"), ("5", "JDK 5 - 8"), ("1.4", "JDK 1.4.x")];
+const REMOTE_JVM_FIELDS: &[TypeField] = &[
+    TypeField::text("mode", "Debugger mode").select(JDWP_MODES),
+    remote_host_field(),
+    remote_port_field(),
+    TypeField::text("jdk", "JDK version of the remote JVM").select(JDK_VERSIONS),
+    TypeField {
+        key: "args",
+        label: "Command line arguments for remote JVM",
+        control: FieldControl::Output,
+        hint: "Add to the remote JVM's command line (or JAVA_TOOL_OPTIONS)",
+        ..TypeField::text("args", "Command line arguments for remote JVM").mono().value_fn(jdwp_agent_args)
+    },
+    TypeField::text("module", "Use module classpath")
+        .mono()
+        .placeholder("Project root")
+        .hint("Module directory whose sources the debugger shows"),
+];
+
+// go-remote (debugger/remote.ts:140)
+const GO_REMOTE_FIELDS: &[TypeField] = &[
+    remote_host_field(),
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Start the remote side with",
+        control: FieldControl::Output,
+        hint: "Delve 1.7.3 or later; dlv exec ./app or dlv attach <pid> take the same flags",
+        ..TypeField::text("hint", "Start the remote side with").mono().value_fn(delve_server_command)
+    },
+    LOCAL_ROOT_FIELD,
+    remote_root("e.g. /go/src/app"),
+];
+
+// python-remote (debugger/remote.ts:172)
+const PYTHON_REMOTE_FIELDS: &[TypeField] = &[
+    remote_host_field(),
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Start the remote side with",
+        control: FieldControl::Output,
+        hint: "pip install debugpy on the remote machine",
+        ..TypeField::text("hint", "Start the remote side with").mono().value_fn(debugpy_server_command)
+    },
+    LOCAL_ROOT_FIELD,
+    remote_root("e.g. /app"),
+];
+
+// python-debug-server (debugger/remote.ts:235); the connect line needs the
+// host normalisation the launch path owns (connectHost, remote.ts:230), so
+// the field paints the raw host verbatim like the other hint values.
+const PYTHON_DEBUG_SERVER_FIELDS: &[TypeField] = &[
+    TypeField::text("host", "IDE host name")
+        .mono()
+        .required()
+        .hint("The address the program connects to. For a loopback host (localhost, 127.x, ::1) the IDE listens on loopback only; for any other host it listens on all network interfaces, where anyone who reaches the port can connect"),
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Add to the program",
+        control: FieldControl::Output,
+        hint: "pip install debugpy where the program runs, the same version as the IDE's debugger",
+        ..TypeField::text("hint", "Add to the program").mono().value_fn(debugpy_connect_line)
+    },
+    LOCAL_ROOT_FIELD,
+    remote_root("e.g. /app"),
+];
+
+// node-remote (debugger/remote.ts:275)
+const NODE_REMOTE_FIELDS: &[TypeField] = &[
+    remote_host_field(),
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Start the remote side with",
+        control: FieldControl::Output,
+        ..TypeField::text("hint", "Start the remote side with").mono().value_fn(node_inspect_command)
+    },
+    TypeField::text("restart", "Reconnect automatically").checkbox().hint(
+        "When the process restarts (nodemon, node --watch, tsx watch), attach to it again with the same breakpoints",
+    ),
+    LOCAL_ROOT_FIELD,
+    remote_root("e.g. /usr/src/app"),
+];
+
+// php-remote (debugger/remote.ts:313)
+const PHP_REMOTE_FIELDS: &[TypeField] = &[
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Start the remote side with",
+        control: FieldControl::Output,
+        hint: "For web requests: the XDEBUG_SESSION cookie or query parameter; point xdebug.client_host at this machine when PHP runs in a container",
+        ..TypeField::text("hint", "Start the remote side with").mono().value_fn(xdebug_command)
+    },
+    LOCAL_ROOT_FIELD,
+    remote_root("e.g. /var/www/html"),
+];
+
+// godot-attach (debugger/remote.ts:340); the "Before attaching" hint is a
+// fixed line in the reference, params cannot change it.
+const GODOT_ATTACH_FIELDS: &[TypeField] = &[
+    remote_host_field(),
+    remote_port_field(),
+    TypeField {
+        key: "hint",
+        label: "Before attaching",
+        control: FieldControl::Output,
+        ..TypeField::text("hint", "Before attaching")
+            .value_fn(|_| "Open the project in the Godot editor and run a scene (F5 / F6)".to_owned())
+    },
+];
+
+// js-browser (debugger/browser.ts:24)
+const BROWSERS: &[(&str, &str)] = &[("chrome", "Chrome"), ("edge", "Edge")];
+const JS_BROWSER_FIELDS: &[TypeField] = &[
+    TypeField::text("url", "URL")
+        .mono()
+        .required()
+        .hint("Enter an http, https or file URL; start the page's server first, e.g. the dev script of package.json"),
+    TypeField::text("browser", "Browser").select(BROWSERS),
+    TypeField::text("webRoot", "Web root").mono().placeholder("Project root").hint("Folder whose files the URL serves"),
+];
+
+// junit (run/junitType.ts:85); the module list is project state (the TS
+// loads it async), so the module field stays a plain text field.
+const JUNIT_KINDS: &[(&str, &str)] = &[
+    ("all", "All in module"),
+    ("package", "All in package"),
+    ("class", "Class"),
+    ("method", "Method"),
+    ("pattern", "Pattern"),
+];
+const JUNIT_FIELDS: &[TypeField] = &[
+    TypeField::text("module", "Module").mono().placeholder("."),
+    TypeField::text("testKind", "Test kind").select(JUNIT_KINDS),
+    TypeField::text("packageName", "Package")
+        .mono()
+        .required()
+        .placeholder("e.g. com.example.service")
+        .visible("testKind", "package"),
+    TypeField::text("className", "Class")
+        .mono()
+        .required()
+        .placeholder("e.g. com.example.service.UserServiceTest")
+        .visible_any(&[("testKind", "class"), ("testKind", "method")]),
+    TypeField::text("methodName", "Method")
+        .mono()
+        .required()
+        .placeholder("e.g. createsUser")
+        .visible("testKind", "method"),
+    TypeField::text("pattern", "Pattern")
+        .mono()
+        .required()
+        .placeholder("e.g. *IT, com.example.**.*Test")
+        .hint("Test class names or patterns, comma separated")
+        .visible("testKind", "pattern"),
+    TypeField::text("vmOptions", "VM options")
+        .textarea()
+        .mono()
+        .placeholder("e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED")
+        .hint("Passed to the JVM that runs the tests, not to Maven or Gradle"),
+];
+
+// dotnet-test (run/dotnetTypes.ts:190): the dotnet type's project fields
+// (`dotnetProjectType.fields.slice(0, 2)`) plus the test arguments field, with
+// the runner the launch path resolves.
+const DOTNET_TEST_FIELDS: &[TypeField] = &[
+    TypeField::text("project", ".NET project").mono().required(),
+    TypeField::text("framework", "Target framework").mono(),
+    TypeField::text("programArgs", "Test arguments").mono(),
+];
+
 /// `BUILTIN_TYPES` (types.ts:606) — all builtin kinds the shell's editor
 /// knows. Kinds without a row here fall back to the generic single-command
 /// form (the "Command" field every unlisted kind shows, ConfigForm:770);
-/// the declared slice-2 gaps (junit, dotnet-test, tomcat, plugin/docker
-/// kinds) are listed in the module doc.
+/// the declared slice-2 gaps (tomcat and the plugin/docker kinds,
+/// services/runTypes.ts) are listed in the module doc. The wave-12 kinds
+/// (debugger/remote.ts, browser.ts, junitType.ts, dotnetTypes.ts) are data
+/// rows only: their launch paths (attach/listen requests, the JUnit
+/// command line against the module's build, dotnet test's runner argument
+/// placement) are runtime concerns the port has not ported yet, so their
+/// `command_line` stays `None` and Debug depends on the adapter registry.
 pub const TYPES: &[ConfigType] = &[
     ConfigType {
         id: "unity",
@@ -1676,6 +1992,88 @@ pub const TYPES: &[ConfigType] = &[
         ..ConfigType::simple("spring-boot", "Spring Boot", SPRING_FIELDS)
     },
     ConfigType::simple("jar-application", "JAR Application", JAR_FIELDS),
+    // The wave-12 kinds: data rows only, their launch paths are runtime
+    // concerns the port has not ported yet (see the TYPES doc above).
+    ConfigType {
+        id: "remote-jvm",
+        label: "Remote JVM Debug",
+        fields: REMOTE_JVM_FIELDS,
+        defaults: &[("mode", "attach"), ("host", "localhost"), ("port", "5005"), ("jdk", "9")],
+        debug_adapter: Some("java-debug"),
+        ..ConfigType::simple("remote-jvm", "Remote JVM Debug", REMOTE_JVM_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "go-remote",
+        label: "Go Remote",
+        fields: GO_REMOTE_FIELDS,
+        defaults: &[("host", "localhost"), ("port", "2345")],
+        debug_adapter: Some("delve"),
+        ..ConfigType::simple("go-remote", "Go Remote", GO_REMOTE_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "python-remote",
+        label: "Python Remote Debug (debugpy)",
+        fields: PYTHON_REMOTE_FIELDS,
+        defaults: &[("host", "localhost"), ("port", "5678")],
+        debug_adapter: Some("debugpy"),
+        ..ConfigType::simple("python-remote", "Python Remote Debug (debugpy)", PYTHON_REMOTE_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "python-debug-server",
+        label: "Python Debug Server",
+        fields: PYTHON_DEBUG_SERVER_FIELDS,
+        defaults: &[("host", "localhost"), ("port", "5678")],
+        debug_adapter: Some("debugpy"),
+        ..ConfigType::simple("python-debug-server", "Python Debug Server", PYTHON_DEBUG_SERVER_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "node-remote",
+        label: "Attach to Node.js",
+        fields: NODE_REMOTE_FIELDS,
+        defaults: &[("host", "localhost"), ("port", "9229")],
+        debug_adapter: Some("js-debug"),
+        ..ConfigType::simple("node-remote", "Attach to Node.js", NODE_REMOTE_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "php-remote",
+        label: "PHP Remote Debug (Xdebug)",
+        fields: PHP_REMOTE_FIELDS,
+        defaults: &[("port", "9003")],
+        debug_adapter: Some("php-debug"),
+        ..ConfigType::simple("php-remote", "PHP Remote Debug (Xdebug)", PHP_REMOTE_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "godot-attach",
+        label: "Attach to Godot",
+        fields: GODOT_ATTACH_FIELDS,
+        defaults: &[("host", "localhost"), ("port", "6006")],
+        debug_adapter: Some("godot"),
+        ..ConfigType::simple("godot-attach", "Attach to Godot", GODOT_ATTACH_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "js-browser",
+        label: "JavaScript Debug",
+        fields: JS_BROWSER_FIELDS,
+        defaults: &[("url", "http://localhost:5173"), ("browser", "chrome")],
+        debug_adapter: Some("js-debug"),
+        ..ConfigType::simple("js-browser", "JavaScript Debug", JS_BROWSER_FIELDS).debug_only()
+    },
+    ConfigType {
+        id: "junit",
+        label: "JUnit",
+        fields: JUNIT_FIELDS,
+        defaults: &[("module", "."), ("testKind", "class")],
+        debug_adapter: Some("java-debug"),
+        owns_working_directory: true,
+        ..ConfigType::simple("junit", "JUnit", JUNIT_FIELDS)
+    },
+    ConfigType {
+        id: "dotnet-test",
+        label: "dotnet test",
+        fields: DOTNET_TEST_FIELDS,
+        debug_adapter: Some("netcoredbg"),
+        ..ConfigType::simple("dotnet-test", "dotnet test", DOTNET_TEST_FIELDS)
+    },
     ConfigType {
         id: "compound",
         label: "Compound",
@@ -1915,6 +2313,118 @@ mod tests {
         assert_eq!(kind_label("compound"), "Compound");
         assert_eq!(kind_label("cargo"), "Cargo");
         assert_eq!(kind_label("go-test"), "Go Test");
+    }
+
+    #[test]
+    fn wave12_kinds_register_with_ts_defaults_and_adapters() {
+        // The wave-12 rows (debugger/remote.ts, browser.ts, junitType.ts,
+        // dotnetTypes.ts): defaults, debug adapters and debugOnly verbatim.
+        let expected: &[(&str, &str, Option<&str>, bool)] = &[
+            ("remote-jvm", "Remote JVM Debug", Some("java-debug"), true),
+            ("go-remote", "Go Remote", Some("delve"), true),
+            ("python-remote", "Python Remote Debug (debugpy)", Some("debugpy"), true),
+            ("python-debug-server", "Python Debug Server", Some("debugpy"), true),
+            ("node-remote", "Attach to Node.js", Some("js-debug"), true),
+            ("php-remote", "PHP Remote Debug (Xdebug)", Some("php-debug"), true),
+            ("godot-attach", "Attach to Godot", Some("godot"), true),
+            ("js-browser", "JavaScript Debug", Some("js-debug"), true),
+            ("junit", "JUnit", Some("java-debug"), false),
+            ("dotnet-test", "dotnet test", Some("netcoredbg"), false),
+        ];
+        for (id, label, adapter, debug_only) in expected {
+            let t = type_for(id).unwrap_or_else(|| panic!("{id} missing from TYPES"));
+            assert_eq!(t.label, *label, "{id} label");
+            assert_eq!(t.debug_adapter, *adapter, "{id} adapter");
+            assert_eq!(t.debug_only, *debug_only, "{id} debugOnly");
+        }
+        let jvm = type_for("remote-jvm").unwrap();
+        assert_eq!(jvm.default_params().get("port").map(String::as_str), Some("5005"));
+        let go = type_for("go-remote").unwrap();
+        assert_eq!(go.default_params().get("port").map(String::as_str), Some("2345"));
+        let node = type_for("node-remote").unwrap();
+        assert_eq!(node.default_params().get("port").map(String::as_str), Some("9229"));
+        let php = type_for("php-remote").unwrap();
+        assert_eq!(php.default_params().get("port").map(String::as_str), Some("9003"));
+        let godot = type_for("godot-attach").unwrap();
+        assert_eq!(godot.default_params().get("port").map(String::as_str), Some("6006"));
+        let browser = type_for("js-browser").unwrap();
+        assert_eq!(browser.default_params().get("url").map(String::as_str), Some("http://localhost:5173"));
+        let junit = type_for("junit").unwrap();
+        assert_eq!(junit.default_params().get("testKind").map(String::as_str), Some("class"));
+        // Remote kinds launch no process: no command line for any of them.
+        for id in [
+            "remote-jvm",
+            "go-remote",
+            "python-remote",
+            "python-debug-server",
+            "node-remote",
+            "php-remote",
+            "godot-attach",
+            "js-browser",
+        ] {
+            assert!(type_for(id).unwrap().command_line(&BTreeMap::new()).is_none(), "{id} must have no command line");
+        }
+    }
+
+    #[test]
+    fn wave12_output_values_match_the_ts_hints() {
+        // jdwpAgentArgs (remote.ts:54): attach on JDK 9+ listens with the `*:`
+        // wildcard, listen names the host and suspends.
+        let p = params(&[("mode", "attach"), ("host", "ignored"), ("port", "5005"), ("jdk", "9")]);
+        assert_eq!(jdwp_agent_args(&p), "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005");
+        let p = params(&[("mode", "listen"), ("host", "box"), ("port", "bad"), ("jdk", "5")]);
+        assert_eq!(jdwp_agent_args(&p), "-agentlib:jdwp=transport=dt_socket,server=n,address=box:5005,suspend=y");
+        let p = params(&[("mode", "attach"), ("jdk", "1.4")]);
+        assert_eq!(jdwp_agent_args(&p), "-Xdebug -Xrunjdwp:transport=dt_socket,server=y,suspend=n,address=5005");
+        // delveServerCommand / debugpyServerCommand / nodeInspectCommand /
+        // xdebugCommand (remote.ts:121/:168/:271/:309).
+        assert_eq!(
+            delve_server_command(&BTreeMap::new()),
+            "dlv debug --headless --listen=:2345 --api-version=2 --accept-multiclient"
+        );
+        assert_eq!(
+            debugpy_server_command(&BTreeMap::new()),
+            "python -m debugpy --listen 0.0.0.0:5678 --wait-for-client app.py"
+        );
+        let p = params(&[("port", "9229"), ("restart", "true")]);
+        assert_eq!(node_inspect_command(&p), "nodemon --inspect=0.0.0.0:9229 app.js");
+        assert_eq!(
+            xdebug_command(&BTreeMap::new()),
+            "php -dxdebug.mode=debug -dxdebug.start_with_request=yes -dxdebug.client_port=9003 script.php"
+        );
+        // debugpyConnectLine (remote.ts:201).
+        assert_eq!(
+            debugpy_connect_line(&params(&[("host", "localhost"), ("port", "5678")])),
+            "import debugpy; debugpy.connect((\"localhost\", 5678)); debugpy.wait_for_client()"
+        );
+        // parsePort (remote.ts:24).
+        assert_eq!(parse_port("5005"), Some(5005));
+        assert_eq!(parse_port("0"), None);
+        assert_eq!(parse_port("65536"), None);
+        assert_eq!(parse_port("abc"), None);
+    }
+
+    #[test]
+    fn junit_fields_share_the_testkind_key() {
+        // className shows for class and method, each other field only its
+        // own kind (visibleFor, junitType.ts:80).
+        let class = params(&[("testKind", "class")]);
+        let method = params(&[("testKind", "method")]);
+        let package = params(&[("testKind", "package")]);
+        let pattern = params(&[("testKind", "pattern")]);
+        let junit = type_for("junit").unwrap();
+        let visible = |p: &BTreeMap<String, String>| -> Vec<&str> {
+            junit.fields.iter().filter(|f| f.is_visible(p)).map(|f| f.key).collect()
+        };
+        assert!(visible(&class).contains(&"className"));
+        assert!(visible(&method).contains(&"className"));
+        assert!(visible(&method).contains(&"methodName"));
+        assert!(!visible(&class).contains(&"methodName"));
+        assert!(visible(&package).contains(&"packageName"));
+        assert!(visible(&pattern).contains(&"pattern"));
+        // Defaults: className required under the class default.
+        let p = junit.default_params();
+        assert_eq!(missing_params("junit", &p), ["className"]);
     }
 
     #[test]
