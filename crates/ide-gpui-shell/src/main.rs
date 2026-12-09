@@ -92,7 +92,7 @@ use ide_gpui_shell::settings::dialogs::{
     OverrideFileTypeEvent, OverrideFileTypePopup, SettingsDialog, SettingsDialogKind,
 };
 use ide_gpui_shell::settings::{SettingsWindow, SettingsWindowEvent};
-use ide_gpui_shell::splits::{GroupId, GroupLayout, GroupLayoutNode, SplitDir};
+use ide_gpui_shell::splits::{GroupId, GroupLayout, GroupLayoutNode, SplitDir, SplitEdge};
 use ide_gpui_shell::structure::{StructureToolWindow, StructureToolWindowEvent};
 use ide_gpui_shell::tabs::{TabEntry, TabKind, TabsList, close_x_visible, tab_label};
 use ide_gpui_shell::terminal::{TerminalEditor, TerminalEditorEvent, TerminalPane, TerminalPaneEvent};
@@ -18066,6 +18066,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// The splitter management family (actions.ts:2046-2226): focus
+    /// edges/directions, swap, rotate and moveSplitter, all over the
+    /// GroupLayout surface (splits.rs).
+    ///
+    /// focusFirstSplitter/focusLastSplitter (focusEdgeSplitter) and
+    /// focusLeft/Right/Upper/Lower (focusAdjacentSplitter): focus moves to
+    /// the target group.
+    fn editor_focus_edge(&mut self, edge: SplitEdge, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match &self.state {
+            ShellState::Ready { splits, .. } => splits.focus_edge(splits.active(), edge),
+            _ => None,
+        };
+        if let Some(group) = target {
+            self.focus_editor_group(group, window, cx);
+        }
+    }
+
+    /// editor.swapSplitter (swapSplit): the active group and its nearest
+    /// group sibling trade places in the layout tree.
+    fn editor_swap_splitter(&mut self, cx: &mut Context<Self>) {
+        if let ShellState::Ready { splits, .. } = &mut self.state {
+            splits.swap_nearest(splits.active());
+        }
+        cx.notify();
+    }
+
+    /// editor.rotateSplitsForward/Backward (rotateSplit): the groups in
+    /// the innermost split around the active one shift along it.
+    fn editor_rotate_splits(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let ShellState::Ready { splits, .. } = &mut self.state {
+            splits.rotate(splits.active(), forward);
+        }
+        cx.notify();
+    }
+
+    /// editor.moveSplitter* (movePaneToEdge): the active group moves to
+    /// the far edge of the layout and keeps focus.
+    fn editor_move_splitter(&mut self, edge: SplitEdge, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = match &mut self.state {
+            ShellState::Ready { splits, .. } => splits.move_to_edge(splits.active(), edge),
+            _ => None,
+        };
+        if let Some(group) = moved {
+            self.focus_editor_group(group, window, cx);
+        }
+    }
+
     /// Sets the split model's active group and focuses its visible editor
     /// surface (the active group tracks focus, pane ops target it).
     fn focus_editor_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
@@ -24034,6 +24081,12 @@ impl Shell {
             // toggles zen on the pane; without a per-pane zen the port
             // collapses the other groups (unsplit keeping the active).
             A::EditorMaximizeInSplit => self.editor_maximize_in_split(window, cx),
+            // Splitter management (actions.ts:2046-2226): focus family,
+            // swap, rotate and moveSplitter over the GroupLayout surface.
+            A::EditorFocusEdge { edge } => self.editor_focus_edge(edge, window, cx),
+            A::EditorSwapSplitter => self.editor_swap_splitter(cx),
+            A::EditorRotateSplits { forward } => self.editor_rotate_splits(forward, cx),
+            A::EditorMoveSplitter { edge } => self.editor_move_splitter(edge, window, cx),
             // view.toggleZenMode (zenMode.ts:45-61): distraction-free
             // plus fullscreen in one toggle; leaving restores both.
             A::ToggleZenMode => {
