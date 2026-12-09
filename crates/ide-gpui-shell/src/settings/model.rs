@@ -201,6 +201,21 @@ pub enum PageId {
     PythonRuff,
     /// Settings › Python › Black formatter (languages.tsx:344).
     PythonBlack,
+    /// Settings › Editor › Font (font.tsx:257, TS order 22).
+    EditorFont,
+    /// Settings › Editor › Natural Languages (spelling.tsx:153, order 26).
+    EditorNaturalLanguages,
+    /// Settings › Editor › Natural Languages › Spelling
+    /// (spelling.tsx:165, id editor.naturalLanguages.spelling).
+    EditorSpelling,
+    /// Settings › System Settings › Language and Region
+    /// (behavior.tsx:1238, order 0 in the group).
+    LanguageRegion,
+    /// Settings › System Settings › Date Formats (behavior.tsx:1257).
+    DateFormats,
+    /// Settings › Languages & Frameworks › JSON Schema Mappings
+    /// (languages.tsx:227, order 400.5, project scope).
+    JsonSchemas,
     /// Settings › Editor › Code Style (codeStyle.tsx:79).
     EditorCodeStyle,
     /// Settings › Editor › Code Style › Other File Types (codeStyle.tsx:99).
@@ -310,6 +325,12 @@ impl PageId {
             Self::PythonRuff => "Ruff",
             Self::PythonBlack => "Black formatter",
             Self::EditorCodeStyle => "Code Style",
+            Self::EditorFont => "Font",
+            Self::EditorNaturalLanguages => "Natural Languages",
+            Self::EditorSpelling => "Spelling",
+            Self::LanguageRegion => "Language and Region",
+            Self::DateFormats => "Date Formats",
+            Self::JsonSchemas => "JSON Schema Mappings",
             Self::EditorCodeStyleOther => "Other File Types",
             Self::CodeStyleLanguage(idx) => {
                 CODE_STYLE_LANGUAGES.get(idx).map(|(_, name, _)| *name).unwrap_or("Code Style")
@@ -353,6 +374,9 @@ impl PageId {
                 | Self::Plugins
                 | Self::ProjectTrust
                 | Self::LanguagesServers
+                | Self::EditorNaturalLanguages
+                | Self::EditorSpelling
+                | Self::JsonSchemas
         )
     }
 }
@@ -364,6 +388,11 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::Appearance, "Appearance"),
         (PageId::PresentationAssistant, "Presentation Assistant"),
         (PageId::Behavior, "Behavior"),
+        // behavior.tsx's BEHAVIOR_PAGES order after System Settings
+        // (1): Language and Region (0), Date Formats (1), then the
+        // Notifications page (1272).
+        (PageId::LanguageRegion, "Language and Region"),
+        (PageId::DateFormats, "Date Formats"),
         (PageId::Notifications, "Notifications"),
         (PageId::Keymap, "Keymap"),
         (PageId::Editor, "Editor"),
@@ -388,9 +417,15 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::EditorFileTemplates, "File and Code Templates"),
         (PageId::EditorLiveTemplates, "Live Templates"),
         (PageId::EditorTodo, "TODO"),
-        // TS order 23 in the Editor group (colorScheme.tsx:39); the
-        // port's flat list keeps it after TODO, before File Types.
+        // font.tsx:257 order 22 and colorScheme.tsx order 23 follow the
+        // TS Editor group's numbering, so Font sits before Color Scheme.
+        (PageId::EditorFont, "Font"),
+        // The TS order 23 in the Editor group (colorScheme.tsx:39).
         (PageId::EditorColorScheme, "Color Scheme"),
+        // spelling.tsx:153 order 26: Natural Languages with its Spelling
+        // subpage (editor.naturalLanguages.spelling, order 1 inside it).
+        (PageId::EditorNaturalLanguages, "Natural Languages"),
+        (PageId::EditorSpelling, "Spelling"),
         // vim/settingsPages.ts order 45: the Editor group's last page in
         // the TS tree (after TODO's 40), so it sits before File Types.
         (PageId::EditorVim, "Vim"),
@@ -461,6 +496,9 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         // Zig 406) after the four earlier language pages.
         (PageId::Flutter, "Flutter"),
         (PageId::Markdown, "Markdown"),
+        // languages.tsx:227 order 400.5: between Markdown (400) and the
+        // Language Servers page's order-400 tie (id localeCompare).
+        (PageId::JsonSchemas, "JSON Schema Mappings"),
         // tools/settingsPages.ts order 400, Languages & Frameworks: after
         // Markdown (400, id localeCompare wins the tie) and before Prettier.
         (PageId::LanguagesServers, "Language Servers"),
@@ -637,6 +675,47 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
         PageId::VcsMappings => vec!["root", "repository", "vcs root", "Directory", "VCS", "Git"],
         // languages.tsx:124 keywords.
         PageId::Dotnet => vec!["dotnet", "c#", "csharp", ".net sdk", "global.json", "rollForward"],
+        // font.tsx:262 keywords.
+        PageId::EditorFont => vec![
+            "typeface",
+            "monospace",
+            "ligatures",
+            "font size",
+            "line spacing",
+            "font weight",
+            "bold",
+            "Show only monospaced fonts",
+            "Fallback font",
+        ],
+        // spelling.tsx:154/167 keywords.
+        PageId::EditorNaturalLanguages => vec!["natural languages", "English", "grammar", "proofreading"],
+        PageId::EditorSpelling => vec![
+            "spelling",
+            "typo",
+            "dictionary",
+            "accepted words",
+            "project dictionary",
+            "application dictionary",
+            "custom dictionaries",
+            "hunspell",
+        ],
+        // behavior.tsx:1240/1259 keywords.
+        PageId::LanguageRegion => vec!["locale", "translation", "Language"],
+        PageId::DateFormats => vec!["date", "time", "pretty", "24-hour"],
+        // languages.tsx:232 keywords.
+        PageId::JsonSchemas => vec![
+            "json",
+            "yaml",
+            "schema",
+            "schemastore",
+            "validation",
+            "completion",
+            "file match",
+            "dtd",
+            "Name",
+            "Schema file or URL",
+            "Files",
+        ],
         // The list-editor pages' own labels (their TS keywords lists).
         PageId::ToolsExternalTools => vec![
             "program",
@@ -786,6 +865,7 @@ impl SettingsRow {
             "notifications.terminalCompletion" => settings.notifications.terminal_completion.clone(),
             "notifications.terminalThresholdSeconds" => settings.notifications.terminal_threshold_seconds.to_string(),
             "editor.fontFamily" => settings.editor.font_family.clone(),
+            "editor.onlyMonospacedFonts" => bool_text(settings.editor.only_monospaced_fonts),
             "editor.fallbackFont" => settings.editor.fallback_font.clone(),
             "editor.fontWeight" => settings.editor.font_weight.to_string(),
             "editor.boldFontWeight" => settings.editor.bold_font_weight.to_string(),
@@ -799,6 +879,10 @@ impl SettingsRow {
             "editor.rainbowBracketColors" => settings.editor.rainbow_bracket_colors.to_string(),
             "editor.fontSize" => trim_float(settings.editor.font_size),
             "editor.lineHeight" => trim_float(settings.editor.line_height),
+            "general.dateFormat.overrideSystem" => bool_text(settings.general.date_format.override_system),
+            "general.dateFormat.pattern" => settings.general.date_format.pattern.clone(),
+            "general.dateFormat.use24Hour" => bool_text(settings.general.date_format.use24_hour),
+            "general.dateFormat.pretty" => bool_text(settings.general.date_format.pretty),
             "editor.tabSize" => settings.editor.tab_size.to_string(),
             "editor.insertSpaces" => bool_text(settings.editor.insert_spaces),
             "editor.softWrap" => bool_text(settings.editor.soft_wrap),
@@ -1685,8 +1769,12 @@ pub fn python_dependencies_rows() -> Vec<SettingsRow> {
     ]
 }
 
-/// The Editor page rows, Project scope where the React page uses it.
-pub fn editor_rows() -> Vec<SettingsRow> {
+/// The Editor › Font page rows (font.tsx:209-224 FONT_SECTIONS, order
+/// preserved). The TS's FontPicker lists installed fonts and the page has
+/// an editable preview pane; this port's row kit has neither, so family
+/// is a free-text row (a font name the backend stores verbatim) and the
+/// preview is left out (gap: no font enumeration op behind the shell).
+pub fn editor_font_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
             key: "editor.fontFamily",
@@ -1696,10 +1784,10 @@ pub fn editor_rows() -> Vec<SettingsRow> {
             scope: SettingsScope::Project,
         },
         SettingsRow {
-            key: "editor.fallbackFont",
-            label: "Fallback font",
-            hint: "for symbols not supported by the main font",
-            kind: RowKind::Text,
+            key: "editor.onlyMonospacedFonts",
+            label: "Show only monospaced fonts",
+            hint: "font pickers list only monospaced fonts",
+            kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },
         SettingsRow {
@@ -1711,9 +1799,16 @@ pub fn editor_rows() -> Vec<SettingsRow> {
         },
         SettingsRow {
             key: "editor.lineHeight",
-            hint: "line height in px",
             label: "Line height",
+            hint: "line height in px",
             kind: RowKind::Number(8.0, 64.0),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.ligatures",
+            label: "Enable ligatures",
+            hint: "render font ligatures in the editor",
+            kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },
         SettingsRow {
@@ -1726,17 +1821,75 @@ pub fn editor_rows() -> Vec<SettingsRow> {
         SettingsRow {
             key: "editor.boldFontWeight",
             label: "Bold font weight",
-            hint: "CSS weight 100-900",
+            hint: "Used wherever the color scheme shows text in bold",
             kind: RowKind::Number(100.0, 900.0),
             scope: SettingsScope::Project,
         },
         SettingsRow {
-            key: "editor.ligatures",
-            label: "Enable ligatures",
-            hint: "render font ligatures in the editor",
-            kind: RowKind::Boolean,
+            key: "editor.fallbackFont",
+            label: "Fallback font",
+            hint: "For symbols not supported by the main font",
+            kind: RowKind::Text,
             scope: SettingsScope::Project,
         },
+    ]
+}
+
+/// The System Settings › Language and Region page rows
+/// (behavior.tsx:1238-1254): the one `appearance.locale` select moved
+/// off the Behavior page onto its own page, as the TS layout has it.
+pub fn language_region_rows() -> Vec<SettingsRow> {
+    vec![SettingsRow {
+        key: "appearance.locale",
+        label: "Language",
+        hint: "Language of menus and dialogs; untranslated text stays in English.",
+        kind: RowKind::Enum(LOCALES),
+        scope: SettingsScope::Global,
+    }]
+}
+
+/// The System Settings › Date Formats page rows (behavior.tsx:1257-1272
+/// + DateFormatRows 840-885): the four `general.dateFormat` fields the
+/// Behavior page previously left out. The TS rows disable the pattern and
+/// 24-hour rows while the override is off and show a live preview; this
+/// row kit has no inter-row gating or preview (gap), the rows always edit.
+pub fn date_formats_rows() -> Vec<SettingsRow> {
+    vec![
+        SettingsRow {
+            key: "general.dateFormat.overrideSystem",
+            label: "Override system date and time format",
+            hint: "use the pattern and 24-hour choice below instead of the system locale's format",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.dateFormat.pattern",
+            label: "Date format",
+            hint: "Placeholders: yyyy, yy, MMMM, MMM, MM, M, dd, d",
+            kind: RowKind::Text,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.dateFormat.use24Hour",
+            label: "Use 24-hour time format",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+        SettingsRow {
+            key: "general.dateFormat.pretty",
+            label: "Use pretty formatting",
+            hint: "Show \"Today\", \"Yesterday\" and \"N min ago\" for recent dates",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Global,
+        },
+    ]
+}
+
+/// The Editor page rows, Project scope where the React page uses it.
+/// Font rows live on the Font page (font.tsx:257) since BL34.
+pub fn editor_rows() -> Vec<SettingsRow> {
+    vec![
         SettingsRow {
             key: "editor.tabSize",
             label: "Tab size",
@@ -3732,9 +3885,16 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::LanguagesServers => vec![],
         PageId::Plugins => vec![],
         PageId::Behavior => behavior_rows(),
+        PageId::LanguageRegion => language_region_rows(),
+        PageId::DateFormats => date_formats_rows(),
         PageId::Keymap => vec![],
         PageId::FileTypes => vec![],
         PageId::Editor => editor_rows(),
+        PageId::EditorFont => editor_font_rows(),
+        // The Natural Languages page is informational (the TS row's own
+        // text); the Spelling and JSON Schema Mappings pages own their
+        // list editors.
+        PageId::EditorNaturalLanguages | PageId::EditorSpelling | PageId::JsonSchemas => vec![],
         PageId::EditorGeneral => editor_general_rows(),
         PageId::EditorGeneralAutoImport => editor_auto_import_rows(),
         PageId::EditorGeneralAppearance => editor_appearance_rows(),
@@ -3917,11 +4077,12 @@ pub const VCS_HISTORY_LIMIT: (f64, f64) = (10.0, 100_000.0);
 /// dialog the host still owns, `saveOnIdle`/`autoSave`/`syncOnFocus` are
 /// the host's save loops, `powerSaveMode` gates its background features.
 /// Reference rows left out because nothing in this port reads them:
-/// `general.dateFormat.*`, `general.autoCheckUpdates`, `general.updateSource`,
+/// `general.autoCheckUpdates`, `general.updateSource`,
 /// `general.showWhatsNewAfterUpdate`, `files.trimTrailingWhitespace`,
-/// `files.ensureFinalNewline`. Local History moved in: the host's project
-/// boot prunes by `files.localHistoryDays` / `localHistoryMaxMb`
-/// (ide-host project.rs).
+/// `files.ensureFinalNewline`. `appearance.locale` moved to the Language
+/// and Region page and `general.dateFormat.*` to Date Formats (BL34).
+/// Local History moved in: the host's project boot prunes by
+/// `files.localHistoryDays` / `localHistoryMaxMb` (ide-host project.rs).
 pub fn behavior_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -3950,13 +4111,6 @@ pub fn behavior_rows() -> Vec<SettingsRow> {
             label: "Default project directory",
             hint: "initial folder of the Open dialog; empty = OS default",
             kind: RowKind::Text,
-            scope: SettingsScope::Global,
-        },
-        SettingsRow {
-            key: "appearance.locale",
-            label: "Language",
-            hint: "Language of menus and dialogs; untranslated text stays in English.",
-            kind: RowKind::Enum(LOCALES),
             scope: SettingsScope::Global,
         },
         SettingsRow {
@@ -5168,10 +5322,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locale_row_on_behavior_page_with_supported_locales() {
+    fn locale_row_on_the_language_and_region_page_with_supported_locales() {
         // behavior.tsx:1234-1250: the `general.language` section's select,
-        // key `appearance.locale`, options = SUPPORTED_LOCALES.
-        let rows = active_page_rows(PageId::Behavior);
+        // key `appearance.locale`, options = SUPPORTED_LOCALES; the page is
+        // Language and Region (order 0 in BEHAVIOR_PAGES).
+        let rows = active_page_rows(PageId::LanguageRegion);
         let row = rows.iter().find(|r| r.key == "appearance.locale").expect("locale row");
         assert_eq!(row.label, "Language");
         assert_eq!(row.hint, "Language of menus and dialogs; untranslated text stays in English.");
@@ -5188,87 +5343,93 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            192,
+            198,
             "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the .NET page, the four language pages, the five agents pages, HTTP Proxy, Settings Sync, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
         assert_eq!(all[2], (PageId::Behavior, "Behavior"));
-        assert_eq!(all[3], (PageId::Notifications, "Notifications"));
-        assert_eq!(all[4], (PageId::Keymap, "Keymap"));
-        assert_eq!(all[5], (PageId::Editor, "Editor"));
+        assert_eq!(all[3], (PageId::LanguageRegion, "Language and Region"));
+        assert_eq!(all[4], (PageId::DateFormats, "Date Formats"));
+        assert_eq!(all[5], (PageId::Notifications, "Notifications"));
+        assert_eq!(all[6], (PageId::Keymap, "Keymap"));
+        assert_eq!(all[7], (PageId::Editor, "Editor"));
         // general.tsx's GENERAL_PAGES order: General, then its subpages by
         // order 0-10 (Postfix Completion shares order 7 with Inline
         // Completion, registered first), then Code Editing (order 21),
         // Inlay Hints (33), File and Code Templates (26) and Live Templates
         // (28) after it, and TODO (40).
-        assert_eq!(all[6], (PageId::EditorGeneral, "General"));
-        assert_eq!(all[7], (PageId::EditorGeneralAutoImport, "Auto Import"));
-        assert_eq!(all[8], (PageId::EditorGeneralAppearance, "Appearance"));
-        assert_eq!(all[9], (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"));
-        assert_eq!(all[10], (PageId::EditorGeneralCodeCompletion, "Code Completion"));
-        assert_eq!(all[11], (PageId::EditorGeneralCodeFolding, "Code Folding"));
-        assert_eq!(all[12], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
-        assert_eq!(all[13], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
-        assert_eq!(all[14], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
-        assert_eq!(all[15], (PageId::EditorGeneralPostfixCompletion, "Postfix Completion"));
-        assert_eq!(all[16], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
-        assert_eq!(all[17], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
-        assert_eq!(all[18], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
-        assert_eq!(all[19], (PageId::EditorCodeEditing, "Code Editing"));
-        assert_eq!(all[20], (PageId::EditorInlayHints, "Inlay Hints"));
-        assert_eq!(all[21], (PageId::EditorFileTemplates, "File and Code Templates"));
-        assert_eq!(all[22], (PageId::EditorLiveTemplates, "Live Templates"));
-        assert_eq!(all[23], (PageId::EditorTodo, "TODO"));
-        assert_eq!(all[24], (PageId::EditorColorScheme, "Color Scheme"));
-        assert_eq!(all[25], (PageId::EditorVim, "Vim"));
-        assert_eq!(all[26], (PageId::Plugins, "Plugins"));
-        assert_eq!(all[27], (PageId::FileTypes, "File Types"));
-        assert_eq!(all[32], (PageId::Python, "Python"));
-        assert_eq!(all[33], (PageId::PythonInterpreter, "Dependencies"));
-        assert_eq!(all[34], (PageId::PythonInterpreters, "All Interpreters"));
-        assert_eq!(all[35], (PageId::Dotnet, ".NET"));
-        assert_eq!(all[36], (PageId::Java, "Java"));
-        assert_eq!(all[37], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
-        assert_eq!(all[38], (PageId::Go, "Go"));
-        assert_eq!(all[39], (PageId::AgentsMemory, "Agent Memory"));
-        assert_eq!(all[40], (PageId::AgentsSkills, "Agent Skills"));
-        assert_eq!(all[41], (PageId::AgentsAutomations, "Automations"));
-        assert_eq!(all[42], (PageId::AgentRegistry, "Agent Registry"));
-        assert_eq!(all[43], (PageId::AgentPlugins, "Agent Plugins"));
-        assert_eq!(all[44], (PageId::HttpProxy, "HTTP Proxy"));
-        assert_eq!(all[45], (PageId::SettingsSync, "Settings Sync"));
-        assert_eq!(all[46], (PageId::ProjectTrust, "Project Trust"));
-        assert_eq!(all[47], (PageId::FileColors, "File Colors"));
-        assert_eq!(all[48], (PageId::ScopesPage, "Scopes"));
-        assert_eq!(all[49], (PageId::BuildCompiler, "Compiler"));
-        assert_eq!(all[51], (PageId::BuildToolchains, "Toolchains"));
-        assert_eq!(all[58], (PageId::BuildRunTargets, "Run Targets"));
-        assert_eq!(all[59], (PageId::BuildGradle, "Gradle"));
-        assert_eq!(all[60], (PageId::BuildMaven, "Maven"));
-        assert_eq!(all[61], (PageId::BuildDeployment, "Deployment"));
-        assert_eq!(all[62], (PageId::BuildDeploymentOptions, "Options"));
-        assert_eq!(all[63], (PageId::ToolsActionsOnSave, "Actions on Save"));
-        assert_eq!(all[64], (PageId::ToolsDownloadSources, "Download Mirrors"));
-        assert_eq!(all[65], (PageId::ToolsExternalTools, "External Tools"));
-        assert_eq!(all[66], (PageId::ToolsExternalDiff, "External Diff Tools"));
-        assert_eq!(all[67], (PageId::ToolsRemoteDevelopment, "Remote Development"));
-        assert_eq!(all[68], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[69], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[72], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[73], (PageId::EditorInspections, "Inspections"));
-        assert_eq!(all[78], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[8], (PageId::EditorGeneral, "General"));
+        assert_eq!(all[9], (PageId::EditorGeneralAutoImport, "Auto Import"));
+        assert_eq!(all[10], (PageId::EditorGeneralAppearance, "Appearance"));
+        assert_eq!(all[11], (PageId::EditorGeneralBreadcrumbs, "Breadcrumbs"));
+        assert_eq!(all[12], (PageId::EditorGeneralCodeCompletion, "Code Completion"));
+        assert_eq!(all[13], (PageId::EditorGeneralCodeFolding, "Code Folding"));
+        assert_eq!(all[14], (PageId::EditorGeneralEditorTabs, "Editor Tabs"));
+        assert_eq!(all[15], (PageId::EditorGeneralGutterIcons, "Gutter Icons"));
+        assert_eq!(all[16], (PageId::EditorGeneralInlineCompletion, "Inline Completion"));
+        assert_eq!(all[17], (PageId::EditorGeneralPostfixCompletion, "Postfix Completion"));
+        assert_eq!(all[18], (PageId::EditorGeneralRichTextCopy, "Rich-Text Copy"));
+        assert_eq!(all[19], (PageId::EditorGeneralSmartKeys, "Smart Keys"));
+        assert_eq!(all[20], (PageId::EditorGeneralStickyLines, "Sticky Lines"));
+        assert_eq!(all[21], (PageId::EditorCodeEditing, "Code Editing"));
+        assert_eq!(all[22], (PageId::EditorInlayHints, "Inlay Hints"));
+        assert_eq!(all[23], (PageId::EditorFileTemplates, "File and Code Templates"));
+        assert_eq!(all[24], (PageId::EditorLiveTemplates, "Live Templates"));
+        assert_eq!(all[25], (PageId::EditorTodo, "TODO"));
+        assert_eq!(all[27], (PageId::EditorColorScheme, "Color Scheme"));
+        assert_eq!(all[26], (PageId::EditorFont, "Font"));
+        assert_eq!(all[28], (PageId::EditorNaturalLanguages, "Natural Languages"));
+        assert_eq!(all[29], (PageId::EditorSpelling, "Spelling"));
+        assert_eq!(all[30], (PageId::EditorVim, "Vim"));
+        assert_eq!(all[31], (PageId::Plugins, "Plugins"));
+        assert_eq!(all[32], (PageId::FileTypes, "File Types"));
+        assert_eq!(all[37], (PageId::Python, "Python"));
+        assert_eq!(all[38], (PageId::PythonInterpreter, "Dependencies"));
+        assert_eq!(all[39], (PageId::PythonInterpreters, "All Interpreters"));
+        assert_eq!(all[40], (PageId::Dotnet, ".NET"));
+        assert_eq!(all[41], (PageId::Java, "Java"));
+        assert_eq!(all[42], (PageId::JavaScriptRuntime, "JavaScript Runtime"));
+        assert_eq!(all[43], (PageId::Go, "Go"));
+        assert_eq!(all[44], (PageId::AgentsMemory, "Agent Memory"));
+        assert_eq!(all[45], (PageId::AgentsSkills, "Agent Skills"));
+        assert_eq!(all[46], (PageId::AgentsAutomations, "Automations"));
+        assert_eq!(all[47], (PageId::AgentRegistry, "Agent Registry"));
+        assert_eq!(all[48], (PageId::AgentPlugins, "Agent Plugins"));
+        assert_eq!(all[49], (PageId::HttpProxy, "HTTP Proxy"));
+        assert_eq!(all[50], (PageId::SettingsSync, "Settings Sync"));
+        assert_eq!(all[51], (PageId::ProjectTrust, "Project Trust"));
+        assert_eq!(all[52], (PageId::FileColors, "File Colors"));
+        assert_eq!(all[53], (PageId::ScopesPage, "Scopes"));
+        assert_eq!(all[54], (PageId::BuildCompiler, "Compiler"));
+        assert_eq!(all[56], (PageId::BuildToolchains, "Toolchains"));
+        assert_eq!(all[63], (PageId::BuildRunTargets, "Run Targets"));
+        assert_eq!(all[64], (PageId::BuildGradle, "Gradle"));
+        assert_eq!(all[65], (PageId::BuildMaven, "Maven"));
+        assert_eq!(all[66], (PageId::BuildDeployment, "Deployment"));
+        assert_eq!(all[67], (PageId::BuildDeploymentOptions, "Options"));
+        assert_eq!(all[68], (PageId::ToolsActionsOnSave, "Actions on Save"));
+        assert_eq!(all[69], (PageId::ToolsDownloadSources, "Download Mirrors"));
+        assert_eq!(all[70], (PageId::ToolsExternalTools, "External Tools"));
+        assert_eq!(all[71], (PageId::ToolsExternalDiff, "External Diff Tools"));
+        assert_eq!(all[72], (PageId::ToolsRemoteDevelopment, "Remote Development"));
+        assert_eq!(all[73], (PageId::ToolsSshConfigurations, "SSH Configurations"));
+        assert_eq!(all[74], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[77], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[78], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[83], (PageId::VcsSvn, "Subversion"));
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[79], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[80], (PageId::Markdown, "Markdown"));
-        assert_eq!(all[81], (PageId::LanguagesServers, "Language Servers"));
-        assert_eq!(all[82], (PageId::Prettier, "Prettier"));
-        assert_eq!(all[94], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[95], (PageId::Zig, "Zig"));
-        assert_eq!(all[96], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[97], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[98], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[191], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[84], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[85], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[86], (PageId::JsonSchemas, "JSON Schema Mappings"));
+        assert_eq!(all[87], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[88], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[100], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[101], (PageId::Zig, "Zig"));
+        assert_eq!(all[102], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[103], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[104], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[197], (PageId::CodeStyleLanguage(93), "Zig"));
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):
@@ -5430,6 +5591,52 @@ mod tests {
     }
 
     #[test]
+    fn six_new_pages_match_the_ts_rows_and_round_trip() {
+        // font.tsx:257's Font page: the eight rows that lived on the Editor
+        // page plus `editor.onlyMonospacedFonts` (font.tsx:73's switch).
+        let font = active_page_rows(PageId::EditorFont);
+        assert_eq!(font.len(), 8, "the eight rows moved from the Editor page");
+        assert_eq!(font[0].key, "editor.fontFamily");
+        assert_eq!(font[1].key, "editor.onlyMonospacedFonts");
+        assert!(font.iter().all(|r| r.scope == SettingsScope::Project));
+        let mut settings = Settings::default();
+        settings.editor.only_monospaced_fonts = true;
+        let row = font.iter().find(|r| r.key == "editor.onlyMonospacedFonts").unwrap();
+        assert_eq!(row.display_value(&settings), "true");
+        assert_eq!(row.raw("false").as_deref(), Some("false"));
+
+        // behavior.tsx:1240-1259: Language and Region holds the locale row;
+        // Date Formats (840-885) the four general.dateFormat.* rows.
+        let language = active_page_rows(PageId::LanguageRegion);
+        assert_eq!(language.len(), 1);
+        assert_eq!(language[0].key, "appearance.locale");
+        assert_eq!(language[0].scope, SettingsScope::Global);
+        let dates = active_page_rows(PageId::DateFormats);
+        assert_eq!(
+            dates.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
+            vec![
+                "general.dateFormat.overrideSystem",
+                "general.dateFormat.pattern",
+                "general.dateFormat.use24Hour",
+                "general.dateFormat.pretty",
+            ]
+        );
+        assert!(dates.iter().all(|r| r.scope == SettingsScope::Global));
+        settings.general.date_format.override_system = true;
+        settings.general.date_format.use24_hour = true;
+        assert_eq!(dates[0].display_value(&settings), "true", "the override switch reads the struct");
+        assert_eq!(dates[2].display_value(&settings), "true");
+
+        // spelling.tsx and languages.tsx:227 own their bodies (list
+        // editors and the informational row); their row lists stay empty.
+        assert!(PageId::EditorNaturalLanguages.is_self_rendered());
+        assert!(PageId::EditorSpelling.is_self_rendered());
+        assert!(PageId::JsonSchemas.is_self_rendered());
+        assert!(active_page_rows(PageId::EditorSpelling).is_empty());
+        assert!(active_page_rows(PageId::JsonSchemas).is_empty());
+    }
+
+    #[test]
     fn enum_rows_take_only_documented_values() {
         let rows = active_page_rows(PageId::Behavior);
         let open_in = rows.iter().find(|r| r.key == "general.openProjectIn").unwrap();
@@ -5469,7 +5676,7 @@ mod tests {
         assert_eq!(zoom.raw("120").as_deref(), Some("120"));
         assert_eq!(zoom.raw("400"), None, "above the struct's 50-300 bound");
 
-        let editor = editor_rows();
+        let editor = editor_font_rows();
         let weight = editor.iter().find(|r| r.key == "editor.fontWeight").unwrap();
         assert_eq!(weight.raw("700").as_deref(), Some("700"));
         assert_eq!(weight.raw("50"), None);
@@ -5509,13 +5716,8 @@ mod tests {
 
         let rows = active_page_rows(PageId::Editor);
         let value_of = |key: &str| rows.iter().find(|r| r.key == key).unwrap().display_value(&settings);
-        assert_eq!(value_of("editor.fontSize"), "15.5");
         assert_eq!(value_of("editor.tabSize"), "8");
         assert_eq!(value_of("editor.insertSpaces"), "true");
-        assert_eq!(value_of("editor.fallbackFont"), settings.editor.fallback_font);
-        assert_eq!(value_of("editor.fontWeight"), "400");
-        assert_eq!(value_of("editor.boldFontWeight"), "700");
-        assert_eq!(value_of("editor.ligatures"), "false");
         assert_eq!(value_of("editor.formatOnSave"), "false");
         assert_eq!(value_of("editor.rainbowBrackets"), "false");
         assert_eq!(value_of("editor.rainbowBracketKinds.round"), "true");
@@ -5523,6 +5725,15 @@ mod tests {
         assert_eq!(value_of("editor.rainbowBracketKinds.curly"), "true");
         assert_eq!(value_of("editor.rainbowBracketKinds.angle"), "false");
         assert_eq!(value_of("editor.rainbowBracketColors"), "3", "struct default 3");
+
+        // The font rows moved to the Font page (font.tsx:257).
+        let font_rows = active_page_rows(PageId::EditorFont);
+        let font_value_of = |key: &str| font_rows.iter().find(|r| r.key == key).unwrap().display_value(&settings);
+        assert_eq!(font_value_of("editor.fontSize"), "15.5");
+        assert_eq!(font_value_of("editor.fallbackFont"), settings.editor.fallback_font);
+        assert_eq!(font_value_of("editor.fontWeight"), "400");
+        assert_eq!(font_value_of("editor.boldFontWeight"), "700");
+        assert_eq!(font_value_of("editor.ligatures"), "false");
 
         let unknown = SettingsRow {
             key: "editor.doesNotExist",

@@ -6679,7 +6679,11 @@ fn install_app_chrome(cx: &App) {
     // uploadFolder, downloadRemoteInto) have no caller surface in the
     // port.
     for (id, title, action) in [
-        ("deployment.browseRemoteHost", "Browse Remote Host", ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() }),
+        (
+            "deployment.browseRemoteHost",
+            "Browse Remote Host",
+            ShellAction::BuildToolAction { id: "deployment.browseRemoteHost".into() },
+        ),
         ("deployment.uploadToDefault", "Upload to Default Server", ShellAction::DeploymentUploadToDefault),
         ("deployment.uploadTo", "Upload to…", ShellAction::DeploymentUploadTo),
         ("deployment.downloadFromDefault", "Download from Default Server", ShellAction::DeploymentDownloadFromDefault),
