@@ -937,6 +937,9 @@ pub(crate) enum ShellState {
         /// Mounted `dockerLog` kind tabs (services/logEditor.tsx), keyed
         /// by the tab's synthetic path (the conn/container pair).
         docker_logs: BTreeMap<PathBuf, Entity<ide_gpui_shell::run::docker_log::DockerLogPane>>,
+        /// Mounted `agent-swarm` kind tabs (agents/index.ts:242),
+        /// keyed by the swarm id (the input's `swarmId` data).
+        swarms: BTreeMap<String, Entity<ide_gpui_shell::agents::swarm_pane::SwarmPane>>,
         /// The Services tool window (W9-5): the run/services.tsx tree
         /// port, riding the Run pane's session model.
         services: Entity<ide_gpui_shell::run::ServicesPane>,
@@ -2818,6 +2821,7 @@ impl Shell {
             branch_comparisons: BTreeMap::new(),
             changes: BTreeMap::new(),
             docker_logs: BTreeMap::new(),
+            swarms: BTreeMap::new(),
             status: Box::new(StatusData::default()),
         };
         // Boot focus lands on the tree, the reference's
@@ -18714,6 +18718,62 @@ impl Shell {
                 }
                 self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
             }
+            TabKind::AgentSwarm { swarm } => {
+                // The swarm's board tab (agents/index.ts:242's
+                // `agent-swarm` kind): the roster title from the shared
+                // swarm store (the input's `data.title` fallback), the
+                // pane fetches the board (loadBoard, swarm.ts:62).
+                let title = ide_gpui_shell::agents::swarm::shared_store()
+                    .lock()
+                    .unwrap()
+                    .swarms
+                    .get(&swarm)
+                    .map(|s| s.title.clone());
+                let mounted = if let ShellState::Ready { swarms, .. } = &mut self.state {
+                    swarms.get(&swarm).cloned()
+                } else {
+                    return;
+                };
+                let entity = match mounted {
+                    Some(entity) => entity,
+                    None => {
+                        let mut input = ide_gpui_shell::agents::swarm_pane::SwarmInput::new(swarm.clone());
+                        input.title = title;
+                        let entity = ide_gpui_shell::agents::swarm_pane::swarm_pane(input, window, cx);
+                        entity.update(cx, |pane, cx| pane.fetch(cx));
+                        cx.subscribe_in(
+                            &entity,
+                            window,
+                            |shell, _pane, event: &ide_gpui_shell::agents::swarm_pane::SwarmPaneEvent, window, cx| {
+                                use ide_gpui_shell::agents::swarm_pane::SwarmPaneEvent;
+                                match event {
+                                    SwarmPaneEvent::OpenTask { id } => {
+                                        shell.open_kind_tab(TabKind::AgentSession { task: id.clone() }, window, cx);
+                                    }
+                                    SwarmPaneEvent::OpFailed { title, body } => {
+                                        ide_gpui_shell::notifications::notify(
+                                            NotificationLevel::Error,
+                                            title,
+                                            Some(body.clone()).filter(|b| !b.is_empty()),
+                                        );
+                                        cx.notify();
+                                    }
+                                }
+                            },
+                        )
+                        .detach();
+                        if let ShellState::Ready { swarms, .. } = &mut self.state {
+                            swarms.insert(swarm.clone(), entity.clone());
+                        }
+                        entity
+                    }
+                };
+                let group = self.active_tab_group();
+                if let ShellState::Ready { tabs, .. } = &mut self.state {
+                    tabs.open_in(group, path);
+                }
+                self.activate_kind_surface(entity.read(cx).focus_handle(), window, cx);
+            }
             TabKind::File => {}
             TabKind::Terminal { .. } => {
                 // moveToEditor mounts the entity; opening its tab again
@@ -19109,6 +19169,7 @@ impl Shell {
             changes,
             docker_logs,
             terminal_editor,
+            swarms,
             ..
         } = &self.state
         else {
@@ -19130,6 +19191,7 @@ impl Shell {
             Some(TabKind::DockerLog { .. }) => {
                 docker_logs.get(&active.path).map(|pane| pane.clone().into_any_element())
             }
+            Some(TabKind::AgentSwarm { swarm }) => swarms.get(&swarm).map(|pane| pane.clone().into_any_element()),
             Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
             Some(TabKind::Terminal { .. }) => terminal_editor.clone().map(|pane| pane.into_any_element()),
             _ => None,
@@ -19187,6 +19249,7 @@ impl Shell {
                 changes,
                 docker_logs,
                 terminal_editor,
+                swarms,
                 ..
             } = &mut self.state
         {
@@ -19225,6 +19288,11 @@ impl Shell {
                     if let Some(closed_path) = closed_path.as_ref() {
                         docker_logs.remove(closed_path);
                     }
+                }
+                TabKind::AgentSwarm { swarm } => {
+                    // The swarm pane drops with its tab (the shared swarm
+                    // store keeps the roster for the next open).
+                    swarms.remove(&swarm);
                 }
                 TabKind::File => {}
             }
@@ -23289,6 +23357,7 @@ impl Shell {
             branch_comparisons,
             changes,
             terminal_editor,
+            swarms,
             ..
         } = &self.state
         else {
@@ -23307,6 +23376,7 @@ impl Shell {
                 branch_comparisons.get(&entry.path).map(|editor| editor.clone().into_any_element())
             }
             Some(TabKind::AgentChanges { .. }) => changes.get(&entry.path).map(|pane| pane.clone().into_any_element()),
+            Some(TabKind::AgentSwarm { swarm }) => swarms.get(&swarm).map(|pane| pane.clone().into_any_element()),
             Some(TabKind::AgentHome) => self.agent_home.clone().map(|pane| pane.into_any_element()),
             Some(TabKind::Terminal { .. }) => terminal_editor.clone().map(|pane| pane.into_any_element()),
             _ => None,
@@ -27601,6 +27671,29 @@ impl Shell {
                 };
                 if let Some(task) = task {
                     self.open_kind_tab(TabKind::AgentSession { task }, window, cx);
+                }
+            }
+            // agents.openSwarm (index.ts:348): the swarm board tab of
+            // the open session's coordinator task (swarmTarget's
+            // inputSession() arm, index.ts:582-586; the selected task
+            // when no session is open).
+            A::OpenAgentSwarm => {
+                // swarmTarget (index.ts:577-586): the open session's
+                // task (open_session_stream keys it by the Agents pane's
+                // selected task), the selection itself as the fallback.
+                let session_task = self.open_session_stream(cx).map(|stream| stream.read(cx).input().task.clone());
+                let task = session_task.or_else(|| {
+                    if let ShellState::Ready { agents, .. } = &self.state {
+                        agents.read(cx).selected().map(str::to_owned)
+                    } else {
+                        None
+                    }
+                });
+                let swarm = task.as_deref().and_then(|id| {
+                    ide_gpui_shell::agents::model::shared_tasks().lock().unwrap().get(id).and_then(|t| t.swarm.clone())
+                });
+                if let Some(swarm) = swarm {
+                    self.open_kind_tab(TabKind::AgentSwarm { swarm: swarm.swarm_id.clone() }, window, cx);
                 }
             }
             // agents.retryConversation (taskActions.ts:327): loadEntries

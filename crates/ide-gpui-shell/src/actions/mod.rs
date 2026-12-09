@@ -966,6 +966,12 @@ pub enum ShellAction {
     /// agents.openTask (taskActions.ts:363, hidden): the selected task's
     /// session tab, the same drain as openTaskInEditor's selection read.
     OpenAgentTaskTab,
+    /// agents.openSwarm (index.ts:348): the active coordinator task's
+    /// swarm board tab (the TS arg forms: a swarm id string or
+    /// {swarmId, member}; the RunFn carries no arg, so the shell's
+    /// session/selection read stands in for swarmTarget's third arm,
+    /// index.ts:582-586).
+    OpenAgentSwarm,
     /// agents.retryConversation (taskActions.ts:327, hidden): the open
     /// session's entries refetched (loadEntries).
     RetryAgentConversation,
@@ -6412,9 +6418,9 @@ fn install_agents_parity(cx: &App) {
     // through the IDE MCP backend; no CLI-install op exists in
     // ide-host ops/agent.rs, inert.
     register(cx, spec_noop("agents.installCli", "Install CLI", None));
-    // index.ts:348 (openSwarm): opens the swarm's editor input; the port
-    // has no swarm editor kind (session.rs has no swarm input), inert.
-    register(cx, spec_noop("agents.openSwarm", "Open Swarm", None));
+    // index.ts:348 (openSwarm): opens the swarm's editor input for the
+    // active coordinator task (swarmTarget, index.ts:577-586).
+    register(cx, spec("agents.openSwarm", "Open Swarm", None, None, ShellAction::OpenAgentSwarm));
     // taskActions.ts:489 (pinTasks, hidden) / :500 (unpinTasks, hidden):
     // pinTasks ids true/false; no pin op exists in ide-host ops/agent.rs
     // and TaskStore has no pinned fold, inert.

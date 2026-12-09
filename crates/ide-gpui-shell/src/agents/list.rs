@@ -24,6 +24,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_host::Host;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 /// Group header height, the reference's `sectionHeight={26}` (AgentList.tsx:459).
@@ -107,6 +108,8 @@ pub struct AgentsPane {
     /// Folds queued events into the store on the main thread.
     _drain: Option<Task<()>>,
     _subscribe: Option<Task<()>>,
+    /// `loadSwarms` after the subscribe (swarm.ts:52-60).
+    _load_swarms: Option<Task<()>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     /// The custom-agents footer's state (`adding`/`importing`/`notice`,
@@ -171,6 +174,89 @@ impl AgentsPane {
     /// archived task.
     pub fn can_archive(&self, id: &str) -> bool {
         self.store.task(id).is_some_and(|t| !model::is_busy(t.status) && t.status != ide_agent::AgentStatus::Archived)
+    }
+
+    /// `membersByCoordinator`, AgentsView.tsx:190-207: swarm members
+    /// keyed by their coordinator's task, and the ids that nest under
+    /// one (a member row never renders on its own, AgentsView.tsx:349).
+    pub fn members_by_coordinator(&self) -> (BTreeMap<String, Vec<AgentTask>>, BTreeSet<String>) {
+        let all: Vec<AgentTask> = self.store.tasks().cloned().collect();
+        let mut coordinators: BTreeMap<String, String> = BTreeMap::new();
+        for task in &all {
+            if let Some(swarm) = &task.swarm
+                && swarm.member == "coordinator"
+            {
+                coordinators.insert(swarm.swarm_id.clone(), task.id.clone());
+            }
+        }
+        let mut by_coordinator: BTreeMap<String, Vec<AgentTask>> = BTreeMap::new();
+        let mut nested = BTreeSet::new();
+        for task in all {
+            let Some(swarm) = &task.swarm else { continue };
+            if swarm.member == "coordinator" {
+                continue;
+            }
+            if let Some(coordinator) = coordinators.get(&swarm.swarm_id) {
+                nested.insert(task.id.clone());
+                by_coordinator.entry(coordinator.clone()).or_default().push(task);
+            }
+        }
+        for list in by_coordinator.values_mut() {
+            list.sort_by(|a, b| a.created_ms.total_cmp(&b.created_ms));
+        }
+        (by_coordinator, nested)
+    }
+
+    /// One nested swarm member row (AgentsView.tsx:725-728's child rows,
+    /// indented under the coordinator): the task row's shape, indented,
+    /// the member's own status icon and title.
+    fn render_member_row(&self, task: &AgentTask, idx: usize, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let selected = self.selected.as_deref() == Some(task.id.as_str());
+        let (icon, ink) = self.status_icon(task);
+        let id = task.id.clone();
+        let unread = self.store.is_unread(&task.id);
+        let title = model::display_title(task).to_owned();
+        div()
+            .id(("task-row", idx))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .rounded(px(5.0))
+            .ml(px(spacing.three))
+            .mr(px(spacing.half))
+            .px(px(spacing.two))
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .overflow_hidden()
+            .when(selected, |el| el.bg(theme.selection_wash()))
+            .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover) })
+            .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
+                pane.activate_row(&id.clone(), cx);
+            }))
+            .child(Icon::default().data(icon).with_size(px(ICON_SIZE)).text_color(ink))
+            .child(
+                Label::new(title)
+                    .id(("task-title", idx))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(if unread { theme.palette.fg_strong } else { theme.ink_muted() }),
+            )
+            .when(unread, |el| {
+                el.child(
+                    div()
+                        .id(("unread-dot", idx))
+                        .flex_none()
+                        .ml_auto()
+                        .size(px(UNREAD_DOT))
+                        .rounded_full()
+                        .bg(theme.accent())
+                        .aria_label(i18n::text_catalogs(cx).tx("Unread", &[])),
+                )
+            })
+            .into_any_element()
     }
 
     /// `agents.archiveTasks` on the selected task (taskActions.ts:494:
@@ -502,6 +588,7 @@ impl AgentsPane {
             loading: true,
             _drain: None,
             _subscribe: None,
+            _load_swarms: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             custom: CustomAgentsModel::default(),
@@ -551,6 +638,7 @@ impl AgentsPane {
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
         let queue = self.queue.clone();
+        let load_host = host.clone();
         self.loading = true;
         cx.notify();
         self._subscribe = Some(cx.spawn(async move |this, cx| {
@@ -567,6 +655,25 @@ impl AgentsPane {
                     }
                     Err(e) => pane.store.seed_error(e.to_string()),
                 }
+                // `loadSwarms`, swarm.ts:52-60: the rosters after the
+                // subscribe (an older backend has no swarms; the views
+                // stay empty, the catch's behavior).
+                let host = load_host.clone();
+                pane._load_swarms = Some(cx.spawn(async move |this, cx| {
+                    let list = {
+                        let host = host.clone();
+                        cx.background_executor()
+                            .spawn(async move { ide_host::ops::agent::agent_swarm_list(&host, WindowRegistry::MAIN) })
+                            .await
+                    };
+                    if let Ok(list) = list {
+                        let mut store = super::swarm::shared_store().lock().unwrap();
+                        for swarm in list {
+                            store.apply_swarm(swarm);
+                        }
+                    }
+                    let _ = this.update(cx, |pane, _cx| pane._load_swarms.take());
+                }));
                 cx.notify();
             })
             .ok();
@@ -586,7 +693,28 @@ impl AgentsPane {
                 this.update(cx, |pane, cx| {
                     for event in &events {
                         pane.store.apply(event);
+                        // store.ts:954-958: the swarm arms route into
+                        // `onSwarmEvent` (the shared swarm store); the
+                        // task arms stay above. swarmRemoved also closes
+                        // the swarm's editor tab (index.ts:957's
+                        // closeInput), which the shell's tab close owns.
+                        match event {
+                            AgentEvent::Swarm { swarm } => {
+                                super::swarm::shared_store().lock().unwrap().apply_swarm((**swarm).clone());
+                            }
+                            AgentEvent::SwarmPost { swarm, post } => {
+                                super::swarm::shared_store().lock().unwrap().apply_post(swarm, post.clone());
+                            }
+                            AgentEvent::SwarmRemoved { swarm } => {
+                                super::swarm::shared_store().lock().unwrap().apply_removed(swarm);
+                            }
+                            _ => {}
+                        }
                     }
+                    // The shared task snapshot the Swarm pane reads
+                    // (model.rs shared_snapshot's mirror; a plain clone
+                    // each drain tick, cheap at task-list sizes).
+                    *super::model::shared_tasks().lock().unwrap() = pane.store.shared_snapshot();
                     pane.clamp_selection();
                     cx.notify();
                 })
@@ -1260,6 +1388,10 @@ impl Render for AgentsPane {
         } else if groups.is_empty() {
             self.render_empty(cx)
         } else {
+            // Swarm members list under their coordinator, not on their
+            // own (AgentsView.tsx:343-349); the coordinator's nested
+            // rows follow its row (AgentsView.tsx:725-728).
+            let (by_coordinator, nested) = self.members_by_coordinator();
             let mut idx = 0usize;
             let rows: Vec<AnyElement> = groups
                 .iter()
@@ -1267,8 +1399,17 @@ impl Render for AgentsPane {
                     let mut out = vec![self.render_group_header(label, tasks.len(), idx, cx)];
                     idx += 1;
                     for task in tasks {
+                        if nested.contains(&task.id) {
+                            continue;
+                        }
                         out.push(self.render_task_row(task, idx, cx));
                         idx += 1;
+                        if let Some(members) = by_coordinator.get(&task.id) {
+                            for member in members {
+                                out.push(self.render_member_row(member, idx, cx));
+                                idx += 1;
+                            }
+                        }
                     }
                     out
                 })
