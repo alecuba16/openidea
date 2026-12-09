@@ -1237,11 +1237,12 @@ impl Shell {
         .detach();
         // useChangedPaths (TodoView.tsx:231-235): the Changes tab filters to
         // the VCS change set, so every vcs refresh cycle feeds the loaded
-        // rows' paths into the todo pane.
+        // rows' paths + rel forms (the changelist lookup keys) into the
+        // todo pane.
         cx.observe(&vcs, |shell, vcs, cx| {
-            let paths = vcs.read(cx).rows().into_iter().map(|row| row.path).collect();
+            let rows = vcs.read(cx).rows().into_iter().map(|row| (row.path, row.rel_path)).collect::<Vec<_>>();
             if let ShellState::Ready { todo, .. } = &shell.state {
-                todo.update(cx, |todo, cx| todo.set_changed_paths(paths, cx));
+                todo.update(cx, |todo, cx| todo.set_changed_paths(rows, cx));
             }
         })
         .detach();
