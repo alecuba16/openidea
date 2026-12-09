@@ -1,17 +1,21 @@
 //! The Maven / Gradle build tool windows, the port of
 //! `src/features/build-tools` (BuildToolView.tsx + model.ts): toolbar,
 //! sync banner, and the projects tree. The window is generic over a
-//! [`BuildToolKind`] so Gradle (W6-2) extends the same module; this lane
-//! ships the Maven arm. The Gradle arm stays a declared gap.
+//! [`BuildToolKind`]; the Gradle arm is W7-4's lane (model.ts's gradle
+//! tree + gradleTaskConfig).
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
     Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
-use ide_build::{BuildTool, MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenProject, SyncProgress};
+use ide_build::{
+    BuildTool, GradleModel, GradleProject, GradleTask, MavenDependency, MavenModel, MavenPlugin, MavenProfile,
+    MavenProject, SyncProgress,
+};
 use ide_core::{IdeEvent, RequestId};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -35,6 +39,7 @@ fn row_height() -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildToolKind {
     Maven,
+    Gradle,
 }
 
 impl BuildToolKind {
@@ -43,13 +48,16 @@ impl BuildToolKind {
     pub fn id(self) -> &'static str {
         match self {
             Self::Maven => "maven",
+            Self::Gradle => "gradle",
         }
     }
 
-    /// The registry family prefix its actions live under (`maven.*`).
+    /// The registry family prefix its actions live under (`maven.*` /
+    /// `gradle.*`).
     pub fn prefix(self) -> &'static str {
         match self {
             Self::Maven => "maven",
+            Self::Gradle => "gradle",
         }
     }
 }
@@ -392,31 +400,370 @@ fn dependency_nodes(parent: &str, deps: &[MavenDependency]) -> Vec<BuildNode> {
         .collect()
 }
 
+/// The Gradle tree's BuildNode arms (model.ts BuildNode kind
+/// "gradleProject" / "tasks" / "taskGroup" / "task"). The build and
+/// project snapshots ride the nodes so the tree survives model reloads.
+/// Tasks sorted per group; group keys keep the taskGroup stable.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GradleNode {
+    Project { key: String, build: GradleModel, project: GradleProject },
+    Tasks { key: String, build: GradleModel, project: GradleProject },
+    TaskGroup { key: String, build: GradleModel, project: GradleProject, group: String, tasks: Vec<GradleTask> },
+    Task { key: String, build: GradleModel, project: GradleProject, task: GradleTask },
+    RunConfigs { key: String, configs: Vec<RunConfig> },
+    RunConfig { key: String, config: RunConfig },
+}
+
+impl GradleNode {
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Project { key, .. }
+            | Self::Tasks { key, .. }
+            | Self::TaskGroup { key, .. }
+            | Self::Task { key, .. }
+            | Self::RunConfigs { key, .. }
+            | Self::RunConfig { key, .. } => key,
+        }
+    }
+
+    /// nodeLabel, model.ts:393+ (gradle arm). English keys; the catalog
+    /// resolves them at render.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Project { project, .. } => project.name.clone(),
+            Self::Tasks { .. } => "Tasks".into(),
+            Self::TaskGroup { group, .. } => group.clone(),
+            Self::Task { task, .. } => task.name.clone(),
+            Self::RunConfigs { .. } => "Run Configurations".into(),
+            Self::RunConfig { config, .. } => config.name.clone(),
+        }
+    }
+
+    /// The run configuration a runnable node starts (nodeConfig's gradle
+    /// arm, BuildToolView.tsx:63-105): a task runs its `:project:task`
+    /// path with the toolbar toggles applied.
+    pub fn run_config(&self, models: &[GradleModel], settings: &BuildSettings) -> Option<RunConfig> {
+        match self {
+            Self::Task { build, project, task, .. } => {
+                let build = models.iter().find(|g| g.dir == build.dir)?;
+                let project = build.projects.iter().find(|p| p.path == project.path)?;
+                Some(gradle_task_config(build, project, std::slice::from_ref(&task.name), settings))
+            }
+            // nodeConfig's runConfig arm: a saved `gradle` config runs with
+            // the toolbar toggles applied (withGradleOptions, model.ts:647-654).
+            Self::RunConfig { config, .. } => {
+                Some(with_gradle_options(config.clone(), settings, gradle_has_test_task(models)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// gradleTaskGroups, model.ts:277-289: alphabetical groups, "other" last;
+/// tasks alphabetical.
+pub fn gradle_task_groups(project: &GradleProject) -> Vec<(String, Vec<GradleTask>)> {
+    let mut groups: BTreeMap<String, Vec<GradleTask>> = BTreeMap::new();
+    for t in &project.tasks {
+        let g = if t.group.is_empty() { "other".to_string() } else { t.group.clone() };
+        groups.entry(g).or_default().push(t.clone());
+    }
+    let mut out: Vec<(String, Vec<GradleTask>)> = groups.into_iter().collect();
+    out.sort_by(|a, b| (a.0 == "other", &a.0).cmp(&(b.0 == "other", &b.0)));
+    for (_, tasks) in &mut out {
+        tasks.sort_by_key(|t| t.name.to_lowercase());
+    }
+    out
+}
+
+/// gradleProjectKey, model.ts:290-291: identity of a project within one
+/// independently linked build. JSON.stringify's shape verbatim so
+/// expansion sets survive model reloads.
+pub fn gradle_project_key(build: &GradleModel, project: &GradleProject) -> String {
+    format!("gradle:[\"{}\",\"{}\"]", build.dir, project.path)
+}
+
+/// gradleRoots, model.ts:304-309: each build's root project (or first).
+pub fn gradle_roots(models: &[GradleModel]) -> Vec<GradleNode> {
+    models
+        .iter()
+        .filter_map(|build| {
+            let root = build.projects.iter().find(|p| p.path == ":").or_else(|| build.projects.first())?;
+            Some(GradleNode::Project {
+                key: gradle_project_key(build, root),
+                build: build.clone(),
+                project: root.clone(),
+            })
+        })
+        .collect()
+}
+
+/// gradleSubprojects, model.ts:312-320: direct children of `path`.
+pub fn gradle_subprojects(model: &GradleModel, path: &str) -> Vec<GradleProject> {
+    model
+        .projects
+        .iter()
+        .filter(|p| {
+            if p.path == path || p.path == ":" {
+                return false;
+            }
+            let parent = match p.path.rfind(':') {
+                Some(at) if at > 0 => &p.path[..at],
+                _ => ":",
+            };
+            if parent == path {
+                return true;
+            }
+            // `include(":a:b")` without `:a`: shown under the root.
+            path == ":" && !model.projects.iter().any(|q| q.path == parent)
+        })
+        .cloned()
+        .collect()
+}
+
+/// gradleRunConfigs, model.ts:167-194: `gradle` configs whose directory is
+/// inside the deepest owning build.
+fn gradle_run_configs(
+    model: &GradleModel,
+    models: &[GradleModel],
+    configs: &[RunConfig],
+    root: &str,
+) -> Vec<RunConfig> {
+    let absolute = |path: &str| -> String {
+        if path.starts_with('/') || path.contains(':') && path.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            normalize_dir(path)
+        } else {
+            normalize_dir(&format!("{root}/{path}"))
+        }
+    };
+    configs
+        .iter()
+        .filter(|c| {
+            if c.kind != "gradle" {
+                return false;
+            }
+            let cwd = absolute(
+                &c.cwd.as_ref().map(|d| d.clone().into_path_buf().to_string_lossy().to_string()).unwrap_or_default(),
+            );
+            let contains = |dir: &str| cwd == dir || cwd.starts_with(&format!("{dir}/"));
+            let owner_depth = |build: &GradleModel| {
+                let dir = absolute(&build.dir);
+                if contains(&dir) { dir.split('/').count() } else { 0 }
+            };
+            let mut owners: Vec<&GradleModel> = models
+                .iter()
+                .filter(|build| {
+                    let dirs: Vec<&str> = std::iter::once(build.dir.as_str())
+                        .chain(build.projects.iter().map(|p| p.dir.as_str()))
+                        .collect();
+                    dirs.iter().any(|dir| contains(&absolute(dir)))
+                })
+                .collect();
+            owners.sort_by_key(|b| std::cmp::Reverse(owner_depth(b)));
+            owners.first().is_some_and(|o| o.dir == model.dir)
+        })
+        .cloned()
+        .collect()
+}
+
+/// gradleChildren, model.ts:322-356: Tasks folder, the root's run
+/// configurations, then the direct subprojects.
+pub fn gradle_children(
+    node: &GradleNode,
+    models: &[GradleModel],
+    configs: &[RunConfig],
+    root: &str,
+) -> Option<Vec<GradleNode>> {
+    match node {
+        GradleNode::Project { key, build, project } => {
+            let mut out =
+                vec![GradleNode::Tasks { key: format!("{key}:tasks"), build: build.clone(), project: project.clone() }];
+            if project.path == ":" {
+                let runs = gradle_run_configs(build, models, configs, root);
+                if !runs.is_empty() {
+                    out.push(GradleNode::RunConfigs { key: format!("{key}:runs"), configs: runs });
+                }
+            }
+            for sub in gradle_subprojects(build, &project.path) {
+                out.push(GradleNode::Project {
+                    key: gradle_project_key(build, &sub),
+                    build: build.clone(),
+                    project: sub,
+                });
+            }
+            Some(out)
+        }
+        GradleNode::Tasks { key, build, project } => Some(
+            gradle_task_groups(project)
+                .into_iter()
+                .map(|(group, tasks)| GradleNode::TaskGroup {
+                    key: format!("{key}:{group}"),
+                    build: build.clone(),
+                    project: project.clone(),
+                    group,
+                    tasks,
+                })
+                .collect(),
+        ),
+        GradleNode::TaskGroup { key, build, project, tasks, .. } => Some(
+            tasks
+                .iter()
+                .map(|task| GradleNode::Task {
+                    key: format!("{key}:{}", task.name),
+                    build: build.clone(),
+                    project: project.clone(),
+                    task: task.clone(),
+                })
+                .collect(),
+        ),
+        GradleNode::Task { .. } => None,
+        GradleNode::RunConfigs { key, configs } => Some(
+            configs
+                .iter()
+                .map(|config| GradleNode::RunConfig { key: format!("{key}:{}", config.id), config: config.clone() })
+                .collect(),
+        ),
+        GradleNode::RunConfig { .. } => None,
+    }
+}
+
+/// withGradleOptions, model.ts:647-654: the toggles applied to a saved
+/// configuration started from the tree.
+pub fn with_gradle_options(config: RunConfig, settings: &BuildSettings, has_test_task: bool) -> RunConfig {
+    let mut args = config.args.clone();
+    if settings.offline && !args.iter().any(|a| a == "--offline") {
+        args.push("--offline".into());
+    }
+    if settings.skip_tests && has_test_task && !excludes_test(&args) {
+        args.push("-x".into());
+        args.push("test".into());
+    }
+    if args == config.args { config } else { RunConfig { args, ..config } }
+}
+
+/// gradleTaskPath, model.ts:594-596: `:app:test` for task `test` of
+/// `:app`, plain `test` in the root project.
+pub fn gradle_task_path(project: &GradleProject, task: &str) -> String {
+    if project.path == ":" { task.into() } else { format!("{}:{}", project.path, task) }
+}
+
+/// gradleHasTestTask, model.ts:602-604.
+pub fn gradle_has_test_task(models: &[GradleModel]) -> bool {
+    models.iter().any(|m| m.projects.iter().any(|p| p.tasks.iter().any(|t| t.name == "test")))
+}
+
+/// Whether the command line already excludes the `test` task,
+/// excludesTest, model.ts:606-617.
+fn excludes_test(args: &[String]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let value = if a == "-x" || a == "--exclude-task" {
+            args.get(i + 1).map(String::as_str)
+        } else if let Some(rest) = a.strip_prefix("--exclude-task=") {
+            Some(rest)
+        } else {
+            a.strip_prefix("-x")
+        };
+        value == Some("test")
+    })
+}
+
+/// gradleTaskConfig, model.ts:621-646: the temporary configuration a task
+/// node runs, `gradle <tasks>` with `--offline` / `-x test` applied.
+pub fn gradle_task_config(
+    model: &GradleModel,
+    project: &GradleProject,
+    tasks: &[String],
+    settings: &BuildSettings,
+) -> RunConfig {
+    let mut args: Vec<String> = tasks
+        .iter()
+        .map(|t| if t.starts_with('-') || t.starts_with(':') { t.clone() } else { gradle_task_path(project, t) })
+        .collect();
+    if settings.offline && !args.iter().any(|a| a == "--offline") {
+        args.push("--offline".into());
+    }
+    if settings.skip_tests && gradle_has_test_task(std::slice::from_ref(model)) && !excludes_test(&args) {
+        args.push("-x".into());
+        args.push("test".into());
+    }
+    let names: Vec<&str> = tasks.iter().filter(|t| !t.starts_with('-')).map(String::as_str).collect();
+    RunConfig {
+        id: format!("gradle:task:[\"{}\",\"{}\"]:{}", model.dir, project.path, tasks.join(" ")),
+        name: format!("{} [{}]", project.name, names.join(",")),
+        kind: "gradle".into(),
+        command: model.command.clone(),
+        args,
+        cwd: Some(if model.dir.is_empty() { ".".into() } else { model.dir.clone().into() }),
+        env: BTreeMap::new(),
+        detected: false,
+        is_test: !settings.skip_tests
+            && names.iter().any(|t| {
+                let bare = t.rsplit(':').next().unwrap_or(t);
+                matches!(bare, "test" | "check" | "build" | "integrationTest")
+            }),
+        debug_adapter: None,
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
 /// The window's flattened visible rows (all nodes under the expansion set).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuildRow {
     pub node: BuildNode,
+    pub gradle: Option<GradleNode>,
     pub depth: usize,
 }
 
-fn flatten(model: &MavenModel, configs: &[RunConfig], expanded: &std::collections::BTreeSet<String>) -> Vec<BuildRow> {
+fn flatten(
+    tool: BuildToolKind,
+    maven: &MavenModel,
+    gradle: &[GradleModel],
+    root: &str,
+    configs: &[RunConfig],
+    expanded: &std::collections::BTreeSet<String>,
+) -> Vec<BuildRow> {
     fn walk(
         nodes: &[BuildNode],
         depth: usize,
-        model: &MavenModel,
+        maven: &MavenModel,
         configs: &[RunConfig],
         expanded: &std::collections::BTreeSet<String>,
         out: &mut Vec<BuildRow>,
     ) {
         for node in nodes {
-            out.push(BuildRow { node: node.clone(), depth });
-            if let Some(kids) = expanded.contains(node.key()).then(|| maven_children(node, model, configs)).flatten() {
-                walk(&kids, depth + 1, model, configs, expanded, out);
+            out.push(BuildRow { node: node.clone(), gradle: None, depth });
+            if let Some(kids) = expanded.contains(node.key()).then(|| maven_children(node, maven, configs)).flatten() {
+                walk(&kids, depth + 1, maven, configs, expanded, out);
+            }
+        }
+    }
+    fn walk_gradle(
+        nodes: &[GradleNode],
+        depth: usize,
+        models: &[GradleModel],
+        root: &str,
+        configs: &[RunConfig],
+        expanded: &std::collections::BTreeSet<String>,
+        out: &mut Vec<BuildRow>,
+    ) {
+        for node in nodes {
+            out.push(BuildRow {
+                node: BuildNode::RunConfigs { key: String::new(), configs: Vec::new() },
+                gradle: Some(node.clone()),
+                depth,
+            });
+            if let Some(kids) =
+                expanded.contains(node.key()).then(|| gradle_children(node, models, configs, root)).flatten()
+            {
+                walk_gradle(&kids, depth + 1, models, root, configs, expanded, out);
             }
         }
     }
     let mut rows = Vec::new();
-    walk(&maven_roots(model), 0, model, configs, expanded, &mut rows);
+    match tool {
+        BuildToolKind::Maven => walk(&maven_roots(maven), 0, maven, configs, expanded, &mut rows),
+        BuildToolKind::Gradle => walk_gradle(&gradle_roots(gradle), 0, gradle, root, configs, expanded, &mut rows),
+    }
     rows
 }
 
@@ -466,10 +813,13 @@ fn initial_expanded(model: &MavenModel, configs: &[RunConfig]) -> std::collectio
 pub enum BuildToolEvent {
     /// Start `config` (Run/Debug of a node, toolbar Run, context menu).
     Launch { config: Box<RunConfig>, debug: bool },
-    /// Open a file in the editor (Open pom.xml).
+    /// Open a file in the editor (Open pom.xml / build.gradle).
     OpenFile { path: PathBuf },
     /// Copy Coordinates of a dependency.
     CopyCoordinates { text: String },
+    /// Edit Configuration… of the selected saved configuration
+    /// (contextMenu's run.editConfigs row, BuildToolView.tsx:412).
+    EditConfig { id: String },
 }
 
 /// The sync state the banner shows, SyncState (store.ts:63-67).
@@ -482,12 +832,13 @@ pub struct Syncing {
 enum ModelState {
     Loading,
     Failed(String),
-    /// No pom detected: the honest empty state.
+    /// No pom / settings.gradle detected: the honest empty state.
     Empty,
     Loaded(MavenModel),
+    GradleLoaded(Vec<GradleModel>),
 }
 
-/// The Maven tool window (BuildToolView tool="maven").
+/// The Maven / Gradle tool window (BuildToolView tool="maven"|"gradle").
 pub struct BuildToolWindow {
     tool: BuildToolKind,
     theme: IslandsTheme,
@@ -504,6 +855,8 @@ pub struct BuildToolWindow {
     _load: Option<Task<()>>,
     _drain: Option<Task<()>>,
     _settings_file: Option<PathBuf>,
+    /// The opened project root (gradleChildren's `root`).
+    project_root: Option<String>,
 }
 
 impl EventEmitter<BuildToolEvent> for BuildToolWindow {}
@@ -514,10 +867,12 @@ fn settings_file(root: &std::path::Path) -> PathBuf {
     root.join(".openidea").join("build-tools.json")
 }
 
-/// The on-disk settings shape (the TS localStorage JSON, Maven arm only).
-#[derive(serde::Serialize, serde::Deserialize)]
+/// The on-disk settings shape (the TS localStorage JSON, one arm per tool).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct BuildSettingsFile {
     maven: BuildSettings,
+    #[serde(default)]
+    gradle: BuildSettings,
 }
 
 impl BuildToolWindow {
@@ -538,6 +893,7 @@ impl BuildToolWindow {
             _load: None,
             _drain: None,
             _settings_file: None,
+            project_root: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|window, cx| {
             window.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -567,9 +923,10 @@ impl BuildToolWindow {
         self.syncing.is_some()
     }
 
-    /// Whether a Maven model exists at all (the build.maven context gate).
+    /// Whether a model exists at all (the build.maven / build.gradle
+    /// context gate).
     pub fn has_projects(&self) -> bool {
-        matches!(self.state, ModelState::Loaded(_))
+        matches!(self.state, ModelState::Loaded(_) | ModelState::GradleLoaded(_))
     }
 
     pub fn settings(&self) -> &BuildSettings {
@@ -578,10 +935,13 @@ impl BuildToolWindow {
 
     /// Reload of the model and configs (loadModel, store.ts): build_model
     /// and run configs on the host runtime; the file settings load first.
+    /// The load's captured `tool` must ride the task; capture it up front.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.state = ModelState::Loading;
         cx.notify();
+        let tool = self.tool;
         let host = ipc::host(cx);
+        self.project_root = host.project(WindowRegistry::MAIN).ok().map(|p| p.root.to_string_lossy().to_string());
         let settings_file = self
             ._settings_file
             .clone()
@@ -591,7 +951,10 @@ impl BuildToolWindow {
             && let Ok(text) = std::fs::read_to_string(file)
             && let Ok(saved) = serde_json::from_str::<BuildSettingsFile>(&text)
         {
-            self.settings = saved.maven;
+            self.settings = match tool {
+                BuildToolKind::Maven => saved.maven,
+                BuildToolKind::Gradle => saved.gradle,
+            };
         }
         let runtime = host.runtime.clone();
         let host_model = host.clone();
@@ -611,13 +974,28 @@ impl BuildToolWindow {
             let _ = this.update(cx, move |window: &mut Self, cx| {
                 window.configs = configs;
                 match model {
-                    Ok(model) => match model.maven {
-                        None => window.state = ModelState::Empty,
-                        Some(maven) => {
-                            if !window.expanded_touched {
-                                window.expanded = initial_expanded(&maven, &window.configs);
+                    Ok(model) => match tool {
+                        BuildToolKind::Maven => match model.maven {
+                            None => window.state = ModelState::Empty,
+                            Some(maven) => {
+                                if !window.expanded_touched {
+                                    window.expanded = initial_expanded(&maven, &window.configs);
+                                }
+                                window.state = ModelState::Loaded(maven);
                             }
-                            window.state = ModelState::Loaded(maven);
+                        },
+                        BuildToolKind::Gradle => {
+                            if model.gradle.is_empty() {
+                                window.state = ModelState::Empty;
+                            } else {
+                                if !window.expanded_touched {
+                                    // initialExpanded, store.ts:689-693: the
+                                    // root project of every build.
+                                    window.expanded =
+                                        gradle_roots(&model.gradle).into_iter().map(|n| n.key().to_string()).collect();
+                                }
+                                window.state = ModelState::GradleLoaded(model.gradle);
+                            }
                         }
                     },
                     Err(e) => window.state = ModelState::Failed(e.to_string()),
@@ -656,19 +1034,28 @@ impl BuildToolWindow {
         }));
     }
 
-    /// maven.reload / the banner's Load Maven Changes button: build_sync on
-    /// the host runtime with the progress channel feeding the banner, the
-    /// refreshed model folding back (syncTool, store.ts:713).
+    /// maven.reload / gradle.reload and the banner's Load Maven / Gradle
+    /// Changes button: build_sync on the host runtime with the progress
+    /// channel feeding the banner, the refreshed model folding back
+    /// (syncTool, store.ts:713).
     pub fn sync(&mut self, cx: &mut Context<Self>) {
-        if self.syncing.is_some() || !matches!(self.state, ModelState::Loaded(_)) {
+        if self.syncing.is_some() || !matches!(self.state, ModelState::Loaded(_) | ModelState::GradleLoaded(_)) {
             return;
         }
+        let tool = self.tool;
+        let build_tool = match tool {
+            BuildToolKind::Maven => BuildTool::Maven,
+            BuildToolKind::Gradle => BuildTool::Gradle,
+        };
+        let sync_title = match tool {
+            BuildToolKind::Maven => "Syncing Maven projects",
+            BuildToolKind::Gradle => "Syncing Gradle projects",
+        };
         let host = ipc::host(cx);
         let request = ipc::next_request_id();
         let runtime = host.runtime.clone();
         let stream = ipc::Stream::new(cx, request);
-        let progress_state =
-            Arc::new(std::sync::Mutex::new(Syncing { message: "Reload Maven Projects".into(), fraction: None }));
+        let progress_state = Arc::new(std::sync::Mutex::new(Syncing { message: sync_title.into(), fraction: None }));
         let progress_notify = Arc::new(tokio::sync::Notify::new());
         let handler_state = progress_state.clone();
         let handler_notify = progress_notify.clone();
@@ -679,7 +1066,7 @@ impl BuildToolWindow {
             }
         }));
         let channel = stream.ops_channel::<SyncProgress>();
-        self.syncing = Some(Syncing { message: "Reload Maven Projects".into(), fraction: None });
+        self.syncing = Some(Syncing { message: sync_title.into(), fraction: None });
         self.sync_request = Some(request);
         cx.notify();
         let offline = self.settings.offline;
@@ -724,7 +1111,7 @@ impl BuildToolWindow {
                     ide_host::ops::build::build_sync(
                         &host,
                         WindowRegistry::MAIN,
-                        BuildTool::Maven,
+                        build_tool,
                         request,
                         offline,
                         profiles,
@@ -738,13 +1125,20 @@ impl BuildToolWindow {
             let _ = this.update(cx, move |window: &mut Self, cx| {
                 window.syncing = None;
                 window.sync_request = None;
-                if let Ok(model) = &result
-                    && let Some(maven) = &model.maven
-                {
-                    window.state = ModelState::Loaded(maven.clone());
-                }
-                if let Err(e) = result {
-                    tracing::warn!("Maven sync failed: {e}");
+                match &result {
+                    Ok(model) => match tool {
+                        BuildToolKind::Maven => {
+                            if let Some(maven) = &model.maven {
+                                window.state = ModelState::Loaded(maven.clone());
+                            }
+                        }
+                        BuildToolKind::Gradle => {
+                            if !model.gradle.is_empty() {
+                                window.state = ModelState::GradleLoaded(model.gradle.clone());
+                            }
+                        }
+                    },
+                    Err(e) => tracing::warn!("{tool:?} sync failed: {e}"),
                 }
                 cx.notify();
             });
@@ -799,17 +1193,46 @@ impl BuildToolWindow {
     fn persist_settings(&self) {
         if let Some(file) = &self._settings_file {
             let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
-            let saved = BuildSettingsFile { maven: self.settings.clone() };
+            // The other tool's choices ride along: read-modify-write keeps
+            // them (the TS localStorage kept one JSON per root).
+            let mut saved = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|t| serde_json::from_str::<BuildSettingsFile>(&t).ok())
+                .unwrap_or_default();
+            match self.tool {
+                BuildToolKind::Maven => saved.maven = self.settings.clone(),
+                BuildToolKind::Gradle => saved.gradle = self.settings.clone(),
+            }
             let _ = std::fs::write(file, serde_json::to_string(&saved).unwrap_or_default());
         }
     }
 
-    /// maven.expandAll / maven.collapseAll.
+    /// maven.expandAll / gradle.expandAll: every expandable key below the
+    /// roots (expandAll, index.ts:68-83).
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        if let ModelState::Loaded(model) = &self.state {
-            let model = model.clone();
-            let configs = self.configs.clone();
-            self.expanded = expandable_keys(&model, &configs);
+        match (&self.state, self.tool) {
+            (ModelState::Loaded(model), BuildToolKind::Maven) => {
+                let model = model.clone();
+                let configs = self.configs.clone();
+                self.expanded = expandable_keys(&model, &configs);
+            }
+            (ModelState::GradleLoaded(models), BuildToolKind::Gradle) => {
+                let models = models.clone();
+                let configs = self.configs.clone();
+                let root = self.project_root.clone().unwrap_or_default();
+                let mut set = std::collections::BTreeSet::new();
+                let mut stack = gradle_roots(&models);
+                while let Some(node) = stack.pop() {
+                    if let Some(kids) = gradle_children(&node, &models, &configs, &root)
+                        && !kids.is_empty()
+                    {
+                        set.insert(node.key().to_string());
+                        stack.extend(kids);
+                    }
+                }
+                self.expanded = set;
+            }
+            _ => {}
         }
         self.expanded_touched = true;
         cx.notify();
@@ -822,8 +1245,14 @@ impl BuildToolWindow {
     }
 
     fn rows(&self) -> Vec<BuildRow> {
+        let root = self.project_root.clone().unwrap_or_default();
         match &self.state {
-            ModelState::Loaded(model) => flatten(model, &self.configs, &self.expanded),
+            ModelState::Loaded(model) => {
+                flatten(BuildToolKind::Maven, model, &[], &root, &self.configs, &self.expanded)
+            }
+            ModelState::GradleLoaded(models) => {
+                flatten(BuildToolKind::Gradle, &MavenModel::default(), models, &root, &self.configs, &self.expanded)
+            }
             _ => Vec::new(),
         }
     }
@@ -832,6 +1261,12 @@ impl BuildToolWindow {
     pub fn selected_node(&self) -> Option<BuildNode> {
         let rows = self.rows();
         rows.get(self.selected?).map(|r| r.node.clone())
+    }
+
+    /// The selected Gradle node (the Gradle arm of selected_node).
+    pub fn selected_gradle(&self) -> Option<GradleNode> {
+        let rows = self.rows();
+        rows.get(self.selected?).and_then(|r| r.gradle.clone())
     }
 
     /// The selected Maven project, the context menu's pom owner.
@@ -847,6 +1282,13 @@ impl BuildToolWindow {
     fn activate_row(&mut self, idx: usize, cx: &mut Context<Self>) {
         let rows = self.rows();
         let Some(row) = rows.get(idx) else { return };
+        if let Some(gradle) = &row.gradle
+            && let ModelState::GradleLoaded(models) = &self.state
+            && let Some(config) = gradle.run_config(models, &self.settings)
+        {
+            cx.emit(BuildToolEvent::Launch { config: Box::new(config), debug: false });
+            return;
+        }
         match &row.node {
             BuildNode::Profile { profile, .. } => {
                 let profile = profile.clone();
@@ -897,6 +1339,16 @@ impl BuildToolWindow {
         let spacing = IslandsTheme::SPACING;
         let prefix = self.tool.prefix();
         let syncing = self.syncing.is_some();
+        let maven = self.tool == BuildToolKind::Maven;
+        let reload_title = if maven {
+            if syncing { "Stop Reloading Maven Projects" } else { "Reload All Maven Projects" }
+        } else if syncing {
+            "Stop Reloading Gradle Projects"
+        } else {
+            "Reload All Gradle Projects"
+        };
+        let run_title = if maven { "Run Maven Build" } else { "Run Gradle Task" };
+        let execute_title = if maven { "Execute Maven Goal…" } else { "Execute Gradle Task…" };
         let mut bar = div()
             .id("build-toolbar")
             .flex_none()
@@ -908,8 +1360,7 @@ impl BuildToolWindow {
             .border_b_1()
             .border_color(theme.hairline())
             .role(gpui_kit::gpui::accesskit::Role::Toolbar)
-            .aria_label(tx.tx("Maven actions", &[]));
-        let reload_title = if syncing { "Stop Reloading Maven Projects" } else { "Reload All Maven Projects" };
+            .aria_label(tx.tx(if maven { "Maven actions" } else { "Gradle actions" }, &[]));
         bar = bar.child(self.toolbar_button(
             "reload",
             &tx.tx(reload_title, &[]),
@@ -917,33 +1368,38 @@ impl BuildToolWindow {
             if syncing { Some(format!("{prefix}.cancelReload")) } else { None },
             format!("{prefix}.reload"),
         ));
-        bar = bar.child(self.toolbar_button(
-            "generate-sources",
-            &tx.tx("Generate Sources and Update Folders For All Projects", &[]),
-            false,
-            None,
-            format!("{prefix}.generateSources"),
-        ));
-        bar = bar.child(self.toolbar_button(
-            "add",
-            &tx.tx("Add Maven Projects", &[]),
-            false,
-            None,
-            format!("{prefix}.addProjects"),
-        ));
-        bar = bar.child(self.toolbar_button(
-            "run",
-            &tx.tx("Run Maven Build", &[]),
-            false,
-            None,
-            format!("{prefix}.executeGoal"),
-        ));
+        if maven {
+            bar = bar.child(self.toolbar_button(
+                "generate-sources",
+                &tx.tx("Generate Sources and Update Folders For All Projects", &[]),
+                false,
+                None,
+                format!("{prefix}.generateSources"),
+            ));
+            bar = bar.child(self.toolbar_button(
+                "add",
+                &tx.tx("Add Maven Projects", &[]),
+                false,
+                None,
+                format!("{prefix}.addProjects"),
+            ));
+        } else {
+            bar = bar.child(self.toolbar_button(
+                "link",
+                &tx.tx("Link Gradle Projects", &[]),
+                false,
+                None,
+                format!("{prefix}.linkProjects"),
+            ));
+        }
+        bar =
+            bar.child(self.toolbar_button("run", &tx.tx(run_title, &[]), false, None, format!("{prefix}.executeTask")));
         bar = bar.child(self.toolbar_button(
             "run-anything",
-            &tx.tx("Execute Maven Goal…", &[]),
+            &tx.tx(execute_title, &[]),
             false,
             None,
-            format!("{prefix}.executeGoal"),
+            format!("{prefix}.executeTask"),
         ));
         bar = bar.child(self.toolbar_button(
             "offline",
@@ -980,13 +1436,15 @@ impl BuildToolWindow {
             None,
             format!("{prefix}.collapseAll"),
         ));
-        bar = bar.child(self.toolbar_button(
-            "settings",
-            &tx.tx("Maven Settings…", &[]),
-            false,
-            None,
-            format!("{prefix}.settings"),
-        ));
+        if maven {
+            bar = bar.child(self.toolbar_button(
+                "settings",
+                &tx.tx("Maven Settings…", &[]),
+                false,
+                None,
+                format!("{prefix}.settings"),
+            ));
+        }
         bar.into_any_element()
     }
 
@@ -1074,24 +1532,63 @@ impl BuildToolWindow {
                     .into_any_element();
             }
             if let Some(error) = &model.sync_error {
-                let first = error.lines().next().unwrap_or_default().to_string();
-                let needs_jdk = error.contains("JDK");
-                return div()
-                    .id("build-error-banner")
-                    .flex_none()
-                    .min_h(px(row_height()))
-                    .flex()
-                    .items_center()
-                    .gap(px(spacing.one))
-                    .px(px(spacing.two))
-                    .border_b_1()
-                    .border_color(theme.hairline())
-                    .child(Label::new(first).text_color(theme.danger()))
-                    .when(needs_jdk, |el| el.child(self.banner_button("java.downloadJdk", tx.tx("Download JDK…", &[]))))
-                    .into_any_element();
+                return self.error_banner(error, tx, &theme, spacing);
+            }
+        }
+        if let ModelState::GradleLoaded(models) = &self.state {
+            for model in models {
+                if model.stale {
+                    return div()
+                        .id("build-stale-banner")
+                        .flex_none()
+                        .h(px(row_height()))
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .px(px(spacing.two))
+                        .border_b_1()
+                        .border_color(theme.hairline())
+                        .child(
+                            Label::new(tx.tx("Build files changed since the last reload", &[]))
+                                .text_color(theme.ink_secondary()),
+                        )
+                        .child(self.banner_button("gradle.reload", tx.tx("Load Gradle Changes", &[])))
+                        .into_any_element();
+                }
+            }
+            for model in models {
+                if let Some(error) = &model.sync_error {
+                    return self.error_banner(error, tx, &theme, spacing);
+                }
             }
         }
         div().into_any_element()
+    }
+
+    /// BuildBanner's sync-error row (BuildToolView.tsx:296+): the first
+    /// line plus the Download JDK fix the error text asks for.
+    fn error_banner(
+        &self,
+        error: &str,
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+        theme: &IslandsTheme,
+        spacing: crate::theme::Spacing,
+    ) -> AnyElement {
+        let first = error.lines().next().unwrap_or_default().to_string();
+        let needs_jdk = error.contains("JDK");
+        div()
+            .id("build-error-banner")
+            .flex_none()
+            .min_h(px(row_height()))
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .border_b_1()
+            .border_color(theme.hairline())
+            .child(Label::new(first).text_color(theme.danger()))
+            .when(needs_jdk, |el| el.child(self.banner_button("java.downloadJdk", tx.tx("Download JDK…", &[]))))
+            .into_any_element()
     }
 
     fn banner_button(&self, action: &'static str, label: String) -> impl IntoElement {
@@ -1114,6 +1611,142 @@ impl BuildToolWindow {
             .on_click(move |_: &ClickEvent, _window, _cx: &mut App| {
                 crate::actions::push(crate::actions::ShellAction::BuildToolAction { id: action.to_string() });
             })
+    }
+
+    /// The row's context menu, contextMenu (BuildToolView.tsx:398-474):
+    /// Run/Debug of a runnable node, Edit Configuration… of a saved one,
+    /// the project node's tool rows, Copy Coordinates of a dependency.
+    /// The selected row is what the menu acts on (the shell's single
+    /// selection stands in for the TS multi-selection).
+    fn build_context_menu(&mut self, idx: usize, mut menu: PopupMenu, cx: &mut Context<Self>) -> PopupMenu {
+        let tx = i18n::text_catalogs(cx);
+        let rows = self.rows();
+        let Some(row) = rows.get(idx) else { return menu };
+        let node = row.node.clone();
+        let gradle = row.gradle.clone();
+        let settings = self.settings.clone();
+        let config = match (&gradle, &self.state) {
+            (Some(gradle), ModelState::GradleLoaded(models)) => gradle.run_config(models, &settings),
+            _ => match (&self.state, &node) {
+                (ModelState::Loaded(model), node) => node.run_config(model, &settings),
+                _ => None,
+            },
+        };
+        let is_run_config = matches!(&gradle, Some(GradleNode::RunConfig { .. }));
+        if let Some(config) = &config {
+            menu = menu
+                .item(PopupMenuItem::new(tx.tx("Run '{name}'", &[("name", &config.name)])).on_click({
+                    let config = config.clone();
+                    let weak = cx.entity().downgrade();
+                    move |_, _, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(BuildToolEvent::Launch { config: Box::new(config.clone()), debug: false })
+                        })
+                        .ok();
+                    }
+                }))
+                .item(PopupMenuItem::new(tx.tx("Debug '{name}'", &[("name", &config.name)])).on_click({
+                    let config = config.clone();
+                    let weak = cx.entity().downgrade();
+                    move |_, _, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(BuildToolEvent::Launch { config: Box::new(config.clone()), debug: true })
+                        })
+                        .ok();
+                    }
+                }))
+                .separator()
+                .item(
+                    // A saved configuration edits itself; a temporary one
+                    // offers the same row (the TS routes Create Run
+                    // Configuration…; the shell's edit dialog covers both).
+                    PopupMenuItem::new(tx.tx("Edit Configuration…", &[])).on_click({
+                        let id = config.id.clone();
+                        let weak = cx.entity().downgrade();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| cx.emit(BuildToolEvent::EditConfig { id: id.clone() })).ok();
+                        }
+                    }),
+                );
+            let _ = is_run_config;
+        }
+        match &node {
+            BuildNode::Project { project, .. } => {
+                menu = menu
+                    .item(self.menu_run_action(tx, "Unlink Maven Projects", "maven.unlinkProjects"))
+                    .item({
+                        let weak = cx.entity().downgrade();
+                        let root = self.project_root.clone().unwrap_or_default();
+                        // Open pom.xml resolves the pom like mavenPomAtPath:
+                        // absolute when the model carries a project root.
+                        let path = if project.project_root.is_some() {
+                            std::path::PathBuf::from(&project.pom)
+                        } else {
+                            std::path::PathBuf::from(format!("{root}/{}", project.pom.trim_start_matches('/')))
+                        };
+                        PopupMenuItem::new(tx.tx("Open pom.xml", &[])).on_click(move |_, _, cx| {
+                            weak.update(cx, |_, cx| cx.emit(BuildToolEvent::OpenFile { path: path.clone() })).ok();
+                        })
+                    })
+                    .item(self.menu_run_action(tx, "Reload All Maven Projects", "maven.reload"))
+                    .item(self.menu_run_action(tx, "Generate Sources and Update Folders", "maven.generateSources"))
+                    .item(self.menu_run_action(tx, "Execute Maven Goal…", "maven.executeGoal"))
+                    .item(self.menu_run_action(tx, "Analyze Dependencies…", "maven.analyzeDependencies"));
+            }
+            BuildNode::Dependencies { .. } => {
+                menu = menu.item(self.menu_run_action(tx, "Analyze Dependencies…", "maven.analyzeDependencies"));
+            }
+            BuildNode::Dependency { dependency, .. } => {
+                let coords = [
+                    Some(dependency.group_id.clone()),
+                    Some(dependency.artifact_id.clone()),
+                    dependency.version.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(":");
+                let weak = cx.entity().downgrade();
+                menu = menu.item(PopupMenuItem::new(tx.tx("Copy Coordinates", &[])).on_click(move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(BuildToolEvent::CopyCoordinates { text: coords.clone() })).ok();
+                }));
+            }
+            _ => {}
+        }
+        if let Some(GradleNode::Project { project, .. }) = &gradle {
+            if let Some(file) = &project.build_file {
+                let weak = cx.entity().downgrade();
+                let root = self.project_root.clone().unwrap_or_default();
+                let path = if file.starts_with('/') {
+                    std::path::PathBuf::from(file)
+                } else {
+                    std::path::PathBuf::from(format!("{root}/{}", file.trim_start_matches('/')))
+                };
+                let file_name = file.rsplit('/').next().unwrap_or(file).to_string();
+                let label = format!("Open {file_name}");
+                menu = menu.item(PopupMenuItem::new(tx.tx(&label, &[])).on_click(move |_, _, cx| {
+                    weak.update(cx, |_, cx| cx.emit(BuildToolEvent::OpenFile { path: path.clone() })).ok();
+                }));
+            }
+            menu = menu
+                .item(self.menu_run_action(tx, "Reload Gradle Project", "gradle.reload"))
+                .item(self.menu_run_action(tx, "Execute Gradle Task…", "gradle.executeTask"))
+                .item(self.menu_run_action(tx, "Analyze Dependencies…", "gradle.analyzeDependencies"));
+        }
+        menu
+    }
+
+    /// One menu row that runs a registry action (the TS `{ kind: "action" }
+    /// items: the id's drain arm decides what happens).
+    fn menu_run_action(
+        &self,
+        tx: &ide_gpui::platform::i18n::TextCatalogs,
+        label: &str,
+        id: &'static str,
+    ) -> PopupMenuItem {
+        PopupMenuItem::new(tx.tx(label, &[])).on_click(move |_, _, _cx| {
+            crate::actions::push(crate::actions::ShellAction::BuildToolAction { id: id.to_string() })
+        })
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
@@ -1143,12 +1776,15 @@ impl BuildToolWindow {
                 .py(px(spacing.two))
                 .px(px(spacing.two))
                 .child(
-                    Label::new(tx.tx("No Maven projects", &[]))
-                        .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted()),
+                    Label::new(tx.tx(
+                        if self.tool == BuildToolKind::Maven { "No Maven projects" } else { "No Gradle projects" },
+                        &[],
+                    ))
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink_muted()),
                 )
                 .into_any_element(),
-            ModelState::Loaded(_) => {
+            ModelState::Loaded(_) | ModelState::GradleLoaded(_) => {
                 let rows = self.rows();
                 let mut list = div()
                     .id("build-rows")
@@ -1160,7 +1796,10 @@ impl BuildToolWindow {
                     .flex_col();
                 for (idx, row) in rows.iter().enumerate() {
                     let selected = self.selected == Some(idx);
-                    let detail = row_detail(&row.node, self.settings.skip_tests);
+                    let detail = row_detail(&row.node, self.settings.skip_tests)
+                        .or_else(|| gradle_row_detail(&row.gradle, self.settings.skip_tests));
+                    let label = row.gradle.as_ref().map(GradleNode::label).unwrap_or_else(|| row.node.label());
+                    let weak = cx.entity().downgrade();
                     let el = div()
                         .id(("build-row", idx))
                         .h(px(row_h))
@@ -1179,8 +1818,15 @@ impl BuildToolWindow {
                             cx.notify();
                             window.activate_row(idx, cx);
                         }))
+                        .context_menu(move |menu: PopupMenu, _window: &mut Window, cx: &mut Context<PopupMenu>| {
+                            let mut menu = Some(menu);
+                            let built = weak.update(cx, |window, cx| {
+                                window.build_context_menu(idx, menu.take().expect("closure runs once"), cx)
+                            });
+                            built.unwrap_or_else(|_| menu.take().expect("closure runs once"))
+                        })
                         .child(
-                            Label::new(row.node.label())
+                            Label::new(label)
                                 .id(("build-row-label", idx))
                                 .font_family(typography.font_ui)
                                 .text_size(px(typography.fs_small))
@@ -1222,6 +1868,16 @@ fn row_detail(node: &BuildNode, skip_tests: bool) -> Option<String> {
     }
 }
 
+/// NodeRow's gradle details (BuildToolView.tsx:316-328): the skip-tests
+/// strike-through marker rides the row detail; task descriptions ride the
+/// label's tooltip (not in this slice).
+fn gradle_row_detail(gradle: &Option<GradleNode>, skip_tests: bool) -> Option<String> {
+    match gradle {
+        Some(GradleNode::Task { task, .. }) if skip_tests && task.name == "test" => Some("(skipped)".into()),
+        _ => None,
+    }
+}
+
 impl Render for BuildToolWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tx = i18n::text_catalogs(cx);
@@ -1246,11 +1902,14 @@ impl Render for BuildToolWindow {
                     .border_b_1()
                     .border_color(self.theme.hairline())
                     .child(
-                        Label::new(tx.tx("Maven projects", &[]))
-                            .id("build-title")
-                            .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
-                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
-                            .text_color(self.theme.ink_secondary()),
+                        Label::new(tx.tx(
+                            if self.tool == BuildToolKind::Maven { "Maven projects" } else { "Gradle projects" },
+                            &[],
+                        ))
+                        .id("build-title")
+                        .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                        .text_color(self.theme.ink_secondary()),
                     )
                     .role(gpui_kit::gpui::accesskit::Role::Heading),
             )
@@ -1368,5 +2027,91 @@ mod tests {
         let deps_key = "mvn:pom.xml:deps".to_string();
         assert!(keys.contains(&deps_key));
         assert!(keys.iter().all(|k| !k.starts_with("mvn:pom.xml:deps/g:a:")));
+    }
+
+    fn gradle_model() -> GradleModel {
+        let mut build = GradleModel { dir: "".into(), command: "gradle".into(), ..Default::default() };
+        build.projects = vec![
+            GradleProject {
+                path: ":".into(),
+                name: "root".into(),
+                dir: "".into(),
+                build_file: Some("build.gradle".into()),
+                ..Default::default()
+            },
+            GradleProject {
+                path: ":app".into(),
+                name: "app".into(),
+                dir: "app".into(),
+                tasks: vec![
+                    GradleTask { name: "test".into(), group: "verification".into(), description: None },
+                    GradleTask { name: "build".into(), group: "build".into(), description: None },
+                ],
+                ..Default::default()
+            },
+        ];
+        build
+    }
+
+    #[test]
+    fn gradle_roots_and_children_shape() {
+        let build = gradle_model();
+        let roots = gradle_roots(std::slice::from_ref(&build));
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].key(), format!("gradle:[\"{}\",\":\"]", build.dir));
+        let kids = gradle_children(&roots[0], std::slice::from_ref(&build), &[], "").unwrap();
+        // Tasks folder first, then the subproject; no run configs without
+        // saved gradle runs.
+        assert!(matches!(kids[0], GradleNode::Tasks { .. }));
+        assert!(matches!(kids[1], GradleNode::Project { .. }));
+    }
+
+    #[test]
+    fn gradle_task_groups_other_last() {
+        let project = GradleProject {
+            tasks: vec![
+                GradleTask { name: "z".into(), group: "other".into(), description: None },
+                GradleTask { name: "a".into(), group: "build".into(), description: None },
+            ],
+            ..Default::default()
+        };
+        let groups = gradle_task_groups(&project);
+        let names: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+        assert_eq!(names, ["build", "other"]);
+    }
+
+    #[test]
+    fn gradle_task_config_paths_and_toggles() {
+        let build = gradle_model();
+        let project = build.projects[1].clone();
+        let settings = BuildSettings { offline: true, skip_tests: true, ..Default::default() };
+        let config = gradle_task_config(&build, &project, &["test".into()], &settings);
+        assert_eq!(
+            config.args,
+            [":app:test".to_string(), "--offline".to_string(), "-x".to_string(), "test".to_string()]
+        );
+        assert_eq!(config.name, "app [test]");
+        assert!(!config.is_test);
+    }
+
+    #[test]
+    fn gradle_run_config_resolves_task_node() {
+        let build = gradle_model();
+        let models = vec![build.clone()];
+        let root = gradle_roots(&models).remove(0);
+        let kids = gradle_children(&root, &models, &[], "").unwrap();
+        let app =
+            kids.iter().find(|k| matches!(k, GradleNode::Project { project, .. } if project.path == ":app")).unwrap();
+        let tasks = gradle_children(app, &models, &[], "").unwrap().remove(0);
+        let groups = gradle_children(&tasks, &models, &[], "").unwrap();
+        let group = groups
+            .iter()
+            .find(|g| matches!(g, GradleNode::TaskGroup { group, .. } if group == "verification"))
+            .unwrap();
+        let task = gradle_children(group, &models, &[], "").unwrap().remove(0);
+        let config = task.run_config(&models, &BuildSettings::default()).unwrap();
+        assert_eq!(config.args, [":app:test".to_string()]);
+        assert_eq!(config.name, "app [test]");
+        assert!(config.is_test);
     }
 }

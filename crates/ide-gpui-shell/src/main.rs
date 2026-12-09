@@ -439,6 +439,7 @@ struct Shell {
     /// The Maven tool window (right slot, build-tools/index.ts:194's
     /// "maven"); mounted once, shown/hidden by right_window.
     maven: Option<Entity<ide_gpui_shell::build_tools::BuildToolWindow>>,
+    gradle: Option<Entity<ide_gpui_shell::build_tools::BuildToolWindow>>,
     /// The bottom-right balloon layer (Notifications.tsx Balloons, H4):
     /// mounted once, refreshed by the "notify" event drain.
     balloon_stack: Option<Entity<ide_gpui_shell::notifications::BalloonStack>>,
@@ -590,6 +591,7 @@ enum RightWindow {
     Agents,
     Notifications,
     Maven,
+    Gradle,
     Endpoints,
 }
 
@@ -602,6 +604,7 @@ impl RightWindow {
             Self::Agents => "agents",
             Self::Notifications => "notifications",
             Self::Maven => "maven",
+            Self::Gradle => "gradle",
             Self::Endpoints => "endpoints",
         }
         .to_string()
@@ -693,6 +696,7 @@ impl DockKind {
             Self::Right(RightWindow::Endpoints) => "right-endpoints",
             Self::Right(RightWindow::Notifications) => "right-notifications",
             Self::Right(RightWindow::Maven) => "right-maven",
+            Self::Right(RightWindow::Gradle) => "right-gradle",
             Self::Bottom(_) => "bottom",
         }
     }
@@ -1165,26 +1169,29 @@ impl Shell {
             &maven_pane,
             window,
             |shell, _, event: &ide_gpui_shell::build_tools::BuildToolEvent, window, cx| {
-                match event {
-                    ide_gpui_shell::build_tools::BuildToolEvent::Launch { config, debug: _ } => {
-                        // Run/Debug of a node: the same temporary start the run
-                        // pane's gutter rows use (run_temporary starts and shows
-                        // the pane).
-                        if let ShellState::Ready { run, .. } = &shell.state {
-                            run.update(cx, |pane, cx| pane.run_temporary(config.as_ref().clone(), window, cx));
-                        }
-                    }
-                    ide_gpui_shell::build_tools::BuildToolEvent::OpenFile { path } => {
-                        shell.open_editor(path.clone(), window, cx);
-                    }
-                    ide_gpui_shell::build_tools::BuildToolEvent::CopyCoordinates { text } => {
-                        cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text.clone()));
-                    }
-                }
+                shell.drain_build_tool_event(event, window, cx);
             },
         )
         .detach();
         self.maven = Some(maven_pane);
+        // The Gradle tool window (build-tools/index.ts:245): the same pane
+        // class, its Gradle arm; events route through the same drain.
+        let gradle_pane: Entity<ide_gpui_shell::build_tools::BuildToolWindow> = cx.new(|cx| {
+            ide_gpui_shell::build_tools::BuildToolWindow::new(
+                ide_gpui_shell::build_tools::BuildToolKind::Gradle,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(
+            &gradle_pane,
+            window,
+            |shell, _, event: &ide_gpui_shell::build_tools::BuildToolEvent, window, cx| {
+                shell.drain_build_tool_event(event, window, cx);
+            },
+        )
+        .detach();
+        self.gradle = Some(gradle_pane);
         // The Bookmarks tool window over the same shared list the panes
         // toggle (search/index.ts:260's "bookmarks"; a row jumps).
         let bookmarks_store = self.bookmarks.clone();
@@ -2140,6 +2147,10 @@ impl Shell {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
+            (RightWindow::Gradle, _) => match self.gradle.as_ref() {
+                Some(pane) => pane.read(cx).focus_handle(),
+                None => return,
+            },
             (RightWindow::Endpoints, _) => return,
             (RightWindow::Agents, _) => return,
         };
@@ -3082,26 +3093,40 @@ impl Shell {
     /// shell surface get the honest notice naming the missing op.
     fn run_build_tool_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         use ide_gpui_shell::build_tools::BuildToolKind;
-        let pane = match &self.maven {
-            Some(pane) => pane.clone(),
-            None => return,
-        };
         match id {
             "maven.show" => self.activate_right_window_on(RightWindow::Maven, window, cx),
+            "gradle.show" => self.activate_right_window_on(RightWindow::Gradle, window, cx),
+            _ => {}
+        }
+        let pane = match id.split_once('.') {
+            Some(("maven", _)) => self.maven.clone(),
+            Some(("gradle", _)) => self.gradle.clone(),
+            _ => None,
+        };
+        let Some(pane) = pane else { return };
+        match id {
             "maven.reload" => pane.update(cx, |pane, cx| pane.sync(cx)),
-            "maven.cancelReload" => pane.update(cx, |pane, cx| pane.cancel_sync(cx)),
-            "maven.toggleOffline" => pane.update(cx, |pane, cx| pane.toggle_offline(cx)),
-            "maven.toggleSkipTests" => pane.update(cx, |pane, cx| pane.toggle_skip_tests(cx)),
-            "maven.expandAll" => pane.update(cx, |pane, cx| pane.expand_all(cx)),
-            "maven.collapseAll" => pane.update(cx, |pane, cx| pane.collapse_all(cx)),
+            "gradle.reload" => pane.update(cx, |pane, cx| pane.sync(cx)),
+            "maven.cancelReload" | "gradle.cancelReload" => pane.update(cx, |pane, cx| pane.cancel_sync(cx)),
+            "maven.toggleOffline" | "gradle.toggleOffline" => pane.update(cx, |pane, cx| pane.toggle_offline(cx)),
+            "maven.toggleSkipTests" | "gradle.toggleSkipTests" => {
+                pane.update(cx, |pane, cx| pane.toggle_skip_tests(cx))
+            }
+            "maven.expandAll" | "gradle.expandAll" => pane.update(cx, |pane, cx| pane.expand_all(cx)),
+            "maven.collapseAll" | "gradle.collapseAll" => pane.update(cx, |pane, cx| pane.collapse_all(cx)),
             // The action registry's ids keep their names; the pane's
-            // BuildToolKind arm (W6-2 Gradle) reuses this same route.
+            // BuildToolKind arm reuses this same route.
             "maven.generateSources" => self.build_tool_notice("generateSources", window, cx),
             "maven.addProjects" | "maven.unlinkProjects" => {
                 self.build_tool_notice("build.addProjects/unlinkProjects", window, cx)
             }
-            "maven.executeGoal" => self.build_tool_notice("build.executeGoal", window, cx),
-            "maven.analyzeDependencies" => self.build_tool_notice("build.analyzeDependencies", window, cx),
+            "gradle.linkProjects" | "gradle.unlinkProjects" => {
+                self.build_tool_notice("build.linkProjects/unlinkProjects", window, cx)
+            }
+            "maven.executeGoal" | "gradle.executeTask" => self.build_tool_notice("build.executeGoal", window, cx),
+            "maven.analyzeDependencies" | "gradle.analyzeDependencies" => {
+                self.build_tool_notice("build.analyzeDependencies", window, cx)
+            }
             "maven.settings" => self.build_tool_notice("build.settings", window, cx),
             // The pane's banner pushes the id family through the same
             // drain (Download JDK routes to the shell overlay).
@@ -3111,6 +3136,51 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// A build tool pane's events (the tree/mod.rs event drain): Launch
+    /// starts the config (Run through the run pane, Debug through the
+    /// debug pane), OpenFile the editor, CopyCoordinates the clipboard,
+    /// EditConfig opens the edit dialog on the saved configuration
+    /// (contextMenu's run.editConfigs row).
+    fn drain_build_tool_event(
+        &mut self,
+        event: &ide_gpui_shell::build_tools::BuildToolEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ide_gpui_shell::build_tools::BuildToolEvent::Launch { config, debug } => {
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
+                let root = project.root.clone();
+                if *debug {
+                    let debug = match &self.state {
+                        ShellState::Ready { debug, .. } => debug.clone(),
+                        _ => return,
+                    };
+                    self.show_bottom_window(BottomWindow::Debug, window, cx);
+                    debug.update(cx, |pane, cx| pane.start(config.as_ref().clone(), root, BTreeMap::new(), window, cx));
+                } else {
+                    let run = match &self.state {
+                        ShellState::Ready { run, .. } => run.clone(),
+                        _ => return,
+                    };
+                    self.show_bottom_window(BottomWindow::Run, window, cx);
+                    run.update(cx, |pane, cx| pane.run_temporary(config.as_ref().clone(), window, cx));
+                }
+            }
+            ide_gpui_shell::build_tools::BuildToolEvent::OpenFile { path } => {
+                self.open_editor(path.clone(), window, cx);
+            }
+            ide_gpui_shell::build_tools::BuildToolEvent::CopyCoordinates { text } => {
+                cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text.clone()));
+            }
+            ide_gpui_shell::build_tools::BuildToolEvent::EditConfig { id } => {
+                // run.editConfigs routed at the node's saved configuration:
+                // the dialog opens with it selected.
+                self.open_edit_configs_for(Some(id.clone()), window, cx);
+            }
+        }
     }
 
     /// The maven.* rows whose ops have no shell surface yet: the honest
@@ -7790,15 +7860,19 @@ impl Shell {
     }
 
     fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target =
+            if let ShellState::Ready { run, .. } = &self.state { run.read(cx).selected_config_id() } else { None };
+        self.open_edit_configs_for(target, window, cx);
+    }
+
+    /// The edit dialog with an explicit target (the build tool tree's
+    /// Edit Configuration… row routes at the node's saved configuration).
+    fn open_edit_configs_for(&mut self, target: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit_configs.is_some() {
             return;
         }
-        let (configs, target) = if let ShellState::Ready { run, .. } = &self.state {
-            let target = run.read(cx).selected_config_id();
-            (run.read(cx).config_list(), target)
-        } else {
-            (Vec::new(), None)
-        };
+        let configs =
+            if let ShellState::Ready { run, .. } = &self.state { run.read(cx).config_list() } else { Vec::new() };
         let dialog = cx.new(|cx| {
             ide_gpui_shell::run::edit_dialog_ui::EditConfigsDialog::new(configs, target.as_deref(), window, cx)
         });
@@ -17664,6 +17738,11 @@ impl Render for Shell {
                             .as_ref()
                             .map(|pane| pane.clone().into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
+                        RightWindow::Gradle => self
+                            .gradle
+                            .as_ref()
+                            .map(|pane| pane.clone().into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
                         RightWindow::Endpoints => {
                             let ShellState::Ready { endpoints, .. } = &self.state else { unreachable!() };
                             endpoints.clone().into_any_element()
@@ -17675,6 +17754,7 @@ impl Render for Shell {
                                 RightWindow::Agents => "Agents",
                                 RightWindow::Notifications => "Notifications",
                                 RightWindow::Maven => "Maven",
+                                RightWindow::Gradle => "Gradle",
                                 RightWindow::Endpoints => "Endpoints",
                             }
                             .into(),
@@ -17743,6 +17823,15 @@ impl Render for Shell {
                             move |window, cx| {
                                 shell.update(cx, |shell, cx| {
                                     shell.activate_right_window_on(RightWindow::Maven, window, cx)
+                                });
+                            }
+                        },
+                        self.right_window == Some(RightWindow::Gradle),
+                        {
+                            let shell = cx.entity();
+                            move |window, cx| {
+                                shell.update(cx, |shell, cx| {
+                                    shell.activate_right_window_on(RightWindow::Gradle, window, cx)
                                 });
                             }
                         },
@@ -19100,6 +19189,7 @@ fn main() {
                         state: ShellState::Opening,
                         right_window: None,
                         maven: None,
+            gradle: None,
                         maximized_dock: None,
                         chrome_hide_focus: cx.focus_handle(),
                         chrome_maximize_focus: cx.focus_handle(),
@@ -20036,6 +20126,7 @@ mod tests {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             state: ShellState::Opening,
             maven: None,
+            gradle: None,
             goto_dialog: None,
             refactor_dialog: None,
             usages: None,
