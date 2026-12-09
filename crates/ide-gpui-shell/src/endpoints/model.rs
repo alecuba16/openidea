@@ -262,14 +262,15 @@ pub fn module_of(root: &Path, path: &Path, project_name: &str) -> String {
 
 /// Reads the route-source texts the backend hands out (ops/routes.rs) into
 /// entries: Spring first (Java/Kotlin), then Flask / FastAPI, then Laravel /
-/// Symfony. Each source's module comes from its path. Plain data over texts,
-/// unit-testable without a host.
+/// Symfony, then ASP.NET Core. Each source's module comes from its path.
+/// Plain data over texts, unit-testable without a host.
 pub fn scan_endpoints(
     root: &Path,
     project_name: &str,
     spring: &[(String, String)],
     python: &[(String, String)],
     php: &[(String, String)],
+    aspnet: &[(String, String)],
 ) -> Vec<EndpointEntry> {
     let mut out = Vec::new();
     for (path, text) in spring {
@@ -289,6 +290,31 @@ pub fn scan_endpoints(
         for route in php_routes(path, text) {
             out.push(endpoint_entry(path, &module, route));
         }
+    }
+    // ASP.NET Core routes cross files (a controller's template, a group's
+    // prefix, conventional patterns), so the whole project parses at once.
+    let files: Vec<super::aspnet::AspnetFile> = aspnet
+        .iter()
+        .enumerate()
+        .map(|(i, (path, text))| {
+            let rel =
+                Path::new(path).strip_prefix(root).map(|r| r.display().to_string()).unwrap_or_else(|_| path.clone());
+            super::aspnet::parse_aspnet(i, path, &rel, text)
+        })
+        .collect();
+    for route in super::aspnet::aspnet_routes(&files) {
+        let module = module_of(root, Path::new(&route.path), project_name);
+        out.push(EndpointEntry {
+            method: route.method,
+            framework: "ASP.NET Core".to_string(),
+            handler: Some(route.handler),
+            url: route.url,
+            controller: route.controller,
+            path: route.path,
+            line: route.line,
+            col: route.col,
+            module: module.to_string(),
+        });
     }
     out.sort_by(|a, b| (&a.url, &a.method, &a.controller).cmp(&(&b.url, &b.method, &b.controller)));
     out

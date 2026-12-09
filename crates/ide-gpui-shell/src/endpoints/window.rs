@@ -791,10 +791,11 @@ pub async fn load_endpoints(
             let spring = ide_host::ops::routes::spring_route_sources(&host, WindowRegistry::MAIN).await?;
             let python = ide_host::ops::routes::python_route_sources(&host, WindowRegistry::MAIN).await?;
             let php = ide_host::ops::routes::php_route_sources(&host, WindowRegistry::MAIN).await?;
+            let aspnet = ide_host::ops::routes::aspnet_route_sources(&host, WindowRegistry::MAIN).await?;
             let pair = |sources: Vec<ide_host::ops::routes::RouteSource>| -> Vec<(String, String)> {
                 sources.into_iter().map(|s| (s.path.display().to_string(), s.text)).collect()
             };
-            Ok(model::scan_endpoints(&root, &name, &pair(spring), &pair(python), &pair(php)))
+            Ok(model::scan_endpoints(&root, &name, &pair(spring), &pair(python), &pair(php), &pair(aspnet)))
         })
         .await
         .map_err(|e| ide_core::error::IdeError::internal(e.to_string()))?

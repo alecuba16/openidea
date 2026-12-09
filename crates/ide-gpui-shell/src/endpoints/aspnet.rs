@@ -22,9 +22,10 @@ pub struct AspnetRoute {
     pub controller: String,
     /// The action, a Minimal API's method group; empty for a lambda or a page.
     pub handler: String,
-    /// Path relative to its project folder, `/`-separated (the window reads
-    /// the entry's path from the caller).
+    /// Path relative to its project folder, `/`-separated.
     pub rel: String,
+    /// The absolute path the window reads for the entry.
+    pub path: String,
     pub line: u32,
     pub col: u32,
 }
@@ -80,7 +81,9 @@ struct Constant {
 
 /// One parsed source (AspnetFile).
 #[derive(Clone, Debug, Default)]
-struct AspnetFile {
+pub(crate) struct AspnetFile {
+    /// The absolute path the window reads for the entry.
+    path: String,
     /// Index into the files slice the project was built from (identity for
     /// the maps the project keeps).
     index: usize,
@@ -818,16 +821,18 @@ fn enclosing<'a>(classes: &'a [ClassDecl], offset: usize) -> Option<&'a ClassDec
 /// Parses one source (parseAspnet, routes.ts:408). `rel` is the path
 /// relative to its project folder, `/`-separated; the caller owns the
 /// absolute path.
-pub fn parse_aspnet(index: usize, rel: &str, text: &str) -> AspnetFile {
+pub(crate) fn parse_aspnet(index: usize, path: &str, rel: &str, text: &str) -> AspnetFile {
     if rel.to_ascii_lowercase().ends_with(".csproj") {
-        return AspnetFile { index, rel: rel.to_string(), csproj: true, ..Default::default() };
+        return AspnetFile { index, path: path.to_string(), rel: rel.to_string(), csproj: true, ..Default::default() };
     }
     if rel.to_ascii_lowercase().ends_with(".cshtml") {
         let page = page_directive(text);
         let model = model_directive(text);
         return AspnetFile {
             index,
+            path: path.to_string(),
             rel: rel.to_string(),
+            code: text.to_string(),
             page: page.map(|(template, offset)| (template, offset, model)),
             ..Default::default()
         };
@@ -845,7 +850,17 @@ pub fn parse_aspnet(index: usize, rel: &str, text: &str) -> AspnetFile {
         });
         at = value_end + 1;
     }
-    AspnetFile { index, rel: rel.to_string(), code, strings, classes, constants, page: None, csproj: false }
+    AspnetFile {
+        index,
+        path: path.to_string(),
+        rel: rel.to_string(),
+        code,
+        strings,
+        classes,
+        constants,
+        page: None,
+        csproj: false,
+    }
 }
 
 /// A found `const string X = …;` (parseAspnet's regex).
@@ -1685,6 +1700,7 @@ fn controller_routes(project: &AspnetProject) -> Vec<AspnetRoute> {
                             controller: decl.name.clone(),
                             handler: method.name.clone(),
                             rel: project.files[method.file].rel.clone(),
+                            path: project.files[method.file].path.clone(),
                             line,
                             col,
                         });
@@ -2120,9 +2136,7 @@ fn minimal_api_routes(
                 Some(start) => prefixes_of(project, file_index, (start, name_at), 0, start, memo),
                 None => vec![Some(String::new())],
             };
-            let at = position(&project.files[file_index].code, open.saturating_sub(map_name.len() + 1));
-            let _ = at;
-            let (line, col) = position(file_text_of(project, file_index), name_at + 1);
+            let (line, col) = position(&project.files[file_index].code, name_at + 1);
             for prefix in prefixes {
                 let Some(prefix) = prefix else { continue };
                 out.push(AspnetRoute {
@@ -2136,7 +2150,8 @@ fn minimal_api_routes(
                         .or_else(|| enclosing(&file.classes, open).map(|c| c.name.clone()))
                         .unwrap_or_else(|| "Program".to_string()),
                     handler: group.as_ref().map(|(_, n)| n.clone()).unwrap_or_default(),
-                    rel: String::new(),
+                    rel: file.rel.clone(),
+                    path: file.path.clone(),
                     line,
                     col,
                 });
@@ -2161,7 +2176,7 @@ fn minimal_api_routes(
             }
             None => vec![Some(String::new())],
         };
-        let (line, col) = position(file_text_of(project, file_index), open.saturating_sub("MapMethods".len() + 1));
+        let (line, col) = position(&project.files[file_index].code, open.saturating_sub("MapMethods".len() + 1));
         for prefix in prefixes {
             let Some(prefix) = prefix else { continue };
             for verb in &verbs {
@@ -2176,7 +2191,8 @@ fn minimal_api_routes(
                         .or_else(|| enclosing(&file.classes, open).map(|c| c.name.clone()))
                         .unwrap_or_else(|| "Program".to_string()),
                     handler: group.as_ref().map(|(_, n)| n.clone()).unwrap_or_default(),
-                    rel: String::new(),
+                    rel: file.rel.clone(),
+                    path: file.path.clone(),
                     line,
                     col,
                 });
@@ -2217,7 +2233,8 @@ fn page_routes(file: &AspnetFile) -> Vec<AspnetRoute> {
         url: normalize_template(&combine(&base, template)),
         controller: if model.is_empty() { format!("{name}Model") } else { model.clone() },
         handler: String::new(),
-        rel: String::new(),
+        rel: file.rel.clone(),
+        path: file.path.clone(),
         line,
         col,
     }]
@@ -2237,8 +2254,8 @@ fn find_folder(lower: &str, folder: &str) -> Option<usize> {
 }
 
 /// Every ASP.NET Core route of the sources (aspnetRoutes, routes.ts:611).
-/// Each (rel, text) pair is one source; `parse_aspnet` made the files.
-pub fn aspnet_routes(files: &[AspnetFile], texts: &[&str]) -> Vec<AspnetRoute> {
+/// `parse_aspnet` made the files; each carries its own masked code.
+pub(crate) fn aspnet_routes(files: &[AspnetFile]) -> Vec<AspnetRoute> {
     let mut memo = HashMap::new();
     let project = AspnetProject::new(files);
     let mut out = controller_routes(&project);
@@ -2246,14 +2263,7 @@ pub fn aspnet_routes(files: &[AspnetFile], texts: &[&str]) -> Vec<AspnetRoute> {
         out.extend(minimal_api_routes(&project, file_index, &mut memo));
         out.extend(page_routes(&files[file_index]));
     }
-    let _ = texts;
     out
-}
-
-/// The source text of a file, for the route positions. The caller hands
-/// the texts in the same order as the files.
-fn file_text_of<'a>(project: &'a AspnetProject, index: usize) -> &'a str {
-    project.files.get(index).map(|f| f.code.as_str()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2262,9 +2272,8 @@ mod tests {
 
     fn routes_of(rels: &[(&str, &str)]) -> Vec<AspnetRoute> {
         let files: Vec<AspnetFile> =
-            rels.iter().enumerate().map(|(i, (rel, text))| parse_aspnet(i, rel, text)).collect();
-        let texts: Vec<&str> = rels.iter().map(|(_, t)| *t).collect();
-        aspnet_routes(&files, &texts)
+            rels.iter().enumerate().map(|(i, (rel, text))| parse_aspnet(i, rel, rel, text)).collect();
+        aspnet_routes(&files)
     }
 
     /// A controller's attribute route with the `[controller]` token
