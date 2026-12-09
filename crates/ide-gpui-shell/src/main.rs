@@ -278,6 +278,9 @@ struct Shell {
     /// The MCP tool-confirmation dialog (mcp/index.ts's McpConfirmHost),
     /// fed by IdeEvent::McpRequest through the shell's confirm queue.
     mcp_confirm_dialog: Option<Entity<ide_gpui_shell::overlays::mcp_confirm::McpConfirmDialog>>,
+    /// The Project view's Delete confirm dialog (operations.ts
+    /// deleteSelection's confirmChecked), over the tree's pending Delete.
+    delete_confirm_dialog: Option<Entity<ide_gpui_shell::overlays::delete_confirm::DeleteConfirmDialog>>,
     /// The pending MCP confirm requests (useMcpConfirms's queue), fed by
     /// the "mcpRequest" event drain.
     mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue,
@@ -2240,6 +2243,32 @@ impl Shell {
                 );
                 shell.refresh_notifications(cx);
             }
+            ProjectTreeEvent::DeleteConfirmRequested(path) => {
+                // confirmChecked (operations.ts:508-527): the modal over
+                // the tree's armed pending Delete; the answer routes back
+                // through delete_answered (run or drop).
+                use ide_gpui_shell::overlays::delete_confirm::{DeleteConfirmDialog, DeleteConfirmEvent};
+                if shell.delete_confirm_dialog.is_some() {
+                    return;
+                }
+                let dialog = cx.new(|cx| DeleteConfirmDialog::new(cx, &path));
+                let delete_path = path.clone();
+                cx.subscribe_in(&dialog, window, {
+                    let path = delete_path.clone();
+                    move |shell: &mut Shell, _, event: &DeleteConfirmEvent, window, cx| {
+                        let ok = matches!(event, DeleteConfirmEvent::Confirmed);
+                        if let ShellState::Ready { tree, .. } = &shell.state {
+                            tree.update(cx, |tree, cx| tree.delete_answered(&path, ok, cx));
+                        }
+                        shell.delete_confirm_dialog = None;
+                        shell.focus_editor_after_overlay(window, cx);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+                shell.delete_confirm_dialog = Some(dialog);
+            }
             ProjectTreeEvent::RunAction(id) => {
                 // The menu row's registered action, the titlebar menu's
                 // execute path (live context, registry resolution).
@@ -2247,6 +2276,14 @@ impl Shell {
                 if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
                     tracing::warn!("project tree menu action {id}: {e:?}");
                 }
+            }
+            ProjectTreeEvent::FileColorPick { path, dir, color } => {
+                // fileColor.ts setFileColor: the same settings write the
+                // tab menu's row runs (set_tab_file_color), over the
+                // tree row's path; the tree repaints its colour stripes
+                // on its own settings refresh.
+                shell.set_tab_file_color(path.clone(), color.as_deref(), window, cx);
+                let _ = dir;
             }
             ProjectTreeEvent::OptionChanged | ProjectTreeEvent::ExpandSelectedDone => {
                 // The tree repaints itself; nothing shell-side to do
@@ -23330,6 +23367,11 @@ impl Render for Shell {
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.delete_confirm_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.conflicts_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -24479,6 +24521,7 @@ fn main() {
                         lsp_question_dialog: None,
                         lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
             mcp_confirm_dialog: None,
+            delete_confirm_dialog: None,
             mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue::default(),
                         askpass_server: None,
                         cli_sign_in_dialog: None,
@@ -25441,6 +25484,7 @@ mod tests {
             lsp_question_dialog: None,
             lsp_question_queue: ide_gpui_shell::overlays::lsp_messages::LspQuestionQueue::default(),
             mcp_confirm_dialog: None,
+            delete_confirm_dialog: None,
             mcp_confirm_queue: ide_gpui_shell::overlays::mcp_confirm::McpConfirmQueue::default(),
             askpass_server: None,
             cli_sign_in_dialog: None,

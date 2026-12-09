@@ -8,6 +8,7 @@ pub mod cli_sign_in;
 pub mod conflicts;
 pub mod connect;
 pub mod date_range;
+pub mod delete_confirm;
 pub mod dialog_window;
 pub mod file_api_confirm;
 pub mod file_refactor;

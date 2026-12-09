@@ -79,6 +79,9 @@ impl GotoLineDialog {
         let prefill = initial.map(|(line, col)| format!("{}:{}", line + 1, col + 1)).unwrap_or_default();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
+            // GotoLineDialog.tsx:57: the empty-input placeholder spells the
+            // accepted form, `line[:column]`.
+            state.set_placeholder(i18n::text_catalogs(cx).tx("line[:column]", &[]).to_string(), window, cx);
             state.set_value(prefill, window, cx);
             state
         });

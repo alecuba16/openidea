@@ -69,6 +69,38 @@ pub fn to_lsp_range(range: &Range) -> LspRange {
     LspRange::new(to_lsp_position(&range.start), to_lsp_position(&range.end))
 }
 
+/// generate.ts isGenerateAction: kind `source.addTest`, or the title's
+/// GENERATE_TITLE patterns (generate|implement|override|declare missing
+/// methods|declare implicit copy/move|add test for/methods to ..
+/// implement/missing/derive/impl/getter/setter/constructor|create
+/// constructor/getter/setter), case-insensitive. A hand-rolled prefix
+/// scan, no regex dependency for six anchored alternatives.
+pub fn is_generate_action(action: &ide_lsp::types::CodeAction) -> bool {
+    if action.kind.as_deref() == Some("source.addTest") {
+        return true;
+    }
+    let title = action.title.to_ascii_lowercase();
+    let starts = title.trim_start();
+    if ["generate", "implement", "override"].iter().any(|p| starts.starts_with(p)) {
+        return true;
+    }
+    starts.starts_with("declare missing methods")
+        || starts.starts_with("declare implicit copy")
+        || starts.starts_with("declare implicit move")
+        || starts.starts_with("add test for")
+        || starts.starts_with("add methods to ")
+        || starts.starts_with("add missing")
+        || starts.starts_with("add derive")
+        || starts.starts_with("add impl")
+        || starts.starts_with("add getter")
+        || starts.starts_with("add setter")
+        || starts.starts_with("add constructor")
+        || starts.starts_with("create constructor")
+        || starts.starts_with("create getter")
+        || starts.starts_with("create setter")
+        || title.contains("methods to ") && title.contains(" implement")
+}
+
 fn to_lsp_position(pos: &Pos) -> Position {
     Position::new(pos.line, pos.col)
 }

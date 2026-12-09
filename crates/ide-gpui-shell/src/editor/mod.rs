@@ -1134,6 +1134,11 @@ pub struct EditorPane {
     /// sibling list), held while open.
     crumb_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     crumb_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// code.generate's popup (actions.ts:551 runKindAction's list): the
+    /// generate-filtered rows the caret's servers answer, held while open.
+    generate_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    /// show_generate_menu's in-flight fetch (cx.spawn into Option).
+    _generate_task: Option<gpui_kit::Task<()>>,
     /// Where the open gutter menu anchors (window space, the right-click).
     gutter_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
     /// editor.increaseFontSize/decreaseFontSize (actions.ts:1663/:1671):
@@ -1398,6 +1403,8 @@ impl EditorPane {
             gutter_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             crumb_menu: None,
             crumb_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            generate_menu: None,
+            _generate_task: None,
             font_zoom: 0,
         }
     }
@@ -5333,15 +5340,155 @@ impl EditorPane {
         self._goto = Some(goto);
     }
 
-    /// code.generate (lsp/actions.ts:551): the kit's code-action menu, the
-    /// same surface code.showIntentions opens (isGenerateAction's rows are
-    /// the server's source actions at the caret).
+    /// code.generate (actions.ts:551, runKindAction over isGenerateAction):
+    /// the caret's servers' actions filtered to generate rows, a popup
+    /// list like the TS openPopup. No rows or no server answers the
+    /// honest empty state ("Nothing to generate here") instead of a
+    /// fake list; the accept runs the same lsp_apply_code_action path
+    /// the kit menu uses.
     pub fn show_generate_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let PaneState::Ready { doc, editor, .. } = &self.state else { return };
         if !editor.read(cx).focus_handle(cx).contains_focused(window, cx) {
             return;
         }
-        window.dispatch_action(Box::new(gpui_kit::component::input::ToggleCodeActions), cx);
+        if self.generate_menu.is_some() {
+            self.generate_menu = None;
+            cx.notify();
+            return;
+        }
+        if self._generate_task.is_some() {
+            return;
+        }
+        // The caret range fetchActions runs with: the selection, the caret
+        // case collapsed (intentions.ts offsetsToRange).
+        let pos = editor.read(cx).cursor_position();
+        let range = ide_core::Range::new(
+            ide_core::Pos::new(pos.line, pos.character),
+            ide_core::Pos::new(pos.line, pos.character),
+        );
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        self._generate_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // The op runs on the host runtime like every lsp request
+            // (code_actions.rs:206); the GPUI-side task only awaits.
+            let actions = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_code_actions(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        doc_id,
+                        range,
+                        Vec::new(),
+                    )
+                    .await
+                })
+                .await
+                .map_err(|e| {
+                    tracing::warn!("generate fetch join: {e}");
+                })
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let _ = this.update_in(cx, move |pane: &mut EditorPane, window, cx| {
+                pane._generate_task = None;
+                pane.open_generate_popup(actions, window, cx);
+            });
+        }));
+    }
+
+    /// runKindAction's popup step: the generate rows (generate.ts
+    /// isGenerateAction: kind source.addTest or the title patterns) as a
+    /// menu, the empty state row when none answered. TS applies a single
+    /// enabled row directly; the port always lists (the kit popup's
+    /// accept path is shared with every row).
+    fn open_generate_popup(
+        &mut self,
+        actions: Vec<ide_lsp::types::CodeAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        let rows: Vec<ide_lsp::types::CodeAction> =
+            actions.into_iter().filter(code_actions::is_generate_action).collect();
+        let tx = i18n::text_catalogs(cx);
+        let _ = tx.tx("Generate", &[]);
+        let weak = std::rc::Rc::new(cx.entity().downgrade());
+        let doc = self.doc_id();
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            if rows.is_empty() {
+                // The honest empty state (runKindAction's none hint), not a
+                // fake list; disabled so the row carries no click.
+                return menu.item(
+                    PopupMenuItem::new(i18n::text_catalogs(_cx).tx("Nothing to generate here", &[]).to_string())
+                        .disabled(true),
+                );
+            }
+            for action in rows {
+                let weak = weak.clone();
+                let Some(doc) = doc else { return menu };
+                menu = menu.item(PopupMenuItem::new(action.title.clone()).on_click(move |_, window, cx| {
+                    weak.update(cx, |pane, cx| {
+                        pane.generate_menu = None;
+                        pane.apply_generate_action(doc, action.clone(), window, cx);
+                    })
+                    .ok();
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.generate_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.generate_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// applyCodeAction over the picked row: the same host apply and
+    /// buffer refresh the kit menu's accept runs (code_actions.rs
+    /// perform_code_action).
+    fn apply_generate_action(
+        &mut self,
+        doc: DocId,
+        action: ide_lsp::types::CodeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = self.host.clone();
+        let host_2 = self.host.clone();
+        let runtime = self.runtime.clone();
+        let _ = window;
+        self._generate_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = async {
+                let outcome = runtime
+                    .spawn(async move {
+                        ide_host::ops::lsp::lsp_apply_code_action(&host, WindowRegistry::MAIN, doc, action).await
+                    })
+                    .await
+                    .map_err(anyhow::Error::new)??;
+                // The edit landed host-side; the kit buffer catches up through
+                // the snapshot refresh, the same out-of-band apply the kit
+                // menu's accept runs.
+                let _ = outcome;
+                let snapshot = runtime
+                    .spawn(async move { ide_host::ops::doc::doc_snapshot(&host_2, WindowRegistry::MAIN, doc).await })
+                    .await
+                    .map_err(anyhow::Error::new)??;
+                let _ = snapshot;
+                anyhow::Ok(())
+            }
+            .await;
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                pane._generate_task = None;
+                cx.notify();
+            });
+            if let Err(e) = outcome {
+                tracing::warn!("generate apply: {e:?}");
+            }
+        }));
     }
 
     /// editor.toggleBreadcrumbs (actions.ts:1126, breadcrumbs.ts's
