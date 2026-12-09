@@ -72,6 +72,12 @@ pub fn maven_slot() -> StripeSlot {
     StripeSlot { id: "maven", label: "Maven" }
 }
 
+/// The right stripe's third real slot: the Endpoints tool window
+/// (EndpointsView.tsx:44 registerToolWindow id "endpoints", anchor right).
+pub fn endpoints_slot() -> StripeSlot {
+    StripeSlot { id: "endpoints", label: "Endpoints" }
+}
+
 /// The bottom-anchored tool windows with badge sources (run/index.ts:611,
 /// debugger/index.ts:106, code-insight/index.ts:104, todo/index.ts:18,
 /// vcs/index.ts:175, services/index.ts:83). Each pane is live in the shell.
@@ -123,6 +129,7 @@ pub fn slot_by_id(id: &str) -> Option<StripeSlot> {
         "agents" => Some(agents_slot()),
         "notifications" => Some(notifications_slot()),
         "maven" => Some(maven_slot()),
+        "endpoints" => Some(endpoints_slot()),
         "run" => Some(run_slot()),
         "debug" => Some(debug_slot()),
         "problems" => Some(problems_slot()),
@@ -319,12 +326,24 @@ pub fn right_stripe(
     badge: Option<BadgeValue>,
     on_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
-    right_stripe_with_notifications(theme, focus, active, badge, on_activate, false, None, |_window, _cx| {})
+    right_stripe_with_notifications(
+        theme,
+        focus,
+        active,
+        badge,
+        on_activate,
+        false,
+        None,
+        |_window, _cx| {},
+        false,
+        |_window, _cx| {},
+    )
 }
 
 /// The full right stripe: the Agents button plus, when the Notifications
 /// tool window exists, a Notifications button with its own active state,
-/// unread-count badge and activation handler.
+/// unread-count badge and activation handler, and the Endpoints button
+/// (no badge; the window has none).
 #[allow(clippy::too_many_arguments)]
 pub fn right_stripe_with_notifications(
     theme: Theme,
@@ -335,6 +354,8 @@ pub fn right_stripe_with_notifications(
     notifications_active: bool,
     notifications_badge: Option<BadgeValue>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
     right_stripe_with_maven(
         theme,
@@ -345,6 +366,8 @@ pub fn right_stripe_with_notifications(
         notifications_active,
         notifications_badge,
         on_notifications_activate,
+        endpoints_active,
+        on_endpoints_activate,
         false,
         |_window, _cx| {},
     )
@@ -361,6 +384,8 @@ fn right_stripe_with_maven(
     notifications_active: bool,
     notifications_badge: Option<BadgeValue>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     maven_active: bool,
     on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
@@ -383,7 +408,8 @@ fn right_stripe_with_maven(
             notifications_badge,
             on_notifications_activate,
         ))
-        .child(stripe_slot_button(maven_slot(), theme, focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(maven_slot(), theme.clone(), focus, maven_active, None, on_maven_activate))
+        .child(stripe_slot_button(endpoints_slot(), theme, focus, endpoints_active, None, on_endpoints_activate))
         .into_any_element()
 }
 
@@ -399,6 +425,8 @@ pub fn right_stripe_with_build_tools(
     notifications_active: bool,
     notifications_badge: Option<BadgeValue>,
     on_notifications_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    endpoints_active: bool,
+    on_endpoints_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
     maven_active: bool,
     on_maven_activate: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
@@ -411,6 +439,8 @@ pub fn right_stripe_with_build_tools(
         notifications_active,
         notifications_badge,
         on_notifications_activate,
+        endpoints_active,
+        on_endpoints_activate,
         maven_active,
         on_maven_activate,
     )

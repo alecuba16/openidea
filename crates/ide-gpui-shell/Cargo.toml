@@ -20,6 +20,7 @@ ide-lsp = { path = "../ide-lsp" }
 ide-vfs = { path = "../ide-vfs" }
 ide-workspace = { path = "../ide-workspace" }
 ide-host = { path = "../ide-host" }
+ide-http = { path = "../ide-http" }
 ide-scaffold.workspace = true
 ide-sdk.workspace = true
 ide-agent = { path = "../ide-agent" }

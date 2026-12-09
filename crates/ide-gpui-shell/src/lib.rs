@@ -7,6 +7,7 @@ pub mod database;
 pub mod debugger;
 pub mod diff;
 pub mod editor;
+pub mod endpoints;
 pub mod find;
 pub mod github;
 pub mod gutter;
