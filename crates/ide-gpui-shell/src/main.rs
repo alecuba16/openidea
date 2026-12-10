@@ -12596,12 +12596,14 @@ impl Shell {
         let tx = i18n::text_catalogs(cx);
         let header = tx.tx("Stop Process", &[]);
         let stop_all = tx.tx("Stop All", &[]);
-        let combined = !run_stops.is_empty() && !sessions.is_empty();
+        // stopAction (index.ts:555-560): Stop All rides any chooser of
+        // two or more rows, whatever kinds they are.
+        let total = run_stops.len() + sessions.len();
         let run_ids_all: Vec<ide_core::RunId> = run_stops.iter().map(|(id, _)| *id).collect();
         let debug_ids_all: Vec<DebugSessionId> = sessions.iter().map(|(id, _)| *id).collect();
         let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
             // stopAction (run/index.ts:548-559): the header names the
-            // group; combined lists end with a danger Stop All.
+            // group; two or more rows end with a danger Stop All.
             menu = menu.item(PopupMenuItem::label(header));
             for (id, name) in run_stops {
                 let host = host.clone();
@@ -12649,7 +12651,7 @@ impl Shell {
                     }
                 });
             }
-            if combined {
+            if total >= 2 {
                 menu = menu.item(PopupMenuItem::separator()).item(stop_all_click);
             }
             menu
@@ -27422,10 +27424,9 @@ impl Shell {
             }
             // run.stop (index.ts:749) and run.stopProcess (:757): the
             // pane's Stop row (stop_run on the live session); the port
-            // owns one run, so both land on it. With no run and live
-            // debug sessions, stopAction's stopProcess rows
-            // (debugger/index.ts:145-151, `parent == null`) apply: one
-            // session stops directly, several pick from a menu.
+            // owns one run, so both land on it. stopAction (index.ts:505-560)
+            // decides: one stoppable row stops directly, two or more pick
+            // from a chooser (Stop All included) with nothing pre-stopped.
             A::RunStop => {
                 let debug_stops: Vec<(DebugSessionId, String)> =
                     (if let ShellState::Ready { debug, .. } = &self.state { Some(debug.read(cx)) } else { None })
@@ -27444,28 +27445,33 @@ impl Shell {
                     None
                 })
                 .unwrap_or_default();
-                if debug_stops.is_empty() {
+                let total = run_stops.len() + debug_stops.len();
+                // stopAction (index.ts:540-546): a lone debug session stops
+                // directly; menuGroupItems's stopProcess rows
+                // (debugger/index.ts:146) and the Build row (index.ts:531-534)
+                // have no port surfaces, declared gaps.
+                if total == 0 {
                     if let ShellState::Ready { run, .. } = &self.state {
                         run.update(cx, |run, cx| run.stop(cx));
                     }
                     return;
                 }
-                // stopAction (run/index.ts:548-559): with several
-                // stoppable rows the chooser lists them all, Stop All
-                // included; one row stops directly.
-                if run_stops.is_empty() && debug_stops.len() == 1 {
+                if total == 1 {
                     let host = ipc::host(cx);
                     let runtime = host.runtime.clone();
-                    let id = debug_stops[0].0;
-                    runtime.spawn(async move {
-                        let _ = ide_host::ops::debug::debug_stop(&host, id).await;
-                    });
-                    return;
-                }
-                if !run_stops.is_empty() {
-                    if let ShellState::Ready { run, .. } = &self.state {
-                        run.update(cx, |run, cx| run.stop(cx));
+                    if let Some((id, _)) = run_stops.first() {
+                        let id = *id;
+                        let host = host.clone();
+                        runtime.spawn(async move {
+                            let _ = ide_host::ops::run::run_stop(&host, WindowRegistry::MAIN, id);
+                        });
+                    } else if let Some((id, _)) = debug_stops.first() {
+                        let id = *id;
+                        runtime.spawn(async move {
+                            let _ = ide_host::ops::debug::debug_stop(&host, id).await;
+                        });
                     }
+                    return;
                 }
                 self.open_debug_stop_menu(run_stops, debug_stops, window, cx);
             }
