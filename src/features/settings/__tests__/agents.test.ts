@@ -52,6 +52,7 @@ describe("agent chat settings", () => {
       placement: { topMenu: "left-before-project", panel: "current" },
       navigation: { click: "window" },
       panel: { scope: "all" },
+      swarm: { machines: {}, memberModels: {} },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -161,6 +162,31 @@ describe("agent chat settings", () => {
       misfirePolicy: "skip",
       autoCleanWorktrees: true,
       maxDirtyWorktrees: 50,
+    });
+  });
+});
+
+describe("swarm settings", () => {
+  it("keeps machines with this computer on by default and others only when turned on", () => {
+    const { swarm } = validateSettings({
+      agents: {
+        swarm: {
+          machines: {
+            local: { parallel: 99 },
+            legacy: { enabled: true, parallel: 3 },
+            b1: { parallel: 2, excludedAgents: ["gemini", 3], remoteRepoPath: " /srv/repos/app " },
+          },
+          memberModels: { codex: " gpt-5 ", claude: "" },
+        },
+      },
+    }).agents;
+    expect(swarm).toEqual({
+      machines: {
+        local: { enabled: true, parallel: 32 },
+        legacy: { enabled: true, parallel: 3 },
+        b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"], remoteRepoPath: "/srv/repos/app" },
+      },
+      memberModels: { codex: "gpt-5" },
     });
   });
 });

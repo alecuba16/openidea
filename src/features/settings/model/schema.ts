@@ -10,7 +10,13 @@ import { validateCMake, validateToolchains, type ToolchainValid } from "@/platfo
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type {
+  AgentSettings,
+  JsonSchemaMapping,
+  LanguageServerSettings,
+  Settings,
+  SwarmMachineSettings,
+} from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -351,6 +357,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     panel: {
       scope: "all",
     },
+    swarm: { machines: {}, memberModels: {} },
   },
   mcpServer: {
     enabled: false,
@@ -516,6 +523,29 @@ function agentPanelSettings(v: unknown): Required<Required<AgentSettings>["panel
   return {
     scope: oneOf(a.scope, ["current", "all"] as const, d.scope ?? "all"),
   };
+}
+
+function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
+  const a = obj(v);
+  const machines: Record<string, SwarmMachineSettings> = {};
+  for (const [name, raw] of Object.entries(obj(a.machines))) {
+    const m = obj(raw);
+    const remoteRepoPath =
+      typeof m.remoteRepoPath === "string" && m.remoteRepoPath.trim() ? m.remoteRepoPath.trim() : undefined;
+    machines[name] = {
+      enabled: bool(m.enabled, name === "local"),
+      parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
+      ...(Array.isArray(m.excludedAgents)
+        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        : {}),
+      ...(remoteRepoPath ? { remoteRepoPath } : {}),
+    };
+  }
+  const memberModels: Record<string, string> = {};
+  for (const [agent, model] of Object.entries(obj(a.memberModels))) {
+    if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
+  }
+  return { machines, memberModels };
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
@@ -698,6 +728,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       placement: agentPlacementSettings(agents.placement),
       navigation: agentNavigationSettings(agents.navigation),
       panel: agentPanelSettings(agents.panel),
+      swarm: agentSwarmSettings(agents.swarm),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

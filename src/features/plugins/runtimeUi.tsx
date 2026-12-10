@@ -1053,6 +1053,24 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }
+    if (r.kind === "mavenReload") {
+      if (!getAction("maven.reload")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.reload");
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenRun") {
+      if (!getAction("maven.pluginRun")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.pluginRun", {
+        pom: r.pom,
+        goals: r.goals,
+        debug: r.debug,
+        name: r.name ?? undefined,
+        saveConfiguration: r.saveConfiguration,
+      });
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
     const finish = (status: number | null, stopped: boolean) => {
       if (r.kind === "run") void pluginsBackend().finishOperation(r.operation, status, stopped);
       else if (stopped) void pluginsBackend().closeTerminalSession(r.operation);

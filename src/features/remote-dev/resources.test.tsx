@@ -261,6 +261,8 @@ describe("remote resources widget and dashboard", () => {
         source: "devcontainerRunArgs" as const,
         configPath: "/Users/me/app/.devcontainer/devcontainer.json",
       },
+      localOverride: null,
+      pendingLimitRemoval: null,
       usage: {
         cpuPerc: "25.00%",
         memUsage: "1.2GiB / 4GiB",
