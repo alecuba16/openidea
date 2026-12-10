@@ -7495,6 +7495,21 @@ fn install_app_chrome(cx: &App) {
     register(cx, hidden_spec("window.new", "New Window"));
     register(cx, hidden_spec_when("window.mergeAllWindows", "Merge All Project Windows", "projectOpen"));
     register(cx, hidden_spec_when("window.detachTab", "Move Tab to New Window", "windowGrouped"));
+    // window.setTabColor / selectTab / closeTab / closeOtherTabs /
+    // closeTabsToLeft / closeTabsToRight / reorderTabs (app/windows.ts:523-589,
+    // strip UI workbench/WindowGroupTabs.tsx): all ride the window-group
+    // model, which lives in the Tauri app's window_groups.rs, unreachable
+    // from the shell binary (no crate edge either way; the shell's windows
+    // are ide_gpui::platform::window::WindowRegistry labels, so
+    // windowGrouped never publishes, the :8508 note). The ids resolve so
+    // preset bindings and the parity audit pass; the rows stay inert.
+    register(cx, hidden_spec_when("window.setTabColor", "Change Project Color…", "windowGrouped"));
+    register(cx, hidden_spec_when("window.selectTab", "Select Project Tab", "windowGrouped"));
+    register(cx, hidden_spec_when("window.closeTab", "Close Project Tab", "windowGrouped"));
+    register(cx, hidden_spec_when("window.closeOtherTabs", "Close Other Project Tabs", "windowGrouped"));
+    register(cx, hidden_spec_when("window.closeTabsToLeft", "Close Project Tabs to the Left", "windowGrouped"));
+    register(cx, hidden_spec_when("window.closeTabsToRight", "Close Project Tabs to the Right", "windowGrouped"));
+    register(cx, hidden_spec_when("window.reorderTabs", "Reorder Project Tabs", "windowGrouped"));
     // workspace.open (windows.ts:485): the OS folder picker opening the
     // picked folder as a project.
     register(cx, spec("workspace.open", "Open Workspace…", None, None, ShellAction::OpenProject));
