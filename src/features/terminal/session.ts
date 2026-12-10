@@ -283,9 +283,7 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
 export type Dispose = boolean | "release";
 
 function endPty(id: number, how: Dispose) {
-  if (how === "release")
-    // Pending bindings regen: the generated list does not know term_release yet.
-    void invokeLocal<null>("term_release", { id }).catch(() => {});
+  if (how === "release") void commands.termRelease(id);
   else if (how) void commands.termKill(id);
 }
 
