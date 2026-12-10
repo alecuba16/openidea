@@ -14843,9 +14843,40 @@ impl Shell {
                                 shell.refresh_notifications(cx);
                                 shell.focus_editor_after_overlay(window, cx);
                             }
-                            MergeFromEvent::Failed { message } => {
-                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                            MergeFromEvent::Failed { title, message } => {
+                                ide_gpui_shell::notifications::notify(
+                                    NotificationLevel::Error,
+                                    title,
+                                    Some(message.clone()),
+                                );
                                 shell.refresh_notifications(cx);
+                            }
+                            MergeFromEvent::ConfirmSwitched => {
+                                // The switched-paths confirm (svnMergeFrom.tsx:135-138):
+                                // the shell's prompt overlay answers, yes proceeds
+                                // to the variant question.
+                                let t = i18n::text_catalogs(cx);
+                                let message = t
+                                    .tx(
+                                        "There are some switched paths in the working copy. Do you want to continue?",
+                                        &[],
+                                    )
+                                    .to_string();
+                                let title = shell
+                                    .merge_from_overlay
+                                    .as_ref()
+                                    .map(|overlay| overlay.read(cx).title().to_string())
+                                    .unwrap_or_default();
+                                shell.open_prompt(
+                                    ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message),
+                                    move |shell, _result, _window, cx| {
+                                        let Some(overlay) = shell.merge_from_overlay.clone() else { return };
+                                        overlay.update(cx, |overlay, cx| overlay.proceed_after_switched(cx));
+                                    },
+                                    |_, _, _| {},
+                                    window,
+                                    cx,
+                                );
                             }
                             MergeFromEvent::Closed => {
                                 shell.merge_from_overlay = None;

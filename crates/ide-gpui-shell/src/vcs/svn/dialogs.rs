@@ -918,14 +918,14 @@ impl SvnOverlay {
         if has_seeded {
             self.revision_input.update(cx, |state, cx| state.set_value(seeded, window, cx));
         }
-        // Destination Directory (chooseCheckoutDirectory, svnCheckout.tsx:818-824):
+        // Destination Directory (chooseCheckoutDirectory, svnCheckout.tsx:817-824):
         // the OS picker runs before the async work
         // (clone.rs:232-236 create_repository's shape).
         let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: None,
+            prompt: Some(i18n_catalog(cx, "Destination Directory").into()),
         });
         let is_root = self.browser_selected.as_ref().map(|(_, r)| *r).unwrap_or(true);
         let host = self.host.clone();
@@ -976,7 +976,8 @@ impl SvnOverlay {
             files: false,
             directories: true,
             multiple: false,
-            prompt: None,
+            // chooseCheckoutDirectory's title (svnCheckout.tsx:817).
+            prompt: Some(i18n_catalog(cx, "Destination Directory").into()),
         });
         let relative = self.checkout_relative_path.clone();
         self._load = Some(cx.spawn_in(window, async move |this, cx| {

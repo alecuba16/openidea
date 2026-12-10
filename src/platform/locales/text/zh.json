@@ -13844,5 +13844,19 @@
   "Read first {count} lines of {paths}": "读取 {paths} 的前 {count} 行",
   "Shell script": "Shell 脚本",
   "current folder": "当前目录",
-  "Background tasks · {count} running": "后台任务 · {count} 个运行中"
+  "Background tasks · {count} running": "后台任务 · {count} 个运行中",
+  "Select Compose File": "选择 Compose 文件",
+  "Choose a service": "选择服务",
+  "Destination Directory": "目标目录",
+  "Merge From failed": "合并自失败",
+  "Loading branches failed": "加载分支失败",
+  "There are some switched paths in the working copy. Do you want to continue?": "工作副本中有一些已切换的路径。要继续吗？",
+  "Merging r{revisionList} from {branch}": "正在从 {branch} 合并 r{revisionList}",
+  "Merging all from {branch}": "正在从 {branch} 合并全部",
+  "Runs the tests selected in the Unit Tests window, or all of them.": "运行单元测试窗口中选中的测试，未选中时运行全部测试。",
+  "Debugs the tests selected in the Unit Tests window, or all of them.": "调试单元测试窗口中选中的测试，未选中时调试全部测试。",
+  "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "使用覆盖率运行单元测试窗口中选中的测试，未选中时运行全部测试。",
+  "Builds the .NET test projects and lists their tests again.": "构建 .NET 测试项目并重新列出其中的测试。",
+  "Installs the CMake project (cmake --install) after building it": "构建后安装 CMake 项目（cmake --install）",
+  "CMake Install": "CMake 安装"
 }

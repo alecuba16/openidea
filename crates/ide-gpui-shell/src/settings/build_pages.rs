@@ -115,6 +115,78 @@ pub fn split_list(text: &str) -> Vec<String> {
     text.split_whitespace().map(|s| s.to_string()).filter(|s| !s.is_empty()).collect()
 }
 
+/// The Compose files a target with none set reads
+/// (DEFAULT_COMPOSE_FILES, runTargetsPaths.ts:18).
+const DEFAULT_COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+
+/// Service names of a Compose file: the keys right under the top-level
+/// `services:` mapping (composeServices, runTargetsPaths.ts:24-45). A
+/// line scan, not a YAML parser: enough for the block style Compose files
+/// are written in.
+pub fn compose_services(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut in_services = false;
+    let mut indent: Option<usize> = None;
+    for line in text.split(['\n', '\r']) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let lead = line.len() - trimmed.len();
+        if lead == 0 {
+            // TS `/^services\s*:\s*(#.*)?$/`: `services:` alone, an
+            // optional comment tail.
+            in_services = trimmed.starts_with("services") && trimmed["services".len()..].trim().starts_with(':') && {
+                let tail = trimmed["services".len()..].trim()[1..].trim();
+                tail.is_empty() || tail.starts_with('#')
+            };
+            indent = None;
+            continue;
+        }
+        if !in_services {
+            continue;
+        }
+        if indent.is_none() {
+            indent = Some(lead);
+        }
+        if indent != Some(lead) {
+            continue;
+        }
+        let body = trimmed.trim_end();
+        // A quoted key may hold a `:`; the quote pair wins
+        // (runTargetsPaths.ts:39 alternation).
+        let quote = body.starts_with('"').then(|| '"').or_else(|| body.starts_with('\'').then(|| '\''));
+        let (key, after_colon) = if let Some(quote) = quote
+            && let Some(close) = body[1..].find(quote)
+        {
+            (&body[..1 + close + 1], body[1 + close + 1..].strip_prefix(':'))
+        } else {
+            let colon = match body.find(':') {
+                Some(at) if at > 0 => at,
+                _ => continue,
+            };
+            (&body[..colon], Some(&body[colon + 1..]))
+        };
+        let Some(after) = after_colon else { continue };
+        // TS `(?:\s|$)` after the colon: a value or a comment tail both
+        // leave the key a service name; anything else is a mapping value.
+        if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let key = key.trim_end();
+        let name = key
+            .strip_prefix('"')
+            .and_then(|k| k.strip_suffix('"'))
+            .or_else(|| key.strip_prefix('\'').and_then(|k| k.strip_suffix('\'')))
+            .unwrap_or(key)
+            .trim();
+        if !name.is_empty() && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
 /// `user@host:port` with what is known (`sshLabel`, remoteSettings.ts:275).
 pub fn ssh_label(c: &ide_core::remote_settings::SshConfiguration) -> String {
     let host = c.host.trim();
@@ -1268,6 +1340,14 @@ pub struct RunTargetsPage {
     kind_select: Option<Entity<SelectState<Vec<String>>>>,
     default_select: Option<Entity<SelectState<Vec<String>>>>,
     ssh_select: Option<Entity<SelectState<Vec<String>>>>,
+    /// The Compose target's Service select (ServiceField,
+    /// RunTargetsBody.tsx:325-344), set once its files' services have
+    /// loaded; `None` keeps the Service text field.
+    service_select: Option<Entity<SelectState<Vec<String>>>>,
+    /// The services load task (useComposeServices, RunTargetsBody.tsx:303-323).
+    _services: Option<gpui_kit::Task<()>>,
+    /// The Compose files list field (ListField, RunTargetsBody.tsx:466-473).
+    compose_files_input: Option<Entity<InputState>>,
     focus_handle: FocusHandle,
 }
 
@@ -1288,6 +1368,9 @@ impl RunTargetsPage {
             kind_select: None,
             default_select: None,
             ssh_select: None,
+            service_select: None,
+            _services: None,
+            compose_files_input: None,
             focus_handle: cx.focus_handle(),
         };
         this.rebuild(window, cx);
@@ -1387,7 +1470,145 @@ impl RunTargetsPage {
         } else {
             self.ssh_select = None;
         }
+        // The Compose target's services (useComposeServices,
+        // RunTargetsBody.tsx:303-323): read the files, then the Service
+        // select replaces the text field once the names are in.
+        self.service_select = None;
+        self._services = None;
+        self.compose_files_input = if target.kind == RunTargetKind::Compose {
+            let input = field_state(target.compose_files.join(" "), window, cx);
+            cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+            Some(input)
+        } else {
+            None
+        };
+        if target.kind == RunTargetKind::Compose {
+            let host = ide_gpui::platform::ipc::host(cx);
+            let files = target.compose_files.clone();
+            let service = target.service.clone();
+            let selected_id = target.id.clone();
+            let root =
+                host.project(ide_gpui::platform::window::WindowRegistry::MAIN).ok().map(|p| p.root.to_path_buf());
+            self._services = Some(cx.spawn_in(window, async move |this, cx| {
+                let Some(root) = root else { return };
+                // The target's files, else the defaults
+                // (DEFAULT_COMPOSE_FILES, runTargetsPaths.ts:18); without
+                // files only the first default that exists is read.
+                let defaults = DEFAULT_COMPOSE_FILES.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+                let (list, first_only) = if files.is_empty() { (defaults, true) } else { (files.clone(), false) };
+                let paths = list
+                    .iter()
+                    .map(|f| {
+                        if f.starts_with('/') || f.starts_with('\\') || (f.len() > 1 && f.as_bytes()[1] == b':') {
+                            std::path::PathBuf::from(f)
+                        } else {
+                            root.join(f)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let Ok(texts) =
+                    ide_host::ops::fs::fs_read_texts(&host, ide_gpui::platform::window::WindowRegistry::MAIN, paths)
+                        .await
+                else {
+                    return;
+                };
+                let texts: Vec<&String> = if first_only {
+                    texts.iter().flatten().take(1).collect()
+                } else {
+                    texts.iter().flatten().collect()
+                };
+                let mut names: Vec<String> = Vec::new();
+                for text in texts {
+                    for name in compose_services(text) {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+                if names.is_empty() {
+                    return;
+                }
+                let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                    if this.current().is_none_or(|t| t.id != selected_id) {
+                        return;
+                    }
+                    this.set_service_select(names, service.clone(), window, cx);
+                    cx.notify();
+                });
+            }));
+        }
         self.rebuild_default_select(window, cx);
+    }
+
+    /// ServiceField's select (RunTargetsBody.tsx:327-341): the services
+    /// in order, the empty "Choose a service" first when nothing is set,
+    /// a service outside the list kept as its own option.
+    fn set_service_select(&mut self, names: Vec<String>, service: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut options = Vec::new();
+        if service.is_empty() {
+            options.push(i18n::text_catalogs(cx).tx("Choose a service", &[]).to_string());
+        } else if !names.contains(&service) {
+            options.push(service.clone());
+        }
+        options.extend(names.into_iter().filter(|n| *n != service));
+        let row = if service.is_empty() { 0 } else { options.iter().position(|n| *n == service).unwrap_or(0) };
+        let select =
+            cx.new(|cx| SelectState::new(options, Some(gpui_kit::base::IndexPath::default().row(row)), window, cx));
+        cx.subscribe(&select, |this, _, event: &SelectEvent<Vec<String>>, cx| {
+            if let SelectEvent::Confirm(Some(name)) = event {
+                let name = name.clone();
+                this.update_current(|t| t.service = name, cx);
+            }
+        })
+        .detach();
+        self.service_select = Some(select);
+    }
+
+    /// The Compose files field's Enter commit (ListField's onChange,
+    /// RunTargetsBody.tsx:466-470).
+    fn commit_compose_files(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.compose_files_input.clone() else { return };
+        let text = input.read(cx).value().to_string();
+        self.update_current(|t| t.compose_files = split_list(&text), cx);
+    }
+
+    /// ListField's `…` browse (RunTargetsBody.tsx:471-473): pick a file,
+    /// keep it project-relative (relativeToRoot, runTargetsPaths.ts:47-51).
+    fn browse_compose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = i18n::text_catalogs(cx).tx("Select Compose File", &[]);
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        let root = ide_gpui::platform::ipc::host(cx)
+            .project(ide_gpui::platform::window::WindowRegistry::MAIN)
+            .ok()
+            .map(|p| p.root.to_string_lossy().replace('\\', "/"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let value = path.to_string_lossy().replace('\\', "/");
+            let relative = match root.as_deref() {
+                Some(root) if !root.is_empty() => {
+                    let root = root.trim_end_matches('/');
+                    value
+                        .starts_with(&format!("{root}/"))
+                        .then(|| value[root.len() + 1..].to_string())
+                        .unwrap_or(value.clone())
+                }
+                _ => value.clone(),
+            };
+            let _ = this.update_in(cx, |this: &mut Self, window, cx| {
+                if let Some(input) = this.compose_files_input.clone() {
+                    input.update(cx, |state, cx| state.set_value(relative, window, cx));
+                }
+                this.commit_compose_files(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn rebuild_default_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1722,7 +1943,24 @@ impl Render for RunTargetsPage {
                     "PHP interpreter",
                 ]
             };
+            // The Service select, once the Compose files' services have
+            // loaded (ServiceField, RunTargetsBody.tsx:325-344); the text
+            // field stays the fallback while they load or when none read.
+            let service_select = is_compose.then(|| self.service_select.clone()).flatten();
             for (idx, label) in labels.iter().enumerate() {
+                if idx == 1
+                    && let Some(select) = &service_select
+                {
+                    detail = detail.child(form_row(
+                        "run-targets-field-service".into(),
+                        "Service",
+                        None,
+                        Select::new(select).h(px(FIELD_HEIGHT)),
+                        &theme,
+                        tx,
+                    ));
+                    continue;
+                }
                 if let Some(input) = self.fields.get(idx) {
                     let idx_for_commit = idx;
                     detail = detail.child(form_row(
@@ -1746,6 +1984,39 @@ impl Render for RunTargetsPage {
                         tx,
                     ));
                 }
+            }
+            if let Some(input) = self.compose_files_input.clone() {
+                detail = detail.child(form_row(
+                    "run-targets-field-compose-files".into(),
+                    "Compose files",
+                    Some("Relative to the project; empty uses the project's default file."),
+                    div()
+                        .flex()
+                        .gap(px(crate::theme::IslandsTheme::SPACING.one))
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                            if event.keystroke.key == "enter" {
+                                this.commit_compose_files(cx);
+                            }
+                        }))
+                        .child(
+                            Input::new(&input)
+                                .h(px(FIELD_HEIGHT))
+                                .bordered(true)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui)),
+                        )
+                        .child(toolbar_button(
+                            cx,
+                            "run-targets-browse-compose".into(),
+                            "Browse",
+                            false,
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.browse_compose_file(window, cx);
+                            }),
+                        )),
+                    &theme,
+                    tx,
+                ));
             }
             if is_ssh {
                 detail = detail.child(
@@ -1790,6 +2061,16 @@ mod tests {
     fn default_build_dir_follows_the_reference() {
         assert_eq!(default_build_dir("Debug"), "cmake-build-debug");
         assert_eq!(default_build_dir(""), "cmake-build-default");
+    }
+
+    #[test]
+    fn compose_services_reads_the_services_block() {
+        // composeServices (runTargetsPaths.ts:24-45).
+        let text = "version: \"3\"\nservices:\n  web:\n    image: nginx\n  \"db:1\":\n    image: postgres\n  worker: # comment\n    build: .\nvolumes:\n  data:\n";
+        assert_eq!(compose_services(text), vec!["web".to_string(), "db:1".to_string(), "worker".to_string()]);
+        // A mapping value is not a service name (`ports: 8080:80`).
+        assert!(compose_services("services:\n  web:\n    ports: 8080:80\n").iter().all(|n| n != "8080"));
+        assert!(compose_services("not_services:\n  web:\n").is_empty());
     }
 
     #[test]

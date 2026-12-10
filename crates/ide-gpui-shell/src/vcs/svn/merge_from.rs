@@ -81,9 +81,19 @@ impl MergeFromView {
 /// What the flow tells the shell (SvnEvent's shape).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeFromEvent {
-    Done { title: String },
-    Conflicts { title: String },
-    Failed { message: String },
+    Done {
+        title: String,
+    },
+    Conflicts {
+        title: String,
+    },
+    Failed {
+        title: String,
+        message: String,
+    },
+    /// The switched-paths confirm (svnMergeFrom.tsx:135-138): the shell's
+    /// prompt overlay answers; yes proceeds to the variant question.
+    ConfirmSwitched,
     Closed,
 }
 
@@ -166,6 +176,12 @@ impl MergeFromDialog {
         self.view.number()
     }
 
+    /// The flow's current heading (the confirm dialog's title,
+    /// svnMergeFrom.tsx:135).
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// The overlay's Esc seam (uitest svn_cancel).
     pub fn uitest_cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(MergeFromEvent::Closed);
@@ -185,10 +201,9 @@ impl MergeFromDialog {
     }
 
     /// mergeFrom (svnMergeFrom.tsx:120-145): the branch's source url and
-    /// the self-merge refusal. The switched-paths confirm and the
-    /// pre-1.5 format gate need working-copy info the reference fetches
-    /// separately (svnMergeFrom.tsx:129-141); the port always shows the
-    /// variant question instead of a second host round trip.
+    /// the self-merge refusal. A switched path inside the root asks the
+    /// confirm (svnMergeFrom.tsx:131-138) before the variant question;
+    /// the pre-1.5 format gate rides `svn_working_copy_info`'s formats.
     pub fn pick_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         let Some(layout) = self.layout.clone() else { return };
         self.branch = branch.clone();
@@ -200,6 +215,44 @@ impl MergeFromDialog {
             cx.notify();
             return;
         }
+        let host = self.host.clone();
+        let repo = self.repo.clone();
+        self.busy = true;
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let copies =
+                ops::svn_working_copy_info(&host, WindowRegistry::MAIN, ide_core::RequestId::next(), repo.clone())
+                    .await
+                    .unwrap_or_default();
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                let root = this.repo.clone().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                // svnMergeFrom.tsx:131-132: a switched copy inside the root
+                // (`root/...`), the root itself never counts.
+                let inside = copies.iter().any(|c| {
+                    c.is_switched
+                        && !c.root.is_empty()
+                        && c.root != root
+                        && (c.root.starts_with(&format!("{root}/")) || c.root.starts_with(&format!("{root}\\")))
+                });
+                if inside {
+                    cx.emit(MergeFromEvent::ConfirmSwitched);
+                } else {
+                    this.show_variant(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The variant question after the switched-paths answer (the confirm's
+    /// yes branch, svnMergeFrom.tsx:139-144).
+    pub fn proceed_after_switched(&mut self, cx: &mut Context<Self>) {
+        self.show_variant(cx);
+    }
+
+    fn show_variant(&mut self, cx: &mut Context<Self>) {
         self.view = MergeFromView::Variant;
         self.error = None;
         cx.notify();
@@ -245,6 +298,18 @@ impl MergeFromDialog {
     }
 
     fn load_layout(&mut self, cx: &mut Context<Self>) {
+        self.load_layout_inner(false, cx);
+    }
+
+    /// The branch list's Refresh (svnMergeFrom.tsx:106-113): reload the
+    /// layout from the repository again; a failure notifies
+    /// "Loading branches failed", the initial load's "Merge From failed"
+    /// (svnMergeFrom.tsx:61-63).
+    pub fn refresh_branches(&mut self, cx: &mut Context<Self>) {
+        self.load_layout_inner(true, cx);
+    }
+
+    fn load_layout_inner(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let host = self.host.clone();
         let repo = self.repo.clone();
         self._load = Some(cx.spawn(async move |this, cx| {
@@ -255,7 +320,16 @@ impl MergeFromDialog {
                         this.layout = Some(layout);
                         this.error = None;
                     }
-                    Err(e) => this.error = Some(e.message.clone()),
+                    Err(e) => {
+                        if refresh {
+                            let title = i18n_catalog(cx, "Loading branches failed").to_string();
+                            cx.emit(MergeFromEvent::Failed { title, message: e.message.clone() });
+                        } else {
+                            let title = i18n_catalog(cx, "Merge From failed").to_string();
+                            cx.emit(MergeFromEvent::Failed { title, message: e.message.clone() });
+                        }
+                        this.error = Some(e.message.clone());
+                    }
                 }
                 cx.notify();
             });
@@ -444,6 +518,8 @@ impl MergeFromDialog {
         let repo = self.repo.clone();
         let branch = url_tail(&self.branch);
         let revision_list = picked.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(",");
+        let branch_for_title = branch.clone();
+        let revision_list_for_title = revision_list.clone();
         self.busy = true;
         cx.notify();
         self._op = Some(cx.spawn(async move |this, cx| {
@@ -490,7 +566,24 @@ impl MergeFromDialog {
                         this.error = None;
                         cx.emit(MergeFromEvent::Done { title: title.to_string() });
                     }
-                    Err(e) => this.error = Some(e.message.clone()),
+                    Err(e) => {
+                        // runOp's error title (ops.ts:109/126):
+                        // the Merging description, " failed" after it.
+                        let description = if merge_all {
+                            t.tx("Merging all from {branch}", &[("branch", branch_for_title.as_str())])
+                        } else {
+                            t.tx(
+                                "Merging r{revisionList} from {branch}",
+                                &[
+                                    ("revisionList", revision_list_for_title.as_str()),
+                                    ("branch", branch_for_title.as_str()),
+                                ],
+                            )
+                        };
+                        let title = format!("{description} failed");
+                        this.error = None;
+                        cx.emit(MergeFromEvent::Failed { title, message: e.message.clone() });
+                    }
                 }
                 cx.notify();
             });
@@ -604,6 +697,11 @@ impl MergeFromDialog {
         list = list.child(self.row("merge-from-configure", "Configure Branches…".to_string(), cx, |_, cx| {
             cx.emit(MergeFromEvent::Closed);
             crate::actions::push(crate::actions::ShellAction::OpenSvnConfigureBranches);
+        }));
+        // The Refresh row (svnMergeFrom.tsx:106-113): reload the layout
+        // from the repository again.
+        list = list.child(self.row("merge-from-refresh", i18n_catalog(cx, "Refresh").to_string(), cx, |this, cx| {
+            this.refresh_branches(cx);
         }));
         if let Some(error) = self.error.clone() {
             list = list.child(

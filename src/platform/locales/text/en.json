@@ -9187,5 +9187,21 @@
   "Shell script": "Shell script",
   "current folder": "current folder",
   "Background tasks · {count} running": "Background tasks · {count} running",
-  "No recent repository URLs": "No recent repository URLs"
+  "No recent repository URLs": "No recent repository URLs",
+  "Select Compose File": "Select Compose File",
+  "Choose a service": "Choose a service",
+  "Destination Directory": "Destination Directory",
+  "Merge From failed": "Merge From failed",
+  "Loading branches failed": "Loading branches failed",
+  "There are some switched paths in the working copy. Do you want to continue?": "There are some switched paths in the working copy. Do you want to continue?",
+  "Merging r{revisionList} from {branch}": "Merging r{revisionList} from {branch}",
+  "Merging all from {branch}": "Merging all from {branch}",
+  "Runs the tests selected in the Unit Tests window, or all of them.": "Runs the tests selected in the Unit Tests window, or all of them.",
+  "Debugs the tests selected in the Unit Tests window, or all of them.": "Debugs the tests selected in the Unit Tests window, or all of them.",
+  "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "Runs the tests selected in the Unit Tests window, or all of them, with coverage.",
+  "Builds the .NET test projects and lists their tests again.": "Builds the .NET test projects and lists their tests again.",
+  "Installs the CMake project (cmake --install) after building it": "Installs the CMake project (cmake --install) after building it",
+  "CMake Install": "CMake Install",
+  "Compose files": "Compose files",
+  "Relative to the project; empty uses the project's default file.": "Relative to the project; empty uses the project's default file."
 }
