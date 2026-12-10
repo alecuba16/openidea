@@ -29,7 +29,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_scaffold::{Field, FieldKind, GeneratorInfo, Requirement, ScaffoldEvent, Values};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Dialog width (Dialog width={860}), clamped by the window.
@@ -176,6 +176,28 @@ struct FieldInput {
     subscription: gpui_kit::Subscription,
 }
 
+/// isModuleLocation (projectModules.ts:4-9): a module belongs to a strict
+/// subfolder of the root, never the root itself, a sibling or an ancestor,
+/// and no "."/".." segment sneaks past the prefix check.
+pub fn is_module_location(root: &Path, path: &Path) -> bool {
+    path != root
+        && path.starts_with(root)
+        && !path.components().any(|c| matches!(c.as_os_str().to_str(), Some(".") | Some("..")))
+}
+
+/// moduleBuildFiles (projectModules.ts:31-42): the generated build to
+/// link, a POM path for Maven and the build directory for Gradle.
+pub fn module_build_files(root: &str, path: &str, files: &[String]) -> (Option<String>, Option<String>) {
+    debug_assert!(is_module_location(Path::new(root.trim_end_matches('/')), Path::new(path.trim_end_matches('/'))));
+    let dir = path.trim_end_matches('/');
+    let maven = files.iter().any(|f| f == "pom.xml").then(|| format!("{dir}/pom.xml"));
+    let gradle = files
+        .iter()
+        .any(|f| ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].contains(&f.as_str()))
+        .then(|| dir.to_string());
+    (maven, gradle)
+}
+
 pub struct NewProjectOverlay {
     theme: IslandsTheme,
     host: Arc<ide_host::Host>,
@@ -251,8 +273,7 @@ impl NewProjectOverlay {
         let location = match directory {
             Some(dir) if !dir.trim().is_empty() => {
                 // NewModule.tsx:25: isSameOrInside(directory, root) else root.
-                let dir_path = PathBuf::from(dir.trim());
-                if dir_path.starts_with(&root) { dir } else { root_str.clone() }
+                if is_module_location(&root, Path::new(dir.trim())) { dir } else { root_str.clone() }
             }
             _ => root_str.clone(),
         };
@@ -502,11 +523,7 @@ impl NewProjectOverlay {
             // errors with isModuleLocation's rule (projectModules.ts:4-9):
             // a strict subfolder, no "."/".." segments.
             let value = self.location.read(cx).value().trim().to_string();
-            let target = PathBuf::from(value.trim_end_matches('/'));
-            if target == root.as_path()
-                || !target.starts_with(root)
-                || target.components().any(|c| matches!(c.as_os_str().to_str(), Some(".") | Some("..")))
-            {
+            if !is_module_location(root, Path::new(value.trim_end_matches('/'))) {
                 out.push(tx.tx("Create the module inside the opened project", &[]));
             }
         }
@@ -1790,6 +1807,34 @@ fn version_at_least(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_module_location_covers_the_ts_rules() {
+        // projectModules.ts:4-9 / projectModules.test.ts: inside, boundary,
+        // root itself, sibling, ancestor, dot segments.
+        assert!(is_module_location(Path::new("/p"), Path::new("/p/mod")));
+        assert!(is_module_location(Path::new("/p"), Path::new("/p/a/b")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p2")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p/../q")));
+    }
+
+    #[test]
+    fn module_build_files_matches_the_ts_shapes() {
+        // projectModules.ts:31-42: pom.xml links the POM path, any Gradle
+        // build file links the directory, neither for a plain folder.
+        let f = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["pom.xml", "src"]));
+        assert_eq!(maven.as_deref(), Some("/p/mod/pom.xml"));
+        assert_eq!(gradle, None);
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["settings.gradle.kts"]));
+        assert_eq!(maven, None);
+        assert_eq!(gradle.as_deref(), Some("/p/mod"));
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["src"]));
+        assert_eq!(maven, None);
+        assert_eq!(gradle, None);
+    }
 
     fn values(pairs: &[(&str, &str)]) -> Values {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

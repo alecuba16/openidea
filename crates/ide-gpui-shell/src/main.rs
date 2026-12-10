@@ -17679,15 +17679,11 @@ impl Shell {
                         .map(|entries| entries.into_iter().map(|e| e.name).collect::<Vec<_>>())
                         .unwrap_or_default();
                     // moduleBuildFiles (projectModules.ts:31-42).
-                    let maven =
-                        files.iter().any(|f| f == "pom.xml").then(|| format!("{}/pom.xml", dir_path.to_string_lossy()));
-                    let gradle = files
-                        .iter()
-                        .any(|f| {
-                            ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
-                                .contains(&f.as_str())
-                        })
-                        .then(|| dir_path.to_string_lossy().into_owned());
+                    let (maven, gradle) = ide_gpui_shell::new_project::module_build_files(
+                        &root.to_string_lossy(),
+                        &dir_path.to_string_lossy(),
+                        &files,
+                    );
                     let settings = ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN);
                     // withNewModule (projectModules.ts:15-30): the module
                     // entry, kept when it already exists.
