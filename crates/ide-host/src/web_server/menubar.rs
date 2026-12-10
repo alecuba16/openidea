@@ -13,16 +13,28 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
     NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
-use objc2_foundation::{NSData, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSData, NSString, NSURL};
 use std::path::PathBuf;
 
 use super::{MenubarHandle, WebServerConfig};
 
-/// Runs the web server with the status item on the main thread's AppKit event loop.
+/// Runs the web server with the menu bar status item when the process can own one.
+///
+/// Two macOS realities decide the path:
+/// - `-[NSApplication init]` reads the process bundle; without one (a bare CLI binary) SkyLight
+///   dereferences NULL and segfaults.
+/// - SystemUIServer gives status items only to processes with an app context, so a background-only
+///   CLI cannot host one even when AppKit calls succeed.
+/// A bundled server (an `.app` wrapper, `LSUIElement` so no Dock icon) takes the full menu bar;
+/// a bare binary falls back to running the server inline, with one stderr line saying why.
 pub fn run(config: WebServerConfig, base: PathBuf) -> i32 {
     let Some(mtm) = MainThreadMarker::new() else {
         return run_inline(config, base, None);
     };
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        eprintln!("menu bar item unavailable: run openidea-server from an app bundle to get one; serving without it");
+        return run_inline(config, base, None);
+    }
     let handle = MenubarHandle::new();
     let server_handle = handle.clone();
     std::thread::spawn(move || {
@@ -68,9 +80,24 @@ define_class!(
 
     unsafe impl NSObjectProtocol for MenuTarget {}
 
+    // Registered as the menu's delegate: AppKit calls `menuNeedsUpdate:` on every open, which
+    // refreshes the address row. Implemented inside `define_class!` (not as a bare trait impl)
+    // so the selector gets a real method IMP.
+    unsafe impl NSMenuDelegate for MenuTarget {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, _menu: &NSMenu) {
+            let title = match self.ivars().handle.info() {
+                Some(info) => format!("OpenIDEA server running on {}", info.address),
+                None => "OpenIDEA server starting...".to_owned(),
+            };
+            self.ivars().status_row.setTitle(&NSString::from_str(&title));
+        }
+    }
+
     impl MenuTarget {
         #[unsafe(method(openWebUI:))]
-        fn open_web_ui(&self) {
+        fn open_web_ui(&self, _sender: Option<&AnyObject>) {
+            let _ = _sender;
             if let Some(info) = self.ivars().handle.info() {
                 let url = NSString::from_str(&info.url);
                 if let Some(url) = NSURL::URLWithString(&url) {
@@ -80,21 +107,12 @@ define_class!(
         }
 
         #[unsafe(method(stopServer:))]
-        fn stop_server(&self) {
+        fn stop_server(&self, _sender: Option<&AnyObject>) {
+            let _ = _sender;
             self.ivars().handle.trigger_shutdown();
         }
     }
 );
-
-unsafe impl NSMenuDelegate for MenuTarget {
-    fn menuNeedsUpdate(&self, _menu: &NSMenu) {
-        let title = match self.ivars().handle.info() {
-            Some(info) => format!("OpenIDEA server running on {}", info.address),
-            None => "OpenIDEA server starting...".to_owned(),
-        };
-        self.ivars().status_row.setTitle(&NSString::from_str(&title));
-    }
-}
 
 impl MenuTarget {
     fn new(mtm: MainThreadMarker, handle: MenubarHandle, status_row: Retained<NSMenuItem>) -> Retained<Self> {
