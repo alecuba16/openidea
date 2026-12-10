@@ -288,7 +288,7 @@ fn loop_action(raw: &str, tx: &TextCatalogs) -> Option<Action> {
 }
 
 /// `programNames` (shellSummary.ts:96-110): the command names a long
-/// unknown statement still names — the first word of each command, over
+/// unknown statement still names the first word of each command, over
 /// `&&` segments and pipeline parts.
 fn program_names(raw: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -400,7 +400,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 /// `commandTitle` (shared.ts:73-82): the command without the `cd <dir> &&`
 /// agents put before every call (the task's own folder dropped, the
 /// summary applied), and the folder it moved to when that is not the
-/// task's own — the command is what tells calls apart.
+/// task's own, since the command is what tells calls apart.
 pub fn command_title(
     task_cwd: Option<&str>,
     title: Option<&str>,

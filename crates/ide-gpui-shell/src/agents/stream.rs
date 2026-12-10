@@ -1742,7 +1742,7 @@ impl SessionStream {
     }
 
     /// BackgroundTasks (SessionComposer.tsx:1016): the task's running
-    /// shells and monitors (not subagents — they show as their own chips,
+    /// shells and monitors (not subagents, they show as their own chips,
     /// model.ts:114), each with its elapsed time and a Stop button when
     /// the agent supports stopping them; several fold behind a chip.
     fn render_background_tasks(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
