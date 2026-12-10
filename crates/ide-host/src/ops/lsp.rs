@@ -491,6 +491,19 @@ pub async fn lsp_hover(
     Ok(crate::plugins::merge_hover(server, hovers))
 }
 
+/// The XML documentation comment stub for the `///` typed just before `pos` (Roslyn).
+#[command(trust = trusted)]
+pub async fn lsp_doc_comment_stub(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    tab_size: u32,
+    insert_spaces: bool,
+) -> IdeResult<Option<TextEdit>> {
+    host.project(window)?.lsp.doc_comment_stub(doc, pos, tab_size, insert_spaces).await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_signature_help(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<Option<SignatureHelp>> {
     let target = position_document(host, window, doc, pos).await?;
@@ -3774,6 +3787,7 @@ ide_command::domain!(
     lsp_completion,
     lsp_document_colors,
     lsp_document_highlights,
+    lsp_doc_comment_stub,
     lsp_edit_argument,
     lsp_editable_arguments,
     lsp_document_links,
