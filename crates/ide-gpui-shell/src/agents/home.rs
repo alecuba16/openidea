@@ -1373,6 +1373,8 @@ impl HomePane {
             .role(Role::Button)
             .tab_index(0)
             .aria_label(tx.tx("Swarm", &[]))
+            // aria-pressed, SwarmToggle.tsx:45.
+            .aria_toggled(gpui_kit::gpui::accesskit::Toggled::from(on))
             .tooltip(move |_, cx| {
                 let tip = tip.to_string();
                 cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(tip)).into()
@@ -1384,7 +1386,13 @@ impl HomePane {
             .px(px(IslandsTheme::SPACING.two))
             .rounded(px(IslandsTheme::RADIUS.control))
             .when(on, |el| el.bg(theme.accent().opacity(0.12)))
-            .text_color(if on { theme.accent() } else { theme.ink_secondary() })
+            .text_color(if on {
+                theme.accent()
+            } else if available {
+                theme.ink_secondary()
+            } else {
+                theme.ink_faint()
+            })
             .when(available || on, |el| {
                 el.hover(|s| s.bg(theme.palette.bg_tree_hover)).on_click(cx.listener(
                     move |pane, _e: &ClickEvent, _w, cx| {

@@ -51,6 +51,9 @@ pub enum SwarmPageEvent {
     SetMachines(String),
     /// `setModels` (:32): the `agents.swarm.memberModels` object.
     SetMemberModels(String),
+    /// The hint's PageLink (SwarmSettingsPage.tsx:75-77) to
+    /// tools.sshConfigurations.
+    OpenSshConfigurations,
 }
 
 impl EventEmitter<SwarmPageEvent> for SwarmPage {}
@@ -267,10 +270,22 @@ impl SwarmPage {
                             .text_color(theme.ink_faint()),
                     )
                     .child(
-                        Label::new(tx.tx("SSH Configurations", &[]))
-                            .font_family(typography.font_ui)
-                            .text_size(px(typography.fs_small))
-                            .text_color(theme.accent()),
+                        // PageLink (SwarmSettingsPage.tsx:75-77): the accent
+                        // label opens Tools › SSH Configurations.
+                        div()
+                            .id("swarm-ssh-configurations-link")
+                            .role(gpui_kit::gpui::accesskit::Role::Button)
+                            .aria_label(tx.tx("SSH Configurations", &[]))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.emit(SwarmPageEvent::OpenSshConfigurations);
+                            }))
+                            .child(
+                                Label::new(tx.tx("SSH Configurations", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.accent()),
+                            ),
                     )
                     .child(
                         Label::new(tx.tx(". A member there works in a copy of its branch; its commits come back here.", &[]))
@@ -279,15 +294,14 @@ impl SwarmPage {
                             .text_color(theme.ink_faint()),
                     ),
             )
-            .when(!installed.is_empty(), |el| {
-                el.child(
-                    Label::new(tx.tx("Member Models", &[]))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_small))
-                        .text_color(theme.ink_faint()),
-                )
-                .children(installed.iter().map(|p| self.render_member_model(p, cx)))
-            })
+            .child(
+                // The empty Section stays (SwarmSettingsPage.tsx:81-95).
+                Label::new(tx.tx("Member Models", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint()),
+            )
+            .children(installed.iter().map(|p| self.render_member_model(p, cx)))
             .into_any_element()
     }
 

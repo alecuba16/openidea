@@ -348,12 +348,15 @@ impl SwarmPane {
         let face = if name == "coordinator" {
             gpui_kit::component::Icon::default()
                 .data(super::icons::provider_icon(name, None).unwrap_or(super::icons::AGENTS_WINDOW_SVG))
-                .with_size(gpui_kit::px(14.0))
+                .with_size(gpui_kit::px(15.0))
                 .into_any_element()
         } else {
+            // Swarm.module.css:477-490: mono, --fg-strong, inset 0 -2px at
+            // 75% member color.
             Label::new(avatar_initials(name))
+                .font_family(IslandsTheme::TYPOGRAPHY.font_mono)
                 .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
-                .text_color(member_color)
+                .text_color(theme.palette.fg_strong)
                 .into_any_element()
         };
         div()
@@ -365,6 +368,7 @@ impl SwarmPane {
             .size(px(24.0))
             .rounded(px(IslandsTheme::RADIUS.small))
             .bg(member_color.opacity(0.2).blend(theme.palette.bg_editor))
+            .shadow(vec![gpui_kit::gpui::BoxShadow::new(px(0.), px(-2.), member_color.opacity(0.75)).inset()])
             .child(face)
             .into_any_element()
     }
@@ -675,7 +679,7 @@ impl SwarmPane {
         for post in shown {
             let system = post.author == "openidea";
             let author = if system { "OpenIDEA".to_owned() } else { post.author.clone() };
-            let avatar = if system { None } else { Some(Self::render_avatar(&theme, &post.author)) };
+            let avatar = Some(Self::render_avatar(&theme, &post.author));
             let mentions = post
                 .mentions
                 .iter()

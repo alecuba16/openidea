@@ -386,7 +386,13 @@ impl SettingsWindow {
                 page
             });
             cx.subscribe_in(&page, window, |this, _, event: &swarm_page::SwarmPageEvent, window, cx| {
-                this.commit_swarm_page(event, window, cx);
+                match event {
+                    swarm_page::SwarmPageEvent::OpenSshConfigurations => {
+                        // The PageLink target (SwarmSettingsPage.tsx:75).
+                        this.select_page(PageId::ToolsSshConfigurations, window, cx);
+                    }
+                    _ => this.commit_swarm_page(event, window, cx),
+                }
             })
             .detach();
             Some(page)
@@ -793,6 +799,8 @@ impl SettingsWindow {
         let (key, raw) = match event {
             swarm_page::SwarmPageEvent::SetMachines(raw) => ("agents.swarm.machines", raw.clone()),
             swarm_page::SwarmPageEvent::SetMemberModels(raw) => ("agents.swarm.memberModels", raw.clone()),
+            // Routed to select_page in the mount subscription.
+            swarm_page::SwarmPageEvent::OpenSshConfigurations => return,
         };
         let host = ide_gpui::platform::ipc::host(cx);
         let runtime = host.runtime.clone();
