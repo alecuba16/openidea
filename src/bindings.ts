@@ -69,6 +69,8 @@ export const commands = {
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
+	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
+	agentCliRemoveManaged: (provider: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cli_remove_managed", { provider })),
 	/**  Installs the exact version offered if the selected installation still matches. */
 	agentCliUpdate: (provider: string, offer: AgentCliOffer, request: RequestId) => typedError<AgentCliUpdateResult, IdeError>(__TAURI_INVOKE("agent_cli_update", { provider, offer, request })),
 	/**  Checks the selected installation without modifying it. */
@@ -869,7 +871,16 @@ export const commands = {
 	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
-	/**  Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state. */
+	/**
+	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+	 *  override and applies any positive limit changes live via `docker update` without touching
+	 *  `devcontainer.json` or Docker Compose files.
+	 */
+	dockerDevcontainerSetLimits: (endpoint: DockerEndpoint, folder: string, config: string, containerId: string | null, cpus: number | null, memoryBytes: number | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("docker_devcontainer_set_limits", { endpoint, folder, config, containerId, cpus, memoryBytes })),
+	/**
+	 *  Dev container resource limits, live usage (`docker stats`), per-machine local override,
+	 *  pending limit removals, `hostRequirements` and OOM state.
+	 */
 	dockerDevcontainerStatus: (endpoint: DockerEndpoint, folder: string, config: string, containerId: string | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("docker_devcontainer_status", { endpoint, folder, config, containerId })),
 	/**
 	 *  Closes the connection's SSH tunnel and, when nothing else uses it, its SSH connection
@@ -887,6 +898,11 @@ export const commands = {
 	dockerPrune: (request: RequestId, endpoint: DockerEndpoint, target: PruneTarget, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_prune", { request, endpoint, target, onOutput })),
 	/**  `docker pull`, logging in first when a saved registry with a password serves the image. */
 	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, onOutput })),
+	/**
+	 *  `docker push`, tagging the image as `target` first when it differs from `source`, and logging
+	 *  in first when a saved registry with a password serves `target`.
+	 */
+	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
 	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
 	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
@@ -996,6 +1012,11 @@ export const commands = {
 	 *  each of hundreds of files): `None` for one that can't be read.
 	 */
 	fsReadTexts: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_read_texts", { paths })),
+	/**
+	 *  The file `path` names elsewhere in the project when it reaches it through a symlink: a
+	 *  workspace package a language server links through `node_modules`. `None` for other paths.
+	 */
+	fsRealProjectPath: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_real_project_path", { path })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
@@ -1534,6 +1555,13 @@ export const commands = {
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
 	/**
+	 *  The file whose folder a path typed in `doc` resolves against.
+	 * 
+	 *  A notebook's cell is a document of the language servers only, and its own uri names no file:
+	 *  a relative path typed there has to resolve from the notebook, as it does from a text file.
+	 */
+	navDocumentFile: (doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_document_file", { doc })),
+	/**
 	 *  Index definitions named `name` within the roots `from` may navigate into (its own root
 	 *  plus its configured dependencies).
 	 */
@@ -1616,6 +1644,22 @@ export const commands = {
 	notebookOpen: (path: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_open", { path })),
 	notebookRedo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_redo", { id })),
 	notebookReload: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_reload", { id })),
+	/**
+	 *  Takes the notebook file another program changed, unless it has unsaved changes or is
+	 *  running here; `None` when nothing was taken.
+	 */
+	notebookReloadExternal: (id: string) => typedError<{
+	id: string,
+	path: IpcPath,
+	version: number,
+	dirty: boolean,
+	canUndo: boolean,
+	canRedo: boolean,
+	nbformat: number,
+	nbformatMinor: number,
+	metadata: unknown,
+	cells: NotebookCell[],
+} | null, IdeError>(__TAURI_INVOKE("notebook_reload_external", { id })),
 	notebookRestart: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_restart", { id })),
 	notebookSave: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_save", { id })),
 	notebookUndo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_undo", { id })),
@@ -2069,10 +2113,20 @@ export const commands = {
 	container: DevContainerContainerSummary | null,
 	limits: DockerContainerLimits,
 	configuredLimits: ConfiguredResourceLimits | null,
+	/**  Active per-project, per-machine override saved by OpenIDEA, if any. */
+	localOverride: LocalResourceOverride | null,
+	/**  Applied container limits that are no longer wanted and will clear on the next Rebuild Container. */
+	pendingLimitRemoval: PendingLimitRemoval | null,
 	usage: DockerContainerStats | null,
 	oom: DevContainerOomReport | null,
 	hostRequirements: HostRequirementsCheck,
 } | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_resources")),
+	/**
+	 *  Saves (or clears, when both are `None`) the per-project, per-machine local resource limit
+	 *  override and applies any positive limit changes live via `docker update` without touching
+	 *  `devcontainer.json` or Docker Compose files.
+	 */
+	remoteDevcontainerSetLimits: (cpus: number | null, memoryBytes: number | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("remote_devcontainer_set_limits", { cpus, memoryBytes })),
 	remoteDisconnect: () => __TAURI_INVOKE<void>("remote_disconnect"),
 	remoteDownloadInto: (connection: FsConnection, paths: string[], target: IpcPath, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_download_into", { connection, paths, target, request })),
 	/**
@@ -2106,6 +2160,7 @@ export const commands = {
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteRename: (connection: FsConnection, from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_rename", { connection, from, to })),
+	remoteResolveRoot: (connection: FsConnection, path: string) => typedError<string, IdeError>(__TAURI_INVOKE("remote_resolve_root", { connection, path })),
 	/**
 	 *  Stops the persistent `openidea-server` daemon for this window's remote project,
 	 *  terminating its terminals, runs, language servers and agent sessions, then disconnects.
@@ -2620,6 +2675,11 @@ export const commands = {
 	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
 	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
 	/**
+	 *  Merge From…: the files of `revisions` of `source_url`, newest first, each also given as its
+	 *  place in the working copy at `repo` (what merging them changes there).
+	 */
+	svnSourceRevisions: (request: RequestId, repo: string | null, sourceUrl: string, revisions: number[]) => typedError<SvnIncomingRevision[], IdeError>(__TAURI_INVOKE("svn_source_revisions", { request, repo, sourceUrl, revisions })),
+	/**
 	 *  Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
 	 *  to an arbitrary repository URL with optional revision/depth.
 	 */
@@ -2633,6 +2693,11 @@ export const commands = {
 	 *  to the format `version` (`1.8`, `1.15`).
 	 */
 	svnUpgrade: (request: RequestId, repo: string, version: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_upgrade", { request, repo, version })),
+	/**
+	 *  The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+	 *  folder out under its path from there, as IntelliJ's checkout does.
+	 */
+	svnUrlRepositoryRoot: (request: RequestId, url: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_url_repository_root", { request, url })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -9097,13 +9162,17 @@ export type DevContainerOomReport = {
 
 /**
  *  Unified resource snapshot for a project's dev container: effective limits, read-only configured
- *  limits, live usage (`docker stats`), OOM report, and `hostRequirements` check.
+ *  limits, per-machine local override, live usage (`docker stats`), OOM report, and `hostRequirements` check.
  */
 export type DevContainerResourceStatus = {
 	configPath: string | null,
 	container: DevContainerContainerSummary | null,
 	limits: DockerContainerLimits,
 	configuredLimits: ConfiguredResourceLimits | null,
+	/**  Active per-project, per-machine override saved by OpenIDEA, if any. */
+	localOverride: LocalResourceOverride | null,
+	/**  Applied container limits that are no longer wanted and will clear on the next Rebuild Container. */
+	pendingLimitRemoval: PendingLimitRemoval | null,
 	usage: DockerContainerStats | null,
 	oom: DevContainerOomReport | null,
 	hostRequirements: HostRequirementsCheck,
@@ -9422,7 +9491,10 @@ export type DockerContainerLimits = {
 	cpus: number | null,
 	/**  Memory limit in bytes (`HostConfig.Memory`), `None` if unlimited (`0`). */
 	memoryBytes: number | null,
-	/**  Memory + swap limit in bytes (`HostConfig.MemorySwap`, if > 0). */
+	/**
+	 *  Memory + swap limit in bytes (`HostConfig.MemorySwap`): positive for a total cap,
+	 *  `-1` for unlimited swap, or `None` when unset (`0`).
+	 */
 	memorySwapBytes: number | null,
 };
 
@@ -13358,6 +13430,12 @@ export type LocalKind = "var" | "parameter" | "function" | "type" | "import" | "
 /**  Plain `@local.definition` or a kind without a better mapping. */
 "other";
 
+/**  Per-project, per-machine CPU / memory limit override persisted locally by OpenIDEA. */
+export type LocalResourceOverride = {
+	cpus: number | null,
+	memoryBytes: number | null,
+};
+
 /**  A variable / parameter / nested function defined in a function-level scope. */
 export type LocalSymbol = {
 	name: string,
@@ -14842,6 +14920,16 @@ export type PathCompletion = {
 export type PendingCommitApply = {
 	source: CommitApplySource,
 	paths: IpcPath[],
+};
+
+/**
+ *  Applied container limits that are no longer wanted (neither in the local override nor in
+ *  `devcontainer.json` / Compose). Because `docker update` cannot remove a limit once set,
+ *  these remain on the current container until the next Rebuild Container.
+ */
+export type PendingLimitRemoval = {
+	cpus: boolean,
+	memory: boolean,
 };
 
 /**  A PHP version and where it comes from. */
@@ -16852,6 +16940,8 @@ export type ResourceEnvironment = {
 
 /**  Where a dev container's CPU / memory limit is configured. */
 export type ResourceLimitSource = "none" | 
+/**  Per-project, per-machine override saved locally by OpenIDEA (never written to `devcontainer.json`). */
+"localOverride" | 
 /**  `runArgs` in `devcontainer.json` (`--cpus`, `--memory`, `-m`, `--cpu-quota`). */
 "devcontainerRunArgs" | 
 /**  `deploy.resources.limits` (or `cpus` / `mem_limit`) in a Docker Compose file. */

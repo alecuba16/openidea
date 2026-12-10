@@ -20,6 +20,7 @@ agent_cancel                                 always             project_host bin
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
+agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
@@ -339,6 +340,7 @@ docker_container_op                          trusted            project_host bin
 docker_container_stats                       trusted            project_host bindings async
 docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
+docker_devcontainer_set_limits               trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
 docker_events                                trusted            project_host bindings async
@@ -347,6 +349,7 @@ docker_inspect                               trusted            project_host bin
 docker_logs                                  trusted            project_host bindings async
 docker_prune                                 trusted            project_host bindings async
 docker_pull                                  trusted            project_host bindings async
+docker_push                                  trusted            project_host bindings async
 docker_registry_login                        trusted            project_host bindings async
 docker_remove                                trusted            project_host bindings async
 docker_run_env                               always             project_host bindings async
@@ -386,6 +389,7 @@ fs_read_image                                always             project_host bin
 fs_read_range                                always             project_host bindings async
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
+fs_real_project_path                         always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
@@ -550,6 +554,7 @@ menu_model                                   always             desktop      bin
 menu_refresh                                 always             desktop      bindings sync
 menu_set_disabled                            always             desktop      bindings sync
 menu_set_remote_recent                       always             desktop      bindings sync
+nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
 nav_pytest_fixture_rename                    always             project_host bindings async
@@ -569,6 +574,7 @@ notebook_interrupt                           always             project_host bin
 notebook_open                                always             project_host bindings async
 notebook_redo                                always             project_host bindings async
 notebook_reload                              always             project_host bindings async
+notebook_reload_external                     always             project_host bindings async
 notebook_restart                             trusted            project_host bindings async
 notebook_save                                always             project_host bindings async
 notebook_undo                                always             project_host bindings async
@@ -705,6 +711,7 @@ remote_current                               always             desktop      bin
 remote_delete                                trusted            project_host bindings async
 remote_devcontainer_check_requirements       always             desktop      bindings async
 remote_devcontainer_resources                always             desktop      bindings async
+remote_devcontainer_set_limits               trusted            desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async
@@ -718,6 +725,7 @@ remote_mkdir                                 trusted            project_host bin
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
 remote_rename                                trusted            project_host bindings async
+remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
 remote_stop_forwarding                       trusted            desktop      bindings async
 remote_trust_remove_location                 always             desktop      bindings sync
@@ -862,10 +870,12 @@ svn_revert_revision                          trusted            project_host bin
 svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
+svn_source_revisions                         trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
 svn_upgrade                                  trusted            project_host bindings async
+svn_url_repository_root                      outside_restricted project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async
