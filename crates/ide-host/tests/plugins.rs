@@ -3493,7 +3493,7 @@ fn official_mybatis_navigates_between_interface_and_xml() {
     // skipped. The editor asks again; so does this.
     let deadline = Instant::now() + Duration::from_secs(10);
     let markers = loop {
-        let markers = f.host.provide_line_markers(&jdoc);
+        let markers = f.host.provide_line_markers(&jdoc).0;
         if !markers.is_empty() || Instant::now() > deadline {
             break markers;
         }
@@ -3524,7 +3524,7 @@ fn official_mybatis_navigates_between_interface_and_xml() {
     let mut times = Vec::new();
     for _ in 0..20 {
         let started = Instant::now();
-        assert_eq!(f.host.provide_line_markers(&jdoc).len(), 1);
+        assert_eq!(f.host.provide_line_markers(&jdoc).0.len(), 1);
         times.push(started.elapsed());
     }
     times.sort();
@@ -6575,8 +6575,8 @@ fn marker_providers_preserve_names_and_package_paths() {
         version: 1,
         text: "marker-icons\nordinary\ncustom\nlegacy".into(),
     };
-    assert!(eventually(|| f.host.provide_line_markers(&doc).len() == 4));
-    let markers = f.host.provide_line_markers(&doc);
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 4));
+    let markers = f.host.provide_line_markers(&doc).0;
     assert_eq!(
         markers.iter().map(|(_, m)| m.icon.as_deref().unwrap()).collect::<Vec<_>>(),
         ["run", "database", "icons/very-long-resource-marker-icon.svg", "overriding"]
@@ -8825,4 +8825,136 @@ fn custom_editor_toolbar_installs_and_validates_manifest() {
         )
         .contains("[[contributes.commands]]")
     );
+}
+
+/// `misbehave` as `id`, a `line-markers` provider for `text`; with `spin`, also its `spin`
+/// command (TS tests/plugins.rs install_marker_provider).
+fn install_marker_provider(f: &Fixture, tmp: &Path, id: &str, spin: bool) {
+    let pkg = tmp.join(id);
+    copy_dir(&misbehave_pkg(), &pkg);
+    let command = if spin { "[[contributes.commands]]\nid = \"spin\"\ntitle = \"spin\"\n" } else { "" };
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+             wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:text\"]\n{command}\
+             [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"text\"]\n"
+        ),
+    )
+    .unwrap();
+    f.install(&pkg);
+}
+
+fn markers_doc(f: &Fixture) -> ide_plugin::ProviderDocument {
+    ide_plugin::ProviderDocument {
+        path: f.project.join("markers.txt"),
+        language: "text".into(),
+        version: 1,
+        text: "marker-icons\nordinary\ncustom\nlegacy".into(),
+    }
+}
+
+/// A call dropped by the edit-path budget is reported by plugin, not answered as "no markers";
+/// a disabled plugin is not asked, so it is not reported (TS tests/plugins.rs).
+#[test]
+fn line_markers_report_the_plugins_too_late_to_answer() {
+    let f = fixture(Limits { edit_soft: Duration::ZERO, ..Limits::default() });
+    let tmp = tempfile::tempdir().unwrap();
+    install_marker_provider(&f, tmp.path(), "late-a", false);
+    install_marker_provider(&f, tmp.path(), "late-b", false);
+    let (markers, mut late) = f.host.provide_line_markers(&markers_doc(&f));
+    late.sort();
+    assert!(markers.is_empty());
+    assert_eq!(late, ["late-a", "late-b"]);
+    f.host.set_enabled("late-a", false).unwrap();
+    assert_eq!(f.host.provide_line_markers(&markers_doc(&f)), (Vec::new(), vec!["late-b".to_owned()]));
+}
+
+/// A call queued behind a busy instance past the budget is reported as late; the plugins that
+/// answered in time keep their markers (TS tests/plugins.rs).
+#[test]
+fn line_markers_too_late_from_one_provider_keep_the_others() {
+    // A budget no runner misses, so only the call queued behind `spin` is late.
+    let f = fixture(Limits {
+        edit_soft: Duration::from_secs(1),
+        edit_hard: Duration::from_secs(30),
+        timeout: Duration::from_secs(60),
+        fuel: u64::MAX,
+        ..Limits::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    install_marker_provider(&f, tmp.path(), "busy", true);
+    install_marker_provider(&f, tmp.path(), "on-time", false);
+    let doc = markers_doc(&f);
+    assert!(eventually(|| f.host.provide_line_markers(&doc).0.len() == 8));
+    std::thread::scope(|scope| {
+        scope.spawn(|| f.run("busy", "spin", None));
+        // Answered in time until `spin` runs; late from then on.
+        let mut answer = (Vec::new(), Vec::new());
+        let late_seen = eventually(|| {
+            answer = f.host.provide_line_markers(&doc);
+            !answer.1.is_empty()
+        });
+        f.host.cancel("busy");
+        assert!(late_seen, "never late: {answer:?}");
+        let (markers, late) = answer;
+        assert_eq!(late, ["busy"]);
+        assert_eq!(markers.len(), 4);
+        assert!(markers.iter().all(|(id, _)| id == "on-time"));
+    });
+}
+
+/// A disabled plugin's languages don't make a save ask for line markers again (TS tests/plugins.rs).
+#[test]
+fn line_marker_languages_leave_out_disabled_plugins() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("markers");
+    copy_dir(&misbehave_pkg(), &pkg);
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        "id = \"markers\"\nname = \"Markers\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+         wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:java\"]\n\
+         [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"java\", \"xml\"]\n\
+         [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = [\"kotlin\"]\n",
+    )
+    .unwrap();
+    f.install(&pkg);
+    assert_eq!(f.host.line_marker_languages_with("xml").len(), 3);
+    f.host.set_enabled("markers", false).unwrap();
+    assert!(f.host.line_marker_languages_with("xml").is_empty());
+}
+
+/// Another plugin's languages don't count: only one plugin declaring both links two files
+/// (TS tests/plugins.rs).
+#[test]
+fn line_marker_languages_come_from_the_plugins_covering_the_saved_language() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let install = |id: &str, languages: &str| {
+        let pkg = tmp.path().join(id);
+        copy_dir(&misbehave_pkg(), &pkg);
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"{id}\"\nname = \"{id}\"\nversion = \"0.0.1\"\nengines.openidea = \"^1.0\"\n\
+                 wasm = \"dist/plugin.wasm\"\nactivation = [\"on-language:text\"]\n\
+                 [[contributes.providers]]\nkinds = [\"line-markers\"]\nlanguages = {languages}\n"
+            ),
+        )
+        .unwrap();
+        f.install(&pkg);
+    };
+    install("text-markers", r#"["text"]"#);
+    install("md-markers", r#"["markdown"]"#);
+    // Another plugin's languages don't come along.
+    assert_eq!(f.host.line_marker_languages_with("text"), ["text"]);
+    assert_eq!(f.host.line_marker_languages_with("markdown"), ["markdown"]);
+    assert!(f.host.line_marker_languages_with("java").is_empty());
+    install("any-markers", r#"["*"]"#);
+    // `any-markers` covers every language, so every save reaches its editors.
+    let mut languages = f.host.line_marker_languages_with("text");
+    languages.sort();
+    assert_eq!(languages, ["*", "text"]);
+    assert_eq!(f.host.line_marker_languages_with("java"), ["*"]);
 }

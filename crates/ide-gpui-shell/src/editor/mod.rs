@@ -795,6 +795,20 @@ pub enum EditorPaneEvent {
         swatch: color_preview::ColorSwatch,
         value: color_preview::RgbaValue,
     },
+    /// lineMarkerGutter.ts's PluginMarker click: a left click on a plugin
+    /// marker row opens its target; several targets mean the chooser
+    /// (navigationButton's click, the definition chooser's seam).
+    PluginMarkerClicked {
+        targets: Vec<ide_core::Location>,
+    },
+    /// languageVisuals.ts's ActionMarker click: the plugin's gutter action
+    /// command runs through lsp_execute_command (runEditorAction's route).
+    PluginActionRunRequested {
+        plugin: String,
+        command: String,
+        argument: Option<String>,
+        title: String,
+    },
 }
 
 impl gpui_kit::gpui::EventEmitter<EditorPaneEvent> for EditorPane {}
@@ -1161,6 +1175,18 @@ pub struct EditorPane {
     /// The run-gutter provider's collection (the npm provider's shape);
     /// the marks vector stays empty for files without runnable targets.
     run_target_collection: Option<LineDecorationCollection>,
+    /// The plugin marker marks the plugin-gutter provider paints
+    /// (lineMarkerGutter.ts's Placed rows), swapped after each host ask.
+    plugin_gutter_marks: Rc<RefCell<Vec<crate::plugin_gutter::PluginGutterMark>>>,
+    /// The plugin marker provider's collection (the run provider's shape).
+    plugin_gutter_collection: Option<LineDecorationCollection>,
+    /// The plugin action marks (languageVisuals.ts's ActionMarker rows).
+    plugin_action_marks: Rc<RefCell<Vec<crate::plugin_gutter::PluginGutterAction>>>,
+    /// The plugin action provider's collection (its own slot).
+    plugin_action_collection: Option<LineDecorationCollection>,
+    /// The refresh ticket: a newer ask replaces the Task and drops the
+    /// older answer (the dependency fetch's pattern).
+    _plugin_gutter_fetch: Option<Task<()>>,
     /// The entry-gutter marks (launchSettingsGutter + markdownCommands):
     /// .NET launch-profile rows and Markdown command rows, re-parsed
     /// after every edit (npmGutter's entryGutter shape).
@@ -1523,6 +1549,11 @@ impl EditorPane {
             npm_script_collection: None,
             run_target_marks: Rc::new(RefCell::new(Vec::new())),
             run_target_collection: None,
+            plugin_gutter_marks: Rc::new(RefCell::new(Vec::new())),
+            plugin_gutter_collection: None,
+            plugin_action_marks: Rc::new(RefCell::new(Vec::new())),
+            plugin_action_collection: None,
+            _plugin_gutter_fetch: None,
             entry_marks: Rc::new(RefCell::new(Vec::new())),
             entry_collection: None,
             aop_marks: Rc::new(RefCell::new(Vec::new())),
@@ -1686,6 +1717,25 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // lineMarkerGutter.ts / languageVisuals.ts: the plugins'
+                // marker and action icons, each on its own collection
+                // over the pane's shared vectors (the run provider's shape).
+                let plugin_gutter_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(crate::plugin_gutter::PluginGutterLineDecorations::new(
+                            self.plugin_gutter_marks.clone(),
+                        )),
+                        cx,
+                    )
+                });
+                let plugin_action_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(crate::plugin_gutter::PluginGutterLineDecorations::new(
+                            self.plugin_action_marks.clone(),
+                        )),
+                        cx,
+                    )
+                });
                 // launchSettingsGutter.ts / markdownCommands.ts over the
                 // same entry-gutter shape (npmGutter's entryGutter).
                 let entry_collection = editor.update(cx, |state, cx| {
@@ -1790,6 +1840,8 @@ impl EditorPane {
                 self.execution_collection = Some(execution_collection);
                 self.npm_script_collection = Some(npm_script_collection);
                 self.run_target_collection = Some(run_target_collection);
+                self.plugin_gutter_collection = Some(plugin_gutter_collection);
+                self.plugin_action_collection = Some(plugin_action_collection);
                 self.entry_collection = Some(entry_collection);
                 self.aop_collection = Some(aop_collection);
                 self.color_collection = Some(color_collection);
@@ -1818,6 +1870,7 @@ impl EditorPane {
                 // straight out of the loaded text.
                 self.refresh_npm_script_marks(cx);
                 self.refresh_run_target_marks(cx);
+                self.refresh_plugin_gutter_marks(cx);
                 self.refresh_entry_marks(cx);
                 // springAopGutter.ts's create-time fetch (lspMarkerGutter's
                 // first run): the markers of the loaded document.
@@ -1916,6 +1969,7 @@ impl EditorPane {
         // script entries (the marks follow the buffer, no host hop).
         self.refresh_npm_script_marks(cx);
         self.refresh_run_target_marks(cx);
+        self.refresh_plugin_gutter_marks(cx);
         self.refresh_entry_marks(cx);
         // lspMarkerGutter's docChanged arm: the answer the edit staled is
         // cancelled by the fetch Task replacement and re-asked now.
@@ -2580,6 +2634,56 @@ impl EditorPane {
         };
         *self.run_target_marks.borrow_mut() = marks;
         cx.notify();
+    }
+
+    /// Asks the plugins' line-markers and gutter-actions providers for the
+    /// open document and swaps both vectors (lineMarkerGutter.ts run() +
+    /// languageVisuals.ts placeActions). Task replacement drops a stale
+    /// answer; late plugins keep their shown marks (TS run()'s shownMarkers).
+    fn refresh_plugin_gutter_marks(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let doc_id = doc.id;
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let fetch = cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn(async move {
+                    tokio::join!(
+                        ide_host::ops::lsp::plugin_line_markers(&host, WindowRegistry::MAIN, doc_id),
+                        ide_host::ops::lsp::plugin_gutter_actions(&host, WindowRegistry::MAIN, doc_id),
+                    )
+                })
+                .await
+                .ok();
+            let (markers, gutter) = match answer {
+                Some((Ok(markers), Ok(gutter))) => (markers, gutter),
+                _ => return,
+            };
+            let _ = this.update(cx, move |pane, cx| {
+                // Late plugins keep their shown marks: place over the
+                // current vector filtered to them (TS run()'s shownMarkers).
+                let shown: Vec<_> = pane
+                    .plugin_gutter_marks
+                    .borrow()
+                    .iter()
+                    .filter(|m| m.plugins.iter().any(|p| markers.late.contains(p)))
+                    .cloned()
+                    .collect();
+                let lines = pane.doc_text().map(|t| t.split('\n').count()).unwrap_or(0);
+                let related_targets = i18n::text_catalogs(cx).tx("Related targets", &[]).to_string();
+                *pane.plugin_gutter_marks.borrow_mut() = crate::plugin_gutter::place_plugin_marks(
+                    lines,
+                    &markers.markers,
+                    &shown,
+                    &markers.late,
+                    &related_targets,
+                );
+                *pane.plugin_action_marks.borrow_mut() =
+                    crate::plugin_gutter::place_plugin_actions(lines, &gutter.actions);
+                cx.notify();
+            });
+        });
+        self._plugin_gutter_fetch = Some(fetch);
     }
 
     /// Re-parses the entry-gutter marks (launchSettings profiles,
@@ -4646,6 +4750,36 @@ impl EditorPane {
             });
             return;
         }
+        // lineMarkerGutter.ts's PluginMarker click: a plain left click on a
+        // plugin marker row opens its target; several targets mean the
+        // chooser (navigationButton's click).
+        if button == GutterClickButton::Left
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && !event.modifiers.alt
+            && let Some(mark) = self.plugin_gutter_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            if !mark.targets.is_empty() {
+                cx.emit(EditorPaneEvent::PluginMarkerClicked { targets: mark.targets });
+            }
+            return;
+        }
+        // languageVisuals.ts's ActionMarker click: the plugin's command
+        // runs (runEditorAction's route, the pane holds no run reference).
+        if button == GutterClickButton::Left
+            && !event.modifiers.shift
+            && !event.modifiers.platform
+            && !event.modifiers.alt
+            && let Some(action) = self.plugin_action_marks.borrow().iter().find(|mark| mark.row == row).cloned()
+        {
+            cx.emit(EditorPaneEvent::PluginActionRunRequested {
+                plugin: action.plugin,
+                command: action.command,
+                argument: action.argument,
+                title: action.tooltip,
+            });
+            return;
+        }
         // runGutter.ts's showTargetMenu (targetMenuItems): a plain
         // right-click on a runnable target row opens the Run/Debug popup.
         if button == GutterClickButton::Right
@@ -5851,10 +5985,41 @@ impl EditorPane {
                 // re-blames on docSaved; the markers re-ask the same way).
                 self.refresh_change_hunks(cx);
                 self.refresh_blame(cx);
+                // lineMarkerGutter.ts watchSaves: a saved file can change
+                // the markers of other files its plugins cover; the host
+                // op names the languages, the pane re-asks its own document
+                // (the other panes re-ask through their own saves' answers
+                // only when they share the project root; a shared sweep
+                // needs a pane registry the shell lacks, declared gap).
+                self.refresh_plugin_gutter_after_save(cx);
             }
             Err(e) => self.save_error = Some(e.to_string()),
         }
         cx.notify();
+    }
+
+    /// The save-refresh seam of the plugin line markers (TS
+    /// lineMarkerGutter.ts watchSaves): the saved file's language decides
+    /// through plugin_line_marker_languages whether a re-ask can change
+    /// anything, then the pane asks again.
+    fn refresh_plugin_gutter_after_save(&mut self, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let ask = cx.spawn(async move |this, cx| {
+            let languages = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::plugin_line_marker_languages(&host, WindowRegistry::MAIN, path).await
+                })
+                .await
+                .ok()
+                .and_then(|l| l.ok())
+                .unwrap_or_default();
+            if !languages.is_empty() {
+                let _ = this.update(cx, |pane, cx| pane.refresh_plugin_gutter_marks(cx));
+            }
+        });
+        self._plugin_gutter_fetch = Some(ask);
     }
 
     // ---- Editor parity lane (this slice) ----

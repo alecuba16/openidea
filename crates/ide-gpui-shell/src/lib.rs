@@ -38,6 +38,7 @@ pub mod overlays;
 pub mod package_actions;
 pub mod perf;
 pub mod plots_pane;
+pub mod plugin_gutter;
 pub mod ports;
 pub mod problems;
 pub mod profiler;
