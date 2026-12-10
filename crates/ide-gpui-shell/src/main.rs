@@ -14956,7 +14956,11 @@ impl Shell {
                     shell.clone_overlay = None;
                     // openCloned (clone.tsx:190): the cloned folder opens
                     // as the project - the welcome-open route over the
-                    // welcome screen, the switch route over Ready.
+                    // welcome screen, the switch route over Ready. TS's
+                    // open-failure notice (clone.tsx:204 "Cloned, but the
+                    // project could not be opened") is not ported: the
+                    // open routes' own failure surfaces (their error
+                    // notifications) cover it.
                     let path = std::path::PathBuf::from(dir.clone());
                     match &shell.state {
                         ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
@@ -17059,7 +17063,8 @@ impl Shell {
     /// cancelled clone is silent, an error notifies Checkout/Clone
     /// failed, and a success remembers the parent dir and offers Open
     /// (openCloned, clone.tsx:198-208). The Open action rides the action
-    /// queue: dispatch decides between open and window-open by state.
+    /// queue; dispatch switches to the folder in place (TS's
+    /// windowOpenProject new-window is the single-window gap above).
     fn on_clone_finished(&mut self, outcome: ide_gpui_shell::vcs::clone::CloneOutcome, cx: &mut Context<Self>) {
         if outcome.cancelled {
             return;

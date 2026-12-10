@@ -1495,9 +1495,10 @@ pub enum ShellAction {
     OpenAspireDashboard {
         url: String,
     },
-    /// The cloneFinished offer's Open button (clone.tsx:229-237): open the
-    /// freshly cloned folder, or when a project is open open it as a new
-    /// window's project.
+    /// The cloneFinished offer's Open button (clone.tsx:229-237): TS
+    /// opens in a new window (windowOpenProject), the port's
+    /// single-window shell switches to the folder in place (the
+    /// established OpenInNewWindow declared-gap precedent).
     OpenClonedProject {
         path: std::path::PathBuf,
     },

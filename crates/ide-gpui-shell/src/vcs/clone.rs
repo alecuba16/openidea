@@ -15,6 +15,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::Focusable;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::gpui::{App, SharedString};
 use gpui_kit::prelude::*;
@@ -34,6 +35,9 @@ const DRAIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60)
 const MAX_RECENT_URLS: usize = 10;
 /// The hosts that serve both SSH and HTTPS (clone.tsx:92 HTTPS_HOSTS).
 const HTTPS_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+/// lucide chevron-down, the URL history affordance (tree/mod.rs's
+/// CHEVRON_DOWN_SVG, the port's chevron icon set).
+const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 
 /// The TS localStorage keys' file twin: one JSON in the config dir, the
 /// clone dialog's conveniences (cloneParent + cloneRecentUrls,
@@ -692,12 +696,12 @@ impl Render for CloneOverlay {
                                                     this.show_url_history(event.position, window, cx);
                                                 }),
                                             )
-                                            .child(
-                                                Label::new("\u{be}")
-                                                    .font_family(typography.font_ui)
-                                                    .text_size(px(typography.fs_tiny))
-                                                    .text_color(theme.ink_muted()),
-                                            ),
+                                                .child(
+                                                    Icon::default()
+                                                        .data(CHEVRON_DOWN_SVG)
+                                                        .with_size(px(12.))
+                                                        .text_color(theme.ink_muted()),
+                                                ),
                                     ),
                                 )
                                 .when(!running, |body| {
