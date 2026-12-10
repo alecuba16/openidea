@@ -480,6 +480,22 @@ pub async fn svn_checkout(
     result
 }
 
+/// The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+/// folder out under its path from there, as IntelliJ's checkout does.
+#[command(trust = outside_restricted)]
+pub async fn svn_url_repository_root(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || ide_svn::repository_root_url(&url, ctx, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).
 #[command(trust = outside_restricted)]
 pub async fn svn_list_url(
@@ -1356,6 +1372,7 @@ ide_command::domain!(
     svn_switch_url,
     svn_unlock,
     svn_upgrade,
+    svn_url_repository_root,
     svn_update_options,
     svn_version,
     svn_working_copy_info,

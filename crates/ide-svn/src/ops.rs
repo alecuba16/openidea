@@ -2108,6 +2108,21 @@ fn truncate_summary(summary: &str, max_bytes: usize) -> String {
     format!("{}…", &summary[..end])
 }
 
+/// The root URL of the repository `url` is in (`svn info --show-item
+/// repos-root-url`): the checkout flow names a working copy after the
+/// URL's path from there, as IntelliJ's checkout does.
+pub fn repository_root_url(url: &str, ctx: Arc<SvnContext>, cancel: &CancellationToken) -> IdeResult<String> {
+    let url = validate_url(url)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url.into()]].concat();
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let root = String::from_utf8_lossy(&out).trim().to_owned();
+    if root.is_empty() {
+        return Err(IdeError::internal(format!("no repository root for {url}")));
+    }
+    Ok(root)
+}
+
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).
 pub fn list_url(
     url: &str,
