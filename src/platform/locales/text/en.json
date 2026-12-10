@@ -9150,5 +9150,10 @@
   "Checking the IDE backend on the host…": "Checking the IDE backend on the host…",
   "Downloading the IDE backend…": "Downloading the IDE backend…",
   "Installing the IDE backend on the host…": "Installing the IDE backend on the host…",
-  "Starting the IDE backend…": "Starting the IDE backend…"
+  "Starting the IDE backend…": "Starting the IDE backend…",
+  "Aspire Dashboard is ready": "Aspire Dashboard is ready",
+  "Open Dashboard": "Open Dashboard",
+  "Find by main class": "Find by main class",
+  "Runtime classpath of the module": "Runtime classpath of the module",
+  "Default (the module's JDK)": "Default (the module's JDK)"
 }

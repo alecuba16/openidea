@@ -13814,5 +13814,7 @@
   "On {desktop}": "在 {desktop} 上",
   "Unpair": "取消配对",
   "No recent projects on this computer. Open a project there first.": "这台电脑上还没有最近项目。请先在电脑上打开一个项目。",
-  "OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.": "OpenIDEA 无法使用相机。请在“设置”中允许，或粘贴配对码。"
+  "OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.": "OpenIDEA 无法使用相机。请在“设置”中允许，或粘贴配对码。",
+  "Aspire Dashboard is ready": "Aspire Dashboard 已就绪",
+  "Open Dashboard": "打开 Dashboard"
 }

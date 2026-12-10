@@ -1489,6 +1489,12 @@ pub enum ShellAction {
     /// offerTool): the command's arguments and the folder to run them in;
     /// the drain runs `dotnet` off the UI thread and notifies.
     EfInstall(crate::dotnet_ef::EfInstall),
+    /// The Aspire Dashboard offer's action (aspireDashboard.ts:33): the
+    /// drain opens the matched login URL in the system browser through
+    /// the shell's own open_external_url (no uitest run launches one).
+    OpenAspireDashboard {
+        url: String,
+    },
     /// macro.* (macros/index.ts:171-219): the recorder now exists
     /// (macros.rs); the arms run through the shell for the prompt and
     /// notification surfaces.
