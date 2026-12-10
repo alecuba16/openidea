@@ -476,6 +476,9 @@ pub enum DebugPaneEvent {
     ToggleBreakpointsMute,
     BreakpointsDialog(Box<BreakpointsDialogEvent>),
     BreakpointsDialogDrafts(BTreeMap<SharedString, breakpoints_dialog::DraftFields>),
+    /// The condition inputs' typed texts at a dialog close (the useEffect
+    /// commit at unmount, Overlays.tsx:817-820).
+    BreakpointsDialogConditions(BTreeMap<String, String>),
     /// debug.memory.refresh (actions.ts's run, memoryState.ts
     /// `refreshMemory`): re-read the live session's class table.
     RefreshJvmMemory,
@@ -854,7 +857,9 @@ impl DebugPane {
     fn commit_dialog_drafts(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.breakpoints_dialog.clone() else { return };
         let drafts = dialog.read(cx).drafts().clone();
+        let conditions = dialog.read(cx).exception_condition_drafts(cx);
         cx.emit(DebugPaneEvent::BreakpointsDialogDrafts(drafts));
+        cx.emit(DebugPaneEvent::BreakpointsDialogConditions(conditions));
     }
 
     /// The shell's fold-back after a store change: rebuild the dialog's
