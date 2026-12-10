@@ -13799,5 +13799,18 @@
   "Quick Manual Select": "快速手动选择",
   "Select With Pre-Filter": "预过滤后选择",
   "Exception types": "异常类型",
-  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "异常类型的完整名称，用逗号或空格分隔。开头加 ! 表示在这些类型之外的所有异常处停下。"
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "异常类型的完整名称，用逗号或空格分隔。开头加 ! 表示在这些类型之外的所有异常处停下。",
+  "Add Repository Location": "添加仓库位置",
+  "Add repository location": "添加仓库位置",
+  "Cannot save the repository locations": "无法保存仓库位置",
+  "Choose Revision": "选择修订",
+  "Discard Location": "丢弃位置",
+  "Discard": "丢弃",
+  "Edit Location URL": "编辑位置 URL",
+  "Edit Location URL…": "编辑位置 URL…",
+  "No repository locations added.": "未添加仓库位置。",
+  "Repositories:": "仓库：",
+  "Show/Hide Details": "显示/隐藏详细信息",
+  "Would you like to discard the location '{url}'?": "是否丢弃位置“{url}”？",
+  "Could not parse url": "无法解析 URL"
 }

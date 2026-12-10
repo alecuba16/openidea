@@ -46,6 +46,11 @@ pub enum SvnView {
     Compare,
     ConfigureBranches,
     Checkout,
+    /// New/Edit Repository Location (svnCheckout.tsx:126
+    /// RepositoryLocationDialog).
+    LocationAsk,
+    /// Choose Revision (svnCheckout.tsx:569 RevisionChooser).
+    ChooseRevision,
 }
 
 /// What opened the overlay (the svn.* action ids; main.rs routes).
@@ -79,6 +84,9 @@ pub enum SvnEvent {
     Failed { message: String },
     /// A file needs opening (the browser's preview of a picked file).
     Closed,
+    /// Discard Location needs its confirm answered (svnCheckout.tsx
+    /// discard's confirmDialog); the shell's prompt overlay asks.
+    ConfirmDiscard { url: String },
 }
 
 impl EventEmitter<SvnEvent> for SvnOverlay {}
@@ -143,6 +151,18 @@ pub struct SvnOverlay {
     // Browser
     browser_root: String,
     browser_roots: Vec<String>,
+    /// The repository locations (svnLocations.ts urls), newest first;
+    /// `browser_roots` mirrors them for the tree. The typed history
+    /// (typedUrls) feeds the Ask dialog's Recent repository URLs menu.
+    locations: Vec<String>,
+    typed_urls: Vec<String>,
+    locations_loaded: bool,
+    /// The Ask dialog's pre-filled URL when editing, empty when adding.
+    location_ask_initial: String,
+    /// Choose Revision's loaded commits and the picked revision id
+    /// (svnCheckout.tsx:569 RevisionChooser's `picked`).
+    revision_rows: Vec<ide_vcs::Commit>,
+    revision_picked: Option<String>,
     /// The browser's effective revision (effectiveRev, svnBrowser.tsx:113):
     /// the revision its listings and history read; empty = HEAD. The browser
     /// has no revision bar yet, so this stays empty and Checkout opens on
@@ -298,6 +318,12 @@ impl SvnOverlay {
             _eligible: None,
             browser_root: String::new(),
             browser_roots: Vec::new(),
+            locations: Vec::new(),
+            typed_urls: Vec::new(),
+            locations_loaded: false,
+            location_ask_initial: String::new(),
+            revision_rows: Vec::new(),
+            revision_picked: None,
             browser_revision: String::new(),
             browser_expanded: HashSet::new(),
             browser_children: Vec::new(),
@@ -349,7 +375,8 @@ impl SvnOverlay {
     /// The current dialog as a stable number for expect_svn_view:
     /// 0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate,
     /// 5 properties, 6 merge, 7 browser, 8 export, 9 switch,
-    /// 10 compare, 11 branches, 12 checkout.
+    /// 10 compare, 11 branches, 12 checkout, 13 location ask,
+    /// 14 choose revision.
     pub fn uitest_view(&self) -> usize {
         match self.view {
             SvnView::UpdateOptions => 0,
@@ -365,6 +392,8 @@ impl SvnOverlay {
             SvnView::Compare => 10,
             SvnView::ConfigureBranches => 11,
             SvnView::Checkout => 12,
+            SvnView::LocationAsk => 13,
+            SvnView::ChooseRevision => 14,
         }
     }
 
@@ -403,11 +432,21 @@ impl SvnOverlay {
             }
             SvnAction::Browser(url) => {
                 self.view = SvnView::Browser;
+                // The locations always show (svnLocations.ts loadSvnLocations);
+                // a Browser(url) action only picks the initial selection.
+                self.load_locations(cx);
                 if let Some(url) = url {
-                    self.browser_root = normalize_url(&url);
-                    self.browser_selected = Some((self.browser_root.clone(), true));
-                    self.browser_roots = vec![self.browser_root.clone()];
-                    self.load_dir(self.browser_root.clone(), cx);
+                    let clean = normalize_url(&url);
+                    if !clean.is_empty() {
+                        self.browser_root = clean.clone();
+                        self.browser_selected = Some((clean.clone(), true));
+                        self.browser_expanded.insert(clean.clone());
+                        if !self.locations.iter().any(|u| u == &clean) {
+                            self.locations.insert(0, clean.clone());
+                            self.browser_roots = self.locations.clone();
+                        }
+                        self.load_dir(clean, cx);
+                    }
                 }
             }
             SvnAction::Export(source) => {
@@ -1169,6 +1208,214 @@ impl SvnOverlay {
         cx.notify();
     }
 
+    // ---- repository locations (svnLocations.ts) ----
+
+    /// loadSvnLocations (svnLocations.ts:63): reads the global settings
+    /// once; the browser and the Ask dialog share the result.
+    pub fn load_locations(&mut self, cx: &mut Context<Self>) {
+        if self.locations_loaded {
+            return;
+        }
+        self.locations_loaded = true;
+        let host = self.host.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let settings = host
+                .runtime
+                .spawn_blocking({
+                    let host = host.clone();
+                    move || ide_host::ops::project::settings_get_global(&host).vcs.svn
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.locations = unique_urls(settings.checkout_urls);
+                this.typed_urls = unique_urls(settings.typed_urls);
+                this.browser_roots = this.locations.clone();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// update (svnLocations.ts:93): store first, then persist both keys;
+    /// a failed write reports Cannot save the repository locations
+    /// (svnCheckout.tsx:357).
+    fn save_locations(&mut self, typed_url: Option<String>, cx: &mut Context<Self>) {
+        if let Some(url) = typed_url {
+            let mut typed = unique_urls(std::iter::once(url).chain(self.typed_urls.iter().cloned()));
+            typed.truncate(MAX_TYPED_URLS);
+            self.typed_urls = typed;
+        }
+        self.browser_roots = self.locations.clone();
+        let urls = self.locations.clone();
+        let typed = self.typed_urls.clone();
+        let host = self.host.clone();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let write = |key: &str, value: &[String]| {
+                ide_host::ops::project::settings_set(
+                    &host,
+                    WindowRegistry::MAIN,
+                    ide_workspace::settings::SettingsScope::Global,
+                    format!("vcs.svn.{key}"),
+                    serde_json::to_string(value).unwrap_or_default(),
+                )
+            };
+            let failed = write("checkoutUrls", &urls).is_err() || write("typedUrls", &typed).is_err();
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this._load = None;
+                if failed {
+                    this.error = Some(i18n_catalog(cx, "Cannot save the repository locations"));
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// addSvnLocation (svnLocations.ts:96): first in the list unless
+    /// present, always records the typed URL.
+    pub fn add_location(&mut self, url: String, cx: &mut Context<Self>) {
+        let clean = normalize_url(&url);
+        if !clean.is_empty() && !self.locations.iter().any(|u| u == &clean) {
+            self.locations.insert(0, clean.clone());
+        }
+        self.save_locations(Some(clean), cx);
+    }
+
+    /// editSvnLocation (svnLocations.ts:102): `from` leaves the list,
+    /// `to` joins it as a new location.
+    pub fn edit_location(&mut self, from: String, to: String, cx: &mut Context<Self>) {
+        let clean_from = normalize_url(&from);
+        let clean = normalize_url(&to);
+        self.locations.retain(|u| *u != clean_from);
+        if !clean.is_empty() && !self.locations.iter().any(|u| u == &clean) {
+            self.locations.insert(0, clean.clone());
+        }
+        self.save_locations(Some(clean), cx);
+    }
+
+    /// discardSvnLocation (svnLocations.ts:108).
+    pub fn discard_location(&mut self, url: String, cx: &mut Context<Self>) {
+        let clean = normalize_url(&url);
+        self.locations.retain(|u| *u != clean);
+        if self.browser_root == clean {
+            self.browser_root = self.locations.first().cloned().unwrap_or_default();
+        }
+        self.save_locations(None, cx);
+    }
+
+    /// The toolbar's Add (svnCheckout.tsx add): the Ask dialog with an
+    /// empty initial URL. Returns to the browser view when it closes.
+    pub fn ask_new_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.location_ask_initial = String::new();
+        self.open_location_ask("", window, cx);
+    }
+
+    /// The toolbar's Edit (svnCheckout.tsx edit): only a selected root
+    /// opens it, pre-filled with that root's URL.
+    pub fn ask_edit_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((url, is_root)) = self.browser_selected.clone() else { return };
+        if !is_root {
+            return;
+        }
+        self.location_ask_initial = url.clone();
+        self.open_location_ask(&url, window, cx);
+    }
+
+    /// RepositoryLocationDialog opens (svnCheckout.tsx:126): the field
+    /// starts at `initial`, the typed history feeds the combo's menu.
+    fn open_location_ask(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = initial.to_string();
+        self.url_input.update(cx, |state, cx| state.set_value(initial, window, cx));
+        self.error = None;
+        self.view = SvnView::LocationAsk;
+        cx.notify();
+    }
+
+    /// The Ask dialog's OK (askLocation's onDone with a URL).
+    pub fn submit_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.input_text(&self.url_input, cx).trim().to_string();
+        if !super::checkout::valid_repository_url(&value) {
+            self.error = Some(i18n_catalog(cx, "Could not parse url"));
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let initial = std::mem::take(&mut self.location_ask_initial);
+        let editing = !initial.is_empty();
+        self.view = SvnView::Browser;
+        if editing {
+            self.edit_location(initial, value, cx);
+        } else {
+            self.add_location(value, cx);
+        }
+        let _ = window;
+    }
+
+    /// The Ask dialog's Cancel / Esc: back to the browser.
+    pub fn cancel_location(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.view = SvnView::Browser;
+        cx.notify();
+    }
+
+    /// The browser's Refresh (svnCheckout.tsx refresh): re-lists every
+    /// expanded directory of the roots.
+    pub fn refresh_roots(&mut self, cx: &mut Context<Self>) {
+        let urls: Vec<String> = self.browser_expanded.iter().cloned().collect();
+        for url in urls {
+            self.load_dir(url, cx);
+        }
+    }
+
+    /// The browser's Collapse All (svnCheckout.tsx setExpanded(new Set())).
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.browser_expanded.clear();
+        cx.notify();
+    }
+
+    /// The checkout dialog's Choose Revision (svnCheckout.tsx:757
+    /// setChoosing): loads the URL's recent commits.
+    pub fn open_choose_revision(&mut self, cx: &mut Context<Self>) {
+        self.view = SvnView::ChooseRevision;
+        self.revision_picked = None;
+        self.revision_rows = Vec::new();
+        self.error = None;
+        let url = self.checkout_url.clone();
+        let host = self.host.clone();
+        let request = ide_core::RequestId::next();
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = ops::svn_remote_log(&host, WindowRegistry::MAIN, request, url, None, Some(100)).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                match result {
+                    Ok(commits) => this.revision_rows = commits,
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// A row pick in Choose Revision (setPicked; double-click submits).
+    pub fn pick_revision(&mut self, id: String, submit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if submit {
+            self.revision_input.update(cx, |state, cx| state.set_value(id, window, cx));
+            self.checkout_specified = true;
+            self.view = SvnView::Checkout;
+            cx.notify();
+        } else {
+            self.revision_picked = Some(id);
+            cx.notify();
+        }
+    }
+
+    /// Choose Revision's Cancel / Esc: back to the checkout dialog.
+    pub fn cancel_choose_revision(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.view = SvnView::Checkout;
+        cx.notify();
+    }
+
     // ---- loads ----
 
     fn load_repository_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1398,10 +1645,56 @@ impl SvnOverlay {
     pub fn ignore_op_paths(paths: &[String]) -> Vec<(String, String)> {
         paths.iter().map(|p| (p.clone(), p.clone())).collect()
     }
+
+    // ---- locations uitest seams ----
+
+    /// The loaded locations, newest first (expect_svn_rows shape).
+    pub fn uitest_locations(&self) -> &[String] {
+        &self.locations
+    }
+
+    /// The typed history (Recent repository URLs), newest first.
+    pub fn uitest_typed_urls(&self) -> &[String] {
+        &self.typed_urls
+    }
+
+    /// The Ask dialog's pre-filled URL (empty when adding).
+    pub fn uitest_location_initial(&self) -> &str {
+        &self.location_ask_initial
+    }
+
+    pub fn uitest_set_url_input(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.url_input.update(cx, |state, cx| state.set_value(value.to_string(), window, cx));
+    }
+
+    /// Choose Revision's loaded rows (r-id + summary pairs).
+    pub fn uitest_revision_rows(&self) -> Vec<(String, String)> {
+        self.revision_rows.iter().map(|c| (c.id.clone(), c.summary.clone())).collect()
+    }
+
+    /// The picked revision id.
+    pub fn uitest_revision_picked(&self) -> Option<&str> {
+        self.revision_picked.as_deref()
+    }
 }
 
 fn path_to_buf(path: String) -> std::path::PathBuf {
     std::path::PathBuf::from(path)
+}
+
+/// IntelliJ's `LimitedStringsList` cap (svnLocations.ts:16).
+const MAX_TYPED_URLS: usize = 20;
+
+/// `unique` (svnLocations.ts:29): normalize, drop empties, dedup, keep order.
+fn unique_urls(urls: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for url in urls {
+        let clean = normalize_url(&url);
+        if !clean.is_empty() && !out.contains(&clean) {
+            out.push(clean);
+        }
+    }
+    out
 }
 
 fn repo_name(repo: &str) -> String {

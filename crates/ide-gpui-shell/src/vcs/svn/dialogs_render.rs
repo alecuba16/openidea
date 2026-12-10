@@ -14,7 +14,13 @@ impl Render for SvnOverlay {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key == "escape" && this._op.is_none() {
                     cx.stop_propagation();
-                    cx.emit(SvnEvent::Closed);
+                    // The Ask and Choose Revision views go back to their
+                    // parent view; the others close the overlay.
+                    match this.view {
+                        SvnView::LocationAsk => this.cancel_location(cx),
+                        SvnView::ChooseRevision => this.cancel_choose_revision(cx),
+                        _ => cx.emit(SvnEvent::Closed),
+                    }
                 }
             }))
             .size_full()
@@ -77,6 +83,17 @@ impl SvnOverlay {
             SvnView::Merge => (520.0, i18n_catalog(cx, "Merge From"), self.merge_view(cx).into_any_element()),
             SvnView::Browser => {
                 (560.0, i18n_catalog(cx, "Browse Subversion Repository"), self.browser_view(cx).into_any_element())
+            }
+            SvnView::LocationAsk => {
+                let title = if self.location_ask_initial.is_empty() {
+                    i18n_catalog(cx, "New Repository Location")
+                } else {
+                    i18n_catalog(cx, "Edit Location URL")
+                };
+                (220.0, title, self.location_ask_view(cx).into_any_element())
+            }
+            SvnView::ChooseRevision => {
+                (420.0, i18n_catalog(cx, "Choose Revision"), self.choose_revision_view(cx).into_any_element())
             }
             SvnView::Export => {
                 (420.0, i18n_catalog(cx, "Export from Subversion"), self.export_view(cx).into_any_element())
@@ -479,11 +496,163 @@ impl SvnOverlay {
     fn browser_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = self.theme.clone();
         let mut rows = Vec::new();
-        if !self.browser_root.is_empty() {
-            rows.push((self.browser_root.clone(), 0usize, String::new()));
-            super::core::walk_tree(&self.browser_root, self, &mut rows, 1);
+        for root in self.browser_roots.clone() {
+            rows.push((root.clone(), 0usize, String::new()));
+            super::core::walk_tree(&root, self, &mut rows, 1);
         }
+        // A root is a dir by definition (svnCheckout.tsx isRoot).
+        let roots: std::collections::HashSet<String> = self.browser_roots.iter().cloned().collect();
         let mut tree = div().id("svn-browser-tree").flex().flex_col();
+        // The toolbar (svnCheckout.tsx:413): Repositories label, Add / Edit /
+        // Discard, details toggle placeholder (the browser keeps its own
+        // History/Preview bar), Refresh and Collapse All.
+        let selected_root = self
+            .browser_selected
+            .as_ref()
+            .and_then(|(url, is_root)| is_root.then(|| url.clone()))
+            .filter(|url| roots.contains(url));
+        let toolbar = div()
+            .id("svn-browser-toolbar")
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.half))
+            .child(Label::new(SharedString::from(i18n_catalog(cx, "Repositories:"))).text_color(theme.ink()))
+            .child(
+                div()
+                    .id("svn-browser-add")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(i18n_catalog(cx, "Add Repository Location"))
+                    .h(px(super::super::ROW_HEIGHT))
+                    .w(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(Label::new(SharedString::from("+")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.ask_new_location(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("svn-browser-edit")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(i18n_catalog(cx, "Edit Location URL…"))
+                    .h(px(super::super::ROW_HEIGHT))
+                    .w(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .when(selected_root.is_none(), |s| s.opacity(0.4))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(Label::new(SharedString::from("…")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.ask_edit_location(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("svn-browser-discard")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(i18n_catalog(cx, "Discard Location"))
+                    .h(px(super::super::ROW_HEIGHT))
+                    .w(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .when(selected_root.is_none(), |s| s.opacity(0.4))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(Label::new(SharedString::from("−")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let Some(url) = this.browser_selected.clone().and_then(|(u, is_root)| is_root.then_some(u))
+                        else {
+                            return;
+                        };
+                        // The Discard confirm (svnCheckout.tsx discard,
+                        // confirmDialog 'Would you like to discard...'):
+                        // the shell's prompt overlay answers on the event.
+                        cx.emit(SvnEvent::ConfirmDiscard { url });
+                    })),
+            )
+            .child(
+                div()
+                    .id("svn-browser-refresh")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(i18n_catalog(cx, "Refresh"))
+                    .h(px(super::super::ROW_HEIGHT))
+                    .w(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(Label::new(SharedString::from("↻")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.refresh_roots(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("svn-browser-collapse")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(i18n_catalog(cx, "Collapse All"))
+                    .h(px(super::super::ROW_HEIGHT))
+                    .w(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                    .child(Label::new(SharedString::from("⤒")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.collapse_all(cx);
+                    })),
+            );
+        // The empty state (svnCheckout.tsx:480): no locations yet, the
+        // link adds the first one.
+        if self.browser_roots.is_empty() {
+            let empty = div()
+                .id("svn-browser-empty")
+                .flex()
+                .flex_col()
+                .gap(px(IslandsTheme::SPACING.one))
+                .p(px(IslandsTheme::SPACING.two))
+                .child(Label::new(SharedString::from(i18n_catalog(cx, "No repository locations added."))))
+                .child(
+                    div()
+                        .id("svn-browser-empty-add")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(i18n_catalog(cx, "Add repository location"))
+                        .h(px(super::super::ROW_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .px(px(IslandsTheme::SPACING.one))
+                        .rounded(px(IslandsTheme::RADIUS.small))
+                        .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                        .child(Label::new(SharedString::from(i18n_catalog(cx, "Add repository location"))))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask_new_location(window, cx);
+                        })),
+                );
+            return div()
+                .id("svn-browser")
+                .flex()
+                .flex_col()
+                .gap(px(IslandsTheme::SPACING.one))
+                .p(px(IslandsTheme::SPACING.one_half))
+                .child(toolbar)
+                .child(empty)
+                .children(self.error_row(cx));
+        }
         for row in rows.clone() {
             let (url, depth, meta) = row;
             let url: String = url;
@@ -491,7 +660,7 @@ impl SvnOverlay {
             // The TS's Checkout… takes folders only (svnBrowser.tsx:245:
             // `disabled: entry.kind !== "dir"`); the root and every node
             // with loaded children is a dir, a leaf without children a file.
-            let is_dir = url == self.browser_root
+            let is_dir = roots.contains(&url)
                 || self.browser_children.iter().any(|(u, _)| *u == url)
                 || self.browser_expanded.contains(&url);
             let click_url = url.clone();
@@ -513,6 +682,20 @@ impl SvnOverlay {
                                 .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
                                 .text_color(theme.ink_faint()),
                         )
+                    })
+                    // Roots expand/collapse on click (svnCheckout.tsx:352
+                    // toggleExpanded); children load their listing first.
+                    .when(roots.contains(&url), |s| {
+                        let toggle_url = url.clone();
+                        s.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            if this.browser_expanded.contains(&toggle_url) {
+                                this.browser_expanded.remove(&toggle_url);
+                            } else {
+                                this.browser_expanded.insert(toggle_url.clone());
+                                this.load_dir(toggle_url.clone(), cx);
+                            }
+                            cx.notify();
+                        }))
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.browser_selected = Some((click_url.clone(), is_dir));
@@ -559,6 +742,7 @@ impl SvnOverlay {
             .flex_col()
             .gap(px(IslandsTheme::SPACING.one))
             .p(px(IslandsTheme::SPACING.one_half))
+            .child(toolbar)
             .child(
                 div()
                     .id("svn-browser-bar")
@@ -652,6 +836,233 @@ impl SvnOverlay {
             );
         }
         list.into_any_element()
+    }
+
+    /// New/Edit Repository Location (svnCheckout.tsx:126
+    /// RepositoryLocationDialog): URL field, the typed history menu,
+    /// `Could not parse url` validation, OK/Cancel.
+    fn location_ask_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = self.theme.clone();
+        let url = self.url_input.clone();
+        let value = self.input_text(&self.url_input, cx);
+        let invalid = !super::checkout::valid_repository_url(&value);
+        let typed = self.typed_urls.clone();
+        div()
+            .id("svn-location-form")
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.one))
+            .p(px(IslandsTheme::SPACING.one_half))
+            .child(field_label(&theme, i18n_catalog(cx, "Repository URL:")))
+            .child(
+                div()
+                    .id("svn-location-row")
+                    .flex()
+                    .flex_row()
+                    .gap(px(IslandsTheme::SPACING.half))
+                    .child(Input::new(&url).h(px(28.)).flex_1().aria_label(i18n_catalog(cx, "Repository URL:")))
+                    // Recent repository URLs (svnCheckout.tsx:152
+                    // showHistory): the typed list as a popup menu.
+                    .when(!typed.is_empty(), |row| {
+                        let overlay = cx.entity().downgrade();
+                        row.child(
+                            div()
+                                .id("svn-location-history")
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .aria_label(i18n_catalog(cx, "Recent repository URLs"))
+                                .h(px(28.))
+                                .w(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(IslandsTheme::RADIUS.small))
+                                .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                                .context_menu(move |menu, _window, cx| {
+                                    let items = {
+                                        let mut s = typed.clone();
+                                        s.sort();
+                                        s
+                                    };
+                                    let mut built = menu;
+                                    for entry in items {
+                                        let pick = entry.clone();
+                                        let overlay = overlay.clone();
+                                        built =
+                                            built.item(PopupMenuItem::new(SharedString::from(entry.clone())).on_click(
+                                                move |_, window, cx| {
+                                                    overlay
+                                                        .update(cx, |this: &mut SvnOverlay, cx| {
+                                                            this.url_input.update(cx, |state, cx| {
+                                                                state.set_value(pick.clone(), window, cx)
+                                                            });
+                                                            cx.notify();
+                                                        })
+                                                        .ok();
+                                                },
+                                            ));
+                                    }
+                                    built
+                                }),
+                        )
+                    }),
+            )
+            .when(invalid && !value.trim().is_empty(), |form| {
+                form.child(
+                    Label::new(SharedString::from(i18n_catalog(cx, "Could not parse url")))
+                        .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                        .text_color(theme.danger()),
+                )
+            })
+            .child(
+                div()
+                    .id("svn-location-buttons")
+                    .flex()
+                    .justify_end()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .child(
+                        div()
+                            .id("svn-location-cancel")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "Cancel"))
+                            .h(px(super::super::ROW_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.cancel_location(cx);
+                            }))
+                            .child(Label::new(SharedString::from(i18n_catalog(cx, "Cancel")))),
+                    )
+                    .child(
+                        div()
+                            .id("svn-location-ok")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "OK"))
+                            .h(px(super::super::ROW_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(invalid, |s| s.opacity(0.4))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.submit_location(window, cx);
+                            }))
+                            .child(Label::new(SharedString::from(i18n_catalog(cx, "OK")))),
+                    ),
+            )
+    }
+
+    /// Choose Revision (svnCheckout.tsx:569 RevisionChooser): the URL's
+    /// recent commits, r-id badge + summary + author + time, OK/Cancel;
+    /// a row click picks, OK submits (the TS double-click rides the
+    /// row-click + OK pair here, the kit rows are single-click).
+    fn choose_revision_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = self.theme.clone();
+        let picked = self.revision_picked.clone();
+        let mut list = div()
+            .id("svn-revisions")
+            .role(Role::ListBox)
+            .aria_label(i18n_catalog(cx, "Revisions"))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .p(px(IslandsTheme::SPACING.one_half));
+        for commit in self.revision_rows.clone() {
+            let id = commit.id.clone();
+            let selected = picked.as_ref() == Some(&id);
+            let summary =
+                if commit.summary.is_empty() { i18n_catalog(cx, "(no comment)") } else { commit.summary.clone() };
+            let row_id = id.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("svn-revision-{}", row_id)))
+                    .role(Role::ListBoxOption)
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .h(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .when(selected, |s| s.bg(theme.palette.bg_stripe_hover))
+                    .when(!selected, |s| s.hover(|s| s.bg(theme.palette.bg_stripe_hover)))
+                    .child(
+                        Label::new(SharedString::from(format!("r{}", row_id)))
+                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                            .text_color(theme.accent()),
+                    )
+                    .child(
+                        Label::new(SharedString::from(summary))
+                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                            .text_color(theme.ink()),
+                    )
+                    .child(
+                        Label::new(SharedString::from(commit.author.clone()))
+                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                            .text_color(theme.ink_faint()),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.pick_revision(row_id.clone(), false, _window, cx);
+                    })),
+            );
+        }
+        div()
+            .id("svn-choose-revision")
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.one))
+            .p(px(IslandsTheme::SPACING.one_half))
+            .child(
+                div()
+                    .id("svn-choose-buttons")
+                    .flex()
+                    .justify_end()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .child(
+                        div()
+                            .id("svn-choose-cancel")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "Cancel"))
+                            .h(px(super::super::ROW_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.cancel_choose_revision(cx);
+                            }))
+                            .child(Label::new(SharedString::from(i18n_catalog(cx, "Cancel")))),
+                    )
+                    .child(
+                        div()
+                            .id("svn-choose-ok")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "OK"))
+                            .h(px(super::super::ROW_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px(px(IslandsTheme::SPACING.two))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(picked.is_none(), |s| s.opacity(0.4))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                if let Some(id) = this.revision_picked.clone() {
+                                    this.pick_revision(id, true, window, cx);
+                                }
+                            }))
+                            .child(Label::new(SharedString::from(i18n_catalog(cx, "OK")))),
+                    ),
+            )
+            .child(list)
+            .children(self.error_row(cx))
     }
 
     /// The Export form (svnBrowser.tsx SvnExportDialog).
@@ -804,7 +1215,30 @@ impl SvnOverlay {
                                 cx.notify();
                             })),
                     )
-                    .child(Input::new(&revision).h(px(28.)).w(px(160.)).aria_label(i18n_catalog(cx, "Revision"))),
+                    .child(Input::new(&revision).h(px(28.)).w(px(160.)).aria_label(i18n_catalog(cx, "Revision")))
+                    // Choose Revision (svnCheckout.tsx:757-762): the
+                    // history button opens the chooser on the checkout URL.
+                    .child(
+                        div()
+                            .id("svn-checkout-choose-revision")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "Choose Revision"))
+                            .h(px(28.))
+                            .w(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(!specified, |s| s.opacity(0.4))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                if this.checkout_specified {
+                                    this.open_choose_revision(cx);
+                                }
+                            }))
+                            .child(Label::new(SharedString::from("≡"))),
+                    ),
             );
         form.child(
             div()
