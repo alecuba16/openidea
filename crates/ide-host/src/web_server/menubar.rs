@@ -171,9 +171,8 @@ fn install_status_item(mtm: MainThreadMarker, handle: &MenubarHandle) {
     if let Some(button) = button.as_ref() {
         let data = NSData::with_bytes(include_bytes!("../../resources/openidea-menubar.png"));
         let image = NSImage::initWithData(NSImage::alloc(), &data);
-        // Template: black artwork with alpha, tinted to match the menu bar in light and dark mode.
+        // Full-colour logo: drawn as-is in both light and dark menu bars.
         if let Some(image) = image.as_ref() {
-            image.setTemplate(true);
             button.setImage(Some(image));
         }
     }
