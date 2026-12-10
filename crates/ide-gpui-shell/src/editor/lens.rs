@@ -397,6 +397,8 @@ mod tests {
         // A Rust trait: a bodyless member is abstract, one with a default body
         // is not (rustBodyless, lineMarkers.ts:223-227).
         let text = "trait T {\n    fn required(&self);\n    fn provided(&self) {}\n}\n";
+        // Upstream's fixture ends the range at the line's full length
+        // (lineMarkers.test.ts:1753), so `end.col - 1` reads the `;`.
         let tr = outlined(
             SymbolKind::Trait,
             ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(3, 1)),
@@ -404,7 +406,7 @@ mod tests {
             vec![
                 outlined(
                     SymbolKind::Method,
-                    ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 22)),
+                    ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 23)),
                     ide_core::Pos::new(1, 7),
                     Vec::new(),
                 ),
