@@ -6,10 +6,12 @@
 //! Escape closes, arrows navigate (the Keymap Reference and Search
 //! Everywhere keyboard pattern).
 
+use crate::notifications;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::gpui::ScrollHandle;
 use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
@@ -19,6 +21,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::keymap::{format_binding, parse_binding};
 use std::collections::BTreeMap;
 
 const PANEL_WIDTH: f32 = 680.0;
@@ -89,7 +92,12 @@ pub fn vim_action_entries(
         let idea_ids = idea_ids_by_action(&row.id);
         let raw_keys: Vec<String> =
             by_id.get(row.id.as_str()).map(|l| l.iter().map(|k| k.to_string()).collect()).unwrap_or_default();
-        let shortcuts = raw_keys.clone();
+        // formatBinding (keymap.ts:498): display glyphs; raw keys stay in
+        // the haystack below alongside the formatted ones, like the TS.
+        let shortcuts: Vec<String> = raw_keys
+            .iter()
+            .map(|k| parse_binding(k).map(|b| format_binding(&b, true)).unwrap_or_else(|_| k.clone()))
+            .collect();
         let mut hay_parts: Vec<String> = vec![row.id.clone()];
         hay_parts.extend(idea_ids.iter().cloned());
         hay_parts.push(row.title.clone());
@@ -169,8 +177,12 @@ impl VimActionListDialog {
             copied: None,
             close_focus_handle: tabbable(cx),
         };
-        cx.subscribe(&this.filter_input, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&this.filter_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                // setQuery also resets the selection and the copied hint
+                // (ActionList.tsx:203-207).
+                this.active = 0;
+                this.copied = None;
                 cx.notify();
             }
         })
@@ -192,42 +204,36 @@ impl VimActionListDialog {
 
     fn copy_id(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui_kit::gpui::ClipboardItem::new_string(text.clone()));
-        self.copied = Some(text);
+        self.copied = Some(text.clone());
+        let tx = i18n::text_catalogs(cx);
+        let message = tx.tx("Copied {text}", &[("text", text.as_str())]).to_string();
+        // showStatusInfo (ActionList.tsx:132): the copy also surfaces as a
+        // status notification, not just the footer hint swap.
+        notifications::notify(notifications::NotificationLevel::Info, &message, None);
         cx.notify();
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_ref();
         let entries = self.entries(cx);
-        let selected = entries.len().min(self.active).saturating_sub(if entries.is_empty() { 1 } else { 0 });
+        let Some(len) = entries.len().checked_sub(1) else { return };
+        let selected = self.active.min(len);
         if key == "escape" {
             cx.stop_propagation();
             cx.emit(VimActionListEvent::Closed);
             return;
         }
+        // listNavigate (ActionList.tsx:169, wrap: true): arrows and pages
+        // wrap at the list ends; Home/End pin to the first/last row.
         let next = match key {
-            "up" => {
-                if selected == 0 || entries.is_empty() {
-                    return;
-                }
-                selected - 1
-            }
-            "down" => {
-                if selected + 1 >= entries.len() {
-                    return;
-                }
-                selected + 1
-            }
+            "up" => selected.checked_sub(1).unwrap_or(len),
+            "down" => (selected + 1) % (len + 1),
             "pageup" | "pagedown" => {
-                if entries.is_empty() {
-                    return;
-                }
                 let forward = key == "pagedown";
-                let max = entries.len() - 1;
-                if forward { (selected + PAGE_STEP).min(max) } else { selected.saturating_sub(PAGE_STEP) }
+                if forward { (selected + PAGE_STEP).min(len) } else { selected.saturating_sub(PAGE_STEP) }
             }
             "home" => 0,
-            "end" if !entries.is_empty() => entries.len() - 1,
+            "end" => len,
             _ => return,
         };
         self.active = next;
@@ -273,6 +279,7 @@ impl Render for VimActionListDialog {
             .overflow_y_scroll()
             .max_h(px(420.0))
             .track_scroll(&self.scroll_handle);
+        let weak = cx.entity().downgrade();
         for (index, entry) in entries.iter().enumerate() {
             let is_active = selected.is_some_and(|sel| sel == index);
             let idea_text = entry.idea_ids.join(", ");
@@ -297,11 +304,31 @@ impl Render for VimActionListDialog {
                     )
                 });
             if !entry.shortcuts.is_empty() {
+                // Per-shortcut chips (ActionList.tsx:183-186's Kbd rows),
+                // the Keymap Reference binding chip styling.
                 top = top.child(
-                    Label::new(entry.shortcuts.join("  "))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui - 1.0))
-                        .text_color(theme.ink_secondary()),
+                    div()
+                        .id(SharedString::from(format!("vim-action-shortcuts-{}", entry.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.one))
+                        .children(entry.shortcuts.iter().map(|s| {
+                            div()
+                                .id(SharedString::from(format!("vim-action-kbd-{}-{s}", entry.id)))
+                                .px(px(spacing.one))
+                                .h(px(18.0))
+                                .flex()
+                                .items_center()
+                                .border_1()
+                                .border_color(theme.hairline())
+                                .rounded(px(IslandsTheme::RADIUS.control))
+                                .child(
+                                    Label::new(s.clone())
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_secondary()),
+                                )
+                        })),
                 );
             }
             let meta_text = if entry.category.is_empty() {
@@ -309,13 +336,63 @@ impl Render for VimActionListDialog {
             } else {
                 format!("{} · {}", entry.title, entry.category)
             };
-            let row = div()
+            let mut row = div()
                 .id(SharedString::from(format!("vim-action-row-{}", entry.id)))
                 .flex()
                 .flex_col()
                 .gap(px(spacing.half))
                 .rounded(px(IslandsTheme::RADIUS.toolbar_button))
                 .when(is_active, |el| el.bg(theme.palette.bg_tree_hover))
+                // onActivate copies the id (ActionList.tsx:140-152): a
+                // double click (or keyboard click) on a row copies it.
+                .on_click(cx.listener({
+                    let id = entry.id.clone();
+                    move |this, event: &ClickEvent, _, cx| {
+                        if event.click_count() >= 2 {
+                            cx.stop_propagation();
+                            this.copy_id(id.clone(), cx);
+                        }
+                    }
+                }))
+                // The row context menu (ActionList.tsx:154-168): Copy
+                // Action ID, Copy IDEA Action ID (when mapped), Run Action.
+                .context_menu({
+                    let weak = weak.clone();
+                    let id = entry.id.clone();
+                    let idea_ids = entry.idea_ids.clone();
+                    move |menu, _window, cx: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>| {
+                        let tx = i18n::text_catalogs(cx);
+                        let copy_id_label = tx.tx("Copy Action ID", &[]);
+                        let copy_idea_label = tx.tx("Copy IDEA Action ID", &[]);
+                        let run_label = tx.tx("Run Action", &[]);
+                        let mut menu = menu.item(PopupMenuItem::new(copy_id_label).on_click({
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |this, cx| this.copy_id(id.clone(), cx)).ok();
+                            }
+                        }));
+                        if !idea_ids.is_empty() {
+                            menu = menu.item(PopupMenuItem::new(copy_idea_label).on_click({
+                                let weak = weak.clone();
+                                let idea_id = idea_ids[0].clone();
+                                move |_, _, cx| {
+                                    weak.update(cx, |this, cx| this.copy_id(idea_id.clone(), cx)).ok();
+                                }
+                            }));
+                        }
+                        menu.separator().item(PopupMenuItem::new(run_label).on_click({
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            move |_, _, cx| {
+                                weak.update(cx, |_, cx| {
+                                    cx.emit(VimActionListEvent::RunAction(id.clone()));
+                                })
+                                .ok();
+                            }
+                        }))
+                    }
+                })
                 .child(top)
                 .child(
                     Label::new(meta_text)
@@ -566,7 +643,18 @@ mod tests {
         let entries = vim_action_entries(&rows(), &idea_ids, &bindings, "");
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, vec!["editor.toggleSoftWrap", "file.settings", "hidden.keymapped"]);
-        assert_eq!(entries[0].shortcuts, vec!["Meta+W"]);
+        assert_eq!(entries[0].shortcuts, vec!["⌘W"]);
+        assert_eq!(entries[0].raw_keys, vec!["Meta+W"]);
+    }
+
+    #[test]
+    fn filter_matches_formatted_shortcut_symbols() {
+        // formatBinding (keymap.ts:498) feeds the haystack too: "⌘w"
+        // matches the formatted chip, not just the raw "meta+w".
+        let bindings = vec![("editor.toggleSoftWrap".to_string(), vec!["Meta+W".to_string()])];
+        let entries = vim_action_entries(&rows(), &idea_ids, &bindings, "⌘w");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "editor.toggleSoftWrap");
     }
 
     #[test]
