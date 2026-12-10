@@ -78,8 +78,10 @@ struct FileTask {
     project_dir: Option<String>,
 }
 
-/// `compose-override` as the configuration file writes it (`run-options` in kebab case).
+/// `compose-override` as the configuration file writes it (`run-options`
+/// in kebab case, matching `to_table`'s writer so a saved file reloads).
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct FileComposeOverride {
     #[serde(default)]
     ports: Vec<String>,

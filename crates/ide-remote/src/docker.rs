@@ -337,6 +337,9 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     out.env = docker_env;
     let extras = &mut out.extras;
     extras.target = None;
+    // Per-configuration replacements belong only to the launch above,
+    // never the returned config's reuse (docker.rs:340).
+    extras.compose_override = None;
     extras.env_files.clear();
     // The docker CLI needs `HOME` (contexts, credentials); the container gets only `env`.
     extras.include_system_env = true;
@@ -963,6 +966,42 @@ mod tests {
 
         let target = RunTarget { kind: RunTargetKind::Compose, name: "c".into(), ..Default::default() };
         assert!(container_config(&c, &run(&target, &none, &none)).unwrap_err().message.contains("no service"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compose_override_replaces_both_fields_only_for_this_launch() {
+        let parent = RunTarget {
+            kind: RunTargetKind::Compose,
+            service: "web".into(),
+            ports: vec!["8000:80".into()],
+            run_options: "--no-deps".into(),
+            ..Default::default()
+        };
+        let none = BTreeMap::new();
+        let args =
+            |config: &RunConfig, target: &RunTarget| container_config(config, &run(target, &none, &none)).unwrap().args;
+        let mut c = config("python", &["main.py"]);
+        c.extras.compose_override = Some(ide_run::ComposeOverride {
+            ports: vec!["8100:80".into()],
+            run_options: r#"--label "profile=green api""#.into(),
+        });
+        let child = args(&c, &parent);
+        assert!(child.windows(2).any(|w| w == ["--publish", "8100:80"]));
+        assert!(child.windows(3).any(|w| w == ["--label", "profile=green api", "web"]));
+        assert!(!child.iter().any(|a| a == "8000:80" || a == "--no-deps"));
+        let docker = RunTarget { kind: RunTargetKind::Docker, image: "python".into(), ..parent.clone() };
+        assert!(args(&c, &docker).contains(&"--no-deps".into()));
+        c.extras.compose_override = Some(ide_run::ComposeOverride { ports: vec![], run_options: String::new() });
+        c.args = vec!["-m".into(), "flask".into(), "run".into()];
+        assert!(!args(&c, &parent).iter().any(|a| a == "--publish" || a == "--no-deps"));
+        c.extras.compose_override = None;
+        assert!(args(&c, &parent).windows(2).any(|w| w == ["--publish", "8000:80"]));
+        // The returned config's reuse never sees the per-launch replacement.
+        c.extras.compose_override =
+            Some(ide_run::ComposeOverride { ports: vec!["8100:80".into()], run_options: "--no-deps".into() });
+        let out = container_config(&c, &run(&parent, &none, &none)).unwrap();
+        assert!(out.extras.compose_override.is_none());
     }
 
     #[cfg(unix)]

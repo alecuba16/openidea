@@ -305,3 +305,16 @@ args = ["-cp", "${classpath}", "demo.Main"]
     assert!(!fs::read_to_string(path).unwrap().contains("build-policy"));
     assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
 }
+
+#[test]
+fn compose_override_round_trips_in_kebab_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut configs = sample();
+    configs[0].extras.compose_override =
+        Some(ide_run::ComposeOverride { ports: vec!["8100:80".into()], run_options: "--no-deps".into() });
+    save_user_configs(dir.path(), &configs).unwrap();
+
+    let project = fs::read_to_string(user_configs_path(dir.path())).unwrap();
+    assert!(project.contains("run-options = \"--no-deps\""), "{project}");
+    assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
+}
