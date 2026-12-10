@@ -25973,12 +25973,16 @@ impl Shell {
                     return;
                 }
                 let services = services.clone();
+                // ops.ts pushPrompt:172; tx() like the Welcome prompts
+                // (New Project Group), Pull Image next door stays literal
+                // until its own backfill.
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
                 let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
-                    "Push Image",
-                    Some("Push as:".into()),
+                    tx.tx("Push Image", &[]),
+                    Some(tx.tx("Push as:", &[])),
                     source.clone(),
                 );
-                spec.placeholder = Some("e.g. registry.example.com/team/app:1.0".into());
+                spec.placeholder = Some(tx.tx("e.g. registry.example.com/team/app:1.0", &[]));
                 self.open_prompt(
                     spec,
                     move |shell, result, window, cx| {
