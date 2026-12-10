@@ -8649,7 +8649,7 @@ impl Shell {
 
     /// The agents.status widget's label (AgentsStatus.tsx:47-89) off the
     /// pane's task store: every nonzero count renders its part, in the TS
-    /// order input/interrupted/running/unread; `None` hides the widget
+    /// order input/interrupted/running/background/unread; `None` hides the widget
     /// (the TS component returns null there).
     fn agents_status_snapshot(&self, cx: &Context<Self>) -> Option<String> {
         let ShellState::Ready { agents, .. } = &self.state else { return None };
@@ -8668,6 +8668,17 @@ impl Shell {
             store
                 .tasks()
                 .filter(|t| matches!(t.status, ide_agent::AgentStatus::Running | ide_agent::AgentStatus::Starting))
+                .count(),
+        );
+        // AgentsStatus.tsx:70-74: ready tasks with live background
+        // tasks, `local_agent` excluded (model.ts:114-115).
+        count(
+            "in background",
+            store
+                .tasks()
+                .filter(|t| {
+                    t.status == ide_agent::AgentStatus::Ready && t.background.iter().any(|b| b.kind != "local_agent")
+                })
                 .count(),
         );
         count("unread", store.unread_count());

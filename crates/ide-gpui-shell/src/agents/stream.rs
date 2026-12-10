@@ -2042,6 +2042,9 @@ impl Render for SessionStream {
                 .flex_col()
                 .py(px(spacing.two))
                 .children(row_els)
+                // WorkingRow, Stream.tsx:1293: the status line at the
+                // conversation's end while the agent works.
+                .when_some(self.render_working_row(cx), |el, working| el.child(working))
                 .into_any_element()
         };
 
@@ -2781,6 +2784,61 @@ impl SessionStream {
         self.task.as_deref()
     }
 
+    /// `WorkingRow` (WorkingRow.tsx:52-89): the status line at the
+    /// conversation's end while the task runs, `None` otherwise.
+    /// `isWaitingForNetwork`/`Retrying` are honest-out (the port task
+    /// carries no retry bookkeeping yet); the permission gate hides
+    /// the row only for card-less asks, which the port renders as
+    /// rows that say so themselves.
+    fn render_working_row(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let task = self.task()?;
+        if !matches!(task.status, ide_agent::AgentStatus::Running | ide_agent::AgentStatus::Starting) {
+            return None;
+        }
+        let entries = self.store.entries(&self.input.task, None)?;
+        let user_at = entries.iter().rposition(|e| matches!(e, AgentEntry::User { .. }));
+        let turn = &entries[user_at.map_or(0, |i| i + 1)..];
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let spacing = IslandsTheme::SPACING;
+        // Starting the agent… (WorkingRow.tsx:76)
+        let label = if matches!(task.status, ide_agent::AgentStatus::Starting) {
+            tx.tx("Starting the agent…", &[])
+        } else {
+            working_label(turn, &tx)
+        };
+        // Elapsed since the turn's user message (WorkingRow.tsx:79).
+        let elapsed = user_at.and_then(|i| match &entries[i] {
+            AgentEntry::User { sent_ms: Some(sent), done_ms: None, .. } => Some(sent),
+            _ => None,
+        });
+        let working = div()
+            .id("stream-working-row")
+            .role(gpui_kit::gpui::accesskit::Role::Status)
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half))
+            .child(
+                Label::new(label)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint())
+                    .font_family(typography.font_ui),
+            );
+        let working = match elapsed {
+            Some(since) => working.child(
+                Label::new(super::shell_summary::format_duration(now_ms() - since))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_faint())
+                    .font_family(typography.font_ui),
+            ),
+            None => working,
+        };
+        Some(working.into_any_element())
+    }
+
     /// The composer's available commands (SessionComposer.tsx:833's
     /// `agentCommands` plus the openPickerCommands of Composer.tsx:758-787,
     /// the three session commands always riding along).
@@ -3337,6 +3395,46 @@ fn basename(path: &str) -> &str {
     match normalized.rsplit_once(['/', '\\']) {
         Some((_, base)) => base,
         None => normalized,
+    }
+}
+
+/// `WorkingLabel` (WorkingRow.tsx:95-102): what the turn's latest
+/// output says the agent is doing, `activityOf` (workingStatus.ts:44-59)
+/// mapped through `ACTIVITY_STATUS`; a running `execute` names its
+/// program instead (shellCommand.ts:24-34).
+fn working_label(turn: &[AgentEntry], tx: &ide_gpui::platform::i18n::TextCatalogs) -> String {
+    let Some(last) = turn.last() else { return tx.tx("Working…", &[]) };
+    match last {
+        AgentEntry::Thought { .. } => tx.tx("Thinking…", &[]),
+        AgentEntry::Agent { .. } => tx.tx("Writing…", &[]),
+        AgentEntry::Subagent { status, .. }
+            if matches!(
+                status,
+                ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput
+            ) =>
+        {
+            tx.tx("Running a subagent…", &[])
+        }
+        AgentEntry::Tool { kind, status, command, .. }
+            if matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running) =>
+        {
+            if kind == "execute" {
+                if let Some(program) = command.as_deref().and_then(super::shell_summary::command_program) {
+                    return tx.tx("Running {program}…", &[("program", &program)]);
+                }
+            }
+            match kind.as_str() {
+                "read" => tx.tx("Reading…", &[]),
+                "edit" => tx.tx("Editing…", &[]),
+                "delete" => tx.tx("Deleting…", &[]),
+                "move" => tx.tx("Moving files…", &[]),
+                "search" => tx.tx("Searching…", &[]),
+                "fetch" => tx.tx("Fetching…", &[]),
+                "think" => tx.tx("Thinking…", &[]),
+                _ => tx.tx("Working…", &[]),
+            }
+        }
+        _ => tx.tx("Working…", &[]),
     }
 }
 

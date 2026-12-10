@@ -934,6 +934,19 @@ impl HomePane {
                 out.push(extra);
             }
         }
+        // HomeEditor.tsx:271-280: the shell never reports a `swarm`
+        // command of its own, so the home composer's list carries it
+        // (the port has no remote-dev surface, the `!remote` half of
+        // the gate is moot, home.rs:2116).
+        if !out.iter().any(|c| c.name == "swarm") {
+            out.push(AgentCommand {
+                name: "swarm".to_owned(),
+                description: tx.tx("Plan a team of agents that work on this in parallel", &[]),
+                hint: Some("<task>".to_owned()),
+                source: AgentCommandSource::Command,
+                choices: Vec::new(),
+            });
+        }
         out
     }
 

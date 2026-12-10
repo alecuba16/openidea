@@ -335,6 +335,95 @@ pub fn split_leading_cd(command: &str) -> (String, Option<String>) {
     (command.to_owned(), Some(dir))
 }
 
+/// `commandProgram` (shellCommand.ts:24-34): the program a shell command
+/// runs, past leading `cd` and `VAR=` setup, its basename only; shell
+/// keywords and odd names stay `None`.
+pub fn command_program(command: &str) -> Option<String> {
+    let mut rest = command.trim_start();
+    let mut after_cd_buf = String::new();
+    loop {
+        let (after_cd, dir) = split_leading_cd(rest);
+        if dir.is_some() {
+            after_cd_buf = after_cd;
+            rest = after_cd_buf.trim_start();
+            continue;
+        }
+        match strip_assignment(rest) {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    let word = first_word(rest)?;
+    const KEYWORDS: [&str; 18] = [
+        "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function",
+        "export", "unset", "source", "cd",
+    ];
+    if KEYWORDS.contains(&word.as_str()) {
+        return None;
+    }
+    let program = word.rsplit(['/', '\\']).next().unwrap_or(&word);
+    let mut chars = program.chars();
+    let valid = chars.next().is_some_and(|c| c.is_alphanumeric() || c == '_')
+        && program.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '+' || c == '-');
+    valid.then(|| program.to_owned())
+}
+
+/// A leading `VAR=value` assignment, shellCommand.ts:25-29's
+/// `assignmentPrefix` (value optional).
+fn strip_assignment(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            let quote = bytes.get(i).filter(|b| **b == b'"' || **b == b'\'');
+            match quote {
+                Some(_) => {
+                    let q = bytes[i];
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != q {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                }
+                None => {
+                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                }
+            }
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            return Some(&rest[i..]);
+        }
+    }
+    None
+}
+
+/// The first word, quotes stripped (shellCommand.ts:31's `firstWord`).
+fn first_word(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    if end == 0 {
+        return None;
+    }
+    let mut word = &rest[..end];
+    if word.len() > 1 {
+        let first = word.as_bytes()[0];
+        let last = word.as_bytes()[word.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            word = &word[1..word.len() - 1];
+        }
+    }
+    (!word.is_empty()).then(|| word.to_owned())
+}
+
 /// `folderPrefix` (shared.ts:44-52): the task's own folder dropped from
 /// titles; on Windows either separator and any letter case.
 pub fn short_title(task_cwd: Option<&str>, title: &str) -> String {
@@ -519,6 +608,20 @@ mod tests {
         let (command, dir) = split_leading_cd("cargo test");
         assert_eq!(command, "cargo test");
         assert!(dir.is_none());
+    }
+
+    #[test]
+    fn command_program_names_the_program() {
+        // shellCommand.ts:24-34's cases: setup stripped, basename
+        // taken, keywords rejected.
+        assert_eq!(command_program("cargo test").as_deref(), Some("cargo"));
+        assert_eq!(command_program("cd /proj && pnpm build").as_deref(), Some("pnpm"));
+        assert_eq!(command_program("FOO=1 ./scripts/x.sh").as_deref(), Some("x.sh"));
+        assert_eq!(command_program("/usr/local/bin/node -v").as_deref(), Some("node"));
+        assert_eq!(command_program("'my tool' --flag").as_deref(), None);
+        assert_eq!(command_program("if true; then").as_deref(), None);
+        assert_eq!(command_program("cd somewhere").as_deref(), None);
+        assert_eq!(command_program("").as_deref(), None);
     }
 
     #[test]
