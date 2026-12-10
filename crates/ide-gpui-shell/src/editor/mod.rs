@@ -20,6 +20,7 @@ pub mod highlighting_level;
 pub mod hover;
 #[cfg(test)]
 pub mod ime;
+pub mod jinja;
 pub mod large_file;
 pub mod lens;
 pub mod merge;
@@ -35,6 +36,7 @@ pub mod signature;
 pub mod snippet;
 pub mod spring_aop;
 pub mod sticky;
+pub mod thymeleaf;
 pub mod todo_highlight;
 #[cfg(test)]
 pub mod undo;
@@ -1043,6 +1045,10 @@ pub struct EditorPane {
     /// The dependency-versions fetch (manifestCheck's request ticket; a
     /// newer run replaces the Task and drops the older answer).
     _dependency_fetch: Option<Task<()>>,
+    /// The in-flight thymeleaf scan (its drop cancels, the generation guard
+    /// below drops stale answers).
+    _thymeleaf_fetch: Option<Task<()>>,
+    thymeleaf_generation: u64,
     /// The color-swatch row marks the preview provider paints
     /// (color_preview.rs), swapped in after every refresh.
     color_marks: Rc<RefCell<Vec<color_preview::ColorRowMark>>>,
@@ -1493,6 +1499,8 @@ impl EditorPane {
             diagnostics_collection: None,
             todo_collection: None,
             _dependency_fetch: None,
+            _thymeleaf_fetch: None,
+            thymeleaf_generation: 0,
             color_marks: Rc::new(RefCell::new(Vec::new())),
             color_collection: None,
             highlighting_level: highlighting_level::HighlightingLevel::Inspections,
@@ -1804,6 +1812,9 @@ impl EditorPane {
                 // dependency-versions (dependencies/index.ts:137): the
                 // first manifest inspection of a Cargo.toml.
                 self.refresh_dependency_versions(cx);
+                // thymeleaf.unresolved (thymeleaf/index.ts:88): the first
+                // reference scan of a Spring Boot template.
+                self.refresh_thymeleaf(cx);
                 // codeLens.ts: the first lens fetch (the answer installs the
                 // spacer provider whole, later fetches replace it).
                 self.refresh_lenses(cx);
@@ -1926,6 +1937,10 @@ impl EditorPane {
         self.refresh_color_marks(cx);
         self.paint_todo_highlight(cx);
         self.refresh_dependency_versions(cx);
+        // thymeleaf/index.ts:136-137: a docChanged edit schedules the scan
+        // (INSPECT_DELAY debounced there; the port's task is replaced, the
+        // generation guard drops stale answers).
+        self.refresh_thymeleaf(cx);
         // gutter.ts HunkFetcher.update: an edit re-asks after the debounce;
         // the shell re-fetches immediately (the fetch is async and the
         // generation guard drops stale answers).
@@ -2770,6 +2785,95 @@ impl EditorPane {
             }
         });
         self._dependency_fetch = Some(fetch);
+    }
+
+    /// thymeleaf/index.ts:88 unresolvedReferences: the `.html` file under
+    /// `src/main/resources/templates` gets its template and fragment
+    /// references scanned; the ones naming no template (or a fragment the
+    /// template does not define) publish as warnings under the TS producer
+    /// id, through the same diagnostics path as dependency-versions. The
+    /// application config read and each target template's read ride the
+    /// host's fs ops; the generation guard drops a stale answer when edits
+    /// came in between.
+    fn refresh_thymeleaf(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { .. } = &self.state else { return };
+        let path = self.path.to_string_lossy().to_string();
+        let text = self.doc_text();
+        let template_file = path.ends_with(".html") || path.ends_with(".htm");
+        let spring = template_file.then(|| path.rfind("/src/main/resources/templates/")).flatten();
+        // index.ts:92: virtual files and non-Spring templates never scan.
+        let Some(spring) = spring else { return };
+        let Some(text) = text else { return };
+        // index.ts:100-101: nothing to scan without a th:* / data-th-* use.
+        if !text.contains("th:") && !text.contains("data-th-") {
+            self.apply_diagnostics(thymeleaf::PRODUCER.to_string(), Vec::new(), cx);
+            return;
+        }
+        let generation = self.thymeleaf_generation.wrapping_add(1);
+        self.thymeleaf_generation = generation;
+        let resources = path[..spring + "/src/main/resources".len()].to_string();
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let fetch = cx.spawn(async move |this, cx| {
+            // applicationConfig (index.ts:47-52): the Spring Boot config in
+            // the resources folder.
+            let read_config = |name: &str| {
+                let host = host.clone();
+                let config = std::path::PathBuf::from(format!("{resources}/{name}"));
+                let runtime = runtime.clone();
+                runtime.spawn(
+                    async move { ide_host::ops::fs::fs_read_text(&host, WindowRegistry::MAIN, config).await.ok() },
+                )
+            };
+            let properties = read_config("application.properties").await.ok().flatten().unwrap_or_default();
+            let yaml_a = read_config("application.yml").await.ok().flatten();
+            let yaml_b = read_config("application.yaml").await.ok().flatten();
+            let yaml = [yaml_a, yaml_b].into_iter().flatten().collect::<Vec<_>>();
+            let scan = thymeleaf::scan(&path, &text, &properties, &yaml);
+            let Some(scan) = scan else {
+                let _ = this.update(cx, move |pane, cx| {
+                    if pane.thymeleaf_generation == generation {
+                        pane.apply_diagnostics(thymeleaf::PRODUCER.to_string(), Vec::new(), cx);
+                    }
+                });
+                return;
+            };
+            // The prefetch the pure scan needs (index.ts:103-105 read over
+            // each named template); the edited template checks its unsaved
+            // text.
+            let paths: Vec<std::path::PathBuf> = scan
+                .names
+                .iter()
+                .map(|name| std::path::PathBuf::from(thymeleaf::template_path(&scan.root, name)))
+                .collect();
+            let host_reads = host.clone();
+            let runtime_reads = runtime.clone();
+            let texts = runtime_reads
+                .spawn(async move { ide_host::ops::fs::fs_read_texts(&host_reads, WindowRegistry::MAIN, paths).await })
+                .await
+                .unwrap_or_else(|_| Err(ide_core::IdeError::internal("join failed".to_string())));
+            // The project's own templates folder only (references.ts:206-208
+            // ownModule): the root's, no nested module's.
+            let project_root = crate::analysis::root_of(&host);
+            let own_module = !project_root.is_empty()
+                && format!("{}/src/main/resources/templates", project_root.trim_end_matches('/')) == scan.root;
+            let bodies: std::collections::HashMap<String, Option<String>> = scan
+                .names
+                .iter()
+                .zip(texts.as_ref().map(|v| v.as_slice()).unwrap_or_default())
+                .map(|(name, text)| (name.clone(), text.clone()))
+                .collect();
+            let refs = thymeleaf::unresolved_references(&path, &text, scan, own_module, &bodies);
+            let _ = this.update(cx, move |pane, cx| {
+                if pane.thymeleaf_generation != generation {
+                    return;
+                }
+                let items =
+                    thymeleaf::diagnostics(&text, &refs, &|key, params| i18n::text_catalogs(cx).tx(key, params));
+                pane.apply_diagnostics(thymeleaf::PRODUCER.to_string(), items, cx);
+            });
+        });
+        self._thymeleaf_fetch = Some(fetch);
     }
 
     /// Re-fetches the line hunks and swaps the change-marker provider's
@@ -4939,9 +5043,55 @@ impl EditorPane {
         // (conftest.py, plugins, pytest's own fixtures), ahead of the
         // language server's answer.
         let is_python = self.doc_meta().is_some_and(|(language, ..)| language.as_str() == "python");
+        // jinja/index.ts:10 registerNavigationProvider: a caret inside a
+        // template name (jinja tags, Python rendering calls) resolves
+        // against the project's templates folders first.
+        let jinja_language = self
+            .doc_meta()
+            .map(|(language, ..)| language.as_str().to_string())
+            .filter(|language| jinja::is_template_source(language));
+        let jinja_path = self.path.to_string_lossy().to_string();
+        let jinja_text = self.doc_text();
+        let jinja_offset = match &self.state {
+            PaneState::Ready { editor, .. } => Some(editor.read(cx).cursor()),
+            _ => None,
+        };
         let host_fixtures = host.clone();
         let runtime_fixtures = runtime.clone();
         let goto = cx.spawn_in(window, async move |this, cx| {
+            // jinja/index.ts:10: the template-name targets come first, ahead
+            // of pytest fixtures and the language server.
+            let jinja_targets = match (jinja_language.clone(), jinja_text.clone(), jinja_offset) {
+                (Some(language), Some(text), Some(offset)) => {
+                    let host_jinja = host.clone();
+                    runtime
+                        .spawn(async move {
+                            jinja::jinja_template_targets(&host_jinja, &language, &jinja_path, &text, offset).await
+                        })
+                        .await
+                        .unwrap_or(None)
+                }
+                _ => None,
+            };
+            if let Some(locations) = jinja_targets {
+                let _ = this.update_in(cx, move |pane, _window, cx| {
+                    let targets = goto_definition::choose_targets(locations, &pane.path);
+                    match targets.len() {
+                        0 => {}
+                        1 => {
+                            let target = targets[0].clone();
+                            pane.goto_position(target.line, target.col, _window, cx);
+                            cx.emit(EditorPaneEvent::DefinitionGotoRequested {
+                                path: target.path,
+                                line: target.line,
+                                col: target.col,
+                            });
+                        }
+                        _ => cx.emit(EditorPaneEvent::DefinitionChooserRequested { targets }),
+                    }
+                });
+                return;
+            }
             let fixtures = if is_python {
                 runtime_fixtures
                     .spawn(async move {
