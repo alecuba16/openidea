@@ -5694,6 +5694,8 @@
   "Refresh Central Package Management": "Refresh Central Package Management",
   "Check NuGet Package Updates": "Check NuGet Package Updates",
   "Update to {latest}": "Update to {latest}",
+  "Remove OpenIDEA copy": "Remove OpenIDEA copy",
+  "Removing…": "Removing…",
   "Build Xcode projects in the background for code insight": "Build Xcode projects in the background for code insight",
   "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.": "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
   "Code insight for {container} reads its last build. Without one yet, it is built in the background.": "Code insight for {container} reads its last build. Without one yet, it is built in the background.",

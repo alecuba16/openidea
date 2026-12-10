@@ -17,7 +17,7 @@ pub struct AgentCliOffer {
     pub prefix: PathBuf,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum AgentCliUpdateResult {
     Available(AgentCliOffer),

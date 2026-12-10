@@ -1165,6 +1165,7 @@
   "This agent is configured in its agent file.": "此智能体在其智能体文件中配置。",
   "This agent runs through a package runner (npm or uv) and has no executable to choose.": "此智能体通过包运行器（npm 或 uv）启动，无需选择可执行文件。",
   "Update to {latest}": "更新至 {latest}",
+  "Remove OpenIDEA copy": "移除 OpenIDEA 托管副本",
   "A newer version is available: {latest}": "有新版本可用：{latest}",
   "Kotlin bridge requires a Maven build root": "Kotlin 桥接需要 Maven 构建根目录",
   "Kotlin bridge bundle is unavailable": "Kotlin 桥接扩展不可用",
