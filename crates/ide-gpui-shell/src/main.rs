@@ -2870,10 +2870,12 @@ impl Shell {
     /// checkXcodeBsp (tools/xcodeBsp.ts:130): a trusted Xcode project root
     /// without a build server config gets one from the tool on PATH
     /// (xcode_bsp_generate), or a hint how to install one. A config that
-    /// exists is never replaced; the background index build
-    /// (xcode_index_build, Settings > Build) fires when there is no build
-    /// yet. The TS localStorage remembered-roots guard is per-session here
-    /// (once per project open, `again` resets).
+    /// exists is never replaced; indexBuild (xcodeBsp.ts:73-88) runs
+    /// xcode_index_build after a generate and for an existing config,
+    /// and reports a failed background build. rememberHint (xcodeBsp.ts:24)
+    /// fires only on a hint or a failed generate; the TS localStorage
+    /// remembered-roots guard is per-session here (once per project
+    /// open, `again` resets).
     fn check_xcode_bsp(&mut self, again: bool, cx: &mut Context<Self>) {
         let host = ipc::host(cx);
         let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
@@ -2900,81 +2902,47 @@ impl Shell {
                 .await;
             let Ok(setup) = setup else { return };
             this.update_in(cx, move |shell: &mut Shell, _window, cx| {
-                shell.xcode_bsp_hinted.push(root.clone());
                 let tx = i18n::text_catalogs(cx);
-                let Ok(Some(setup)) = setup else { return };
+                let Ok(Some(setup)) = setup else {
+                    // checkXcodeBsp (xcodeBsp.ts:127): a configured (or
+                    // non-Xcode) root still runs the index build.
+                    shell.spawn_xcode_index_build(cx);
+                    return;
+                };
                 match setup.tool {
                     Some(tool) => {
-                        let host = ipc::host(cx);
-                        let runtime = host.runtime.clone();
-                        let container = setup.container.clone();
-                        let body_container = container.clone();
-                        let tool_for_spawn = tool.clone();
-                        let notify = cx.spawn(async move |this, cx| {
-                            let result = runtime
-                                .spawn({
-                                    let host = host.clone();
-                                    async move {
-                                        ide_host::ops::xcode_bsp::xcode_bsp_generate(
-                                            &host,
-                                            ide_gpui::platform::window::WindowRegistry::MAIN,
-                                            tool_for_spawn,
-                                            container,
-                                        )
-                                        .await
-                                    }
-                                })
-                                .await;
-                            let result =
-                                result.unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
-                            match result {
-                                Ok(()) => {
-                                    let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
-                                        let tx = i18n::text_catalogs(cx);
-                                        let settings = settings_get_global(&ipc::host(cx));
-                                        let body = if settings.build.xcode_index_build {
-                                            tx.tx(
-                                                "Code insight for {container} reads its last build. Without one yet, it is built in the background.",
-                                                &[("container", body_container.as_str())],
-                                            )
-                                        } else {
-                                            tx.tx(
-                                                "Code insight for {container} reads its last build: Run, or a build in Xcode, refreshes it.",
-                                                &[("container", body_container.as_str())],
-                                            )
-                                        };
-                                        ide_gpui_shell::notifications::notify(
-                                            NotificationLevel::Info,
-                                            &tx.tx("Build server config generated", &[]),
-                                            Some(body),
-                                        );
-                                        shell.refresh_notifications(cx);
-                                    });
-                                }
-                                Err(e) => {
-                                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
-                                        let tx = i18n::text_catalogs(cx);
-                                        ide_gpui_shell::notifications::notify(
-                                            NotificationLevel::Error,
-                                            &tx.tx("Could not generate a build server config", &[]),
-                                            Some(e.to_string()),
-                                        );
-                                        shell.refresh_notifications(cx);
-                                    });
-                                }
-                            }
-                        });
-                        notify.detach();
+                        shell.generate_xcode_bsp(tool, setup.container, cx);
                     }
                     None => {
+                        // rememberHint (xcodeBsp.ts:120): only the hint
+                        // and a failed generate land in the remembered set.
+                        if !shell.xcode_bsp_hinted.iter().any(|r| r == &root) {
+                            shell.xcode_bsp_hinted.push(root.clone());
+                        }
                         let body = tx.tx(
                             "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.",
                             &[("container", setup.container.as_str())],
                         );
-                        ide_gpui_shell::notifications::notify(
+                        // Check Again (xcodeBsp.ts:121): the queued action
+                        // reruns the check with `again`.
+                        let check_again = i18n::text_catalogs(cx).tx("Check Again", &[]);
+                        let action = std::sync::Arc::new(
+                            ide_gpui_shell::notifications::NotificationAction {
+                                label: check_again,
+                                run: std::sync::Arc::new(move || {
+                                    ide_gpui_shell::actions::push(
+                                        ide_gpui_shell::actions::ShellAction::XcodeBspCheck,
+                                    );
+                                }),
+                            },
+                        );
+                        ide_gpui_shell::notifications::notify_grouped(
                             NotificationLevel::Info,
                             &tx.tx("Xcode project needs a build server config", &[]),
                             Some(body),
+                            vec![action],
+                            "tools",
+                            true,
                         );
                         shell.refresh_notifications(cx);
                     }
@@ -2984,6 +2952,145 @@ impl Shell {
             .ok();
         })
         .detach();
+    }
+
+    /// generate (xcodeBsp.ts:84-102): run xcode_bsp_generate, notify the
+    /// outcome, index-build on success, remember the root on failure and
+    /// offer Try Again.
+    fn generate_xcode_bsp(&mut self, tool: String, container: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let body_container = container.clone();
+        let tool_for_spawn = tool.clone();
+        let retry_tool = tool;
+        let retry_container = container.clone();
+        let notify = cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn({
+                    let host = host.clone();
+                    async move {
+                        ide_host::ops::xcode_bsp::xcode_bsp_generate(
+                            &host,
+                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                            tool_for_spawn,
+                            container,
+                        )
+                        .await
+                    }
+                })
+                .await;
+            let result =
+                result.unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            match result {
+                Ok(()) => {
+                    let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        let settings = settings_get_global(&ipc::host(cx));
+                        let body = if settings.build.xcode_index_build {
+                            tx.tx(
+                                "Code insight for {container} reads its last build. Without one yet, it is built in the background.",
+                                &[("container", body_container.as_str())],
+                            )
+                        } else {
+                            tx.tx(
+                                "Code insight for {container} reads its last build: Run, or a build in Xcode, refreshes it.",
+                                &[("container", body_container.as_str())],
+                            )
+                        };
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Info,
+                            &tx.tx("Build server config generated", &[]),
+                            Some(body),
+                        );
+                        shell.refresh_notifications(cx);
+                        // indexBuild (xcodeBsp.ts:80): the background build
+                        // follows a successful generate.
+                        shell.spawn_xcode_index_build(cx);
+                    });
+                }
+                Err(e) => {
+                    let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                        let tx = i18n::text_catalogs(cx);
+                        // rememberHint (xcodeBsp.ts:97): a failed generate
+                        // is remembered so it does not repeat on every open.
+                        if let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) {
+                            let root = project.root.clone();
+                            if !shell.xcode_bsp_hinted.iter().any(|r| r == &root) {
+                                shell.xcode_bsp_hinted.push(root);
+                            }
+                        }
+                        // Try Again (xcodeBsp.ts:97): the queued action
+                        // regenerates with the same tool and container.
+                        let try_again = i18n::text_catalogs(cx).tx("Try Again", &[]);
+                        let action = std::sync::Arc::new(
+                            ide_gpui_shell::notifications::NotificationAction {
+                                label: try_again,
+                                run: std::sync::Arc::new(move || {
+                                    ide_gpui_shell::actions::push(
+                                        ide_gpui_shell::actions::ShellAction::XcodeBspRegenerate {
+                                            tool: retry_tool.clone(),
+                                            container: retry_container.clone(),
+                                        },
+                                    );
+                                }),
+                            },
+                        );
+                        ide_gpui_shell::notifications::notify_grouped(
+                            NotificationLevel::Error,
+                            &tx.tx("Could not generate a build server config", &[]),
+                            Some(e.to_string()),
+                            vec![action],
+                            "tools",
+                            true,
+                        );
+                        shell.refresh_notifications(cx);
+                    });
+                }
+            }
+        });
+        notify.detach();
+    }
+
+    /// indexBuild (xcodeBsp.ts:73-88): xcode_index_build when the setting
+    /// allows it; a failed build says so, the message the op returns.
+    fn spawn_xcode_index_build(&mut self, cx: &mut Context<Self>) {
+        if !settings_get_global(&ipc::host(cx)).build.xcode_index_build {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let notify = cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn({
+                    let host = host.clone();
+                    async move {
+                        ide_host::ops::xcode_bsp::xcode_index_build(
+                            &host,
+                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                        )
+                        .await
+                    }
+                })
+                .await;
+            let Ok(result) = result else { return };
+            if let Ok(ide_run::xcode_index::XcodeIndexBuild::Failed { message }) = result {
+                let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                    let tx = i18n::text_catalogs(cx);
+                    let body = format!(
+                        "{}\n\n{}",
+                        tx.tx("Code insight reads what it built. Run shows the whole build log.", &[]),
+                        message
+                    );
+                    ide_gpui_shell::notifications::notify(
+                        NotificationLevel::Warning,
+                        &tx.tx("Background build for code insight failed", &[]),
+                        Some(body),
+                    );
+                    shell.refresh_notifications(cx);
+                });
+            }
+        });
+        notify.detach();
     }
 
     /// The welcome-open path after a trust decision (or a decided status):
@@ -12473,6 +12580,7 @@ impl Shell {
     /// verbatim name, click stops it (`debug_stop`).
     fn open_debug_stop_menu(
         &mut self,
+        run_stops: Vec<(ide_core::RunId, String)>,
         sessions: Vec<(DebugSessionId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -12485,7 +12593,26 @@ impl Shell {
         }
         let at = gpui_kit::Point { x: window.bounds().origin.x, y: window.bounds().origin.y };
         let host = ipc::host(cx);
+        let tx = i18n::text_catalogs(cx);
+        let header = tx.tx("Stop Process", &[]);
+        let stop_all = tx.tx("Stop All", &[]);
+        let combined = !run_stops.is_empty() && !sessions.is_empty();
+        let run_ids_all: Vec<ide_core::RunId> = run_stops.iter().map(|(id, _)| *id).collect();
+        let debug_ids_all: Vec<DebugSessionId> = sessions.iter().map(|(id, _)| *id).collect();
         let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            // stopAction (run/index.ts:548-559): the header names the
+            // group; combined lists end with a danger Stop All.
+            menu = menu.item(PopupMenuItem::label(header));
+            for (id, name) in run_stops {
+                let host = host.clone();
+                menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _window, _cx| {
+                    let host = host.clone();
+                    let runtime = host.runtime.clone();
+                    runtime.spawn(async move {
+                        let _ = ide_host::ops::run::run_stop(&host, WindowRegistry::MAIN, id);
+                    });
+                }));
+            }
             for (id, name) in sessions {
                 let host = host.clone();
                 menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _window, _cx| {
@@ -12495,6 +12622,35 @@ impl Shell {
                         let _ = ide_host::ops::debug::debug_stop(&host, id).await;
                     });
                 }));
+            }
+            let mut stop_all_click = PopupMenuItem::new(stop_all).danger();
+            {
+                let host = host.clone();
+                let run_ids: Vec<ide_core::RunId> = run_ids_all.clone();
+                let debug_ids: Vec<DebugSessionId> = debug_ids_all.clone();
+                stop_all_click = stop_all_click.on_click(move |_, _window, _cx| {
+                    let host = host.clone();
+                    let runtime = host.runtime.clone();
+                    for id in run_ids.iter() {
+                        let host = host.clone();
+                        let runtime = runtime.clone();
+                        let id = *id;
+                        runtime.spawn(async move {
+                            let _ = ide_host::ops::run::run_stop(&host, WindowRegistry::MAIN, id);
+                        });
+                    }
+                    for id in debug_ids.iter() {
+                        let host = host.clone();
+                        let runtime = runtime.clone();
+                        let id = *id;
+                        runtime.spawn(async move {
+                            let _ = ide_host::ops::debug::debug_stop(&host, id).await;
+                        });
+                    }
+                });
+            }
+            if combined {
+                menu = menu.item(PopupMenuItem::separator()).item(stop_all_click);
             }
             menu
         });
@@ -27282,18 +27438,22 @@ impl Shell {
                                 .collect()
                         })
                         .unwrap_or_default();
+                let run_stops: Vec<(ide_core::RunId, String)> = (if let ShellState::Ready { run, .. } = &self.state {
+                    Some(run.read(cx).live_run_rows())
+                } else {
+                    None
+                })
+                .unwrap_or_default();
                 if debug_stops.is_empty() {
                     if let ShellState::Ready { run, .. } = &self.state {
                         run.update(cx, |run, cx| run.stop(cx));
                     }
                     return;
                 }
-                let run_live = if let ShellState::Ready { run, .. } = &self.state {
-                    run.read(cx).active_tab_id().is_some()
-                } else {
-                    false
-                };
-                if !run_live && debug_stops.len() == 1 {
+                // stopAction (run/index.ts:548-559): with several
+                // stoppable rows the chooser lists them all, Stop All
+                // included; one row stops directly.
+                if run_stops.is_empty() && debug_stops.len() == 1 {
                     let host = ipc::host(cx);
                     let runtime = host.runtime.clone();
                     let id = debug_stops[0].0;
@@ -27302,13 +27462,12 @@ impl Shell {
                     });
                     return;
                 }
-                if !run_live {
-                    self.open_debug_stop_menu(debug_stops, window, cx);
-                    return;
+                if !run_stops.is_empty() {
+                    if let ShellState::Ready { run, .. } = &self.state {
+                        run.update(cx, |run, cx| run.stop(cx));
+                    }
                 }
-                if let ShellState::Ready { run, .. } = &self.state {
-                    run.update(cx, |run, cx| run.stop(cx));
-                }
+                self.open_debug_stop_menu(run_stops, debug_stops, window, cx);
             }
             // run.runContext / run.debugContext (⌃⇧R / ⌃⇧D, contextRun.ts
             // runContextAction): the active file's innermost runnable target
@@ -28014,6 +28173,11 @@ impl Shell {
             // server config check with `again` (cocoapods actions call it
             // after `pod install` added a workspace).
             A::XcodeBspCheck => self.check_xcode_bsp(true, cx),
+            // Try Again (xcodeBsp.ts:97): regenerate with the failed
+            // attempt's tool and container.
+            A::XcodeBspRegenerate { tool, container } => {
+                self.generate_xcode_bsp(tool, container, cx);
+            }
             // debug.heap.capture (actions.ts:921): debug_heap_capture on
             // the paused session, progress dropped (no progress surface);
             // the snapshot lands in the shell's list, the outcome names

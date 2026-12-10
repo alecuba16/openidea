@@ -581,6 +581,16 @@ impl RunPane {
             .collect()
     }
 
+    /// Live run sessions with their names (runningSessions +
+    /// s.config.name, run/index.ts:520): the Stop chooser's run rows.
+    pub fn live_run_rows(&self) -> Vec<(RunId, String)> {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.state.is_live())
+            .filter_map(|tab| self.sessions.get(&tab.id).map(|s| (s.id(), tab.name.clone())))
+            .collect()
+    }
+
     /// The active tab's id, the rerun path's reused session.
     pub fn active_tab_id(&self) -> Option<u64> {
         self.active_tab

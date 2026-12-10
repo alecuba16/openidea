@@ -1039,6 +1039,12 @@ pub enum ShellAction {
     /// xcode.bsp.check (tools/xcodeBsp.ts:130, hidden): rerun the
     /// project's build server config check with `again`.
     XcodeBspCheck,
+    /// The generate-failure notification's Try Again (xcodeBsp.ts:97):
+    /// regenerate with the tool/container the failed attempt had.
+    XcodeBspRegenerate {
+        tool: String,
+        container: String,
+    },
     /// debug.heap.capture / open / saveDump (actions.ts:921-938):
     /// debug_heap_capture on the paused session, debug_heap_open over
     /// the picked .hprof, debug_heap_save copying the last snapshot to
