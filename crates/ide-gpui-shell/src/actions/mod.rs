@@ -254,6 +254,9 @@ pub enum ShellAction {
     /// emulation engine or keymap interception exists in this port; the arm
     /// flips the session flag only.
     ToggleVim,
+    /// vim.actionList (vim/index.ts:100-105): the Action List overlay
+    /// (:actionlist), the string arg seeds the filter.
+    OpenVimActionList,
     /// vim.settings (vim/index.ts:86): Settings › Editor › Vim.
     OpenVimSettings,
     /// gh's interactive sign-in (CliSignInDialog with SignInTarget::Gh,
@@ -8131,6 +8134,24 @@ fn install_f1_registry(cx: &App) {
     // with its preset binding resolving.
     register(cx, hidden_spec("vim.reloadRc", "Reload .ideavimrc"));
     register(cx, spec("vim.settings", "Vim Settings…", None, None, ShellAction::OpenVimSettings));
+    // vim.actionList (vim/index.ts:100-105): the Action List overlay
+    // (:actionlist), opened with no pattern from the registry row.
+    register(
+        cx,
+        ActionSpec {
+            id: "vim.actionList".into(),
+            title: "Vim Action List…".into(),
+            description: Some("Browse action IDs for :action and .ideavimrc mappings".into()),
+            category: Some("Tools".into()),
+            keywords: vec!["vim".into(), "actionlist".into(), "ideavimrc".into(), "action id".into()],
+            keymap: true,
+            run: Some(Box::new(|_| {
+                crate::macros::record_action("vim.actionList");
+                push(ShellAction::OpenVimActionList);
+            })),
+            ..Default::default()
+        },
+    );
     // java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION,
     // ServerStatus.tsx's JDK rows): the Download JDK dialog.
     register(

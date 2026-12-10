@@ -21,6 +21,7 @@ pub mod gutter;
 pub mod hierarchy;
 pub mod history;
 pub mod http;
+pub mod idea_actions;
 pub mod interpreters;
 pub mod jupyter;
 pub mod language_features;

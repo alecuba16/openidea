@@ -27,5 +27,6 @@ pub mod path_filter;
 pub mod prompt;
 pub mod select_in;
 pub mod sync_dialog;
+pub mod vim_action_list;
 pub mod whatsnew;
 pub mod workspace_dialog;
