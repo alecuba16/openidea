@@ -15,6 +15,7 @@ pub mod find_strip;
 pub mod folding;
 pub mod goto_definition;
 pub mod goto_dialog;
+pub mod header_source;
 pub mod highlighting_level;
 pub mod hover;
 #[cfg(test)]

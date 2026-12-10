@@ -267,6 +267,9 @@ struct Shell {
     /// The in-flight image load (fs_read_image + decode); replaces the
     /// previous task so a path change cancels the stale read.
     background_load: Option<gpui_kit::gpui::Task<()>>,
+    /// The in-flight Switch Header/Source lookup (navigate.headerSource);
+    /// the newest run replaces the previous task.
+    header_source: Option<gpui_kit::gpui::Task<()>>,
     /// The line-separator widget's menu (StatusItems.tsx LineEndingStatus).
     line_ending_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     line_ending_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
@@ -25209,6 +25212,46 @@ impl Shell {
                     tree.update(cx, |tree, cx| tree.select_opened(path, cx));
                 }
             }
+            A::TreeScrollToCenter => {
+                // tree.scrollToCenter (toolwindows/actions.ts:282): the
+                // tree's selected row to the viewport's middle.
+                if let ShellState::Ready { tree, .. } = &self.state {
+                    tree.update(cx, |tree, cx| tree.scroll_selection_to_center(cx));
+                }
+            }
+            A::GotoHeaderSource => {
+                // navigate.headerSource (navigation/index.ts:347): clangd's
+                // lsp_switch_source_header first, else the same-stem file
+                // (editor/header_source.rs); the miss hint is
+                // navigation.ts:310's showHint error tone.
+                let Some(pane) = self.ready_editor() else { return };
+                let Some(doc) = pane.read(cx).doc_id() else { return };
+                let path = pane.read(cx).path().to_path_buf();
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                self.header_source = Some(cx.spawn_in(window, async move |this, cx| {
+                    let request = ide_gpui_shell::editor::header_source::next_request_id();
+                    let result = runtime
+                        .spawn(async move {
+                            ide_gpui_shell::editor::header_source::switch_header_source(&host, request, doc, &path)
+                                .await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+                    let _ = this.update_in(cx, move |shell, window, cx| {
+                        shell.header_source = None;
+                        match result {
+                            Ok(Some(target)) => shell.open_editor_at(target, 0, 0, window, cx),
+                            Ok(None) => ide_gpui_shell::notifications::notify(
+                                ide_gpui_shell::notifications::NotificationLevel::Error,
+                                &ide_gpui::platform::i18n::text_catalogs(cx).tx("No header or source file found", &[]),
+                                None,
+                            ),
+                            Err(_) => {}
+                        }
+                    });
+                }));
+            }
             A::TreeExpandSelected => {
                 // project.expandSelected: BFS expansion of the selected dir.
                 if let ShellState::Ready { tree, .. } = &self.state {
@@ -32334,6 +32377,7 @@ fn main() {
             background_image: Default::default(),
             background_pixels: None,
             background_load: None,
+            header_source: None,
             memory_label: None,
             memory_poll: None,
             interpreter_menu: None,
@@ -33476,6 +33520,7 @@ mod tests {
             background_image: Default::default(),
             background_pixels: None,
             background_load: None,
+            header_source: None,
             memory_label: None,
             memory_poll: None,
             interpreter_menu: None,

@@ -9062,5 +9062,9 @@
   "Copy ID": "Copy ID",
   "Copy Action ID": "Copy Action ID",
   "Copy IDEA Action ID": "Copy IDEA Action ID",
-  "Run Action": "Run Action"
+  "Run Action": "Run Action",
+  "Scroll Tree to Center": "Scroll Tree to Center",
+  "Next Highlighted Usage": "Next Highlighted Usage",
+  "Previous Highlighted Usage": "Previous Highlighted Usage",
+  "Show Color Picker": "Show Color Picker"
 }

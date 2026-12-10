@@ -129,6 +129,13 @@ pub enum ShellAction {
     /// project.collapseAll (HeaderActions.tsx:131, store.ts:2054):
     /// clear the expansion set.
     TreeCollapseAll,
+    /// tree.scrollToCenter (toolwindows/actions.ts:282, Tree.tsx
+    /// centerSelection): the focused tree's selected row scrolled to
+    /// the viewport's middle.
+    TreeScrollToCenter,
+    /// navigate.headerSource (navigation/index.ts:347): Switch
+    /// Header/Source, clangd's counterpart or the same-stem file.
+    GotoHeaderSource,
     /// project.renameInline (actions.ts:425): the inline rename editor
     /// over the tree row.
     TreeRenameInline,
@@ -2825,6 +2832,15 @@ fn install_navigate(cx: &App) {
     // called from the structural flow at main.rs:5257). RunFn carries no
     // arg, so the drain is a no-op.
     register(cx, hidden_spec("find.showUsageResults", "Show Usage Results"));
+    // navigate.next/prevHighlightedUsage (lsp/actions.ts:488-499): step
+    // the caret through find.highlightUsages' sticky ranges, falling
+    // back to next/prevOccurrence without them. The port has no
+    // usage-highlight ranges (find.highlightUsages' row above names the
+    // lsp_document_highlights seam), and next/prevOccurrence register
+    // inert themselves (no occurrenceNavigator seam), so both rows
+    // register inert; the F3/⇧F3 presets resolve to them.
+    register(cx, hidden_spec_when("navigate.nextHighlightedUsage", "Next Highlighted Usage", "editorTextFocus"));
+    register(cx, hidden_spec_when("navigate.prevHighlightedUsage", "Previous Highlighted Usage", "editorTextFocus"));
     register(
         cx,
         spec("navigate.callHierarchy", "Call Hierarchy", Some(EDITOR_WHEN), None, ShellAction::OpenCallHierarchy),
@@ -7915,12 +7931,21 @@ fn install_f1_registry(cx: &App) {
     // context keys are not published yet (no viewer tab routing), so the
     // chords pass through; zoom rows stay inert until the shell mounts
     // the pane and publishes the keys. toggleChessboard is process-wide
-    // state (ImageViewer.tsx's store) and runs for real.
+    // state (ImageViewer.tsx's store) and runs for real. copyImage
+    // (index.ts:63, ImageViewer.tsx:177 writeClipboardPng) and
+    // showColorPicker (index.ts:67-73, ImageViewer.tsx:188's pixel
+    // sample and picker popup) ride the same gate: the clipboard path
+    // (ClipboardItem::new_image, the plots_pane copy pattern) and the
+    // color picker popup (overlays/color_picker, the editor swatch
+    // reuse) exist in the port, they only need the mounted pane to
+    // target.
     for (id, title) in [
         ("image.zoomIn", "Zoom In"),
         ("image.zoomOut", "Zoom Out"),
         ("image.actualSize", "Actual Size"),
         ("image.fitToWindow", "Fit Zoom to Window"),
+        ("image.copyImage", "Copy Image"),
+        ("image.showColorPicker", "Show Color Picker"),
     ] {
         register(cx, hidden_spec_gated(id, title, "imageViewerActive", "imageViewerFocus"));
     }
@@ -8002,6 +8027,26 @@ fn install_f1_registry(cx: &App) {
     // navigate.superMethod (navigation/index.ts:312 via editorAction,
     // EDITOR_WHEN navigation/index.ts:32).
     register(cx, hidden_spec_when("navigate.superMethod", "Super Method", EDITOR_WHEN));
+    // navigate.headerSource (navigation/index.ts:347 via editorAction,
+    // C_FAMILY :298's editorLangId chain verbatim). Live: clangd's
+    // lsp_switch_source_header first, else the same-stem counterpart
+    // over find_files_named (editor/header_source.rs).
+    register(
+        cx,
+        ActionSpec {
+            keywords: vec!["header".into(), "source".into(), "counterpart".into(), "clangd".into()],
+            key_when: Some(
+                "editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp".into(),
+            ),
+            ..spec(
+                "navigate.headerSource",
+                "Switch Header/Source",
+                Some("projectOpen && (editorLangId == c || editorLangId == cpp || editorLangId == objective-c || editorLangId == objective-cpp)"),
+                None,
+                ShellAction::GotoHeaderSource,
+            )
+        },
+    );
     // navigate.implementation (lsp/actions.ts:477 gotoAction).
     register(cx, hidden_spec_when("navigate.implementation", "Go to Implementation(s)", EDITOR_WHEN));
     // navigate.findAction (search/index.ts:399): the actions palette; the
@@ -8546,6 +8591,20 @@ fn install_f1_registry(cx: &App) {
             "Select Opened File",
             "projectOpen",
             ShellAction::TreeSelectOpenedFile,
+        ),
+    );
+    // tree.scrollToCenter (toolwindows/actions.ts:282, Tree.tsx
+    // centerSelection): the tree gates on treeFocus, which the port does
+    // not publish (no per-tree focus key); projectViewFocus is the tree's
+    // closest context, the same gate the other tree rows ride.
+    register(
+        cx,
+        hidden_chain_gated(
+            "tree.scrollToCenter",
+            "Scroll Tree to Center",
+            "projectViewFocus && !popupOpen",
+            "projectViewFocus",
+            ShellAction::TreeScrollToCenter,
         ),
     );
     register(cx, hidden_spec_when("project.newInThisDirectory", "New in This Directory…", "projectOpen"));
