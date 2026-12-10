@@ -162,11 +162,12 @@ fn regions(text: &str) -> Vec<Region> {
         let bounded = i == 0 || !is_word(text[..i].chars().next_back().unwrap());
         if bounded {
             if let Some((name, quote, value_start)) = find_attr(&text[i..]) {
-                let quote_at = i + value_start - 1;
                 if let Some(close) = text[i + value_start..].find(quote) {
                     out.push(Region {
                         text: text[i + value_start..i + value_start + close].to_string(),
-                        from: quote_at,
+                        // `from` is the value's start, not the opening quote:
+                        // reference spans inside are offsets into `text` itself.
+                        from: i + value_start,
                         fragment: FRAGMENT_ATTRIBUTES.contains(&name.as_str()),
                     });
                     i = i + value_start + close + 1;
@@ -271,7 +272,7 @@ pub fn thymeleaf_references(text: &str, skip_fallbacks: bool) -> Vec<ThymeleafRe
             wrapped = true;
             let body_start = i + open + 2;
             let Some(close) = region.text[body_start..].find('}') else { break };
-            let fallback = region.text[body_start + close..].trim_start().starts_with("?:");
+            let fallback = region.text[body_start + close + 1..].trim_start().starts_with("?:");
             if !(skip_fallbacks && fallback) {
                 out.extend(fragment_references(&region.text[body_start..body_start + close], region.from + body_start));
             }
@@ -548,7 +549,7 @@ mod tests {
     fn fragment_definition_finds_th_fragment_then_id() {
         // fragmentDefinition (references.ts:86): th:fragment wins, id next.
         let text = r#"<footer id="nav" th:fragment="menu"></footer>"#;
-        assert_eq!(fragment_definition(text, "menu").map(|at| &text[at..at + 5]), Some("menu"));
+        assert_eq!(fragment_definition(text, "menu").map(|at| &text[at..at + 4]), Some("menu"));
         let id_only = r#"<footer id="nav"></footer>"#;
         assert_eq!(fragment_definition(id_only, "nav").map(|at| &id_only[at..at + 3]), Some("nav"));
         assert_eq!(fragment_definition(id_only, "missing"), None);
@@ -571,7 +572,7 @@ mod tests {
             "",
             &["acme:\n  thymeleaf: # private settings\n    prefix: local".to_string()]
         ));
-        assert!(!custom_template_location("", &["spring.thymeleaf.prefix: local".to_string()]));
+        assert!(!custom_template_location("", &["acme:\n  spring.thymeleaf.prefix: local".to_string()]));
     }
 
     #[test]

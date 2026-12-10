@@ -215,7 +215,9 @@ fn is_call(before: &str) -> bool {
             from = at + 1;
             let char_before = before[..at].chars().next_back();
             let bounded = match char_before {
-                None => false,
+                // TS alternative `(?:^|[^\w.]|\bshortcuts\.)render\(`: `^`
+                // allows the very start of the window.
+                None => true,
                 Some('.') => before[..at].ends_with("shortcuts."),
                 Some(c) => !word(c),
             };
