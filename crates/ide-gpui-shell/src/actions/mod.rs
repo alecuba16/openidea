@@ -492,6 +492,9 @@ pub enum ShellAction {
     /// vcs.showMessageHistory (actions.tsx:539): opens the commit
     /// panel's message-history picker.
     ShowMessageHistory,
+    /// vcs.reformatCommitMessage (actions.tsx:550): re-wraps the commit
+    /// message body to vcs.commit.bodyLimit when limitBody is on.
+    ReformatCommitMessage,
     /// vcs.selectAmendTarget (amendTargets.ts:5, hidden): opens the commit
     /// panel's amend-target picker.
     SelectAmendTarget,
@@ -4010,6 +4013,21 @@ fn install_vcs(cx: &App) {
             Some("vcsAvailable"),
             None,
             ShellAction::ShowMessageHistory,
+        ),
+    );
+    // vcs.reformatCommitMessage (actions.tsx:550, when VCS, keyWhen
+    // commitMessageFocus, enabled when vcs.commit.limitBody is on): the
+    // code.reformat binding preset over the commit message field
+    // (commitMessageReformat.test.tsx:36); the port's keyWhen is the commit
+    // window guard the sibling actions use, limitBody gates the run.
+    register(
+        cx,
+        spec(
+            "vcs.reformatCommitMessage",
+            "Reformat Commit Message",
+            Some("vcsAvailable"),
+            Some("activeToolWindow == 'commit'"),
+            ShellAction::ReformatCommitMessage,
         ),
     );
     // vcs.selectAmendTarget (amendTargets.ts:5, hidden like actions.tsx:524):

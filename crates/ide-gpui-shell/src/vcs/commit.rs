@@ -227,6 +227,98 @@ pub fn amend_message_swap(on: bool, draft: &str, amend_message: &str, edited_ame
     }
 }
 
+/// A body line the rewrap leaves alone (isPreservedBodyLine,
+/// commitMessageReformat.ts:9-16): blank, indented, a list item, a
+/// quote/comment, or a git trailer (`Signed-off-by:`, `Fixes: #12`,
+/// `BREAKING CHANGE:`) so the trailer block keeps its place at the end.
+fn preserved_body_line(line: &str) -> bool {
+    if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+        return true;
+    }
+    let trimmed = line.trim_start();
+    if trimmed.starts_with(['>', '#']) {
+        return true;
+    }
+    if trimmed.strip_prefix(['-', '*', '+']).is_some_and(|rest| rest.starts_with(' ')) {
+        return true;
+    }
+    // LIST_ITEM_RE's `\d+[.)]\s` ordered-list arm.
+    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        let after = &trimmed[digits..];
+        if (after.starts_with(". ") || after.starts_with(") ")) {
+            return true;
+        }
+    }
+    is_trailer(trimmed)
+}
+
+/// TRAILER_RE (commitMessageReformat.ts:5-7): `Token: value`,
+/// `Token #value` (Fixes: #12, Closes #8325) or Conventional Commits'
+/// `BREAKING CHANGE:` footer.
+fn is_trailer(trimmed: &str) -> bool {
+    let (token, rest) = match trimmed.find([':', '#']) {
+        Some(at) => (&trimmed[..at], &trimmed[at..]),
+        None => return false,
+    };
+    if token == "BREAKING CHANGE" {
+        return rest.starts_with(':');
+    }
+    let mut chars = token.chars();
+    if !matches!(chars.next(), Some(c) if c.is_ascii_alphabetic()) {
+        return false;
+    }
+    token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && (rest.starts_with(": ") || rest.starts_with('#'))
+}
+
+/// wrapParagraph (commitMessageReformat.ts:31-44): re-join the paragraph
+/// and re-split at word boundaries under `limit` columns.
+fn wrap_paragraph(lines: &[&str], limit: usize) -> Vec<String> {
+    let joined = lines.join(" ");
+    let words: Vec<&str> = joined.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut wrapped = Vec::new();
+    let mut current = String::from(words[0]);
+    for word in &words[1..] {
+        if current.len() + 1 + word.len() <= limit {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            wrapped.push(std::mem::take(&mut current));
+            current = word.to_string();
+        }
+    }
+    wrapped.push(current);
+    wrapped
+}
+
+/// reformatCommitMessage (commitMessageReformat.ts:54-77): re-wraps prose
+/// paragraphs in the commit message body to `limit` columns at word
+/// boundaries. The subject line, blank lines, indented blocks, list
+/// items, quotes/comments and git trailers stay untouched.
+pub fn reformat_commit_message(message: &str, limit: u32) -> String {
+    let limit = limit as usize;
+    if limit < 1 || !message.contains('\n') {
+        return message.to_string();
+    }
+    let lines: Vec<&str> = message.split('\n').collect();
+    let mut out: Vec<String> = vec![lines[0].to_string()];
+    let mut paragraph: Vec<&str> = Vec::new();
+    for line in &lines[1..] {
+        if preserved_body_line(line) {
+            out.extend(wrap_paragraph(&paragraph, limit));
+            paragraph.clear();
+            out.push((*line).to_string());
+        } else {
+            paragraph.push(line);
+        }
+    }
+    out.extend(wrap_paragraph(&paragraph, limit));
+    out.join("\n")
+}
+
 /// The built-in checks, the reference's builtinChecks ids (commitChecks.tsx
 /// :526-623); the render site turns the id into the catalog title key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -752,6 +844,63 @@ mod tests {
         // !== data.amend in the reference).
         let (shown, _) = amend_message_swap(false, "my draft", "head message", "edited");
         assert_eq!(shown, "edited");
+    }
+
+    #[test]
+    fn reformat_rewraps_body_at_word_boundaries() {
+        // commitMessageReformat.test.tsx:39-67.
+        let input = [
+            "Subject line that is deliberately longer than thirty characters",
+            "",
+            "This is a long first paragraph that should be wrapped cleanly at word boundaries.",
+            "",
+            "Short start",
+            "continues on the next line and should be reflowed together into lines under the limit.",
+        ]
+        .join("\n");
+        let out = reformat_commit_message(&input, 30);
+        assert_eq!(
+            out,
+            [
+                "Subject line that is deliberately longer than thirty characters",
+                "",
+                "This is a long first paragraph",
+                "that should be wrapped cleanly",
+                "at word boundaries.",
+                "",
+                "Short start continues on the",
+                "next line and should be",
+                "reflowed together into lines",
+                "under the limit.",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn reformat_keeps_subject_trailers_and_list_items() {
+        let input = "Subject stays\n\nbody prose that goes past the wrap limit here\n\n- list item one\n> quoted\nSigned-off-by: A <a@b>\nCloses #12";
+        let out = reformat_commit_message(input, 20);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines[0], "Subject stays");
+        assert_eq!(lines[1], "");
+        assert!(lines[2..].iter().all(|l| l.len() <= 20
+            || l.starts_with("- ")
+            || l.starts_with('>')
+            || l.contains(": ")
+            || l.contains(" #")));
+        assert!(out.contains("- list item one"));
+        assert!(out.contains("> quoted"));
+        assert!(out.contains("Signed-off-by: A <a@b>"));
+        assert!(out.contains("Closes #12"));
+    }
+
+    #[test]
+    fn reformat_without_newline_or_limit_returns_input() {
+        // limit < 1 or no newline: unchanged (commitMessageReformat.ts:55).
+        assert_eq!(reformat_commit_message("one line", 30), "one line");
+        let multi = "a\nb";
+        assert_eq!(reformat_commit_message(multi, 0), multi);
     }
 
     #[test]

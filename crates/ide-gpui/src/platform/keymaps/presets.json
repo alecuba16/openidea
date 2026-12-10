@@ -935,6 +935,9 @@
   "vcs.showMessageHistory": [
    "Ctrl+M"
   ],
+  "vcs.reformatCommitMessage": [
+   "Meta+Alt+L"
+  ],
   "vcs.update": [
    "Meta+T"
   ],
@@ -2248,6 +2251,9 @@
   "vcs.showMessageHistory": [
    "Ctrl+M"
   ],
+  "vcs.reformatCommitMessage": [
+   "Ctrl+Alt+L"
+  ],
   "vcs.update": [
    "Ctrl+T"
   ],
@@ -3306,6 +3312,9 @@
   "vcs.commitAndPush": [],
   "vcs.toggleAmend": [],
   "vcs.showMessageHistory": [],
+  "vcs.reformatCommitMessage": [
+   "Alt+Shift+F"
+  ],
   "vcs.update": [],
   "vcs.rollback": [],
   "vcs.addToVcs": [],
@@ -4353,6 +4362,9 @@
   ],
   "vcs.showMessageHistory": [
    "Ctrl+M"
+  ],
+  "vcs.reformatCommitMessage": [
+   "Shift+Meta+F"
   ],
   "vcs.update": [],
   "vcs.rollback": [
@@ -5589,6 +5601,10 @@
   ],
   "vcs.showMessageHistory": [
    "Ctrl+M"
+  ],
+  "vcs.reformatCommitMessage": [
+   "Ctrl+Alt+L",
+   "Shift+Ctrl+F"
   ],
   "vcs.update": [],
   "vcs.rollback": [
@@ -6915,6 +6931,9 @@
   "vcs.showMessageHistory": [
    "Ctrl+M"
   ],
+  "vcs.reformatCommitMessage": [
+   "Alt+Shift+F"
+  ],
   "vcs.update": [
    "Meta+T"
   ],
@@ -8209,6 +8228,9 @@
   ],
   "vcs.showMessageHistory": [
    "Ctrl+M"
+  ],
+  "vcs.reformatCommitMessage": [
+   "Alt+Shift+F"
   ],
   "vcs.update": [
    "Ctrl+T"
@@ -9569,6 +9591,13 @@
   "vcs.showMessageHistory": [
    "Ctrl+H"
   ],
+  "vcs.reformatCommitMessage": [
+   "Alt+Meta+Enter",
+   "Meta+K F",
+   "Meta+K Meta+F",
+   "Meta+K D",
+   "Meta+K Meta+D"
+  ],
   "vcs.update": [
    "Alt+Meta+W"
   ],
@@ -10922,6 +10951,13 @@
   "vcs.showMessageHistory": [
    "Ctrl+H"
   ],
+  "vcs.reformatCommitMessage": [
+   "Ctrl+Alt+Enter",
+   "Ctrl+K F",
+   "Ctrl+K Ctrl+F",
+   "Ctrl+K D",
+   "Ctrl+K Ctrl+D"
+  ],
   "vcs.update": [
    "Ctrl+Alt+W"
   ],
@@ -12256,6 +12292,9 @@
   "vcs.showMessageHistory": [
    "Ctrl+H"
   ],
+  "vcs.reformatCommitMessage": [
+   "Alt+Meta+L"
+  ],
   "vcs.update": [
    "Alt+Meta+W"
   ],
@@ -13547,6 +13586,9 @@
   "vcs.showMessageHistory": [
    "Ctrl+H"
   ],
+  "vcs.reformatCommitMessage": [
+   "Ctrl+Alt+L"
+  ],
   "vcs.update": [
    "Ctrl+Alt+W"
   ],
@@ -14590,6 +14632,9 @@
   "vcs.commitAndPush": [],
   "vcs.toggleAmend": [],
   "vcs.showMessageHistory": [],
+  "vcs.reformatCommitMessage": [
+   "Alt+Shift+F"
+  ],
   "vcs.update": [],
   "vcs.rollback": [],
   "vcs.addToVcs": [],
