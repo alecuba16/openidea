@@ -925,6 +925,8 @@ pub struct EditorPane {
     _save: Option<Task<()>>,
     /// Same for the in-flight lsp_goto.
     _goto: Option<Task<()>>,
+    /// Same for the in-flight doc-comment stub ask.
+    _doc_stub: Option<Task<()>>,
     /// Same for the quick-definition file reads (fs_read_texts).
     _quick_definition_read: Option<Task<()>>,
     /// Same for the diagnostics drain task.
@@ -1374,6 +1376,7 @@ impl EditorPane {
             _load: Some(load),
             _save: None,
             _goto: None,
+            _doc_stub: None,
             _quick_definition_read: None,
             _diagnostics: Some(diagnostics),
             _events: Some(events),
@@ -1642,8 +1645,8 @@ impl EditorPane {
                 let rainbow_collection = rainbow_scanner
                     .as_ref()
                     .map(|_| editor.update(cx, |state, cx| state.create_decorations_collection(Vec::new(), cx)));
-                cx.subscribe(&editor, |pane, _, event: &InputEditsEvent, cx| {
-                    pane.handle_edits(event, cx);
+                cx.subscribe_in(&editor, window, |pane, _, event: &InputEditsEvent, window, cx| {
+                    pane.handle_edits(event, window, cx)
                 })
                 .detach();
                 cx.subscribe(&editor, |pane, _, event: &InputEvent, cx| {
@@ -1754,7 +1757,7 @@ impl EditorPane {
     /// Live sync: one kit batch converts against `doc.text` (the text before
     /// the batch) and goes to the worker; `doc.text` then becomes the batch's
     /// resulting text so the next batch has the right base.
-    fn handle_edits(&mut self, event: &InputEditsEvent, cx: &mut Context<Self>) {
+    fn handle_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
         let PaneState::Ready { doc, .. } = &mut self.state else { return };
         let Some(sync) = &self.sync else { return };
         if doc.read_only {
@@ -1788,7 +1791,7 @@ impl EditorPane {
             let old_len = utf16_len(&batch.base_text) as u32;
             (batch.changes.changes.clone(), old_len)
         });
-        sync.send(batch);
+        sync.send(batch.clone());
         // The merge state follows the buffer: markers can be typed in or
         // broken by any edit, so every batch re-parses (conflicts.ts has no
         // incremental model either; parseConflicts runs on change).
@@ -1837,7 +1840,116 @@ impl EditorPane {
             crate::database::console::apply_execution_edit(execution, &changes, old_len);
             self.paint_execution(cx);
         }
+        // docCommentStub.ts:26: the third `/` of a typed `///` asks for
+        // the XML stub (C#; Roslyn). Checked against the batch's resulting
+        // text, like the update listener's post-update doc read.
+        self.maybe_doc_comment_stub(&batch, window, cx);
         cx.notify();
+    }
+
+    /// docCommentStub.ts's updateListener arm: a typed `/` that completes
+    /// `///` on its own line (nothing after the caret), with a single empty
+    /// caret, asks `lsp_doc_comment_stub` and inserts the answer. The TS
+    /// awaits a microtask so the typed `/` reaches the backend first; the
+    /// host applies the same edit both ways (the request only waits for
+    /// edits already on their way), so the pane asks straight away and
+    /// drops answers whose text or caret moved (insertStub's stale checks).
+    fn maybe_doc_comment_stub(&mut self, batch: &EditBatch, window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, editor } = &self.state else { return };
+        if doc.read_only || doc.language.as_str() != "csharp" {
+            return;
+        }
+        // editorPrefs().smartKeys.insertDocStub (docCommentStub.ts:32).
+        if !ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN).editor.smart_keys.insert_doc_stub {
+            return;
+        }
+        let Some(change) = batch.changes.changes.last() else { return };
+        if batch.changes.changes.len() != 1 || change.insert.as_str() != "/" {
+            return;
+        }
+        let caret_utf16 = change.from + 1;
+        let resulting = batch.resulting_text.clone();
+        let caret_byte = utf16_offset_to_byte(&resulting, caret_utf16 as usize);
+        let line = resulting[line_start(&resulting, caret_byte)..].split('\n').next().unwrap_or("");
+        let before_caret = &line[..(caret_byte - line_start(&resulting, caret_byte)).min(line.len())];
+        let after_caret = &line[(caret_byte - line_start(&resulting, caret_byte)).min(line.len())..];
+        // ^[ \t]*///$ and nothing after the caret (docCommentStub.ts:28-29).
+        if !before_caret.trim_start_matches([' ', '\t']).eq("///")
+            || before_caret.len() < 3
+            || !after_caret.trim().is_empty()
+        {
+            return;
+        }
+        // TS computes insertSpaces from the indentUnit facet; the effective
+        // setting is the same knob (editorSettings.ts:161).
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        let (tab_size, insert_spaces) = (settings.editor.tab_size, settings.editor.insert_spaces);
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let pos = ide_core::Pos::new(
+            resulting[..caret_byte].bytes().filter(|b| *b == b'\n').count() as u32,
+            (caret_utf16 - utf16_len(&resulting[..line_start(&resulting, caret_byte)]) as u32) as u32,
+        );
+        let expected_text = resulting;
+        self._doc_stub = Some(cx.spawn_in(window, async move |this, cx| {
+            let host_inner = host.clone();
+            let stub = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_doc_comment_stub(
+                        &host_inner,
+                        WindowRegistry::MAIN,
+                        doc_id,
+                        pos,
+                        tab_size,
+                        insert_spaces,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            let Ok(Some(edit)) = stub else { return };
+            let _ = this.update_in(cx, |pane, window, cx| {
+                let PaneState::Ready { doc, editor: current } = &pane.state else { return };
+                // Typed on, or moved away, while the server answered
+                // (insertStub's `view.state.doc !== state.doc` checks).
+                if doc.text != expected_text {
+                    return;
+                }
+                let current_caret = current.read(cx).cursor();
+                if current_caret != caret_byte {
+                    return;
+                }
+                let snippet = edit.new_text.replace("\r\n", "\n");
+                let caret = snippet.find("$0");
+                let insert_len = snippet.replace("$0", "").len();
+                let insert = snippet.replace("$0", "");
+                // The Roslyn reply inserts at the caret (the range is
+                // empty there, roslyn_doc_comment.rs's first assertion), and
+                // the stale checks above guarantee that spot is still the
+                // caret in the unchanged text.
+                let from = caret_byte;
+                let to = caret_byte;
+                let editor = current.clone();
+                editor.update(cx, |state, cx| {
+                    state.set_selected_range(from..to, cx);
+                    state.replace(insert, window, cx);
+                    // The caret lands on `$0`'s place (insertStub's anchor):
+                    // the replacement leaves it at the insert's end, so a
+                    // `$0` re-positions through the kit's cursor API.
+                    if let Some(caret) = caret
+                        && caret < insert_len
+                    {
+                        let target_byte = from + caret;
+                        let line = doc.text[..target_byte].bytes().filter(|b| *b == b'\n').count() as u32;
+                        let line_at = line_start(&doc.text, target_byte);
+                        let col = utf16_len(&doc.text[line_at..target_byte]) as u32;
+                        state.set_cursor_position(gpui_kit::component::input::Position::new(line, col), window, cx);
+                    }
+                });
+                cx.notify();
+            });
+        }));
     }
 
     /// One diagnostics batch for this pane's file, storeDiagnostics rules:
