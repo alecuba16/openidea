@@ -470,7 +470,7 @@ fn gutter_actions_see_the_editors_window_project() {
         text: "build\n".into(),
     };
     let argument = |project: Option<&Path>| {
-        let actions = p.language_gutter_actions(&doc, project);
+        let actions = p.language_gutter_actions(&doc, project).0;
         assert_eq!(actions.len(), 1);
         actions[0].1.argument.clone().unwrap()
     };
