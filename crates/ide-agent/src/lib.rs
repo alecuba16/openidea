@@ -1298,6 +1298,11 @@ impl AgentManager {
         self.shared.sinks.write().remove(subscriber);
     }
 
+    /// Who [`Self::subscribe_as`] subscribed.
+    pub fn subscribers(&self) -> Vec<String> {
+        self.shared.sinks.read().keys().cloned().collect()
+    }
+
     /// Every task, without registering a sink: a read-only snapshot for cross-project views.
     pub fn list_tasks(&self) -> Vec<AgentTask> {
         let mut tasks: Vec<AgentTask> = self.tasks.read().values().map(|t| t.state.lock().snapshot()).collect();
