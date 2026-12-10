@@ -4478,6 +4478,7 @@
   "Commit in detached HEAD": "在分离的 HEAD 上提交",
   "Amend Commit": "修正提交",
   "Show Commit Message History": "显示提交消息历史记录",
+  "Reformat Commit Message": "重新格式化提交消息",
   "Don't warn about this target": "不再对此目标发出警告",
   "Target branch": "目标分支",
   "Checked out {name}": "已签出 {name}",

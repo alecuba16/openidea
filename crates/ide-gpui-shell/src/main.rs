@@ -25871,6 +25871,12 @@ impl Shell {
                     vcs.update(cx, |vcs, cx| vcs.toggle_history(window, cx));
                 }
             }
+            A::ReformatCommitMessage => {
+                if let ShellState::Ready { vcs, .. } = &self.state {
+                    let vcs = vcs.clone();
+                    vcs.update(cx, |vcs, cx| vcs.reformat_commit_message(window, cx));
+                }
+            }
             A::SelectAmendTarget => {
                 if let ShellState::Ready { vcs, .. } = &self.state {
                     let vcs = vcs.clone();

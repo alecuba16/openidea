@@ -952,6 +952,36 @@ impl VcsToolWindow {
         cx.notify();
     }
 
+    /// vcs.reformatCommitMessage (reformatActiveCommitMessage,
+    /// commitMessageReformat.ts:113-133): re-wraps the message body to
+    /// `vcs.commit.bodyLimit` when `limitBody` is on, swapping the box's
+    /// text in one go. Returns whether anything changed.
+    pub fn reformat_commit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // workflowSettings().vcs.commit, read through the panel's cached
+        // settings (load_commit_checks); unset means the defaults, whose
+        // limit_body is off.
+        let (limit_body, body_limit) = match self.commit_checks.as_ref() {
+            Some(c) => (c.limit_body, c.body_limit),
+            None => (false, 72),
+        };
+        if !limit_body {
+            return false;
+        }
+        let current = self.message.read(cx).value().to_string();
+        let next = commit::reformat_commit_message(&current, body_limit);
+        if next == current {
+            return false;
+        }
+        self.message.update(cx, |state, cx| state.set_value(next, window, cx));
+        if self.settings.amend && self.amend_head_message == current {
+            // Edited amend message stays the amend baseline (setAmend's
+            // state.message === data.amend guard, commitStore.ts:425-456).
+            self.amend_head_message = self.message.read(cx).value().to_string();
+        }
+        cx.notify();
+        true
+    }
+
     /// Whether the pane or one of its rows holds focus: Meta+D only acts
     /// when the commit view owns focus, the reference's `focusedSelection`
     /// (actions.tsx:339-341) plus its keyWhen guard on editor focus
