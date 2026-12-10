@@ -31,6 +31,7 @@ mod light_edit;
 mod maven_external;
 mod mcp;
 mod mcp_secrets;
+mod mobile_pairing;
 mod nav_inheritance;
 mod nav_inheritance_of;
 #[cfg(windows)]

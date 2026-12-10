@@ -434,7 +434,7 @@ fn svn_context_for_window(host: &Host, window: &str) -> Arc<ide_svn::SvnContext>
         }
         None => {
             // No project yet: the global settings, and prompts in the window that asked.
-            let ctx = crate::svn::context(&(host.sink_for)(window), host.subversion == Some(true));
+            let ctx = crate::svn::context(&host.sink_of(window), host.subversion == Some(true));
             ctx.set_settings(crate::svn::settings(&host.global_settings.read_effective(|s| s.vcs.svn.clone())));
             ctx
         }

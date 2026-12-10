@@ -214,7 +214,7 @@ impl Host {
         let _claim = (!crate::mcp::BackgroundProjects::is_key(window)).then(|| self.mcp_background.claim(self, &root));
         self.close_project_detached(window);
         self.wait_detached_closes_for(&root);
-        let sink: SharedSink = (self.sink_for)(window);
+        let sink: SharedSink = self.sink_of(window);
         // Before anything the project starts: its children get the project's environment.
         let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
         let post_start =
@@ -1355,7 +1355,7 @@ impl Host {
         if let Some(dir) = watch_dir {
             self.wait_detached_closes_for(dir);
         }
-        let sink: SharedSink = (self.sink_for)(window);
+        let sink: SharedSink = self.sink_of(window);
         let settings = Arc::new(SettingsStore::load(&self.config_dir, None));
         let effective = settings.effective();
         let languages = Arc::new(self.languages.fork());

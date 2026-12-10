@@ -6941,6 +6941,7 @@ dependencies = [
  "ide-lsp",
  "ide-mcp",
  "ide-notebook",
+ "ide-pair",
  "ide-plugin",
  "ide-remote",
  "ide-run",
@@ -6963,6 +6964,7 @@ dependencies = [
  "jsonschema",
  "notify 8.2.0",
  "parking_lot 0.12.5",
+ "qrcode",
  "quick-xml 0.42.0",
  "regex-lite",
  "regex-syntax",
@@ -6981,6 +6983,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "whoami",
  "windows-sys 0.61.2",
  "zip",
 ]

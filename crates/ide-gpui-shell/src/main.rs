@@ -441,9 +441,9 @@ struct Shell {
     select_in_popup: Option<Entity<ide_gpui_shell::overlays::select_in::SelectInPopup>>,
     /// The Pair Mobile Device dialog (mobile.pair, PairDialog.tsx).
     pair_dialog: Option<Entity<ide_gpui_shell::overlays::pair_dialog::PairDialog>>,
-    /// Phones paired with this desktop (mobile.rs's `Mobile`, the TS
-    /// state.rs `mobile` field): the pairing endpoint and connections.
-    mobile: Arc<ide_gpui_shell::mobile::Mobile>,
+    /// Phones paired with this desktop (ide-host ops/mobile.rs's `Mobile`,
+    /// the TS state.rs `mobile` field): the pairing endpoint and connections.
+    mobile: Arc<ide_host::ops::mobile::Mobile>,
     /// The log paths filter (PathFilterDialog.tsx LogPathsEditor), one
     /// path per line into LogFilters.
     path_filter_dialog: Option<Entity<ide_gpui_shell::overlays::path_filter::PathFilterDialog>>,
@@ -33583,31 +33583,26 @@ fn main() {
                 // data_dir.join("plugins"), commands/plugin.rs:72).
                 let (plugins_dir, secrets_dir) = (data_dir.join("plugins"), data_dir.join("secrets"));
                 // Phones paired with this desktop (TS state.rs's
-                // `Mobile::new(&config_dir, &data_dir)` + start_if_paired):
-                // built before HostConfig moves the dirs, shared with the
-                // Shell through `mobile::shared` so the Pair dialog reaches
-                // the same instance. The host's `sink_for` chain asks
-                // `Mobile::sink` first, so a phone window's events go over
-                // its connection instead of the UI bus (state.rs:112-114).
-                let mobile = Arc::new(ide_gpui_shell::mobile::Mobile::new(&config_dir, &data_dir));
+                // `Mobile::new(&config_dir, &data_dir)`, served by the host's
+                // ops::mobile commands): built before HostConfig moves the
+                // dirs, installed onto the host (which chains its `sink_for`
+                // through `Mobile::sink`, state.rs:112-114) and shared with
+                // the Shell through `mobile::shared` so the Pair dialog
+                // reaches the same instance.
+                let mobile = ide_host::ops::mobile::Mobile::new(&config_dir, &data_dir);
                 ide_gpui_shell::mobile::set_shared(mobile.clone());
-                let sink_mobile = mobile.clone();
                 let host = Arc::new(ide_host::Host::new(ide_host::HostConfig {
                     config_dir,
                     local_data_dir: data_dir.clone(),
                     data_dir,
                     languages,
                     syntax: Arc::default(),
-                    sink_for: Box::new(move |window: &str| {
-                        if let Some(sink) = sink_mobile.sink(window) {
-                            return sink;
-                        }
-                        sink_for_thread(window)
-                    }),
+                    sink_for: Box::new(move |window: &str| sink_for_thread(window)),
                     owner: |window| window,
                     runtime: handle,
                     project_environment: false,
                 }));
+                mobile.serve(&host);
                 // The plugin host shares the app-data root (Tauri's adapter:
                 // commands/plugin.rs create_host:72 - the shell's B0 wiring,
                 // plan 6b). The sink forwards the host-side side effects inline
@@ -33644,7 +33639,6 @@ fn main() {
                     }
                     Err(e) => eprintln!("plugin host construction failed: {e}"),
                 }
-                mobile.start_if_paired(&host);
                 ide_gpui::platform::ipc::set_host_on_main(host.clone());
                 // The worker installs the host as the ipc global; the boot
                 // open-project spawn polls the global until it lands (the
@@ -34127,13 +34121,13 @@ fn main() {
                             // Shell reaches the same instance the sink chain
                             // uses. The uitest shell builds without it.
                             ide_gpui_shell::mobile::shared()
-                                .unwrap_or_else(|| {
-                                    let base = app_base_dir();
-                                    Arc::new(ide_gpui_shell::mobile::Mobile::new(
-                                        &base.join("config"),
-                                        &base,
-                                    ))
-                                })
+                                    .unwrap_or_else(|| {
+                                        let base = app_base_dir();
+                                        Arc::new(ide_host::ops::mobile::Mobile::new(
+                                            &base.join("config"),
+                                            &base,
+                                        ))
+                                    })
                         },
                         review_dialog: None,
                         new_popup: None,
@@ -35289,7 +35283,7 @@ mod tests {
             pair_dialog: None,
             mobile: ide_gpui_shell::mobile::shared().unwrap_or_else(|| {
                 let base = app_base_dir();
-                Arc::new(ide_gpui_shell::mobile::Mobile::new(&base.join("config"), &base))
+                ide_host::ops::mobile::Mobile::new(&base.join("config"), &base)
             }),
             review_dialog: None,
             new_popup: None,
