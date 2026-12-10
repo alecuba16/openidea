@@ -1080,6 +1080,10 @@ pub struct EditorPane {
     /// shape).
     _signature_debounce: Option<Task<()>>,
     _signature_fetch: Option<Task<()>>,
+    /// appearanceRuntime.ts:342 installLinterOnTheFly: the pending 1s save
+    /// of "Run external linter on the fly". One timer per pane (TS keeps one
+    /// per app; the pane is the unit that knows the path and can save).
+    _linter_save_debounce: Option<Task<()>>,
     /// rainbow.rs: the bracket scanner and the collection its marks paint
     /// into, Some only while `editor.rainbowBrackets` is on (the settings
     /// event flips the pair). The scanner is per-editor like TS's
@@ -1326,6 +1330,7 @@ impl EditorPane {
                     || key.starts_with("editor.rainbowBracket")
                     || key == "editor.rainbowBrackets"
                     || key == "database.inEditorResults"
+                    || key.starts_with("editor.folding.")
                 {
                     handler_settings_pending.lock().unwrap().push(key.clone());
                     handler_settings_notify.notify_one();
@@ -1337,7 +1342,7 @@ impl EditorPane {
             loop {
                 settings_drain_notify.notified().await;
                 let _ = std::mem::take(&mut *drain_settings_pending.lock().unwrap());
-                let _ = this.update_in(cx, |pane, _window, cx| pane.refresh_editor_settings(cx));
+                let _ = this.update_in(cx, |pane, window, cx| pane.refresh_editor_settings(window, cx));
             }
         });
         let diagnostics = cx.spawn_in(window, async move |this, cx| {
@@ -1425,6 +1430,7 @@ impl EditorPane {
             signature_provider: None,
             _signature_debounce: None,
             _signature_fetch: None,
+            _linter_save_debounce: None,
             outline: Vec::new(),
             _outline: None,
             _outline_debounce: None,
@@ -1621,7 +1627,7 @@ impl EditorPane {
                 // gate returns empty rows, so the registration is
                 // unconditional). The closure carries a weak pane handle so
                 // no refcycle.
-                self.refresh_editor_settings(cx);
+                self.refresh_editor_settings(window, cx);
                 let sticky_pane = cx.entity();
                 let sticky_theme = ide_gpui::platform::theme::theme(cx).clone();
                 editor.update(cx, |state, _cx| {
@@ -1656,6 +1662,9 @@ impl EditorPane {
                         // opens after AUTO_POPUP_DELAY_MS, every other edit
                         // re-asks while open after REFRESH_DEBOUNCE_MS.
                         pane.handle_signature_change(cx);
+                        // appearanceRuntime.ts:342-363 installLinterOnTheFly:
+                        // an edit of a Rust file re-arms the 1s save.
+                        pane.schedule_linter_save(cx);
                     }
                 })
                 .detach();
@@ -2092,7 +2101,7 @@ impl EditorPane {
     /// overlay renderer on an enabled transition and repaints the rows on
     /// a max-lines change; rainbow rebuilds the scanner pair like `loaded`
     /// does (rainbow_scanner_for) and repaints the visible window.
-    fn refresh_editor_settings(&mut self, cx: &mut Context<Self>) {
+    fn refresh_editor_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The console toolbar's In-Editor Results toggle repaints from the
         // fresh settings too (store.ts:130's SettingsChanged path).
         self.refresh_console_settings(cx);
@@ -2103,6 +2112,13 @@ impl EditorPane {
         let sticky = self.sticky_config_for(&doc);
         let sticky_changed = sticky != self.sticky_config;
         self.sticky_config = sticky;
+        // setup.ts:292 foldingExtension: `showOutline` off removes the
+        // chevron column, `showBottomArrows` off removes the bottom-arrow
+        // outline variant (folding.ts:858-863); the kit's single switch
+        // covers both, so either setting off disables the fold gutter.
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        let fold_gutter = settings.editor.folding.show_outline && settings.editor.folding.show_bottom_arrows;
+        editor.update(cx, |state, cx| state.set_folding(fold_gutter, window, cx));
         // rainbowBrackets.ts:43-60's settings read: the drain fires only on
         // rainbow-family keys, so every kick rebuilds the scanner (kind or
         // colour flips need a fresh one; a fresh scanner simply rescans the
@@ -4717,6 +4733,27 @@ impl EditorPane {
         self._signature_debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(delay_ms)).await;
             let _ = this.update(cx, |pane, cx| pane.fetch_signature(cx));
+        }));
+    }
+
+    /// appearanceRuntime.ts:338/342-363 installLinterOnTheFly: while
+    /// `languages.rust.checkOnSave` + `checkOnTheFly` are on, an edit of a
+    /// `.rs` file saves it `LINTER_ON_THE_FLY_DELAY_MS` after typing stops
+    /// (rust-analyzer runs its linter on save). The save needs the window
+    /// (request_save), so the timer holds the pane and hops back through
+    /// `update_in` in a window context.
+    fn schedule_linter_save(&mut self, cx: &mut Context<Self>) {
+        const LINTER_ON_THE_FLY_DELAY_MS: u64 = 1000;
+        if !self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rs")) {
+            return;
+        }
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        if !(settings.languages.rust.check_on_save && settings.languages.rust.check_on_the_fly) {
+            return;
+        }
+        self._linter_save_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(LINTER_ON_THE_FLY_DELAY_MS)).await;
+            let _ = this.update_in(cx, |pane, window, cx| pane.request_save(window, cx));
         }));
     }
 

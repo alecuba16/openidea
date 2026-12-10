@@ -78,6 +78,14 @@ struct FileTask {
     project_dir: Option<String>,
 }
 
+/// `compose-override` as the configuration file writes it (`run-options` in kebab case).
+#[derive(Deserialize)]
+struct FileComposeOverride {
+    #[serde(default)]
+    ports: Vec<String>,
+    run_options: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct FileConfig {
@@ -128,6 +136,7 @@ struct FileConfig {
     #[serde(alias = "stopCommand")]
     stop_command: Option<String>,
     target: Option<String>,
+    compose_override: Option<FileComposeOverride>,
     #[serde(alias = "testRunner")]
     test_runner: Option<String>,
     #[serde(default)]
@@ -202,6 +211,9 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 emulate_terminal: c.emulate_terminal,
                 stop_command: non_empty(c.stop_command),
                 target: non_empty(c.target),
+                compose_override: c
+                    .compose_override
+                    .map(|p| crate::ComposeOverride { ports: p.ports, run_options: p.run_options }),
                 test_runner: non_empty(c.test_runner),
                 watch: c.watch,
                 executor: None,
@@ -324,6 +336,14 @@ fn to_table(c: &RunConfig) -> Table {
     }
     if let Some(target) = &x.target {
         t.insert("target", value(target));
+    }
+    if let Some(pair) = &x.compose_override {
+        let mut compose = InlineTable::new();
+        if !pair.ports.is_empty() {
+            compose.insert("ports", toml_edit::Value::Array(pair.ports.iter().collect::<Array>()));
+        }
+        compose.insert("run-options", pair.run_options.as_str().into());
+        t.insert("compose-override", value(compose));
     }
     if let Some(runner) = &x.test_runner {
         t.insert("test-runner", value(runner));

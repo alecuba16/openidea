@@ -2173,6 +2173,8 @@ pub struct RustSettings {
     pub stdlib: String,
     /// Run the external linter on save (rust-analyzer `checkOnSave`).
     pub check_on_save: bool,
+    /// Also save Rust files shortly after typing stops, so the linter runs on the code being edited.
+    pub check_on_the_fly: bool,
     /// `check` | `clippy` (rust-analyzer `check.command`).
     pub check_command: String,
     /// Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated.
@@ -2185,6 +2187,7 @@ impl Default for RustSettings {
             toolchain: String::new(),
             stdlib: String::new(),
             check_on_save: true,
+            check_on_the_fly: false,
             check_command: "check".into(),
             rustfmt_args: String::new(),
         }

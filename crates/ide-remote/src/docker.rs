@@ -266,13 +266,17 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             docker_env.insert(key.clone(), value.clone());
         }
     }
-    for port in target.ports.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+    // Per-configuration replacements belong only to this launch, never interpreter probes.
+    let pair = config.extras.compose_override.as_ref().filter(|_| target.kind == RunTargetKind::Compose);
+    let (ports, options) = pair.map_or((&target.ports, &target.run_options), |p| (&p.ports, &p.run_options));
+    for port in ports.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
         args.extend(["--publish".into(), port.to_owned()]);
     }
     // A development server on a target without ports of its own: its port, on this machine's
     // loopback interface only (the service's mapping when it has one; `compose run` publishes
-    // none of them).
-    if let Some(port) = server.filter(|_| target.ports.iter().all(|p| p.trim().is_empty())) {
+    // none of them). An explicit replacement, including an empty port list, opts out of this
+    // fallback.
+    if let Some(port) = server.filter(|_| pair.is_none() && ports.iter().all(|p| p.trim().is_empty())) {
         let here = run.service_ports.iter().find(|(_, inside)| *inside == port).map_or(port, |(here, _)| *here);
         args.extend(["--publish".into(), format!("127.0.0.1:{here}:{port}")]);
     }
@@ -290,7 +294,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             args.extend(["--volume".into(), format!("{}:{DEBUGPY_DIR}:ro", lib.to_string_lossy())]);
         }
     }
-    let options = target.run_options.trim();
+    let options = options.trim();
     if !options.is_empty() {
         args.extend(ide_run::import::split_args(options));
     }
