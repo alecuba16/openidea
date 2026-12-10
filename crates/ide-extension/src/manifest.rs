@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.21.0";
+pub const ENGINE_VERSION: &str = "1.23.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -188,6 +188,8 @@ pub const EVENT_KINDS: &[&str] = &[
     "project-closed",
     "watched-files-changed",
     "project-tree-expanded",
+    "build-synced",
+    "java-classes-redefined",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -426,6 +428,9 @@ impl Manifest {
             if matches!(cap, Capability::BuildRead) {
                 self.needs_api(&format!("capability `{cap}`"), 10)?;
             }
+            if matches!(cap, Capability::BuildRun) {
+                self.needs_api(&format!("capability `{cap}`"), 23)?;
+            }
             if matches!(cap, Capability::ClipboardRead) {
                 self.needs_api(&format!("capability `{cap}`"), 11)?;
             }
@@ -487,6 +492,10 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
             {
                 self.needs_api(&format!("`{event}`"), 21)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "build-synced" | "java-classes-redefined"))
+            {
+                self.needs_api(&format!("`{event}`"), 23)?;
             }
             if !seen.insert(event) {
                 return Err(format!("duplicate activation event {event}"));

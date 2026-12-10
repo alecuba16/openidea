@@ -8073,6 +8073,7 @@
   "Build files changed since the last reload": "Build files changed since the last reload",
   "Download JDK…": "Download JDK…",
   "Execute Maven Goal…": "Execute Maven Goal…",
+  "Run Plugin Maven Goal": "Run Plugin Maven Goal",
   "Load Maven Changes": "Load Maven Changes",
   "Maven actions": "Maven actions",
   "Maven projects": "Maven projects",

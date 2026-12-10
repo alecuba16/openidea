@@ -2178,6 +2178,7 @@
   "Execute": "执行",
   "Execute Gradle Task…": "执行 Gradle 任务…",
   "Execute Maven Goal…": "执行 Maven 目标…",
+  "Run Plugin Maven Goal": "运行插件 Maven 目标",
   "Execute SQL Statement": "执行 SQL 语句",
   "Execute a statement in a query console with ⌘↩.": "在查询控制台中按 ⌘↩ 执行语句。",
   "Existing environment": "现有环境",

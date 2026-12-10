@@ -249,6 +249,10 @@ mod imp {
         wit::ui::pick(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+        wit::ui::pick_at(title, path, line, &pick_items(items)).map_err(error)
+    }
+
     pub fn pick_file(title: &str, dialog: &FileDialog) -> Result<Option<String>, Error> {
         let filters = dialog
             .filters
@@ -1291,6 +1295,82 @@ mod imp {
             })
             .map_err(error)
     }
+    pub fn build_maven_projects(project: &ProjectRes) -> Result<Vec<MavenProjectInfo>, Error> {
+        wit::build::maven_projects(project)
+            .map(|projects| {
+                projects
+                    .into_iter()
+                    .map(|p| MavenProjectInfo {
+                        pom: p.pom,
+                        dir: p.dir,
+                        group_id: p.group_id,
+                        artifact_id: p.artifact_id,
+                        version: p.version,
+                        packaging: p.packaging,
+                        display_name: p.display_name,
+                        parent: p.parent,
+                        modules: p.modules,
+                        aggregated: p.aggregated,
+                        plugins: p
+                            .plugins
+                            .into_iter()
+                            .map(|pl| MavenPluginInfo {
+                                group_id: pl.group_id,
+                                artifact_id: pl.artifact_id,
+                                version: pl.version,
+                                prefix: pl.prefix,
+                                goals: pl.goals,
+                            })
+                            .collect(),
+                        profiles: p.profiles,
+                        synced: p.synced,
+                        stale: p.stale,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_maven_dependencies(project: &ProjectRes, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        use wit::build::DependencyStatus as S;
+        wit::build::maven_dependencies(project, pom)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| MavenDependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        kind: n.kind,
+                        classifier: n.classifier,
+                        scope: n.scope,
+                        optional: n.optional,
+                        status: match n.status {
+                            S::Resolved => DependencyStatus::Resolved,
+                            S::OmittedForConflict => DependencyStatus::OmittedForConflict,
+                            S::OmittedForDuplicate => DependencyStatus::OmittedForDuplicate,
+                            S::VersionManaged => DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        size_bytes: n.size_bytes,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn reload_maven() -> Result<(), Error> {
+        wit::build::reload_maven().map_err(error)
+    }
+    pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+        wit::build::run_maven(&wit::build::MavenRunRequest {
+            pom: request.pom.clone(),
+            goals: request.goals.clone(),
+            debug: request.debug,
+            name: request.name.clone(),
+            save_configuration: request.save_configuration,
+        })
+        .map_err(error)
+    }
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -1751,6 +1831,19 @@ impl Project {
         imp::build_artifacts(&self.inner)
     }
 
+    /// Maven modules of this project, from its POMs and last sync (API 1.23).
+    /// Requires `build.read` and a trusted project.
+    pub fn maven_projects(&self) -> Result<Vec<MavenProjectInfo>, Error> {
+        imp::build_maven_projects(&self.inner)
+    }
+
+    /// Full Maven dependency tree for `pom` (project-relative `pom.xml`), including
+    /// classifier, type, optional flag, and local repository artifact size (API 1.23).
+    /// Requires `build.read` and a trusted project.
+    pub fn maven_dependencies(&self, pom: &str) -> Result<Vec<MavenDependencyNode>, Error> {
+        imp::build_maven_dependencies(&self.inner, pom)
+    }
+
     /// Find in Files with unsaved text, project excludes, cancellation and a 10,000 match cap.
     /// Requires project.read; locations use zero-based lines and UTF-16 columns.
     pub fn search_text(&self, query: &TextQuery, limit: u32) -> Result<TextSearch, Error> {
@@ -2042,6 +2135,18 @@ pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
 /// interactive sessions (`kubectl exec -it …`).
 pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
     imp::open_terminal(title, program, args)
+}
+
+/// Triggers a Maven reload/sync in the invoking window (API 1.23).
+/// Requires `build.run` and a trusted project.
+pub fn reload_maven() -> Result<(), Error> {
+    imp::reload_maven()
+}
+
+/// Runs, debugs, or saves a Maven goal configuration in the invoking window (API 1.23).
+/// Requires `build.run` and a trusted project.
+pub fn run_maven(request: &MavenRunRequest) -> Result<(), Error> {
+    imp::run_maven(request)
 }
 
 /// Opens (or focuses) the read-only log tab `key` in the invoking window,
@@ -2414,6 +2519,15 @@ pub fn pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
     imp::pick(title, items)
 }
 
+/// `pick` shown as the native list popup at 0-based `line` of `path` when that
+/// file's editor is visible in the call's window (API 1.22); elsewhere it falls
+/// back to the centred `pick`. Returns the chosen key, or `none` when dismissed.
+/// Same rules as `pick`: no capability needed, waiting is outside the call's
+/// budget, and it fails with `invalid` outside a window.
+pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+    imp::pick_at(title, path, line, items)
+}
+
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
@@ -2505,14 +2619,22 @@ pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
 }
 
 /// Wakes this plugin once, `after_ms` milliseconds from now (API 1.21): an
-/// [`crate::Event::Timer`] with `id` arrives in the window of the call that set it.
-/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next
-/// delay when the timer fires. An idle plugin is activated for it.
+/// [`crate::Event::Timer`] with `id` arrives carrying the window (if any) of the call that
+/// set it.
+///
+/// When scheduled from a windowless call (`Plugin::activate`, `Event::Scheduled`, or another
+/// windowless timer), the timer is global: delivery runs with `client` and `workspace_root`
+/// set to `None` (`invocation.project()` returns `None`), even while a project window is open.
+/// Check `invocation.project()` or schedule from a window command or project event when
+/// per-project work is needed.
+///
+/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next delay
+/// when the timer fires. An idle plugin is activated for it.
 ///
 /// `after_ms` is 250 to 86,400,000 (a day); `id` is 1-128 bytes without control
 /// characters; at most 16 timers are pending per plugin (`Invalid` past that). Timers
-/// end when they fire, on [`cancel_schedule`], when the window closes, or when the
-/// plugin stops; idle reclaim keeps them. Needs no capability.
+/// end when they fire, on [`cancel_schedule`], when the window they were scheduled from
+/// closes, or when the plugin stops; idle reclaim keeps them. Needs no capability.
 pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
     imp::schedule(id, after_ms)
 }

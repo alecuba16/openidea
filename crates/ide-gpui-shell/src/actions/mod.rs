@@ -2464,6 +2464,21 @@ fn install_maven(cx: &App) {
             ShellAction::BuildToolAction { id: "maven.addFileAsProject".into() },
         ),
     );
+    // maven.pluginRun (index.ts:434, hidden, a {pom, goals, debug, name,
+    // saveConfiguration} arg the TS passes to the runner): the port's RunFn
+    // carries no arg, so the drain opens the Execute popup preselected on
+    // the active editor's pom.xml module; the goal line typed there runs
+    // through the same mavenGoalConfig chain the TS request would. WHEN is
+    // the TS registration's clause verbatim (index.ts:437, MAVEN_WHEN).
+    register(
+        cx,
+        hidden_spec_when_action(
+            "maven.pluginRun",
+            "Run Plugin Maven Goal",
+            "projectOpen && build.maven",
+            ShellAction::BuildToolAction { id: "maven.pluginRun".into() },
+        ),
+    );
 }
 
 /// The gradle.* family (build-tools/index.ts:329-570): the ids the TS

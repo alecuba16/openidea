@@ -32,6 +32,8 @@ pub enum Capability {
     VcsWrite,
     /// The Maven / Gradle dependency graph the IDE resolved.
     BuildRead,
+    /// Run, debug, and reload Maven goals and projects through the IDE's Maven runner (API 1.23).
+    BuildRun,
     /// The plugin's own key-value store and data directory.
     Storage,
     /// The plugin's own secrets (kept in the client's OS keychain).
@@ -120,6 +122,7 @@ impl Capability {
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
+            | Self::BuildRun
             | Self::DatabaseQuery
             | Self::IdeCommands
             | Self::Ipc(_)
@@ -151,6 +154,7 @@ impl Capability {
             Self::VcsRead => "Read version control state".into(),
             Self::VcsWrite => "Change version control state (commit, fetch, checkout)".into(),
             Self::BuildRead => "Read the project's resolved Maven and Gradle dependencies".into(),
+            Self::BuildRun => "Run, debug, and reload Maven goals and projects through the IDE's Maven runner".into(),
             Self::Storage => "Store its own data".into(),
             Self::Secrets => "Store secrets in the system keychain".into(),
             Self::Events => "Observe editor, filesystem and version control events".into(),
@@ -315,6 +319,7 @@ impl fmt::Display for Capability {
             Self::VcsRead => f.write_str("vcs.read"),
             Self::VcsWrite => f.write_str("vcs.write"),
             Self::BuildRead => f.write_str("build.read"),
+            Self::BuildRun => f.write_str("build.run"),
             Self::Storage => f.write_str("storage"),
             Self::Secrets => f.write_str("secrets"),
             Self::Events => f.write_str("events"),
@@ -413,6 +418,7 @@ impl FromStr for Capability {
             "vcs.read" => Self::VcsRead,
             "vcs.write" => Self::VcsWrite,
             "build.read" => Self::BuildRead,
+            "build.run" => Self::BuildRun,
             "storage" => Self::Storage,
             "secrets" => Self::Secrets,
             "events" => Self::Events,
