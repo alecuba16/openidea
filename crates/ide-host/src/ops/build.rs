@@ -1046,6 +1046,24 @@ pub async fn gradle_dependencies(
     result
 }
 
+/// Maven models and resolved local repository paths for `project` at `root`.
+pub(crate) fn maven_models(
+    project: &Project,
+    config: &Path,
+    root: &Path,
+) -> IdeResult<Vec<(PathBuf, ide_build::MavenModel, Option<PathBuf>)>> {
+    let mut out = Vec::new();
+    for scope in workspace::scopes(project, config)?.iter().filter(|s| root == project.root || s.root == root) {
+        let model = load_synced(&scope.root, &scope.cache, &scope.settings);
+        let repo = ide_sdk::apply::maven_local_repository(&scope.root, &scope.settings)
+            .or_else(ide_build::maven::default_local_repo);
+        if let Some(maven) = model.maven {
+            out.push((scope.root.clone(), maven, repo));
+        }
+    }
+    Ok(out)
+}
+
 /// What the Dependency Analyzer has of the builds of `project` at `root` (the project, or one
 /// of its workspace members), without running a build tool: the Maven modules as last synced
 /// and the Gradle reports read since the build files last changed.

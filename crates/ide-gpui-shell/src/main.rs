@@ -7853,6 +7853,17 @@ impl Shell {
             // openExecute (index.ts:95): the Execute popup over the pane's
             // model and history, no preselected project.
             "maven.executeGoal" | "gradle.executeTask" => self.open_build_execute(None, window, cx),
+            // maven.pluginRun (index.ts:434, hidden, a {pom, goals, debug,
+            // name, saveConfiguration} request arg): RunFn carries no arg,
+            // so the arm resolves the active editor's pom.xml (else the tree
+            // selection, like maven_add_file_as_project) and opens the
+            // Execute popup preselected on that module; the goal line typed
+            // there runs the same mavenGoalConfig chain. No candidate: the
+            // popup with no preselection, like maven.executeGoal.
+            "maven.pluginRun" => {
+                let project = self.maven_plugin_run_project(cx);
+                self.open_build_execute(project, window, cx);
+            }
             "maven.analyzeDependencies" | "gradle.analyzeDependencies" => {
                 self.build_tool_notice("build.analyzeDependencies", window, cx)
             }
@@ -8335,6 +8346,43 @@ impl Shell {
             }
             _ => Ok(None),
         }
+    }
+
+    /// maven.pluginRun's project preselect (index.ts:434's `pom` arg,
+    /// which RunFn cannot carry): the pom.xml of the active editor, else
+    /// the tree selection, matched against the Maven pane's loaded model;
+    /// the model's pom key when it matches, else `None` (the Execute
+    /// popup's no-preselect path).
+    fn maven_plugin_run_project(&self, cx: &mut Context<Self>) -> Option<String> {
+        let path = if let Some(pane) = self.ready_editor() {
+            Some(pane.read(cx).path().to_path_buf())
+        } else if let ShellState::Ready { tree, .. } = &self.state {
+            tree.read(cx).selected().map(Path::to_path_buf)
+        } else {
+            None
+        }?;
+        let pane = self.maven.clone()?;
+        let Some(ide_gpui_shell::build_tools::execute::Model::Maven(model)) = pane.read(cx).execute_model() else {
+            return None;
+        };
+        let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else {
+            return None;
+        };
+        let candidates = |p: &Path| {
+            let rel = p.strip_prefix(&project.root).unwrap_or(p);
+            [p.to_string_lossy().into_owned(), rel.to_string_lossy().into_owned()]
+        };
+        model
+            .projects
+            .iter()
+            .find(|m| {
+                candidates(&path).iter().any(|c| {
+                    c.trim_end_matches("pom.xml").trim_end_matches('/') == m.dir.trim_end_matches('/')
+                        || *c == m.pom
+                        || c.ends_with(&m.pom)
+                })
+            })
+            .map(|m| m.pom.clone())
     }
 
     /// maven.addFileAsProject (unlinkedPom.ts:25-36, addPomAsProject /
