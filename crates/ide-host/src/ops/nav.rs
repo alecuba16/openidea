@@ -365,6 +365,79 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
     .await
 }
 
+/// The classes of `paths` only, as [`nav_inheritance`] reports them: an open buffer by its live
+/// text, any other file from the index. Lets a save of open files update their entries in a
+/// cached whole-project graph without fetching the whole project again.
+#[command(trust = always)]
+pub async fn nav_inheritance_of(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let python: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| matches!(p.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi")))
+            .collect();
+        if python.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut indexed = Vec::new();
+        for path in &python {
+            match live_classes(&project, &syntax, path) {
+                Some(classes) => out.extend(classes),
+                None => indexed.push(path.clone()),
+            }
+        }
+        if !indexed.is_empty() {
+            out.extend(indexed_classes(&project, |path| indexed.iter().any(|p| p == path)));
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// The index's classes of the files `keep` accepts.
+fn indexed_classes(project: &Project, keep: impl Fn(&Path) -> bool) -> Vec<ClassInheritance> {
+    project
+        .index
+        .inheritance()
+        .into_iter()
+        .filter(|c| keep(&c.path))
+        .map(|c| ClassInheritance {
+            path: IpcPath::from(c.path.clone()),
+            line: c.range.start.line,
+            col: c.range.start.col,
+            name: c.name.clone(),
+            bases: c.bases.clone(),
+        })
+        .collect()
+}
+
+/// The classes of an open Python buffer, parsed from its live text (cached per text); `None` when
+/// no editor holds `path`.
+fn live_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Option<Vec<ClassInheritance>> {
+    let text = project.documents.text_of(path)?;
+    let python = LanguageId::new("python");
+    let stamp = Stamp(text_hash(&text));
+    let mut cache = CLASS_BASES.lock();
+    let classes = match cache.get(path) {
+        Some((cached, classes)) if *cached == stamp => classes,
+        _ => &cache.entry(path.to_path_buf()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
+    };
+    Some(
+        classes
+            .iter()
+            .map(|class| ClassInheritance {
+                path: IpcPath::from(path.to_path_buf()),
+                line: class.line,
+                col: class.col,
+                name: class.name.clone(),
+                bases: class.bases.clone(),
+            })
+            .collect(),
+    )
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp(u64);
 
@@ -670,6 +743,7 @@ ide_command::domain!(
     mark_recent,
     nav_index_definitions,
     nav_inheritance,
+    nav_inheritance_of,
     nav_pytest_fixture_rename,
     nav_pytest_fixture_target,
     nav_pytest_fixture_usages,
