@@ -29,6 +29,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_scaffold::{Field, FieldKind, GeneratorInfo, Requirement, ScaffoldEvent, Values};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Dialog width (Dialog width={860}), clamped by the window.
@@ -50,6 +51,10 @@ const FOLDER_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 pub enum NewProjectEvent {
     /// The project was created; the shell opens its folder.
     Created { dir: String },
+    /// A module was created (NewProject.tsx's moduleRoot arm, the values
+    /// carry the generator's `jdk` field); the shell registers it
+    /// (withNewModule) and keeps the project open.
+    ModuleCreated { dir: String, jdk: String },
     /// A create failed: the message stays on the progress view.
     Failed { message: String },
     /// The wizard closed (Cancel / Escape / outside click).
@@ -171,10 +176,35 @@ struct FieldInput {
     subscription: gpui_kit::Subscription,
 }
 
+/// isModuleLocation (projectModules.ts:4-9): a module belongs to a strict
+/// subfolder of the root, never the root itself, a sibling or an ancestor,
+/// and no "."/".." segment sneaks past the prefix check.
+pub fn is_module_location(root: &Path, path: &Path) -> bool {
+    path != root
+        && path.starts_with(root)
+        && !path.components().any(|c| matches!(c.as_os_str().to_str(), Some(".") | Some("..")))
+}
+
+/// moduleBuildFiles (projectModules.ts:31-42): the generated build to
+/// link, a POM path for Maven and the build directory for Gradle.
+pub fn module_build_files(root: &str, path: &str, files: &[String]) -> (Option<String>, Option<String>) {
+    debug_assert!(is_module_location(Path::new(root.trim_end_matches('/')), Path::new(path.trim_end_matches('/'))));
+    let dir = path.trim_end_matches('/');
+    let maven = files.iter().any(|f| f == "pom.xml").then(|| format!("{dir}/pom.xml"));
+    let gradle = files
+        .iter()
+        .any(|f| ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"].contains(&f.as_str()))
+        .then(|| dir.to_string());
+    (maven, gradle)
+}
+
 pub struct NewProjectOverlay {
     theme: IslandsTheme,
     host: Arc<ide_host::Host>,
     view: WizardView,
+    /// New Module mode (NewProject.tsx moduleRoot): the open project's
+    /// root; the created folder stays inside it and nothing opens.
+    module_root: Option<PathBuf>,
     /// `scaffold_catalog`'s generators, or the load error.
     catalog: Vec<GeneratorInfo>,
     catalog_error: Option<String>,
@@ -225,6 +255,38 @@ pub struct NewProjectOverlay {
 
 impl NewProjectOverlay {
     pub fn new(host: Arc<ide_host::Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(host, None, String::new(), window, cx)
+    }
+
+    /// showNewModule (NewModule.tsx:17-29): the wizard over the open
+    /// project in module mode. The location starts at the project root
+    /// (the `directory` arg when it is inside it, NewModule.tsx:25); the
+    /// git checkbox starts off (NewProject.tsx:356's `!moduleRoot`).
+    pub fn new_module(
+        host: Arc<ide_host::Host>,
+        root: PathBuf,
+        directory: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let root_str = root.to_string_lossy().into_owned();
+        let location = match directory {
+            Some(dir) if !dir.trim().is_empty() => {
+                // NewModule.tsx:25: isSameOrInside(directory, root) else root.
+                if is_module_location(&root, Path::new(dir.trim())) { dir } else { root_str.clone() }
+            }
+            _ => root_str.clone(),
+        };
+        Self::build(host, Some(root), location, window, cx)
+    }
+
+    fn build(
+        host: Arc<ide_host::Host>,
+        module_root: Option<PathBuf>,
+        location: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let theme = ide_gpui::platform::theme::theme(cx).clone();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Search", &[])));
         let name = cx.new(|cx| {
@@ -233,7 +295,11 @@ impl NewProjectOverlay {
             state
         });
         let location = cx.new(|cx| {
-            let initial = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
+            let initial = if location.is_empty() {
+                std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                location.clone()
+            };
             let mut state = InputState::new(window, cx);
             state.set_value(initial, window, cx);
             state
@@ -242,6 +308,9 @@ impl NewProjectOverlay {
             theme,
             host,
             view: WizardView::Form,
+            // NewProject.tsx:356: git starts on, module mode starts off.
+            git: module_root.is_none(),
+            module_root,
             catalog: Vec::new(),
             catalog_error: None,
             selected: String::new(),
@@ -254,7 +323,6 @@ impl NewProjectOverlay {
             requirements: Vec::new(),
             sdks: BTreeMap::new(),
             taken: None,
-            git: true,
             selects: BTreeMap::new(),
             sdk_selects: BTreeMap::new(),
             text_inputs: BTreeMap::new(),
@@ -450,6 +518,14 @@ impl NewProjectOverlay {
         }
         if self.location.read(cx).value().trim().is_empty() {
             out.push(tx.tx("Location:", &[]));
+        } else if let Some(root) = &self.module_root {
+            // NewProject.tsx:475-478: module mode replaces the location
+            // errors with isModuleLocation's rule (projectModules.ts:4-9):
+            // a strict subfolder, no "."/".." segments.
+            let value = self.location.read(cx).value().trim().to_string();
+            if !is_module_location(root, Path::new(value.trim_end_matches('/'))) {
+                out.push(tx.tx("Create the module inside the opened project", &[]));
+            }
         }
         for f in self.fields() {
             if Self::is_visible(f, &values) {
@@ -903,7 +979,14 @@ impl NewProjectOverlay {
                 match result {
                     Ok(dir) => {
                         let dir = dir.to_string_lossy().into_owned();
-                        cx.emit(NewProjectEvent::Created { dir });
+                        if let Some(_root) = &this.module_root {
+                            // NewModule.tsx:48: the jdk field the generator
+                            // submitted (empty when it has none).
+                            let jdk = this.submitted(cx).get("jdk").cloned().unwrap_or_default();
+                            cx.emit(NewProjectEvent::ModuleCreated { dir, jdk });
+                        } else {
+                            cx.emit(NewProjectEvent::Created { dir });
+                        }
                     }
                     Err(e) => {
                         this.error = Some(e.message.clone());
@@ -1049,7 +1132,12 @@ impl Render for NewProjectOverlay {
         let vw = _window.bounds().size.width.as_f32();
         let width = PANEL_WIDTH.min(vw - 24.0);
         let left = ((vw - width) / 2.0).max(0.0);
-        let title = i18n::text_catalogs(cx).tx("New Project", &[]);
+        let title = if self.module_root.is_some() {
+            // NewProject.tsx:584: module mode titles the dialog New Module.
+            i18n::text_catalogs(cx).tx("New Module", &[])
+        } else {
+            i18n::text_catalogs(cx).tx("New Project", &[])
+        };
         let running = self.view == WizardView::Progress;
         let invalid = !self.blocking(cx).is_empty();
         let failed = self.error.is_some();
@@ -1231,7 +1319,12 @@ impl NewProjectOverlay {
         let name_label = i18n::text_catalogs(cx).tx("Name:", &[]);
         let location_label = i18n::text_catalogs(cx).tx("Location:", &[]);
         let browse_label = i18n::text_catalogs(cx).tx("Browse…", &[]);
-        let path_label = i18n::text_catalogs(cx).tx("Project will be created in: {path}", &[("path", "")]);
+        let path_label = if self.module_root.is_some() {
+            // NewProject.tsx:697: module mode names the module path.
+            i18n::text_catalogs(cx).tx("Module will be created in: {path}", &[("path", "")])
+        } else {
+            i18n::text_catalogs(cx).tx("Project will be created in: {path}", &[("path", "")])
+        };
         let git_label = i18n::text_catalogs(cx).tx("Create Git repository", &[]);
         let loading_label = i18n::text_catalogs(cx).tx("Loading options…", &[]);
         let theme = self.theme.clone();
@@ -1435,7 +1528,8 @@ impl NewProjectOverlay {
                                 .text_color(theme.ink_faint()),
                         )
                     })
-                    .when(self.generator().is_some_and(|g| g.git), |form| {
+                    // NewProject.tsx:699: module mode never offers git.
+                    .when(self.module_root.is_none() && self.generator().is_some_and(|g| g.git), |form| {
                         form.child(Checkbox::new("np-git").label(git_label.clone()).checked(git).on_click(cx.listener(
                             |this, checked: &bool, _, cx| {
                                 this.git = *checked;
@@ -1713,6 +1807,34 @@ fn version_at_least(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_module_location_covers_the_ts_rules() {
+        // projectModules.ts:4-9 / projectModules.test.ts: inside, boundary,
+        // root itself, sibling, ancestor, dot segments.
+        assert!(is_module_location(Path::new("/p"), Path::new("/p/mod")));
+        assert!(is_module_location(Path::new("/p"), Path::new("/p/a/b")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p2")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/")));
+        assert!(!is_module_location(Path::new("/p"), Path::new("/p/../q")));
+    }
+
+    #[test]
+    fn module_build_files_matches_the_ts_shapes() {
+        // projectModules.ts:31-42: pom.xml links the POM path, any Gradle
+        // build file links the directory, neither for a plain folder.
+        let f = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["pom.xml", "src"]));
+        assert_eq!(maven.as_deref(), Some("/p/mod/pom.xml"));
+        assert_eq!(gradle, None);
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["settings.gradle.kts"]));
+        assert_eq!(maven, None);
+        assert_eq!(gradle.as_deref(), Some("/p/mod"));
+        let (maven, gradle) = module_build_files("/p", "/p/mod", &f(&["src"]));
+        assert_eq!(maven, None);
+        assert_eq!(gradle, None);
+    }
 
     fn values(pairs: &[(&str, &str)]) -> Values {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

@@ -15464,6 +15464,10 @@ impl Shell {
                         _ => {}
                     }
                 }
+                ide_gpui_shell::new_project::NewProjectEvent::ModuleCreated { .. } => {
+                    // Module mode is the New Module row's overlay; the
+                    // project wizard never emits it.
+                }
                 ide_gpui_shell::new_project::NewProjectEvent::Failed { .. } => {
                     // The wizard keeps the error on its progress view.
                     cx.notify();
@@ -17560,6 +17564,220 @@ impl Shell {
             "vcs",
             true,
         );
+    }
+    /// project.attach / project.attachFolder (windows.ts:428-447,
+    /// attachProject windows.ts:231-252): attach a trusted folder to the
+    /// workspace without replacing the project. An empty path runs the OS
+    /// folder picker first (pickFolder); attach_workspace adds the folder
+    /// to the workspace file and emits ProjectRootsChanged, so the build
+    /// tools re-read their models. TS's trust prompt
+    /// (confirmProjectTrust) rides the Trust dialog: an untrusted folder
+    /// is refused with the restricted notice (windows.ts:235-242). The
+    /// project.reveal + openInEditor tail (windows.ts:248-249) is the
+    /// project tree's own reveal, a declared gap here. Success is silent
+    /// (TS's attachProject notifies nothing on success).
+    fn attach_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if path.is_empty() {
+            // pickFolder (windows.ts:435): the OS folder picker, then the
+            // picked folder through the same flow.
+            let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(Some(paths))) = receiver.await else { return };
+                let Some(picked) = paths.into_iter().next() else { return };
+                let _ = this.update_in(cx, |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.attach_folder(picked.to_string_lossy().into_owned(), window, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        let host = ipc::host(cx);
+        let attach_path = std::path::PathBuf::from(&path);
+        cx.spawn(async move |this, cx| {
+            let attach_host = host.clone();
+            let attach = attach_path.clone();
+            let attached = host
+                .blocking(move || {
+                    ide_host::ops::project::attach_workspace(&attach_host, WindowRegistry::MAIN, &attach)
+                })
+                .await;
+            let attach_back = attach_path.to_string_lossy().into_owned();
+            let restricted = matches!(&attached, Err(e) if e.message.contains("Trust the project before attaching it"));
+            let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                if let Err(e) = attached {
+                    // windows.ts:234-242: the restricted notice; other
+                    // failures show the error body (openFailed, windows.ts:49).
+                    let title = tx.tx("Project not attached", &[]);
+                    let body = if restricted {
+                        tx.tx(
+                            "Cannot attach {0} because it is restricted. Open it separately and choose Trust Project, then attach it again.",
+                            &[("0", &attach_back)],
+                        )
+                    } else {
+                        e.message
+                    };
+                    ide_gpui_shell::notifications::notify(
+                        ide_gpui_shell::notifications::NotificationLevel::Error,
+                        &title,
+                        Some(body),
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// project.newModule (projectActions.ts:218, showNewModule): the New
+    /// Project wizard in module mode over the open project. The created
+    /// folder registers through with_new_module (NewModule.tsx:50-76):
+    /// projectStructure.modules + the generated build's linkedProjects,
+    /// nothing opens.
+    fn open_new_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_project_overlay.is_some() {
+            return;
+        }
+        let ShellState::Ready { tree, .. } = &self.state else { return };
+        let root = tree.read(cx).model_root().to_path_buf();
+        let host = ide_gpui::platform::ipc::host(cx);
+        let overlay =
+            cx.new(|cx| ide_gpui_shell::new_project::NewProjectOverlay::new_module(host, root, None, window, cx));
+        cx.subscribe_in(
+            &overlay,
+            window,
+            |shell, _, event: &ide_gpui_shell::new_project::NewProjectEvent, window, cx| match event {
+                ide_gpui_shell::new_project::NewProjectEvent::Created { dir } => {
+                    shell.new_project_overlay = None;
+                    let path = std::path::PathBuf::from(dir.clone());
+                    match &shell.state {
+                        ShellState::Welcome(_) => shell.open_from_welcome(path, window, cx),
+                        ShellState::Ready { .. } => shell.open_recent_switch(path, window, cx),
+                        _ => {}
+                    }
+                }
+                ide_gpui_shell::new_project::NewProjectEvent::ModuleCreated { dir, jdk } => {
+                    shell.new_project_overlay = None;
+                    shell.register_new_module(dir.clone(), jdk.clone(), cx);
+                    cx.notify();
+                }
+                ide_gpui_shell::new_project::NewProjectEvent::Failed { .. } => {
+                    cx.notify();
+                }
+                ide_gpui_shell::new_project::NewProjectEvent::Closed => {
+                    shell.new_project_overlay = None;
+                    shell.focus_editor_after_overlay(window, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.new_project_overlay = Some(overlay);
+        cx.notify();
+    }
+
+    /// withNewModule (NewModule.tsx:50-76) after the wizard created a
+    /// module folder: read the new folder's files, add the module to
+    /// projectStructure.modules, link a generated Maven POM or Gradle
+    /// build (moduleBuildFiles), all as project-scope settings writes.
+    fn register_new_module(&mut self, dir: String, jdk: String, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let dir_path = std::path::PathBuf::from(&dir);
+        cx.spawn(async move |this, cx| {
+            let inner = host.clone();
+            let dir_path = dir_path.clone();
+            let jdk = jdk.clone();
+            let changed = runtime
+                .spawn_blocking(move || {
+                    let Some(info) = ide_host::ops::project::project_current(&inner, WindowRegistry::MAIN) else {
+                        return None;
+                    };
+                    let root = info.root.0.clone();
+                    let Some(rel) = dir_path.strip_prefix(&root).ok() else { return None };
+                    let key = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    // fsReadDir (NewModule.tsx:46) over the new folder;
+                    // the vfs read matches the no-project arm (fs.rs:207).
+                    let files = ide_vfs::read_dir(&dir_path, &[])
+                        .map(|entries| entries.into_iter().map(|e| e.name).collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    // moduleBuildFiles (projectModules.ts:31-42).
+                    let (maven, gradle) = ide_gpui_shell::new_project::module_build_files(
+                        &root.to_string_lossy(),
+                        &dir_path.to_string_lossy(),
+                        &files,
+                    );
+                    let settings = ide_host::ops::project::settings_get(&inner, WindowRegistry::MAIN);
+                    // withNewModule (projectModules.ts:15-30): the module
+                    // entry, kept when it already exists.
+                    let mut structure = settings.project_structure.clone();
+                    if !structure.modules.contains_key(&key) {
+                        structure.modules.insert(
+                            key.clone(),
+                            ide_core::settings::ModuleStructureSettings { jdk: jdk.clone(), ..Default::default() },
+                        );
+                    }
+                    let structure_raw = serde_json::to_string(&structure).unwrap_or_default();
+                    ide_host::ops::project::settings_set(
+                        &inner,
+                        WindowRegistry::MAIN,
+                        ide_workspace::settings::SettingsScope::Project,
+                        "projectStructure".to_string(),
+                        structure_raw,
+                    )
+                    .ok();
+                    if let Some(pom) = &maven {
+                        let maven_settings = settings.languages.java.maven.clone();
+                        let mut linked = maven_settings.linked_projects.clone();
+                        if !linked.contains(pom) {
+                            linked.push(pom.clone());
+                            let raw = serde_json::to_string(&linked).unwrap_or_else(|_| "[]".into());
+                            let _ = ide_host::ops::project::settings_set(
+                                &inner,
+                                WindowRegistry::MAIN,
+                                ide_workspace::settings::SettingsScope::Project,
+                                "languages.java.maven.linkedProjects".to_string(),
+                                raw,
+                            );
+                        }
+                    }
+                    if let Some(build) = &gradle {
+                        let gradle_settings = settings.languages.java.gradle.clone();
+                        // TS: linkedProjects ?? [root] (NewModule.tsx:65).
+                        let mut linked = gradle_settings
+                            .linked_projects
+                            .unwrap_or_else(|| vec![root.to_string_lossy().into_owned()]);
+                        if !linked.contains(build) {
+                            linked.push(build.clone());
+                            let raw = serde_json::to_string(&linked).unwrap_or_else(|_| "[]".into());
+                            let _ = ide_host::ops::project::settings_set(
+                                &inner,
+                                WindowRegistry::MAIN,
+                                ide_workspace::settings::SettingsScope::Project,
+                                "languages.java.gradle.linkedProjects".to_string(),
+                                raw,
+                            );
+                        }
+                    }
+                    Some(())
+                })
+                .await
+                .unwrap_or(None);
+            if changed.is_some() {
+                let _ = this.update(cx, |_shell: &mut Shell, cx| {
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The Endpoints window's Submit Request (generatedRequests' HTTP
@@ -27341,6 +27559,25 @@ impl Shell {
             A::OpenClone => self.open_clone(window, cx),
             A::OpenNewProject => self.open_new_project(window, cx),
             A::OpenProject => self.open_project_folder(window, cx),
+            A::OpenProjectPath { path } => {
+                // windows.ts:691-707: the picked folder's open route,
+                // openProjectWithPolicy's string-arg path. An empty path
+                // (the inert row, no arg plumbing) falls back to the
+                // file.openProject picker. The new-window choice is the
+                // single-window gap (OpenInNewWindow precedent).
+                if path.is_empty() {
+                    self.open_project_folder(window, cx);
+                } else {
+                    let path = std::path::PathBuf::from(path);
+                    match &self.state {
+                        ShellState::Welcome(_) => self.open_from_welcome(path, window, cx),
+                        ShellState::Ready { .. } => self.open_recent_switch(path, window, cx),
+                        _ => {}
+                    }
+                }
+            }
+            A::AttachFolder { path } => self.attach_folder(path, window, cx),
+            A::NewModule => self.open_new_module(window, cx),
             A::CloseProject => self.close_open_project(window, cx),
             A::CreateRepository => {
                 let host = ide_gpui::platform::ipc::host(cx);

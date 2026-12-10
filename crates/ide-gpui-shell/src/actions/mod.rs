@@ -946,6 +946,27 @@ pub enum ShellAction {
     /// `file.openProject` (shellActions.ts:20-42, openProjectDialog): the OS
     /// folder picker, then the picked path through the open routes.
     OpenProject,
+    /// `file.openProjectPath` (windows.ts:691, hidden arg action): open a
+    /// specific path through the open routes. Registered inert like
+    /// PullRemoteBranch (no arg plumbing, ide-gpui actions.rs:42-46); an
+    /// empty path falls back to the picker (the file.openProject flow).
+    /// TS's new-window choice (openProjectWindow) is the single-window
+    /// gap (OpenInNewWindow precedent).
+    OpenProjectPath {
+        path: String,
+    },
+    /// `project.attachFolder` (windows.ts:441, hidden) and the visible
+    /// `project.attach` picker row (windows.ts:428-437): attach a trusted
+    /// folder to the workspace without replacing the project; an empty
+    /// path runs the picker first.
+    AttachFolder {
+        path: String,
+    },
+    /// `project.newModule` (projectActions.ts:218, New Module…): the New
+    /// Project wizard in module mode (NewProject.tsx moduleRoot); the
+    /// created folder stays in the project, withNewModule writes the
+    /// projectStructure.modules entry (projectModules.ts:15).
+    NewModule,
     /// `file.closeProject` (shellActions.ts:70-86, closeProject): closes
     /// the host project and returns to the welcome screen; `projectOpen`
     /// gated like the TS registration.
@@ -5465,6 +5486,21 @@ fn install_file(cx: &App) {
     // runnable from the welcome screen and Ready alike (the TS row has no
     // when-clause).
     register(cx, spec("file.openProject", "Open…", None, None, ShellAction::OpenProject));
+    // file.openProjectPath (windows.ts:691): hidden arg action, the
+    // picked folder's open route. Registered inert like
+    // vcs.pullRemoteBranch (no arg plumbing, ide-gpui actions.rs:42-46);
+    // the row chains the picker fallback in the drain.
+    register(
+        cx,
+        ActionSpec {
+            id: "file.openProjectPath".into(),
+            title: "Open Project Path".into(),
+            category: Some("File".into()),
+            hidden: true,
+            run: Some(Box::new(|_| push(ShellAction::OpenProjectPath { path: String::new() }))),
+            ..Default::default()
+        },
+    );
     // file.closeProject (shellActions.ts:70-86): closes the open project,
     // projectOpen-gated like the TS registration.
     register(cx, spec("file.closeProject", "Close Project", Some("projectOpen"), None, ShellAction::CloseProject));
@@ -7574,9 +7610,39 @@ fn install_app_chrome(cx: &App) {
     // workspace.open (windows.ts:485): the OS folder picker opening the
     // picked folder as a project.
     register(cx, spec("workspace.open", "Open Workspace…", None, None, ShellAction::OpenProject));
-    // project.attach (windows.ts:428): the attach flow has no shell
-    // surface; inert row.
-    register(cx, hidden_spec_when("project.attach", "Attach Project…", "projectLocal && !projectOpenAsk"));
+    // project.attach (windows.ts:428-437): the OS folder picker, then
+    // the attach flow (a trusted folder added to the workspace without
+    // replacing the project). TS's row is visible; the port's picker
+    // prompt has no default-path option (windows.ts:435's defaultPath
+    // from general.defaultProjectDirectory is a gap, the file.openProject
+    // picker's note covers it).
+    register(
+        cx,
+        ActionSpec {
+            id: "project.attach".into(),
+            title: "Attach Project…".into(),
+            category: Some("File".into()),
+            when: Some("projectLocal && !projectOpenAsk".into()),
+            keymap: true,
+            run: Some(Box::new(|_| push(ShellAction::AttachFolder { path: String::new() }))),
+            ..Default::default()
+        },
+    );
+    // project.attachFolder (windows.ts:441): hidden arg action, the picked
+    // folder's attach route. Registered inert like vcs.pullRemoteBranch
+    // (no arg plumbing); the row chains the picker fallback in the drain.
+    register(
+        cx,
+        ActionSpec {
+            id: "project.attachFolder".into(),
+            title: "Attach Project…".into(),
+            category: Some("File".into()),
+            hidden: true,
+            when: Some("projectLocal".into()),
+            run: Some(Box::new(|_| push(ShellAction::AttachFolder { path: String::new() }))),
+            ..Default::default()
+        },
+    );
 
     // layout.* (toolwindows/actions.ts:72/:103/:115/:126): the layout
     // store has no shell surface; inert rows so the Window menu rows do
@@ -8700,6 +8766,22 @@ fn install_f1_registry(cx: &App) {
         ),
     );
     register(cx, hidden_spec_when("project.newInThisDirectory", "New in This Directory…", "projectOpen"));
+    // project.newModule (projectActions.ts:218): the New Module dialog,
+    // the wizard's module mode over the open project; projectOpen-gated
+    // like the TS registration, keywords verbatim.
+    register(
+        cx,
+        ActionSpec {
+            id: "project.newModule".into(),
+            title: "New Module…".into(),
+            category: Some("Project".into()),
+            when: Some("projectOpen".into()),
+            keywords: vec!["create module".into(), "submodule".into()],
+            keymap: true,
+            run: Some(Box::new(|_| push(ShellAction::NewModule))),
+            ..Default::default()
+        },
+    );
     // actions.ts:699-706 expandSelected: the header button's action row.
     register(
         cx,
@@ -8894,8 +8976,14 @@ fn install_settings_chrome(cx: &App) {
     register(cx, spec("settings.keymap", "Keymap…", None, None, ShellAction::OpenSettings));
     register(cx, spec("settings.appearance", "Appearance…", None, None, ShellAction::OpenSettings));
     // settings.projectStructure: TS hosts the Project Structure dialog
-    // under this overlay id; the port has no module/facet model (the
-    // file.projectStructure row carries the same notice).
+    // under this overlay id; the port has no Project Structure page, so
+    // the dialog's strings (ProjectStructurePage.tsx "Add Facet",
+    // "Deployment descriptor version", "Use existing descriptor",
+    // "Creates a missing web.xml on Apply. Existing deployment descriptors
+    // are preserved.", projectFacets.ts "Create the deployment descriptor
+    // inside the opened project", "Hibernate", "JavaEE Application") stay
+    // unported with it, the file.projectStructure row carries the same
+    // notice.
     register(cx, hidden_spec("settings.projectStructure", "Project Structure…"));
     // settings.assignShortcut (settings/index.ts:120-127): hidden, arg
     // carries the action id; the port's keymap page owns shortcut editing
