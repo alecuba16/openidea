@@ -1734,7 +1734,7 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             }
             "svn_open" => {
                 let view = arg(verb, rest, idx)?;
-                const SVN_VIEWS: [&str; 12] = [
+                const SVN_VIEWS: [&str; 13] = [
                     "updateOptions",
                     "cleanup",
                     "lock",
@@ -1747,10 +1747,11 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
                     "switch",
                     "compare",
                     "branches",
+                    "mergeFrom",
                 ];
                 if !SVN_VIEWS.contains(&view.as_str()) {
                     return Err(format!(
-                        "line {}: svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches, got '{}'",
+                        "line {}: svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches|mergeFrom, got '{}'",
                         idx + 1,
                         view
                     ));
@@ -1764,10 +1765,10 @@ pub fn parse(script: &str) -> Result<Vec<Action>, String> {
             "expect_svn_view" => {
                 let n = arg(verb, rest, idx)?;
                 match n.parse::<usize>() {
-                    Ok(n) if n < 12 => Action::ExpectSvnView(n),
+                    Ok(n) if n < 17 => Action::ExpectSvnView(n),
                     _ => {
                         return Err(format!(
-                            "line {}: expect_svn_view needs a view 0-11 (0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate, 5 properties, 6 merge, 7 browser, 8 export, 9 switch, 10 compare, 11 branches), got '{}'",
+                            "line {}: expect_svn_view needs a view 0-16 (0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate, 5 properties, 6 merge, 7 browser, 8 export, 9 switch, 10 compare, 11 branches, 12 mergeFrom branch, 13 mergeFrom variant, 14 mergeFrom revisions, 15 mergeFrom local changes, 16 mergeFrom intersection), got '{}'",
                             idx + 1,
                             n
                         ));
@@ -2544,7 +2545,7 @@ mod tests {
         assert!(parse("svn_open").is_err());
         assert!(parse("svn_open trunk").is_err());
         assert!(parse("svn_cancel 1").is_err());
-        assert!(parse("expect_svn_view 12").is_err());
+        assert!(parse("expect_svn_view 17").is_err());
         assert!(parse("expect_svn_view x").is_err());
     }
 
