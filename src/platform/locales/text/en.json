@@ -9186,5 +9186,6 @@
   "Read first {count} lines of {paths}": "Read first {count} lines of {paths}",
   "Shell script": "Shell script",
   "current folder": "current folder",
-  "Background tasks · {count} running": "Background tasks · {count} running"
+  "Background tasks · {count} running": "Background tasks · {count} running",
+  "No recent repository URLs": "No recent repository URLs"
 }

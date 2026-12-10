@@ -1504,6 +1504,13 @@ pub enum ShellAction {
     OpenAspireDashboard {
         url: String,
     },
+    /// The cloneFinished offer's Open button (clone.tsx:229-237): TS
+    /// opens in a new window (windowOpenProject), the port's
+    /// single-window shell switches to the folder in place (the
+    /// established OpenInNewWindow declared-gap precedent).
+    OpenClonedProject {
+        path: std::path::PathBuf,
+    },
     /// macro.* (macros/index.ts:171-219): the recorder now exists
     /// (macros.rs); the arms run through the shell for the prompt and
     /// notification surfaces.
