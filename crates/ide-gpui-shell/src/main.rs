@@ -4004,8 +4004,8 @@ impl Shell {
             // only borrowed) and the child window closes, as TS's
             // setToolWindowViewMode closes it on docked modes
             // (store.ts:263-278). remove_window is what retires the OS
-            // window (window.rs:2749, same call the close callback
-            // runs); the entity drop alone leaves the window alive
+            // window (window.rs:2780, same call the close callback
+            // runs at window.rs:1909-1922); the entity drop alone leaves the window alive
             // because base::Root holds a strong ref to the host.
             if let Some((handle, _host)) = self.detached_tool_windows.remove(id) {
                 // The user close already went through this removal on
