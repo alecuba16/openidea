@@ -1085,6 +1085,7 @@ impl SettingsRow {
                 ide_core::editor_settings::CodeVisionPosition::Right => "right".into(),
             },
             "editor.inlay.codeVisionNoUsages" => bool_text(settings.editor.inlay.code_vision_no_usages),
+            "editor.inlay.codeVisionInheritors" => bool_text(settings.editor.inlay.code_vision_inheritors),
             "editor.inlay.codeVisionAuthor" => bool_text(settings.editor.inlay.code_vision_author),
             "editor.inlay.codeVisionAuthorPosition" => match settings.editor.inlay.code_vision_author_position {
                 ide_core::editor_settings::CodeVisionPosition::Top => "top".into(),
@@ -3055,6 +3056,13 @@ pub fn editor_inlay_hints_rows() -> Vec<SettingsRow> {
             label: "Code author position",
             hint: "",
             kind: RowKind::Enum(CODE_VISION_POSITIONS),
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.inlay.codeVisionInheritors",
+            label: "Inheritors",
+            hint: "",
+            kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },
         SettingsRow {

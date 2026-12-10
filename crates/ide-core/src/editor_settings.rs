@@ -425,6 +425,8 @@ pub struct InlayHintsSettings {
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
     pub code_vision_no_usages: bool,
+    /// Code vision: inheritors / implementations above extensible types (implementationLens.ts).
+    pub code_vision_inheritors: bool,
     /// Code vision: where the usages go, above the declaration or at the end of its line.
     pub code_vision_usages_position: CodeVisionPosition,
     /// Code vision: where the author goes, above the declaration or at the end of its line.
@@ -455,6 +457,7 @@ impl Default for InlayHintsSettings {
             code_vision_usages: true,
             code_vision_author: true,
             code_vision_no_usages: true,
+            code_vision_inheritors: true,
             code_vision_usages_position: CodeVisionPosition::Top,
             code_vision_author_position: CodeVisionPosition::Top,
         }

@@ -1019,7 +1019,12 @@ pub struct EditorPane {
     _change_fetch: Option<Task<()>>,
     /// lens.rs: the fetched code lens answer's spacer provider (None while
     /// no answer landed) and the in-flight lens fetch (Task drop cancels).
+    usages_spacers: Option<Rc<lens::FixedSpacers>>,
     _lens_fetch: Option<Task<()>>,
+    /// implementationLens.ts: the Inheritors Code Vision row's own fetch and
+    /// spacer provider, the same discipline as the usages lens pair above.
+    _inheritors_fetch: Option<Task<()>>,
+    inheritors_spacers: Option<Rc<dyn gpui_kit::component::input::SpacerProvider>>,
     /// The in-flight inlay-hints fetch (inlay.ts's debounced refresh; a
     /// newer edit replaces the Task and its answer is dropped).
     _inlay_fetch: Option<Task<()>>,
@@ -1519,7 +1524,10 @@ impl EditorPane {
             change_hunks: Rc::new(RefCell::new(Vec::new())),
             change_collection: None,
             _change_fetch: None,
+            usages_spacers: None,
             _lens_fetch: None,
+            _inheritors_fetch: None,
+            inheritors_spacers: None,
             _inlay_fetch: None,
             overview_collection: None,
             change_generation: 0,
@@ -1907,6 +1915,8 @@ impl EditorPane {
                 // codeLens.ts: the first lens fetch (the answer installs the
                 // spacer provider whole, later fetches replace it).
                 self.refresh_lenses(cx);
+                // implementationLens.ts: the first Inheritors Code Vision fetch.
+                self.refresh_inheritors_lenses(cx);
                 // inlay.ts: the first inlay-hints fetch for the whole buffer.
                 self.refresh_inlay_hints(cx);
                 self.refresh_overview_marks(cx);
@@ -2011,6 +2021,7 @@ impl EditorPane {
         // the pre-edit text, so every edit batch re-asks (async, the Task
         // replacement cancels an older in-flight answer).
         self.refresh_lenses(cx);
+        self.refresh_inheritors_lenses(cx);
         self.refresh_inlay_hints(cx);
         self.refresh_overview_marks(cx);
         // npmGutter.ts's detector update: every edit batch re-parses the
@@ -3085,7 +3096,8 @@ impl EditorPane {
             || settings.editor.inlay.disabled_languages.contains(&doc.language.to_string())
             || !settings.editor.inlay_hints
         {
-            editor.update(cx, |state, cx| state.set_spacer_provider(None, cx));
+            self.usages_spacers = None;
+            self.apply_lens_spacers(cx);
             return;
         }
         let host = self.host.clone();
@@ -3101,12 +3113,115 @@ impl EditorPane {
                 .ok()
                 .and_then(|result| result.ok())
                 .unwrap_or_default();
-            let _ = this.update(cx, |_pane: &mut EditorPane, cx| {
-                lens::apply_lenses(&editor, &lenses, ink, cx);
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                pane.usages_spacers = Some(lens::apply_lenses(&lenses, ink));
+                pane.apply_lens_spacers(cx);
             });
         }));
     }
 
+    /// implementationLens.ts's run: the Inheritors Code Vision row above
+    /// extensible types and the methods they can override. The candidates come
+    /// from the same doc_outline answer the breadcrumbs keep; the counts come
+    /// from lsp_implementations (one batch ask, implementationGutter.ts's
+    /// batch shape), filtered to the targets outside this declaration's own
+    /// line. The own spacers merge with the usages lens's (one provider
+    /// concatenates both answers). The click-to-navigate chooser the TS run
+    /// opens stays the declared gap (the spacer row carries no mouse target).
+    pub fn refresh_inheritors_lenses(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let settings = ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN);
+        if !settings.editor.inlay.code_vision
+            || !settings.editor.inlay.code_vision_inheritors
+            || settings.editor.inlay.disabled_languages.contains(&doc.language.to_string())
+            || !settings.editor.inlay_hints
+        {
+            self.inheritors_spacers = None;
+            self.apply_lens_spacers(cx);
+            return;
+        }
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let path = self.path.clone();
+        let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
+        self._inheritors_fetch = Some(cx.spawn(async move |this, cx| {
+            // The candidate positions are the current outline's, not an edit
+            // stale answer's: ask it fresh, the pane's cached outline lags.
+            let inner = host.clone();
+            let items = runtime
+                .spawn(async move { ide_host::ops::doc::doc_outline(&inner, WindowRegistry::MAIN, doc_id).await })
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .unwrap_or_default();
+            let candidates = lens::inheritor_candidates(&items);
+            if candidates.is_empty() {
+                let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                    pane.inheritors_spacers = None;
+                    pane.apply_lens_spacers(cx);
+                });
+                return;
+            }
+            let positions: Vec<ide_core::Pos> =
+                candidates.iter().map(|c| ide_core::Pos::new(c.line as u32, c.col as u32)).collect();
+            let request = ide_core::RequestId::next();
+            let inner = host.clone();
+            let counts = runtime
+                .spawn(async move {
+                    ide_host::ops::lsp::lsp_implementations(&inner, WindowRegistry::MAIN, request, doc_id, positions)
+                        .await
+                })
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .map(|targets| {
+                    targets
+                        .into_iter()
+                        .zip(&candidates)
+                        .map(|(locations, candidate)| {
+                            locations
+                                .into_iter()
+                                // withoutSelf: the declaration's own selection
+                                // (a recursive base) is not its own inheritor.
+                                .filter(|l| {
+                                    !(l.path.0 == path
+                                        && l.range.start.line as usize == candidate.line
+                                        && l.range.start.col as usize == candidate.col)
+                                })
+                                .count()
+                        })
+                        .collect::<Vec<usize>>()
+                })
+                .unwrap_or_default();
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                let rows = lens::inheritors_spacers(&candidates, &counts, ink, &|key| {
+                    i18n::text_catalogs(cx).tx(key, &[]).to_string()
+                });
+                pane.inheritors_spacers =
+                    if rows.is_empty() { None } else { Some(Rc::new(lens::FixedSpacers::new(rows))) };
+                pane.apply_lens_spacers(cx);
+            });
+        }));
+    }
+
+    /// One spacer provider for both lens surfaces (the usages lens and the
+    /// inheritors lens): each keeps its own answer, this call concatenates
+    /// them into the provider the editor paints.
+    fn apply_lens_spacers(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { editor, .. } = &self.state else { return };
+        let mut spacers = Vec::new();
+        if let Some(usages) = self.usages_spacers.as_ref() {
+            spacers.extend(gpui_kit::component::input::SpacerProvider::spacers(usages.as_ref(), 0..usize::MAX, cx));
+        }
+        if let Some(inheritors) = self.inheritors_spacers.as_ref() {
+            spacers.extend(inheritors.spacers(0..usize::MAX, cx));
+        }
+        let provider: Option<Rc<dyn gpui_kit::component::input::SpacerProvider>> =
+            if spacers.is_empty() { None } else { Some(Rc::new(lens::FixedSpacers::new(spacers))) };
+        let editor = editor.clone();
+        editor.update(cx, |state, cx| state.set_spacer_provider(provider, cx));
+    }
     /// inlay.ts's refresh: the visible range's inlay hints (the whole
     /// buffer here, the shell keeps one fetch per document) painted at
     /// their line ends. Errors map to no hints; the kinds gate mirrors

@@ -32,6 +32,7 @@ mod maven_external;
 mod mcp;
 mod mcp_secrets;
 mod nav_inheritance;
+mod nav_inheritance_of;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
