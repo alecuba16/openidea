@@ -43,9 +43,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable, checkbox::Checkbox};
-use gpui_kit::gpui::Entity;
-use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
+use gpui_kit::gpui::{Entity, Hsla, SharedString};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
@@ -704,8 +703,15 @@ impl VcsToolWindow {
         // The trailer completion's onChange/onSelectionChange pair
         // (CommitTrailerCompletion.tsx:125-139): every edit re-derives the
         // query at the caret. The kit has no selection-only event, so the
-        // shared Change subscription covers both.
+        // shared Change subscription covers both. Blur closes the popup
+        // like the TS onBlur (:211).
         cx.subscribe(&message, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Blur) {
+                this.trailer_query = None;
+                this.trailer_selected = 0;
+                cx.notify();
+                return;
+            }
             if !matches!(event, InputEvent::Change) {
                 return;
             }
@@ -1863,6 +1869,34 @@ impl VcsToolWindow {
         cx.notify();
     }
 
+    /// One popup row's author split into matched/unmatched runs, like
+    /// HighlightedText over s.match (CommitTrailerCompletion.tsx:243-248).
+    /// `matched` are char indices; unmatched text keeps the secondary ink.
+    fn trailer_row_labels(author: &str, matched: &[usize], matched_color: Hsla, base_color: Hsla) -> Vec<Label> {
+        let mut runs: Vec<(String, bool)> = Vec::new();
+        let push = |text: String, is_matched: bool, runs: &mut Vec<(String, bool)>| {
+            if let Some(last) = runs.last_mut() {
+                if last.1 == is_matched {
+                    last.0.push_str(&text);
+                    return;
+                }
+            }
+            runs.push((text, is_matched));
+        };
+        for (i, c) in author.chars().enumerate() {
+            push(c.to_string(), matched.contains(&i), &mut runs);
+        }
+        let typography = IslandsTheme::TYPOGRAPHY;
+        runs.into_iter()
+            .map(move |(text, is_matched)| {
+                Label::new(text)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_tiny))
+                    .text_color(if is_matched { matched_color } else { base_color })
+            })
+            .collect()
+    }
+
     /// The trailer completion's suggestions for the open query
     /// (matchTrailerAuthors over the loaded authors, CommitTrailerCompletion
     /// .tsx:113-123): filtered and ranked, hidden when the typed text is one
@@ -2352,9 +2386,10 @@ impl VcsToolWindow {
         }
         // The trailer completion's ctrl+space opener and Escape
         // (CommitTrailerCompletion.tsx:156-169, 201-206): ctrl+space re-opens
-        // the list at the caret, Escape closes an open popup before the box
-        // sees the key.
-        if self.trailer_query.is_some() && event.keystroke.key == "escape" {
+        // the list at the caret; Escape only reaches here when the list is
+        // open, like the TS's `!open` early-return, so a hidden-list Escape
+        // falls through to the box.
+        if self.trailer_query.is_some() && !self.trailer_suggestions(cx).is_empty() && event.keystroke.key == "escape" {
             self.trailer_query = None;
             self.trailer_selected = 0;
             cx.stop_propagation();
@@ -3078,12 +3113,12 @@ impl VcsToolWindow {
                                         vcs.accept_trailer(&author, window, cx);
                                     })
                                 })
-                                .child(
-                                    Label::new(author.clone())
-                                        .font_family(typography.font_ui)
-                                        .text_size(px(typography.fs_tiny))
-                                        .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
-                                )
+                                .children(Self::trailer_row_labels(
+                                    &author,
+                                    &s.matched,
+                                    if selected { theme.accent() } else { theme.ink() },
+                                    theme.ink_secondary(),
+                                ))
                         })),
                 )
             })
