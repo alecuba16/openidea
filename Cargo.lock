@@ -6844,6 +6844,7 @@ dependencies = [
  "ide-lsp",
  "ide-notebook",
  "ide-pair",
+ "ide-plugin",
  "ide-remote",
  "ide-run",
  "ide-scaffold",

@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = { workspace = true, features = ["test-support", "assets"] }
 ide-core = { path = "../ide-core" }
+ide-plugin = { workspace = true }
 ide-dap = { path = "../ide-dap" }
 ide-heap = { path = "../ide-heap" }
 ide-gpui = { path = "../ide-gpui" }

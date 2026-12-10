@@ -4037,6 +4037,72 @@ impl Shell {
             EditorPaneEvent::DefinitionChooserRequested { targets } => {
                 shell.open_definition_chooser(targets.clone(), window, cx);
             }
+            // lineMarkerGutter.ts's marker click: the first target opens,
+            // several go to the definition chooser (navigationButton's
+            // click).
+            EditorPaneEvent::PluginMarkerClicked { targets } => match targets.len() {
+                0 => {}
+                1 => {
+                    let target = targets[0].clone();
+                    shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                        path: target.path.to_path_buf(),
+                        line: target.range.start.line,
+                        col: target.range.start.col,
+                    });
+                    shell.open_editor_at(
+                        target.path.to_path_buf(),
+                        target.range.start.line,
+                        target.range.start.col,
+                        window,
+                        cx,
+                    );
+                }
+                _ => {
+                    let targets = targets
+                        .iter()
+                        .map(ide_gpui_shell::editor::goto_definition::GotoTarget::from_location)
+                        .collect();
+                    shell.open_definition_chooser(targets, window, cx)
+                }
+            },
+            // languageVisuals.ts's ActionMarker click: the plugin command
+            // runs through lsp_execute_command (runEditorAction.ts's
+            // openidea.plugin-language:{plugin}:{command} route).
+            EditorPaneEvent::PluginActionRunRequested { plugin, command, argument, title } => {
+                let host = ide_gpui::platform::ipc::host(cx);
+                let doc = pane.read(cx).doc_id();
+                let plugin = plugin.clone();
+                let command = command.clone();
+                let title = title.clone();
+                let argument = argument.clone();
+                cx.spawn_in(window, async move |_this, cx| {
+                    let Some(doc) = doc else { return };
+                    let arguments = vec![serde_json::Value::String(
+                        serde_json::to_string(&argument).unwrap_or_else(|_| "null".into()),
+                    )];
+                    let lsp_command = ide_lsp::types::Command {
+                        title: title.clone(),
+                        command: format!("openidea.plugin-language:{plugin}:{command}"),
+                        arguments,
+                    };
+                    let result = ide_host::ops::lsp::lsp_execute_command(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        doc,
+                        lsp_command,
+                    )
+                    .await;
+                    if let Err(e) = result {
+                        // runEditorAction.ts shows the failure at the line; the
+                        // shell has no editor hint seam, the notification is
+                        // the honest surface (declared gap).
+                        cx.update(|_window, cx| {
+                            ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e.message));
+                        });
+                    }
+                })
+                .detach();
+            }
             // code.quickDefinition: the popup overlay with the sliced targets.
             EditorPaneEvent::QuickDefinitionPopupRequested { targets } => {
                 shell.open_quick_definition_popup(targets.clone(), window, cx);
