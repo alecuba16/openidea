@@ -33,6 +33,7 @@ pub mod save_all;
 pub mod semantic;
 pub mod signature;
 pub mod snippet;
+pub mod spring_aop;
 pub mod sticky;
 pub mod todo_highlight;
 #[cfg(test)]
@@ -680,6 +681,15 @@ pub enum EditorPaneEvent {
     DefinitionChooserRequested {
         targets: Vec<goto_definition::GotoTarget>,
     },
+    /// springAopGutter.ts's AopMarker click with several targets (or a
+    /// toAdvised marker whose lazy answer brought several): the shell
+    /// opens the AOP chooser overlay with these rows.
+    AopChooserRequested {
+        title: String,
+        rows: Vec<(String, String)>,
+        /// The locations the chooser navigates to, row by row.
+        targets: Vec<goto_definition::GotoTarget>,
+    },
     /// code.quickDefinition: the shell opens the Quick Definition popup
     /// with the sliced targets (hover.ts quickDefinition).
     QuickDefinitionPopupRequested {
@@ -937,6 +947,14 @@ pub struct EditorPane {
     _events: Option<ipc::Subscription>,
     /// Same for the lspRefresh subscription (semantic.rs Spec 4).
     _semantic_events: Option<ipc::Subscription>,
+    /// Keeps the AOP lspRefresh subscription (spring_aop.rs).
+    _aop_events: Option<ipc::Subscription>,
+    /// Keeps the AOP server-stopped subscription (lspMarkerGutter watchChanges).
+    _aop_server_events: Option<ipc::Subscription>,
+    /// Keeps the AOP server-removed subscription.
+    _aop_removed_events: Option<ipc::Subscription>,
+    /// The AOP refresh drain task (the semantic drain's shape).
+    _aop_drain: Option<Task<()>>,
     /// Queued lspRefresh kicks; the drain folds them into one refetch.
     _semantic_pending: Arc<std::sync::Mutex<bool>>,
     /// Wakes the semantic drain task.
@@ -1149,6 +1167,18 @@ pub struct EditorPane {
     entry_marks: Rc<RefCell<Vec<crate::run_entries::EntryMark>>>,
     /// The entry-gutter provider's collection (the npm provider's shape).
     entry_collection: Option<LineDecorationCollection>,
+    /// Spring AOP gutter markers (springAopGutter.ts): one fetched set per
+    /// Java document, re-asked on edits, on the server's own
+    /// springAopMarkersChanged notification and when a server stops.
+    aop_marks: Rc<RefCell<Vec<spring_aop::PlacedAopMarker>>>,
+    /// The AOP provider's collection (the npm provider's shape); the marks
+    /// vector stays empty on non-Java files and without a capable server.
+    aop_collection: Option<LineDecorationCollection>,
+    /// The in-flight markers fetch (lspMarkerGutter's one-request-at-a-time:
+    /// a newer fetch replaces the Task, which cancels the older request).
+    _aop_fetch: Option<Task<()>>,
+    /// The in-flight advised-methods fetch of a clicked advice marker.
+    _aop_advised_fetch: Option<Task<()>>,
     /// The washes and wavy underlines (executionMarks.ts:110-129
     /// `EditorView.decorations`): the executing span's accent-soft
     /// background, the error marks' wavy danger line, the ask's wavy
@@ -1309,6 +1339,53 @@ impl EditorPane {
                 });
             }
         });
+        // lspMarkerGutter's watchChanges: the server's own
+        // springAopMarkersChanged notification, a stopped or removed
+        // source server (no icon may keep navigating to old targets). The
+        // handler queues, the drain re-asks on the main thread; a Java-only
+        // gate keeps other documents' drains quiet.
+        let aop_notify = Arc::new(tokio::sync::Notify::new());
+        let handler_aop_notify = Arc::clone(&aop_notify);
+        let handler_aop_server_notify = Arc::clone(&aop_notify);
+        let handler_aop_removed_notify = Arc::clone(&aop_notify);
+        let aop_events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "lspRefresh",
+            Arc::new(move |event: &IdeEvent| {
+                if spring_aop::is_aop_refresh(event) {
+                    handler_aop_notify.notify_one();
+                }
+            }),
+        );
+        let aop_server_events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "languageServer",
+            Arc::new(move |event: &IdeEvent| {
+                if let IdeEvent::LanguageServer { status: ide_core::event::ServerStatus::Stopped, .. }
+                | IdeEvent::LanguageServer { status: ide_core::event::ServerStatus::Crashed, .. } = event
+                {
+                    handler_aop_server_notify.notify_one();
+                }
+            }),
+        );
+        let aop_removed_events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "languageServerRemoved",
+            Arc::new(move |_event: &IdeEvent| handler_aop_removed_notify.notify_one()),
+        );
+        let aop_drain_notify = Arc::clone(&aop_notify);
+        let aop_drain = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                aop_drain_notify.notified().await;
+                let _ = this.update_in(cx, |pane, _window, cx| {
+                    if let PaneState::Ready { doc, .. } = &pane.state
+                        && doc.language.as_str() == "java"
+                    {
+                        pane.refresh_aop_marks(cx);
+                    }
+                });
+            }
+        });
         // editorSettings.ts's live re-read: a settings write emits
         // SettingsChanged with the key, and the sticky rows (toggle, row
         // count, disabled languages) plus the rainbow scanner re-read the
@@ -1382,6 +1459,10 @@ impl EditorPane {
             _events: Some(events),
             _semantic_events: Some(semantic_events),
             _semantic_drain: Some(semantic_drain),
+            _aop_events: Some(aop_events),
+            _aop_server_events: Some(aop_server_events),
+            _aop_removed_events: Some(aop_removed_events),
+            _aop_drain: Some(aop_drain),
             _semantic_pending: semantic_pending,
             _semantic_notify: semantic_notify,
             _diagnostics_pending: pending,
@@ -1444,6 +1525,10 @@ impl EditorPane {
             run_target_collection: None,
             entry_marks: Rc::new(RefCell::new(Vec::new())),
             entry_collection: None,
+            aop_marks: Rc::new(RefCell::new(Vec::new())),
+            aop_collection: None,
+            _aop_fetch: None,
+            _aop_advised_fetch: None,
             execution_washes: None,
             execution_frames: None,
             execution_choice: None,
@@ -1609,6 +1694,15 @@ impl EditorPane {
                         cx,
                     )
                 });
+                // springAopGutter.ts over lspMarkerGutter: the AOP provider on
+                // its own slot (the npm provider's shape); marks come from the
+                // pane's refresh_aop_marks, empty outside Java documents.
+                let aop_collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(
+                        Rc::new(spring_aop::AopLineDecorations::new(self.aop_marks.clone())),
+                        cx,
+                    )
+                });
                 // colorPreview.gutter (color-preview/index.ts:11): the
                 // swatch provider on its own slot, the entry provider's
                 // shape; marks come from the pane's refresh_color_marks.
@@ -1697,6 +1791,7 @@ impl EditorPane {
                 self.npm_script_collection = Some(npm_script_collection);
                 self.run_target_collection = Some(run_target_collection);
                 self.entry_collection = Some(entry_collection);
+                self.aop_collection = Some(aop_collection);
                 self.color_collection = Some(color_collection);
                 self.execution_washes = Some(execution_washes);
                 self.execution_frames = Some(execution_frames);
@@ -1724,6 +1819,9 @@ impl EditorPane {
                 self.refresh_npm_script_marks(cx);
                 self.refresh_run_target_marks(cx);
                 self.refresh_entry_marks(cx);
+                // springAopGutter.ts's create-time fetch (lspMarkerGutter's
+                // first run): the markers of the loaded document.
+                self.refresh_aop_marks(cx);
                 // The first line-hunks fetch (gutter.ts schedules 30ms after
                 // create; the shell fetches immediately, the async answers
                 // whenever the host returns).
@@ -1819,6 +1917,9 @@ impl EditorPane {
         self.refresh_npm_script_marks(cx);
         self.refresh_run_target_marks(cx);
         self.refresh_entry_marks(cx);
+        // lspMarkerGutter's docChanged arm: the answer the edit staled is
+        // cancelled by the fetch Task replacement and re-asked now.
+        self.refresh_aop_marks(cx);
         // W11-H contributions: the color swatches, the TODO paints and the
         // manifest inspection all follow every edit batch (highlight.ts /
         // gutter.ts update, manifestCheck's docChanged schedule).
@@ -2496,6 +2597,118 @@ impl EditorPane {
         };
         *self.entry_marks.borrow_mut() = marks;
         cx.notify();
+    }
+
+    /// springAopGutter.ts over lspMarkerGutter: ask the host for the Java
+    /// document's Spring AOP markers, one cancellable request at a time (a
+    /// newer fetch replaces the Task, which cancels the older request).
+    /// Non-Java documents, library sources and a failed answer leave no icon
+    /// that could navigate to old targets. The answer is placed against the
+    /// text it was made for; an edit since re-asks instead of placing.
+    fn refresh_aop_marks(&mut self, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        if doc.language.as_str() != "java" {
+            *self.aop_marks.borrow_mut() = Vec::new();
+            cx.notify();
+            return;
+        }
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let doc_id = doc.id;
+        let text = doc.text.clone();
+        let request = ide_core::RequestId::next();
+        let marks = self.aop_marks.clone();
+        self._aop_fetch = Some(cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn(async move { spring_aop::fetch_markers(&host, request, doc_id).await })
+                .await
+                .ok()
+                .and_then(|result| result.ok());
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                // A None answer (no capable server) and a failure both clear
+                // (lspMarkerGutter's show([])); a stale answer drops against
+                // the current text, the edit hook re-asked already.
+                let placed =
+                    answer.flatten().map(|markers| spring_aop::placed_aop_markers(&text, &markers)).unwrap_or_default();
+                *marks.borrow_mut() = placed;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// springAopGutter.ts's openAopTargets / openAdvisedTargets: one target
+    /// navigates directly, several open the chooser by label (the definition
+    /// goto/chooser seam). A toAdvice marker navigates its inline targets; a
+    /// toAdvised marker fetches its methods lazily first, at the advice
+    /// name's current position (the icon follows its line through edits). A
+    /// failed, empty or None answer does nothing: the marker refresh
+    /// repaints when the server itself went away.
+    fn open_aop_targets(&mut self, mark: spring_aop::PlacedAopMarker, _window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &self.state else { return };
+        let marker = mark.marker.clone();
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        if marker.direction == spring_aop::SpringAopDirection::ToAdvice {
+            let title = tx.tx("Navigate to AOP Advices", &[]);
+            self.emit_aop_targets(&marker.targets, title, cx);
+            return;
+        }
+        // The advice's current position: the line's text names it, not the
+        // range the server answered for.
+        let doc_id = doc.id;
+        let Some(pos) = spring_aop::advice_position(&doc.text, mark.row, &marker.name) else { return };
+        let host = self.host.clone();
+        let runtime = self.runtime.clone();
+        let request = ide_core::RequestId::next();
+        self._aop_advised_fetch = Some(cx.spawn(async move |this, cx| {
+            let answer = runtime
+                .spawn(async move { spring_aop::fetch_advised(&host, request, doc_id, pos).await })
+                .await
+                .ok()
+                .and_then(|result| result.ok());
+            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+                // None is no capable server left, an empty list is a position
+                // that is not an advice name any more: both do nothing.
+                let Some(targets) = answer.flatten() else { return };
+                if targets.is_empty() {
+                    return;
+                }
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                let title = tx.tx("Navigate to Advised Methods", &[]);
+                pane.emit_aop_targets(&targets, title, cx);
+            });
+        }));
+    }
+
+    /// The goto/chooser ask, without a window: one target navigates through
+    /// the shell's DefinitionGotoRequested arm, several open the chooser by
+    /// label (advice rows say kind and order, adviceDetail; advised-method
+    /// rows their label alone).
+    fn emit_aop_targets(&mut self, targets: &[spring_aop::SpringAopTarget], title: String, cx: &mut Context<Self>) {
+        if targets.is_empty() {
+            return;
+        }
+        if targets.len() == 1 {
+            let target = goto_definition::GotoTarget::from_location(&targets[0].location);
+            cx.emit(EditorPaneEvent::DefinitionGotoRequested { path: target.path, line: target.line, col: target.col });
+            return;
+        }
+        let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+        let rows: Vec<(String, String)> = targets
+            .iter()
+            .map(|t| {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(kind) = t.advice_kind {
+                    parts.push(tx.tx(spring_aop::advice_kind_label(kind), &[]));
+                }
+                if let Some(order) = t.order {
+                    parts.push(tx.tx("order {n}", &[("n", order.to_string().as_str())]));
+                }
+                (t.label.clone(), parts.join(" · "))
+            })
+            .collect();
+        let goto: Vec<goto_definition::GotoTarget> =
+            targets.iter().map(|t| goto_definition::GotoTarget::from_location(&t.location)).collect();
+        cx.emit(EditorPaneEvent::AopChooserRequested { title, rows, targets: goto });
     }
 
     /// colorPreview.gutter (gutter.ts's scan): the color literals of the
@@ -4303,6 +4516,11 @@ impl EditorPane {
         if let Some(mark) = self.execution_marks.borrow().iter().find(|mark| mark.row == row) {
             return Some(mark.tooltip.clone());
         }
+        // springAopGutter.ts aopTooltip: what clicking the AOP marker does
+        // (the toAdvice rows name each advice with its kind and order).
+        if let Some(mark) = self.aop_marks.borrow().iter().find(|mark| mark.row == row) {
+            return Some(spring_aop::marker_tooltip(tx, &mark.marker));
+        }
         None
     }
 
@@ -4397,6 +4615,17 @@ impl EditorPane {
         {
             cx.emit(EditorPaneEvent::NpmScriptMenuRequested { name: mark.name, at: event.position });
             return;
+        }
+        // springAopGutter.ts's AopMarker click: a plain left click on a
+        // Spring AOP marker row navigates (the advice chooser for several
+        // targets, a direct jump for one); only on a row that carries an
+        // AOP mark, else the click falls through.
+        if button == GutterClickButton::Left && !event.modifiers.shift && !event.modifiers.platform {
+            let mark = self.aop_marks.borrow().iter().find(|mark| mark.row == row).cloned();
+            if let Some(mark) = mark {
+                self.open_aop_targets(mark, window, cx);
+                return;
+            }
         }
         // runGutter.ts's RunMarker click: a plain left click on a
         // runnable target row emits the run ask (⌥-click the Debug row,
