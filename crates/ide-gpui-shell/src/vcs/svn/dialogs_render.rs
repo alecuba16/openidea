@@ -1111,6 +1111,10 @@ impl SvnOverlay {
         let targets = self.checkout_targets.clone();
         let picked = self.checkout_target.clone();
         let specified = self.checkout_specified;
+        let tip_depth = i18n_catalog(
+            cx,
+            "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"",
+        );
         let mut form = div()
             .id("svn-checkout-form")
             .flex()
@@ -1246,6 +1250,9 @@ impl SvnOverlay {
                 .flex()
                 .flex_col()
                 .gap(px(IslandsTheme::SPACING.half))
+                // The label's title tooltip (svnCheckout.tsx:772-781): what
+                // the old "recursive" checkbox mapped to.
+                .tooltip(move |_, cx| cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(tip_depth.clone())).into())
                 .child(field_label(&theme, i18n_catalog(cx, "Depth:")))
                 .child(Select::new(&depth).line_height(px(IslandsTheme::TYPOGRAPHY.fs_ui * 1.5))),
         )

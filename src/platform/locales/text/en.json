@@ -9238,5 +9238,6 @@
   "Installs the CMake project (cmake --install) after building it": "Installs the CMake project (cmake --install) after building it",
   "CMake Install": "CMake Install",
   "Compose files": "Compose files",
-  "Relative to the project; empty uses the project's default file.": "Relative to the project; empty uses the project's default file."
+  "Relative to the project; empty uses the project's default file.": "Relative to the project; empty uses the project's default file.",
+  "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"": "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\""
 }

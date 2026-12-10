@@ -13892,5 +13892,6 @@
   "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "使用覆盖率运行单元测试窗口中选中的测试，未选中时运行全部测试。",
   "Builds the .NET test projects and lists their tests again.": "构建 .NET 测试项目并重新列出其中的测试。",
   "Installs the CMake project (cmake --install) after building it": "构建后安装 CMake 项目（cmake --install）",
-  "CMake Install": "CMake 安装"
+  "CMake Install": "CMake 安装",
+  "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"": "替换旧的 \"recursive\" 选项。\"Recursive\"=false 等同于 \"immediates\"，\"recursive\"=true 等同于 \"infinity\""
 }
