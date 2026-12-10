@@ -720,6 +720,9 @@ pub struct SessionStream {
     /// The TurnRail's active row (Stream.tsx:930 `activeTurnRow`); the
     /// last turn while unset.
     active_turn_row: Option<usize>,
+    /// The BackgroundTasks strip's expanded state (SessionComposer.tsx
+    /// :1020 `expanded`); grouped rows fold behind the chip.
+    background_open: bool,
     _load: Option<Task<()>>,
     _drain: Option<Task<()>>,
     /// The open @/slash completion menu (Composer.tsx's list popup) and
@@ -867,6 +870,7 @@ impl SessionStream {
             picker_family: None,
             picker_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             _pickers: None,
+            background_open: false,
             add_menu: None,
             add_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             task: None,
@@ -1603,20 +1607,46 @@ impl SessionStream {
                         .font_family(typography.font_ui),
                 )
                 .into_any_element(),
-            AgentEntry::Tool { title, output, status, diffs, .. } => {
+            AgentEntry::Tool { title, output, status, diffs, kind, command, .. } => {
                 // The edit card (ToolEntry's `isEditCard`, toolEntries.tsx:234):
                 // title, per-diff diffstat chips, then the inline unified
                 // diff lines when the output is one (InlineDiffOutput,
                 // toolEntries.tsx:129).
                 let is_edit_card = !diffs.is_empty();
+                // Commands lose the `cd <dir> &&` agents start them with;
+                // another folder shows as a tag (toolEntries.tsx:242-248,
+                // commandTitle in shared.ts:73).
+                let task_cwd = self.task().map(|t| t.cwd.to_string_lossy().into_owned());
+                let (head_title, dir_tag) = if kind == "execute" {
+                    let command_text = command.as_deref().map(str::trim).filter(|c| !c.is_empty());
+                    let (title, dir) = super::shell_summary::command_title(
+                        task_cwd.as_deref(),
+                        command_text.or(Some(title)),
+                        title,
+                        &tx,
+                    );
+                    (title, dir)
+                } else {
+                    (super::shell_summary::short_title(task_cwd.as_deref(), title), None)
+                };
                 let mut card = div().id("entry-tool").flex().flex_col().gap(px(spacing.half)).child(
                     div()
                         .id("entry-tool-head")
                         .flex()
                         .items_center()
                         .gap(px(spacing.one))
+                        .when_some(dir_tag, |el, dir| {
+                            el.child(
+                                div().id("entry-tool-dir").flex().items_center().gap(px(2.0)).child(
+                                    Label::new(basename(&dir))
+                                        .text_size(px(typography.fs_small))
+                                        .text_color(theme.ink_faint())
+                                        .font_family(typography.font_ui),
+                                ),
+                            )
+                        })
                         .child(
-                            Label::new(tx.tx(title, &[]))
+                            Label::new(head_title)
                                 .text_size(px(typography.fs_ui))
                                 .text_color(theme.ink_muted())
                                 .font_family(typography.font_ui),
@@ -1709,6 +1739,126 @@ impl SessionStream {
             // an answered question record renders above.
             _ => div().id("entry-other").into_any_element(),
         }
+    }
+
+    /// BackgroundTasks (SessionComposer.tsx:1016): the task's running
+    /// shells and monitors (not subagents, they show as their own chips,
+    /// model.ts:114), each with its elapsed time and a Stop button when
+    /// the agent supports stopping them; several fold behind a chip.
+    fn render_background_tasks(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.task()?;
+        // `backgroundTasks`, model.ts:114: work that outlives the turn.
+        let running: Vec<ide_agent::AgentBackgroundTask> =
+            task.background.iter().filter(|b| b.kind != "local_agent").cloned().collect();
+        if running.is_empty() {
+            return None;
+        }
+        let can_stop = task.capabilities.background_tasks;
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let now_ms = now_ms();
+        let grouped = running.len() > 1;
+        let expanded = !grouped || self.background_open;
+        let rows: Vec<AnyElement> = (if expanded { running.iter().collect() } else { Vec::new() })
+            .into_iter()
+            .map(|background| {
+                div()
+                    .id(SharedString::from(format!("stream-background:{}", background.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.one))
+                    .child(
+                        Label::new(if background.description.is_empty() {
+                            background.kind.clone()
+                        } else {
+                            background.description.clone()
+                        })
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_muted())
+                        .font_family(typography.font_ui),
+                    )
+                    .child(
+                        Label::new(super::shell_summary::format_duration((now_ms - background.started_ms).max(0.0)))
+                            .text_size(px(typography.fs_small))
+                            .text_color(theme.ink_faint())
+                            .font_family(typography.font_ui),
+                    )
+                    .when(can_stop, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("stream-background-stop:{}", background.id)))
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .aria_label(tx.tx("Stop", &[]))
+                                .flex()
+                                .items_center()
+                                .h(px(20.0))
+                                .px(px(spacing.half))
+                                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                                .text_color(theme.ink_muted())
+                                .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                                .child(Icon::default().data(STOP_SVG).size(px(11.0)).text_color(theme.ink_muted()))
+                                .on_click(cx.listener({
+                                    let id = background.id.clone();
+                                    move |pane, _e: &ClickEvent, _w, cx| pane.stop_background(id.clone(), cx)
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        if !grouped {
+            return Some(
+                div()
+                    .id("stream-background")
+                    .aria_label(tx.tx("Running in the background", &[]))
+                    .flex()
+                    .flex_col()
+                    .gap(px(spacing.half))
+                    .px(px(spacing.two))
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+        let label = tx.tx("Background tasks · {count} running", &[]).replace("{count}", &running.len().to_string());
+        Some(
+            div()
+                .id("stream-background")
+                .flex()
+                .flex_col()
+                .gap(px(spacing.half))
+                .px(px(spacing.two))
+                .child(
+                    div()
+                        .id("stream-background-chip")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_expanded(self.background_open)
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.half))
+                        .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                        .px(px(spacing.one))
+                        .h(px(24.0))
+                        .text_color(theme.ink_muted())
+                        .hover(|s| s.bg(theme.palette.bg_tree_hover))
+                        .child(Icon::default().data(CHEVRON_RIGHT_SVG).size(px(11.0)).text_color(theme.ink_faint()))
+                        .child(
+                            Label::new(label)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_muted())
+                                .font_family(typography.font_ui),
+                        )
+                        .on_click(cx.listener(|pane, _e: &ClickEvent, _w, cx| {
+                            pane.background_open = !pane.background_open;
+                            cx.notify();
+                        })),
+                )
+                .when(self.background_open, |el| el.children(rows))
+                .into_any_element(),
+        )
     }
 
     /// QuestionForm (QuestionForm.tsx:387-690), single-question shape: the
@@ -1926,6 +2076,7 @@ impl Render for SessionStream {
             .child(div().id("stream-body-wrap").flex_1().min_h_0().flex().child(body).children(rail))
             .when_some(self.render_attachments(cx), |el, chips| el.child(chips))
             .when_some(self.render_image_strip(cx), |el, strip| el.child(strip))
+            .when_some(self.render_background_tasks(cx), |el, strip| el.child(strip))
             .child(self.render_composer(cx))
             .when_some(self.render_context_popover(cx), |el, popover| el.child(popover))
             .when_some(self.completion.clone(), |el, menu| {
@@ -3179,10 +3330,31 @@ impl SessionStream {
     }
 }
 
+/// The file name of a path (the TS `basename` helper used by the tool
+/// head's folder tag).
+fn basename(path: &str) -> &str {
+    let normalized = path.trim_end_matches(['/', '\\']);
+    match normalized.rsplit_once(['/', '\\']) {
+        Some((_, base)) => base,
+        None => normalized,
+    }
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or_default()
+}
+
 /// FindBar step buttons (FindBar.tsx's lucide chevron-up/down and close).
 const CHEVRON_UP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#;
 const CHEVRON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#;
 const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
+/// The BackgroundTasks strip's chevron and stop (SessionComposer.tsx:1038,
+/// :1043's lucide icons).
+const CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#;
+const STOP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>"#;
 
 #[cfg(test)]
 mod tests {

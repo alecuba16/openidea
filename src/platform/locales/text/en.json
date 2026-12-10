@@ -9177,5 +9177,14 @@
   "Run external linter on the fly": "Run external linter on the fly",
   "Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it.": "Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it.",
   "Show bottom arrows": "Show bottom arrows",
-  "Inherit ports and run options from target": "Inherit ports and run options from target"
+  "Inherit ports and run options from target": "Inherit ports and run options from target",
+  "List {paths}": "List {paths}",
+  "Read {paths}": "Read {paths}",
+  "Count lines in {paths}": "Count lines in {paths}",
+  "Search {paths}": "Search {paths}",
+  "Check Git status": "Check Git status",
+  "Read first {count} lines of {paths}": "Read first {count} lines of {paths}",
+  "Shell script": "Shell script",
+  "current folder": "current folder",
+  "Background tasks · {count} running": "Background tasks · {count} running"
 }

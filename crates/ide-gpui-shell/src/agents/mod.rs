@@ -21,6 +21,7 @@ pub mod registry;
 pub mod rollback;
 pub mod schedules;
 pub mod session;
+pub mod shell_summary;
 pub mod skills;
 pub mod stream;
 pub mod swarm;
