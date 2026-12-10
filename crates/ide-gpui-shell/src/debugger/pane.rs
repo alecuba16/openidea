@@ -4828,6 +4828,7 @@ mod tests {
             column: 0,
             subtle: false,
             instruction_pointer: None,
+            source_url: None,
         }];
         let request = model.submit_repl("1 + 1").expect("paused with a frame resolves");
         assert_eq!(request.session, id);
@@ -4880,6 +4881,7 @@ mod tests {
             column: 0,
             subtle: false,
             instruction_pointer: None,
+            source_url: None,
         }];
         model.fold_refreshed(refreshed);
         assert_eq!(model.paused_session().unwrap().frames[0].name, "handler");

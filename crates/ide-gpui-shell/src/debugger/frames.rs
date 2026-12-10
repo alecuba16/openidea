@@ -138,6 +138,7 @@ mod tests {
             column: 0,
             presentation_hint: subtle.then(|| "subtle".to_string()),
             instruction_pointer_reference: None,
+            source_url: None,
         })
     }
 

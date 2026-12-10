@@ -27744,10 +27744,44 @@ impl Shell {
             // dispatch; the selected frame is the drain's target).
             A::DebugJumpToSource => {
                 let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
-                let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
-                let Some(location) = frame.location() else { return };
+                let (source_url, location) = {
+                    let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
+                    let Some(location) = frame.location() else { return };
+                    (frame.source_url.clone(), location)
+                };
                 self.show_bottom_window(BottomWindow::Debug, window, cx);
-                self.open_editor_at(location.path, location.line, 0, window, cx);
+                // Source Link (openFrame state.ts:1401): the cache file the frame's
+                // URL names is downloaded first when missing.
+                let Some(url) = source_url.filter(|_| !location.path.exists()) else {
+                    self.open_editor_at(location.path, location.line, 0, window, cx);
+                    return;
+                };
+                let host = ipc::host(cx);
+                let request = ide_core::RequestId::next();
+                let window_name = debugger::breakpoints::MAIN_WINDOW.to_owned();
+                let line = location.line;
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = ide_host::ops::debug::debug_fetch_source(&host, &window_name, request, url).await;
+                    match result {
+                        Ok(fetched) => {
+                            this.update_in(cx, move |shell, window, cx| {
+                                shell.open_editor_at(fetched, line, 0, window, cx);
+                            })
+                            .ok();
+                        }
+                        // openFrame (state.ts:1429) shows why the source did not open;
+                        // cancelled fetches stay silent (a newer frame owns the open).
+                        Err(e) if e.kind != ide_core::error::ErrorKind::Cancelled => {
+                            this.update_in(cx, |_, _, cx| {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        Err(_) => {}
+                    }
+                })
+                .detach();
             }
             // debug.reloadChangedClasses (actions.ts:836): HotSwap on the
             // live session, debug_redefine_classes (ops/debug.rs:896).
