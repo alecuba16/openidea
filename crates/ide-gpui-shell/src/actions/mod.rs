@@ -1036,6 +1036,9 @@ pub enum ShellAction {
     /// toggle the toolwindow.debug id chains).
     DebugReloadChangedClasses,
     DebugDumpThreads,
+    /// xcode.bsp.check (tools/xcodeBsp.ts:130, hidden): rerun the
+    /// project's build server config check with `again`.
+    XcodeBspCheck,
     /// debug.heap.capture / open / saveDump (actions.ts:921-938):
     /// debug_heap_capture on the paused session, debug_heap_open over
     /// the picked .hprof, debug_heap_save copying the last snapshot to
@@ -2176,6 +2179,17 @@ fn install_dotnet(cx: &App) {
             "List EF Core Migrations",
             "projectOpen && !build.running",
             ShellAction::BuildToolAction { id: "dotnet.ef.list".into() },
+        ),
+    );
+    // xcode.bsp.check (tools/xcodeBsp.ts:130): hidden, cocoapods actions
+    // rerun it after `pod install` (run/cocoapodsActions.ts).
+    register(
+        cx,
+        hidden_spec_when_action(
+            "xcode.bsp.check",
+            "Check Xcode Build Server Config",
+            "projectOpen",
+            ShellAction::XcodeBspCheck,
         ),
     );
     register(

@@ -283,6 +283,13 @@ struct Shell {
     /// VCS fallback menu).
     run_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     run_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// `run.stop`'s debug-session chooser (stopAction's debug rows,
+    /// index.ts:542-546), open while several live root sessions exist.
+    debug_stop_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
+    debug_stop_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// Roots checkXcodeBsp already hinted or generated for this session
+    /// (xcodeBsp.ts's localStorage remembered-roots, per-session here).
+    xcode_bsp_hinted: Vec<std::path::PathBuf>,
     /// StripeMore's popup (ToolWindows.tsx:460-505): the tool windows
     /// without a stripe button, one row each, click runs the same
     /// `toolwindow.<id>` action the window's shortcut would.
@@ -2855,6 +2862,128 @@ impl Shell {
         // startup state: without it no node holds focus
         // and GPUI drops every keystroke until a click.
         self.focus_tree_after_overlay(window, cx);
+        // installXcodeBspHint (xcodeBsp.ts:190): the check runs once per
+        // project open; the action reruns it with `again`.
+        self.check_xcode_bsp(false, cx);
+    }
+
+    /// checkXcodeBsp (tools/xcodeBsp.ts:130): a trusted Xcode project root
+    /// without a build server config gets one from the tool on PATH
+    /// (xcode_bsp_generate), or a hint how to install one. A config that
+    /// exists is never replaced; the background index build
+    /// (xcode_index_build, Settings > Build) fires when there is no build
+    /// yet. The TS localStorage remembered-roots guard is per-session here
+    /// (once per project open, `again` resets).
+    fn check_xcode_bsp(&mut self, again: bool, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let Ok(project) = host.project(WindowRegistry::MAIN) else { return };
+        let root = project.root.clone();
+        let trusted = project.is_trusted();
+        if !trusted {
+            return;
+        }
+        if !again && self.xcode_bsp_hinted.iter().any(|r| r == &root) {
+            return;
+        }
+        let runtime = host.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let setup = runtime
+                .spawn_blocking({
+                    let host = host.clone();
+                    move || {
+                        ide_host::ops::xcode_bsp::xcode_bsp_setup(
+                            &host,
+                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                        )
+                    }
+                })
+                .await;
+            let Ok(setup) = setup else { return };
+            this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                shell.xcode_bsp_hinted.push(root.clone());
+                let tx = i18n::text_catalogs(cx);
+                let Ok(Some(setup)) = setup else { return };
+                match setup.tool {
+                    Some(tool) => {
+                        let host = ipc::host(cx);
+                        let runtime = host.runtime.clone();
+                        let container = setup.container.clone();
+                        let body_container = container.clone();
+                        let tool_for_spawn = tool.clone();
+                        let notify = cx.spawn(async move |this, cx| {
+                            let result = runtime
+                                .spawn({
+                                    let host = host.clone();
+                                    async move {
+                                        ide_host::ops::xcode_bsp::xcode_bsp_generate(
+                                            &host,
+                                            ide_gpui::platform::window::WindowRegistry::MAIN,
+                                            tool_for_spawn,
+                                            container,
+                                        )
+                                        .await
+                                    }
+                                })
+                                .await;
+                            let result =
+                                result.unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+                            match result {
+                                Ok(()) => {
+                                    let _ = this.update_in(cx, move |shell: &mut Shell, _window, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        let settings = settings_get_global(&ipc::host(cx));
+                                        let body = if settings.build.xcode_index_build {
+                                            tx.tx(
+                                                "Code insight for {container} reads its last build. Without one yet, it is built in the background.",
+                                                &[("container", body_container.as_str())],
+                                            )
+                                        } else {
+                                            tx.tx(
+                                                "Code insight for {container} reads its last build: Run, or a build in Xcode, refreshes it.",
+                                                &[("container", body_container.as_str())],
+                                            )
+                                        };
+                                        ide_gpui_shell::notifications::notify(
+                                            NotificationLevel::Info,
+                                            &tx.tx("Build server config generated", &[]),
+                                            Some(body),
+                                        );
+                                        shell.refresh_notifications(cx);
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
+                                        let tx = i18n::text_catalogs(cx);
+                                        ide_gpui_shell::notifications::notify(
+                                            NotificationLevel::Error,
+                                            &tx.tx("Could not generate a build server config", &[]),
+                                            Some(e.to_string()),
+                                        );
+                                        shell.refresh_notifications(cx);
+                                    });
+                                }
+                            }
+                        });
+                        notify.detach();
+                    }
+                    None => {
+                        let body = tx.tx(
+                            "Cross-file code insight for {container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.",
+                            &[("container", setup.container.as_str())],
+                        );
+                        ide_gpui_shell::notifications::notify(
+                            NotificationLevel::Info,
+                            &tx.tx("Xcode project needs a build server config", &[]),
+                            Some(body),
+                        );
+                        shell.refresh_notifications(cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The welcome-open path after a trust decision (or a decided status):
@@ -3095,6 +3224,15 @@ impl Shell {
         live.set("vcsAvailable", ide_gpui::platform::context::ContextValue::Bool(vcs_available));
         live.set("debugSessionActive", ide_gpui::platform::context::ContextValue::Bool(debug_active));
         live.set("debugSessionPaused", ide_gpui::platform::context::ContextValue::Bool(debug_paused));
+        // debugCanTraceStream (state.ts:592, canTraceStream:1308): the
+        // paused session's adapter can trace a stream chain. The port
+        // has no in-flight trace state, so the not-tracing half is
+        // upstream-only for now.
+        let debug_can_trace_stream = match &self.state {
+            ShellState::Ready { debug, .. } => debug.read(cx).paused_session().is_some_and(|s| s.caps.stream_trace),
+            _ => false,
+        };
+        live.set("debugCanTraceStream", ide_gpui::platform::context::ContextValue::Bool(debug_can_trace_stream));
         live.set("debugCanStop", ide_gpui::platform::context::ContextValue::Bool(debug_can_stop));
         // debugHasJvmMemory (state.ts:584): a live session supports the
         // JVM Memory view; debugHeapSnapshotCaptured (heapDumpFiles.tsx's
@@ -12327,6 +12465,47 @@ impl Shell {
         menu.read(cx).focus_handle(cx).focus(window, cx);
         self.run_more_menu = Some(menu);
         self.run_more_menu_at = position;
+        cx.notify();
+    }
+
+    /// `run.stop`'s debug-session chooser (stopAction index.ts:542-546,
+    /// debugger/index.ts:145-151): one row per live root session, its
+    /// verbatim name, click stops it (`debug_stop`).
+    fn open_debug_stop_menu(
+        &mut self,
+        sessions: Vec<(DebugSessionId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+        if self.debug_stop_menu.is_some() {
+            self.debug_stop_menu = None;
+            cx.notify();
+            return;
+        }
+        let at = gpui_kit::Point { x: window.bounds().origin.x, y: window.bounds().origin.y };
+        let host = ipc::host(cx);
+        let menu = PopupMenu::build(window, cx, move |mut menu, _window, _cx| {
+            for (id, name) in sessions {
+                let host = host.clone();
+                menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _window, _cx| {
+                    let host = host.clone();
+                    let runtime = host.runtime.clone();
+                    runtime.spawn(async move {
+                        let _ = ide_host::ops::debug::debug_stop(&host, id).await;
+                    });
+                }));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |shell, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            shell.debug_stop_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.debug_stop_menu = Some(menu);
+        self.debug_stop_menu_at = at;
         cx.notify();
     }
 
@@ -27087,8 +27266,46 @@ impl Shell {
             }
             // run.stop (index.ts:749) and run.stopProcess (:757): the
             // pane's Stop row (stop_run on the live session); the port
-            // owns one run, so both land on it.
+            // owns one run, so both land on it. With no run and live
+            // debug sessions, stopAction's stopProcess rows
+            // (debugger/index.ts:145-151, `parent == null`) apply: one
+            // session stops directly, several pick from a menu.
             A::RunStop => {
+                let debug_stops: Vec<(DebugSessionId, String)> =
+                    (if let ShellState::Ready { debug, .. } = &self.state { Some(debug.read(cx)) } else { None })
+                        .map(|debug| {
+                            debug
+                                .sessions()
+                                .iter()
+                                .filter(|s| s.parent.is_none() && s.state.is_live())
+                                .map(|s| (s.id, s.name.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                if debug_stops.is_empty() {
+                    if let ShellState::Ready { run, .. } = &self.state {
+                        run.update(cx, |run, cx| run.stop(cx));
+                    }
+                    return;
+                }
+                let run_live = if let ShellState::Ready { run, .. } = &self.state {
+                    run.read(cx).active_tab_id().is_some()
+                } else {
+                    false
+                };
+                if !run_live && debug_stops.len() == 1 {
+                    let host = ipc::host(cx);
+                    let runtime = host.runtime.clone();
+                    let id = debug_stops[0].0;
+                    runtime.spawn(async move {
+                        let _ = ide_host::ops::debug::debug_stop(&host, id).await;
+                    });
+                    return;
+                }
+                if !run_live {
+                    self.open_debug_stop_menu(debug_stops, window, cx);
+                    return;
+                }
                 if let ShellState::Ready { run, .. } = &self.state {
                     run.update(cx, |run, cx| run.stop(cx));
                 }
@@ -27793,6 +28010,10 @@ impl Shell {
                 })
                 .detach();
             }
+            // xcode.bsp.check (tools/xcodeBsp.ts:130): rerun the build
+            // server config check with `again` (cocoapods actions call it
+            // after `pod install` added a workspace).
+            A::XcodeBspCheck => self.check_xcode_bsp(true, cx),
             // debug.heap.capture (actions.ts:921): debug_heap_capture on
             // the paused session, progress dropped (no progress surface);
             // the snapshot lands in the shell's list, the outcome names
@@ -31063,6 +31284,10 @@ impl Render for Shell {
                         let at = self.run_more_menu_at;
                         this.child(div().id("run-more-menu").absolute().top(at.y).left(at.x).child(menu))
                     })
+                    .when_some(self.debug_stop_menu.clone(), |this, menu| {
+                        let at = self.debug_stop_menu_at;
+                        this.child(div().id("debug-stop-menu").absolute().top(at.y).left(at.x).child(menu))
+                    })
                     .when_some(self.stripe_more_menu.clone(), |this, menu| {
                         let at = self.stripe_more_menu_at;
                         this.child(div().id("stripe-more-menu").absolute().top(at.y).left(at.x).child(menu))
@@ -32587,6 +32812,9 @@ fn main() {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_stop_menu: None,
+            debug_stop_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            xcode_bsp_hinted: Vec::new(),
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,
@@ -33731,6 +33959,9 @@ mod tests {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_stop_menu: None,
+            debug_stop_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            xcode_bsp_hinted: Vec::new(),
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,

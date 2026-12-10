@@ -6726,6 +6726,7 @@ impl Render for EditorPane {
                                     local_history,
                                     python_console_selection,
                                     debug_evaluate,
+                                    trace_stream_chain,
                                     reload_changed_classes,
                                     send_to_agent,
                                     split_right,
@@ -6751,6 +6752,7 @@ impl Render for EditorPane {
                                         tx.tx("Local History", &[]),
                                         tx.tx("Execute Selection in Python Console", &[]),
                                         tx.tx("Evaluate Expression…", &[]),
+                                        tx.tx("Trace Stream Chain", &[]),
                                         tx.tx("Reload Changed Classes", &[]),
                                         tx.tx("Send to Agent", &[]),
                                         tx.tx("Split Right", &[]),
@@ -7035,6 +7037,25 @@ impl Render for EditorPane {
                                     let run = run.clone();
                                     move |_, _, cx| run(cx, "debug.evaluate")
                                 }))
+                                // debugger.evaluate's trace row (index.ts:127,
+                                // canTraceStream): Trace Stream Chain while
+                                // the paused session's adapter can trace one.
+                                .when(
+                                    ide_gpui::platform::key_adapter::with_context(cx, |live| {
+                                        ide_gpui::platform::context::get_context(
+                                            &live.snapshot(),
+                                            "debugCanTraceStream",
+                                        )
+                                        .is_some_and(ContextValue::truthy)
+                                    })
+                                    .unwrap_or(false),
+                                    |menu| {
+                                        menu.item(PopupMenuItem::new(trace_stream_chain).on_click({
+                                            let run = run.clone();
+                                            move |_, _, cx| run(cx, "debug.traceStreamChain")
+                                        }))
+                                    },
+                                )
                                 // debugger.hotswap (debugger/index.ts:135,
                                 // hotswap.ts:64): the .java reload row;
                                 // hotSwapSessions has no port state yet,
