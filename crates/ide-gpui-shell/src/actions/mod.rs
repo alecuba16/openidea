@@ -874,6 +874,9 @@ pub enum ShellAction {
     /// five palette-only; editorTextFocus gates them.
     MergeAccept(crate::editor::merge::Resolution),
     MergeStep(bool),
+    /// mergeActions.ts:19's resolveImportConflicts: the Java import
+    /// union resolver (merge_imports.rs), toolbar button + palette row.
+    MergeResolveImports,
     /// Line breakpoints (debug.*, features/debugger/actions.ts:1286-1420).
     /// Toggle/remove operate on the shell's debugger lane state
     /// (debugger::DebuggerState); the drain owns the host sync.
@@ -5368,6 +5371,16 @@ fn install_vcs(cx: &App) {
             Some("editorTextFocus"),
             None,
             ShellAction::MergeStep(false),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "vcs.resolveImportConflicts",
+            "Resolve Conflicts in Import Statements",
+            Some("editorTextFocus"),
+            None,
+            ShellAction::MergeResolveImports,
         ),
     );
 }

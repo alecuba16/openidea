@@ -605,6 +605,7 @@
   "Unstash Changes in {name}": "在 {name} 中恢复储藏",
   "The stash could not be applied cleanly. Resolve the conflicts, then apply or drop the stash.": "储藏无法干净地应用。请解决冲突，然后再应用或丢弃该储藏。",
   "Resolve Conflicts": "解决冲突",
+  "Resolve Conflicts in Import Statements": "解决导入语句中的冲突",
   "The selected stash is no longer available": "所选储藏已不存在",
   "The selected stash is ambiguous because the stash list changed": "贮藏列表已更改，无法确定所选条目",
   "Stash changes were restored, but the stash entry could not be dropped: {error}": "已恢复贮藏的更改，但无法删除对应条目：{error}",

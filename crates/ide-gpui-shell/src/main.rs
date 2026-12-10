@@ -28348,6 +28348,14 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.merge_step(forward, window, cx));
                 }
             }
+            // vcs.resolveImportConflicts (mergeActions.ts:19): Java-only
+            // import union; the pane method owns the gate and the no-op when
+            // no import conflict resolves.
+            A::MergeResolveImports => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.merge_resolve_imports(window, cx));
+                }
+            }
             // debug.toggleBreakpoint (actions.ts:1286): toggle at the caret
             // line. The pane method owns the store write, the host sync and
             // the marks refresh.
