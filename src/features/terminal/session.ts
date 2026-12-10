@@ -11,7 +11,6 @@ import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isTauri, type TerminalId } from "@/platform/ipc";
-import { invokeLocal } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
 import {
   editorService,
