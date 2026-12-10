@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::{Disableable as _, IconName, Sizable as _};
 use gpui_kit::gpui::AnyElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -21,6 +21,7 @@ use gpui_kit::{
     Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use ide_agent::registry::{RegistryAgent, RegistryDistribution};
+use ide_agent::{AgentCliOffer, AgentCliUpdateResult};
 use ide_agent::{AgentPluginCatalog, AgentPluginSource, AgentPluginState, McpScope};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -68,6 +69,9 @@ const FEATURED: [&str; 16] = [
 #[derive(Default)]
 pub struct RegistryModel {
     pub agents: Vec<RegistryAgent>,
+    /// `agent_providers`'s list (AgentList.tsx:220 backend.providers): the
+    /// builtin providers whose CLI section the detail pane may carry.
+    pub providers: Vec<ide_agent::AgentProvider>,
     pub loading: bool,
     pub error: Option<String>,
     /// Registry-unreachable warning (AgentRegistry.warning).
@@ -132,6 +136,13 @@ impl RegistryModel {
         self.agents.iter().find(|a| Some(a.id.as_str()) == self.selected.as_deref())
     }
 
+    /// The selected agent's provider, when this machine knows one
+    /// (AgentList.tsx:96 `provider` of the selected row).
+    pub fn selected_provider(&self) -> Option<&ide_agent::AgentProvider> {
+        let id = self.selected.as_deref()?;
+        self.providers.iter().find(|p| p.id == id)
+    }
+
     /// The list after `id` was installed at its current version
     /// (afterInstall, registry.ts:163-165).
     pub fn after_install(agents: Vec<RegistryAgent>, id: &str) -> Vec<RegistryAgent> {
@@ -180,6 +191,91 @@ pub fn sort_agents(agents: Vec<RegistryAgent>) -> Vec<RegistryAgent> {
     out
 }
 
+/// The agent-CLI section state of one selected provider (AgentCli.tsx's
+/// AgentCliUpdate: busy kind, check/update result, error line).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CliSectionState {
+    /// "check" | "update" | "remove" while an op runs (busy's union).
+    pub busy: Option<&'static str>,
+    /// The provider the state was computed for; a selection change resets.
+    pub provider: Option<String>,
+    pub result: Option<AgentCliUpdateResult>,
+    pub error: Option<String>,
+    /// The in-flight request, cancellable (AgentCli.tsx's active ref).
+    pub request: Option<ide_core::RequestId>,
+}
+
+/// Whether the provider row carries the CLI version section (AgentList.tsx:1227
+/// `agent.installed && agent.canCheckCliUpdate`).
+pub fn cli_section_visible(provider: &ide_agent::AgentProvider) -> bool {
+    provider.installed && provider.can_check_cli_update
+}
+
+/// Whether the Remove OpenIDEA copy button renders (AgentList.tsx:1232
+/// `managed={usesManagedCli(agent)}`, AgentList.tsx:1030-1036: a builtin,
+/// installed, command not overridden, running something other than the
+/// default program, i.e. the IDE-managed prefix).
+pub fn uses_managed_cli(provider: &ide_agent::AgentProvider) -> bool {
+    provider.source == ide_agent::AgentSource::Builtin
+        && provider.installed
+        && !provider.command_overridden
+        && provider.default_program.as_deref() != Some(provider.program.as_str())
+}
+
+/// The one-line status of a finished check/update (AgentCli.tsx:250-300
+/// result paragraphs, tx templates). `None` for the error status, which
+/// renders through the error line instead (AgentCli.tsx:303-305).
+pub fn cli_status_line(result: &AgentCliUpdateResult) -> Option<String> {
+    match result {
+        AgentCliUpdateResult::Available(offer) => {
+            Some(format!("Installed: {} · npm latest: {} · {}", offer.current, offer.latest, offer.prefix.display()))
+        }
+        // AgentCli.tsx:263-266.
+        AgentCliUpdateResult::InstallManaged(offer) => Some(format!(
+            "Installed: {} · npm latest: {}. OpenIDEA can install and manage {} at {}.",
+            offer.current,
+            offer.latest,
+            offer.latest,
+            offer.prefix.display()
+        )),
+        AgentCliUpdateResult::Permission { current, latest, prefix, .. } => Some(format!(
+            "Installed: {} · npm latest: {}. No write permission for the npm installation at {}.",
+            current,
+            latest,
+            prefix.display()
+        )),
+        AgentCliUpdateResult::Current { current } => Some(format!("Installed: {current} · No newer npm release.")),
+        AgentCliUpdateResult::Channel { current } => {
+            Some(format!("Installed: {current}. Use your installer to manage this release channel."))
+        }
+        AgentCliUpdateResult::Updated { current } => {
+            Some(format!("Updated to {current}. New sessions will use this version."))
+        }
+        // AgentCli.tsx:284-293: both versions, current only, or bare.
+        AgentCliUpdateResult::Unmanaged { current: Some(current), latest: Some(latest) } => Some(format!(
+            "Installed: {} · npm latest: {}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+            current, latest
+        )),
+        AgentCliUpdateResult::Unmanaged { current: Some(current), latest: None } => Some(format!(
+            "Installed: {}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+            current
+        )),
+        AgentCliUpdateResult::Unmanaged { current: None, .. } => {
+            Some("This is not a global npm install OpenIDEA can update. Use its original installer.".to_string())
+        }
+        AgentCliUpdateResult::Error { .. } => None,
+    }
+}
+
+/// The error-status reply line (AgentCli.tsx:303-305), rendered through
+/// the error paragraph like `error`.
+pub fn cli_status_error(result: &AgentCliUpdateResult) -> Option<String> {
+    match result {
+        AgentCliUpdateResult::Error { code } => Some(format!("npm could not complete the operation ({code}).")),
+        _ => None,
+    }
+}
+
 /// What the registry page asks the shell to do (openAgentSettingsFile,
 /// AgentList.tsx's reveal links).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,8 +292,11 @@ pub struct RegistryPage {
     search: Entity<InputState>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    /// The selected provider's CLI section (AgentCli.tsx), if it has one.
+    pub cli: CliSectionState,
     _load: Option<Task<()>>,
     _op: Option<Task<()>>,
+    _cli_op: Option<Task<()>>,
 }
 
 /// Convenience constructor; the settings-surface registration is rhino's
@@ -215,8 +314,10 @@ impl RegistryPage {
                 .new(|cx| InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx("Search agents", &[]))),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            cli: CliSectionState::default(),
             _load: None,
             _op: None,
+            _cli_op: None,
         };
         cx.observe_global::<ide_gpui::platform::theme::Theme>(|page, cx| {
             page.theme = ide_gpui::platform::theme::theme(cx).clone();
@@ -234,17 +335,27 @@ impl RegistryPage {
     /// UI-allocated RequestId rides ipc's next id, cancellable like TS.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
         let host = ipc::host(cx);
+        let host2 = host.clone();
         let runtime = host.runtime.clone();
         let request = ipc::next_request_id();
         self.model.loading = true;
         cx.notify();
         self._load = Some(cx.spawn(async move |this, cx| {
+            // backend.providers() (AgentList.tsx:220): the builtin and
+            // custom providers, for the selected row's CLI section.
+            let providers = runtime
+                .spawn(async move { ide_host::ops::agent::agent_providers(&host2, WindowRegistry::MAIN).await })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let result = runtime
                 .spawn(async move { ide_host::ops::agent::agent_registry_list(&host, request).await })
                 .await
                 .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             this.update(cx, |page, cx| {
                 page.model.loading = false;
+                if let Ok(providers) = providers {
+                    page.model.providers = providers;
+                }
                 match result {
                     Ok(registry) => page.model.seed(registry.agents, registry.warning),
                     Err(e) => page.model.seed_error(e.to_string()),
@@ -311,6 +422,128 @@ impl RegistryPage {
             })
             .ok();
         }));
+    }
+
+    /// `agent_cli_update_check` (AgentCli.tsx:158 check without an offer):
+    /// the UI-allocated RequestId is cancellable via `cli_cancel`, and the
+    /// state resets when the selection moves to another provider
+    /// (AgentCli.tsx:141-150, prevProgram).
+    pub fn cli_check(&mut self, provider: &str, cx: &mut Context<Self>) {
+        self.cli_run(provider, None, cx);
+    }
+
+    /// `agent_cli_update` (AgentCli.tsx:158 check with an offer: Update /
+    /// Install in OpenIDEA).
+    pub fn cli_update(&mut self, provider: &str, offer: AgentCliOffer, cx: &mut Context<Self>) {
+        self.cli_run(provider, Some(offer), cx);
+    }
+
+    fn cli_run(&mut self, provider: &str, offer: Option<AgentCliOffer>, cx: &mut Context<Self>) {
+        if self.cli.busy.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let request = ipc::next_request_id();
+        let id = provider.to_owned();
+        let provider_label = provider.to_owned();
+        self.cli.busy = Some(if offer.is_some() { "update" } else { "check" });
+        self.cli.provider = Some(id.clone());
+        self.cli.result = None;
+        self.cli.error = None;
+        self.cli.request = Some(request);
+        cx.notify();
+        self._cli_op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn({
+                    let id = id.clone();
+                    let offer = offer.clone();
+                    async move {
+                        match &offer {
+                            Some(offer) => {
+                                ide_host::ops::agent::agent_cli_update(
+                                    &host,
+                                    WindowRegistry::MAIN,
+                                    id,
+                                    offer.clone(),
+                                    request,
+                                )
+                                .await
+                            }
+                            None => {
+                                ide_host::ops::agent::agent_cli_update_check(&host, WindowRegistry::MAIN, id, request)
+                                    .await
+                            }
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            this.update(cx, |page, cx| {
+                if page.cli.provider.as_deref() == Some(provider_label.as_str()) {
+                    page.cli.busy = None;
+                    page.cli.request = None;
+                    match result {
+                        Ok(reply) => page.cli.result = Some(reply),
+                        // An update for this agent is already running
+                        // (AgentCli.tsx:180-185, the alreadyExists kind).
+                        Err(e) if e.kind == ide_core::error::ErrorKind::AlreadyExists => {
+                            page.cli.error =
+                                Some(i18n::text_catalogs(cx).tx("An update for this agent is already running.", &[]));
+                        }
+                        Err(e) => page.cli.error = Some(e.to_string()),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// `agent_cli_remove_managed` (AgentCli.tsx:194 removeManaged, the
+    /// Remove OpenIDEA copy button).
+    pub fn cli_remove_managed(&mut self, provider: &str, cx: &mut Context<Self>) {
+        if self.cli.busy.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let id = provider.to_owned();
+        let provider_label = provider.to_owned();
+        self.cli.busy = Some("remove");
+        self.cli.provider = Some(id.clone());
+        self.cli.result = None;
+        self.cli.error = None;
+        cx.notify();
+        self._cli_op = Some(cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn({
+                    let id = id.clone();
+                    async move { ide_host::ops::agent::agent_cli_remove_managed(&host, WindowRegistry::MAIN, id).await }
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+            this.update(cx, |page, cx| {
+                if page.cli.provider.as_deref() == Some(provider_label.as_str()) {
+                    page.cli.busy = None;
+                    if let Err(e) = result {
+                        page.cli.error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Cancels the in-flight check/update (AgentCli.tsx's Cancel button,
+    /// backend.cancel on the active request).
+    pub fn cli_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.cli.request.take() {
+            ipc::host(cx).cancel_request(request);
+        }
+        self.cli.busy = None;
+        cx.notify();
     }
 
     fn render_row(&self, agent: &RegistryAgent, idx: usize, cx: &Context<Self>) -> AnyElement {
@@ -429,6 +662,13 @@ impl RegistryPage {
                 detail = detail
                     .child(Label::new(url.to_owned()).text_size(px(typography.fs_small)).text_color(theme.ink_faint()));
             }
+            // The CLI version section (AgentList.tsx:1227-1244 mounts
+            // AgentCli under the detail header).
+            if let Some(provider) = self.model.selected_provider()
+                && cli_section_visible(provider)
+            {
+                detail = detail.child(self.render_cli_section(provider, cx));
+            }
         } else {
             // AgentList.tsx:466/:471.
             detail = detail
@@ -446,6 +686,144 @@ impl RegistryPage {
                 );
         }
         detail.into_any_element()
+    }
+
+    /// The CLI version section (AgentCli.tsx:214-308): title, the action
+    /// row (Check for updates, Update, Remove OpenIDEA copy, Cancel),
+    /// the busy line and the result/error paragraphs. `provider` is the
+    /// selected provider when the section is visible.
+    fn render_cli_section(&self, provider: &ide_agent::AgentProvider, cx: &Context<Self>) -> AnyElement {
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let busy = self.cli.busy;
+        let managed = uses_managed_cli(provider);
+        let id = provider.id.clone();
+        let mut actions = div().id("cli-actions").flex().flex_wrap().items_center().gap(px(spacing.one));
+        actions = actions.child(
+            Button::new("cli-check")
+                .label(if busy == Some("check") { tx.tx("Checking…", &[]) } else { tx.tx("Check for updates", &[]) })
+                .small()
+                .disabled(busy.is_some())
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |page, _: &ClickEvent, _, cx| page.cli_check(&id, cx)
+                })),
+        );
+        if busy.is_some() && busy != Some("remove") {
+            actions = actions.child(
+                Button::new("cli-cancel")
+                    .label(tx.tx("Cancel", &[]))
+                    .small()
+                    .on_click(cx.listener(|page, _: &ClickEvent, _, cx| page.cli_cancel(cx))),
+            );
+        }
+        // AgentCli.tsx:229-245: the offer buttons run the update with the
+        // checked offer; permission results offer the managed prefix copy
+        // when the backend attached one (AgentCli.tsx:241-245).
+        let offer_button =
+            |result: &AgentCliUpdateResult, tx: &i18n::TextCatalogs| -> Option<(AgentCliOffer, String)> {
+                match result {
+                    AgentCliUpdateResult::Available(offer) => {
+                        Some((offer.clone(), tx.tx("Update to {latest}", &[("latest", offer.latest.as_str())])))
+                    }
+                    // AgentCli.tsx:232-240.
+                    AgentCliUpdateResult::InstallManaged(offer) => {
+                        Some((offer.clone(), tx.tx_template(&format!("Install {} in OpenIDEA", offer.latest))))
+                    }
+                    // AgentCli.tsx:241-245: only when a managed offer is attached.
+                    AgentCliUpdateResult::Permission { managed_offer: Some(offer), .. } => {
+                        Some((offer.clone(), tx.tx_template(&format!("Install {} in OpenIDEA", offer.latest))))
+                    }
+                    _ => None,
+                }
+            };
+        if let Some(result) = &self.cli.result
+            && let Some((offer, label)) = offer_button(result, &tx)
+            && busy.is_none()
+        {
+            actions =
+                actions.child(
+                    Button::new("cli-update").label(label).small().primary().on_click(
+                        cx.listener(move |page, _: &ClickEvent, _, cx| page.cli_update(&id, offer.clone(), cx)),
+                    ),
+                );
+        }
+        // The Remove OpenIDEA copy button (AgentCli.tsx:244-248), only
+        // for a managed builtin.
+        if managed {
+            let remove_id = provider.id.clone();
+            actions = actions.child(
+                Button::new("cli-remove-managed")
+                    .label(if busy == Some("remove") {
+                        tx.tx_template("Removing…")
+                    } else {
+                        tx.tx("Remove OpenIDEA copy", &[])
+                    })
+                    .small()
+                    .danger()
+                    .disabled(busy.is_some())
+                    .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| page.cli_remove_managed(&remove_id, cx))),
+            );
+        }
+        let mut section = div()
+            .id("cli-section")
+            .flex()
+            .flex_col()
+            .gap(px(spacing.one))
+            .child(
+                div()
+                    .id("cli-title")
+                    .flex()
+                    .items_center()
+                    .gap(px(spacing.half))
+                    .child(
+                        Label::new(tx.tx("CLI version", &[]))
+                            .text_size(px(typography.fs_ui))
+                            .text_color(theme.palette.fg_strong),
+                    )
+                    .child(div().flex_1().h(px(1.)).bg(theme.hairline())),
+            )
+            .child(actions);
+        // The aria-live block (AgentCli.tsx:250-306).
+        if busy == Some("update") {
+            section = section.child(
+                Label::new(tx.tx("Updating the npm installation…", &[]))
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            );
+        }
+        if let Some(result) = &self.cli.result
+            && let Some(line) = cli_status_line(result)
+        {
+            let mut line_el = div().flex().flex_wrap().items_center().gap(px(spacing.one)).child(
+                Label::new(tx.tx_template(&line)).text_size(px(typography.fs_small)).text_color(theme.ink_secondary()),
+            );
+            // The permission fix link (AgentCli.tsx:269-279).
+            if matches!(result, AgentCliUpdateResult::Permission { .. }) {
+                line_el = line_el.child(
+                    Button::new("cli-permission-fixes")
+                        .label(tx.tx("View permission fixes", &[]))
+                        .small()
+                        .on_click(|_, _, cx| {
+                            cx.open_url(
+                                "https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally",
+                            )
+                        }),
+                );
+            }
+            section = section.child(line_el);
+        }
+        if let Some(error) = self
+            .cli
+            .error
+            .clone()
+            .or_else(|| self.cli.result.as_ref().and_then(cli_status_error).map(|line| tx.tx_template(&line)))
+        {
+            section = section.child(Label::new(error).text_size(px(typography.fs_small)).text_color(theme.danger()));
+        }
+        section.into_any_element()
     }
 }
 
@@ -1443,5 +1821,115 @@ mod tests {
     fn plugin_source_labels_ts_exact() {
         assert_eq!(plugin_source_label(AgentPluginSource::CopilotUser), "GitHub Copilot");
         assert_eq!(plugin_source_label(AgentPluginSource::GeminiUser), "Gemini CLI");
+    }
+
+    fn test_provider(installed: bool, can_check: bool, overridden: bool, program: &str) -> ide_agent::AgentProvider {
+        ide_agent::AgentProvider {
+            id: "claude-code".into(),
+            name: "Claude Code".into(),
+            command: program.to_owned(),
+            program: program.to_owned(),
+            args: vec![],
+            additional_args: None,
+            default_program: Some("claude".into()),
+            default_args: vec![],
+            login_hint: None,
+            command_overridden: overridden,
+            command_editable: false,
+            command_read_only_reason: None,
+            installed,
+            cli_install_command: None,
+            can_sign_in: false,
+            can_check_cli_update: can_check,
+            base: None,
+            can_duplicate: false,
+            env: Default::default(),
+            config: vec![],
+            thought_levels: Default::default(),
+            commands: vec![],
+            source: ide_agent::AgentSource::Builtin,
+        }
+    }
+
+    #[test]
+    fn cli_section_visible_matches_agent_list_gate() {
+        // AgentList.tsx:1227 `agent.installed && agent.canCheckCliUpdate`.
+        assert!(cli_section_visible(&test_provider(true, true, false, "claude")));
+        assert!(!cli_section_visible(&test_provider(false, true, false, "claude")));
+        assert!(!cli_section_visible(&test_provider(true, false, false, "claude")));
+    }
+
+    #[test]
+    fn uses_managed_cli_matches_ts_predicate() {
+        // AgentList.tsx:1030-1036: builtin, installed, not overridden, and
+        // running the managed prefix rather than the default program.
+        assert!(uses_managed_cli(&test_provider(true, true, false, "openidea/agents/claude/claude")));
+        assert!(!uses_managed_cli(&test_provider(true, true, false, "claude")));
+        assert!(!uses_managed_cli(&test_provider(true, true, true, "openidea/agents/claude/claude")));
+        assert!(!uses_managed_cli(&test_provider(false, true, false, "openidea/agents/claude/claude")));
+    }
+
+    #[test]
+    fn cli_status_line_matches_ts_paragraphs() {
+        let offer = AgentCliOffer { current: "1.0.0".into(), latest: "1.1.0".into(), prefix: "/usr/local".into() };
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Available(offer.clone())),
+            Some("Installed: 1.0.0 · npm latest: 1.1.0 · /usr/local".into())
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::InstallManaged(offer.clone())),
+            Some("Installed: 1.0.0 · npm latest: 1.1.0. OpenIDEA can install and manage 1.1.0 at /usr/local.".into())
+        );
+        let permission = AgentCliUpdateResult::Permission {
+            current: "1.0.0".into(),
+            latest: "1.1.0".into(),
+            prefix: "/usr/local".into(),
+            managed_offer: None,
+        };
+        assert_eq!(
+            cli_status_line(&permission),
+            Some(
+                "Installed: 1.0.0 · npm latest: 1.1.0. No write permission for the npm installation at /usr/local."
+                    .into()
+            )
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Current { current: "1.0.0".into() }),
+            Some("Installed: 1.0.0 · No newer npm release.".into())
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Channel { current: "1.0.0".into() }),
+            Some("Installed: 1.0.0. Use your installer to manage this release channel.".into())
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Updated { current: "1.1.0".into() }),
+            Some("Updated to 1.1.0. New sessions will use this version.".into())
+        );
+        // AgentCli.tsx:284-293: the three unmanaged branches.
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: Some("1.0.0".into()), latest: Some("1.1.0".into()) }),
+            Some(
+                "Installed: 1.0.0 · npm latest: 1.1.0. This is not a global npm install OpenIDEA can update. Use its original installer."
+                    .into()
+            )
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: Some("1.0.0".into()), latest: None }),
+            Some(
+                "Installed: 1.0.0. This is not a global npm install OpenIDEA can update. Use its original installer."
+                    .into()
+            )
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: None, latest: None }),
+            Some("This is not a global npm install OpenIDEA can update. Use its original installer.".into())
+        );
+        // AgentCli.tsx:303-305: an error status renders through the error line.
+        assert_eq!(cli_status_line(&AgentCliUpdateResult::Error { code: "io".into() }), None);
+        assert_eq!(
+            cli_status_error(&AgentCliUpdateResult::Error { code: "io".into() }),
+            Some("npm could not complete the operation (io).".into())
+        );
+        assert_eq!(cli_status_error(&AgentCliUpdateResult::Current { current: "1.0.0".into() }), None);
     }
 }
