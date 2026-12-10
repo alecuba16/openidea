@@ -9281,6 +9281,8 @@
   "Groovy": "Groovy",
   "Web Server": "Web Server",
   "Sign-in": "Sign-in",
+  "Show password": "Show password",
+  "Hide password": "Hide password",
   "Sign-in password for the web IDE. Default: user": "Sign-in password for the web IDE. Default: user",
   "Sign-in username for the web IDE. Default: user": "Sign-in username for the web IDE. Default: user",
   "Access token": "Access token",

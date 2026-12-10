@@ -329,6 +329,142 @@ mod tests {
         assert_ne!(config.auth_token.as_deref(), Some(""));
 
         let server = web_server::start(config, base).await.unwrap();
+
+        let http = |req: String| {
+            let addr = server.addr;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                let text = String::from_utf8(buf).unwrap();
+                let (head, body) = text.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                (status, head.to_owned(), body.to_owned())
+            }
+        };
+
+        // 1. Unauthenticated entry gets the sign-in page, not the asset.
+        let (status, _, body) =
+            http(format!("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr)).await;
+        assert_eq!(status, 401);
+        assert!(body.contains("Sign In"));
+
+        let post = |body: String| {
+            let addr = server.addr;
+            async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let req = format!(
+                    "POST /api/auth HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+                stream.write_all(req.as_bytes()).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                let text = String::from_utf8(buf).unwrap();
+                let (head, resp_body) = text.split_once("\r\n\r\n").unwrap();
+                let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+                (status, head.to_owned(), resp_body.to_owned())
+            }
+        };
+
+        // 2. Wrong password is rejected.
+        let (status, _, _) = post(r#"{"username":"alice","password":"nope"}"#.into()).await;
+        assert_eq!(status, 401);
+
+        // 3. Correct credentials issue the session cookie.
+        let (status, head, _) = post(r#"{"username":"alice","password":"secret"}"#.into()).await;
+        assert_eq!(status, 200, "head={head}");
+        let cookie = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, v)| v.trim().to_owned())
+            .expect("session cookie on sign-in");
+        let token = cookie.split(';').next().unwrap().trim_start_matches("openidea_token=").to_owned();
+        assert!(!token.is_empty());
+
+        // 4. The cookie authorizes the entry page.
+        let (status, _, body) = http(format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\nCookie: openidea_token={}\r\nConnection: close\r\n\r\n",
+            server.addr, token
+        ))
+        .await;
+        assert_eq!(status, 200);
+        assert!(body.contains("openidea-web"));
+
         server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn start_twice_is_idempotent_and_start_errors_set_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        let server = DesktopWebServer::default();
+
+        // No dist with index.html: start fails and the error is surfaced in status.
+        std::fs::create_dir_all(&web_dir).unwrap();
+        let err = server.start_at(&settings(), &base, &web_dir).await.unwrap_err();
+        assert!(server.status().error.is_some());
+        assert!(!server.status().running);
+        assert!(!err.to_string().is_empty());
+
+        // A minimal dist makes it start; a second start returns the same status.
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+        let mut s = settings();
+        s.port = Some(0); // ephemeral port so parallel tests never collide
+        let status = server.start_at(&s, &base, &web_dir).await.unwrap();
+        assert!(status.running);
+        assert_eq!(server.start_at(&s, &base, &web_dir).await.unwrap(), status);
+
+        server.stop().await.unwrap();
+        assert!(!server.status().running);
+    }
+
+    #[tokio::test]
+    async fn concurrent_starts_share_one_listener() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+        let server = DesktopWebServer::default();
+        let mut s = settings();
+        s.port = Some(0);
+
+        // Two starts racing on one shared server: both return the same status, one listener.
+        let (a, b) = tokio::join!(server.start_at(&s, &base, &web_dir), server.start_at(&s, &base, &web_dir),);
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert!(a.running);
+        assert_eq!(a, b);
+
+        server.stop().await.unwrap();
+    }
+
+    #[test]
+    fn stop_within_stops_a_running_server_synchronously() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+        // Multi-thread: like the quit path's runtime, workers must keep polling while
+        // `Handle::block_on` drives only the shutdown future (a current-thread runtime
+        // would park forever waiting for the serve task to observe the signal).
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let server = DesktopWebServer::default();
+        let mut s = settings();
+        s.port = Some(0);
+
+        let status = runtime.block_on(async { server.start_at(&s, &base, &web_dir).await }).unwrap();
+        assert!(status.running);
+
+        // The quit path: bounded, synchronous, idempotent when nothing runs.
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
+        assert!(!server.is_running());
+        server.stop_within(runtime.handle(), std::time::Duration::from_secs(3));
     }
 }
