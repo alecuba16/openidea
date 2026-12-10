@@ -291,6 +291,14 @@ impl RemoteService {
         Ok(DeploymentRoot { root, mappings })
     }
 
+    /// Resolves `~`, `~/…`, or an explicit remote path to an absolute remote folder path.
+    pub async fn resolve_path(&self, connection: &FsConnection, path: &str) -> IdeResult<String> {
+        let fs = self.fs(connection).await?;
+        let r = fs.resolve(path).await;
+        fs.close().await;
+        r
+    }
+
     pub async fn list(&self, connection: &FsConnection, path: &str) -> IdeResult<Vec<RemoteEntry>> {
         let fs = self.fs(connection).await?;
         let r = async { fs.list(&fs.resolve(path).await?).await }.await;

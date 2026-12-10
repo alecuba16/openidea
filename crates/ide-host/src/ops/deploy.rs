@@ -151,6 +151,12 @@ pub async fn deploy_server_root(window: &str, host: &Host, server: String) -> Id
 }
 
 #[command(trust = always)]
+pub async fn remote_resolve_root(host: &Host, connection: FsConnection, path: String) -> IdeResult<String> {
+    // Resolves `~`, `~/…`, or an explicit remote path to an absolute remote folder path.
+    host.remote.resolve_path(&connection, &path).await
+}
+
+#[command(trust = always)]
 pub async fn remote_list(host: &Host, connection: FsConnection, path: String) -> IdeResult<Vec<RemoteEntry>> {
     // Entries of a folder on the selected filesystem (`~`: its home directory).
     host.remote.list(&connection, &path).await
@@ -252,4 +258,5 @@ ide_command::domain!(
     remote_of,
     remote_open,
     remote_rename,
+    remote_resolve_root,
 );

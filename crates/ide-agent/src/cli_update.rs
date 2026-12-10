@@ -136,6 +136,25 @@ impl AgentManager {
             result => result,
         }
     }
+
+    /// Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH.
+    pub fn cli_remove_managed(&self, id: &str) -> IdeResult<()> {
+        if package(id).is_none() || provider::builtin_spec(id).is_none() {
+            return Err(IdeError::invalid("This agent has no managed CLI installation"));
+        }
+        let prefix = self.shared.paths.cli_dir.join(id);
+        if !prefix.exists() {
+            return Ok(());
+        }
+        let lock = lock_prefix(&prefix)?;
+        let marker = prefix.join(INSTALLED_MARKER);
+        if marker.exists() {
+            fs::remove_file(&marker)?;
+        }
+        drop(lock);
+        fs::remove_dir_all(&prefix)?;
+        Ok(())
+    }
 }
 
 const INSTALLED_MARKER: &str = ".openidea-installed";
@@ -326,6 +345,7 @@ fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<S
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Arc;
     use tempfile::TempDir;
 
     const PKG: &str = "@anthropic-ai/claude-code";
@@ -489,5 +509,37 @@ esac"#,
             assert_eq!(op.join().unwrap().unwrap_err().kind, ErrorKind::Cancelled);
         });
         assert_eq!(f.version().as_deref(), Some("2.1.9"));
+    }
+
+    /// `cli_remove_managed` (registry.ts:74 removeManagedCli): a built-in with a managed
+    /// prefix loses it, an unknown provider or a custom agent is refused, and a missing
+    /// prefix is fine.
+    #[test]
+    fn remove_managed_drops_the_prefix_and_refuses_unknown_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = AgentManager::new(
+            crate::AgentPaths {
+                project_root: dir.path().to_path_buf(),
+                store_dir: dir.path().join("store"),
+                worktrees_dir: dir.path().join("wt"),
+                models_file: dir.path().join("models.json"),
+                cli_dir: dir.path().join("agent-cli"),
+                catalogs: Arc::default(),
+                custom_agents_dir: None,
+                home_dir: None,
+                env_secrets: None,
+            },
+            tokio::runtime::Builder::new_current_thread().build().unwrap().handle().clone(),
+        );
+        // Unknown provider: refused.
+        assert!(mgr.cli_remove_managed("no-such-agent").is_err());
+        // A built-in with no prefix yet: fine, nothing to remove.
+        assert!(mgr.cli_remove_managed("claude").is_ok());
+        // A built-in with a prefix: the marker and the folder go away.
+        let prefix = dir.path().join("agent-cli/claude");
+        fs::create_dir_all(&prefix).unwrap();
+        fs::write(prefix.join(INSTALLED_MARKER), "").unwrap();
+        mgr.cli_remove_managed("claude").unwrap();
+        assert!(!prefix.exists());
     }
 }
