@@ -22049,11 +22049,15 @@ impl Shell {
                 Ok(())
             }
             Action::SvnCancel => {
-                let Some(overlay) = self.svn_overlay.as_ref() else {
-                    return Err("svn_cancel: the SVN overlay is not open".into());
-                };
-                overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
-                Ok(())
+                if let Some(overlay) = self.svn_overlay.as_ref() {
+                    overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                    return Ok(());
+                }
+                if let Some(overlay) = self.merge_from_overlay.as_ref() {
+                    overlay.update(cx, |overlay, cx| overlay.uitest_cancel(cx));
+                    return Ok(());
+                }
+                Err("svn_cancel: no SVN overlay is open".into())
             }
             Action::ExpectSvnView(want) => {
                 if *want >= 12 {

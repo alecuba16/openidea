@@ -334,7 +334,8 @@ impl MergeFromDialog {
                 this.busy = false;
                 match result {
                     Ok(more) => {
-                        this.all_loaded = (more.len() as u32) < count;
+                        this.all_loaded = (more.len() as u32) < count
+                            || more.last().map(|c| c.id.clone()).unwrap_or_else(|| "2".to_string()) == "1";
                         this.revisions.extend(more.iter().map(MergeFromRevision::of_commit));
                         this.error = None;
                     }
@@ -698,7 +699,7 @@ impl MergeFromDialog {
             .revisions
             .iter()
             .map(|r| {
-                let merged = pre_filter && self.eligible.as_ref().is_some_and(|e| !e.contains(&r.revision));
+                let merged = !pre_filter && self.eligible.as_ref().is_some_and(|e| !e.contains(&r.revision));
                 (r.clone(), merged)
             })
             .collect();
@@ -773,7 +774,7 @@ impl MergeFromDialog {
                                 .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
                                 .text_color(theme.ink()),
                         )
-                        .when(merged && !pre_filter, |s| {
+                        .when(merged, |s| {
                             s.child(
                                 Label::new(SharedString::from(i18n_catalog(cx, "already merged")))
                                     .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
@@ -863,24 +864,11 @@ impl MergeFromDialog {
             }));
         }
         body = body
-            .when(merge_all, |s| {
-                s.child(
-                    div().id("merge-from-local-row").flex().items_center().gap(px(IslandsTheme::SPACING.one)).child(
-                        self.row("merge-from-continue", i18n_catalog(cx, "Continue Merge"), cx, |this, cx| {
-                            this.pick_local_changes(LocalChangesChoice::Proceed, cx);
-                        }),
-                    ),
-                )
-            })
-            .when(!merge_all, |s| {
-                s.child(
-                    div().id("merge-from-local-row2").flex().items_center().gap(px(IslandsTheme::SPACING.one)).child(
-                        self.row("merge-from-continue", i18n_catalog(cx, "Continue Merge"), cx, |this, cx| {
-                            this.pick_local_changes(LocalChangesChoice::Proceed, cx);
-                        }),
-                    ),
-                )
-            })
+            .child(div().id("merge-from-local-row").flex().items_center().gap(px(IslandsTheme::SPACING.one)).child(
+                self.row("merge-from-continue", i18n_catalog(cx, "Continue Merge"), cx, |this, cx| {
+                    this.pick_local_changes(LocalChangesChoice::Proceed, cx);
+                }),
+            ))
             .child(div().id("merge-from-local-cancel-row").flex().items_center().child(self.row(
                 "merge-from-cancel-local",
                 i18n_catalog(cx, "Cancel"),
