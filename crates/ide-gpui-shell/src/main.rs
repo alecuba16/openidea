@@ -3382,10 +3382,12 @@ impl Shell {
                 self.load_unit_tests(Some(pane), cx);
             }
             ide_gpui_shell::unit_tests::UnitTestsEvent::Stop => {
-                // stopDiscovery (unitTests.ts:142): cancel the running
-                // discoveries and mark every project done.
+                // stopDiscovery (unitTests.ts:142-151): cancel each running
+                // discovery's request and mark every project done.
                 self.unit_tests_generation += 1;
-                self.unit_tests_requests.clear();
+                for request in std::mem::take(&mut self.unit_tests_requests) {
+                    ide_gpui::platform::ipc::host(cx).cancel_request(request);
+                }
                 pane.update(cx, |pane, cx| {
                     pane.stop_discovery(cx);
                 });
