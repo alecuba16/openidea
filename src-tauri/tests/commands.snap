@@ -199,6 +199,7 @@ db_export_file                               always             desktop      bin
 db_finish_console_transaction                trusted            project_host bindings async
 db_finish_transaction                        trusted            project_host bindings async
 db_history                                   trusted            project_host bindings async
+db_import_global_sources                     always             desktop      bindings async
 db_jdbc_driver_classes                       trusted            project_host bindings async
 db_jdbc_drivers                              trusted            project_host bindings sync
 db_object_ddl                                trusted            project_host bindings async
@@ -905,6 +906,7 @@ term_default_shell                           always             project_host bin
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async
+term_release                                 always             project_host bindings sync
 term_resize                                  always             project_host bindings sync
 term_spawn                                   always             project_host bindings async
 term_store_image                             always             project_host bindings async
@@ -1089,6 +1091,7 @@ window_close_context                         always             desktop      bin
 window_complete_launch                       always             desktop      bindings sync
 window_cycle                                 always             desktop      bindings sync
 window_drag_files                            always             desktop      bindings async
+window_drag_remote_files                     trusted            desktop      bindings async
 window_end_prompt                            always             desktop      bindings sync
 window_flash_taskbar                         always             desktop      bindings sync
 window_group_cancel_close                    always             desktop      bindings sync
@@ -1119,6 +1122,7 @@ window_open_settings                         always             desktop      bin
 window_ready_to_close                        always             desktop      bindings async
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync
 window_take_settings_init                    always             desktop      bindings sync
