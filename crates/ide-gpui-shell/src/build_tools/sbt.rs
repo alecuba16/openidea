@@ -4,7 +4,7 @@
 //! The tree model is sbt.ts's port; runs go through the shell's Launch
 //! event like the Maven window's nodes.
 
-use ide_build::SbtBuild;
+use ide_build::{SbtBuild, SyncProgress};
 use ide_run::RunConfig;
 use std::collections::BTreeSet;
 
@@ -187,8 +187,8 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render, Styled, Task, Window,
-    div, px,
+    AnyElement, App, Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    Styled, Task, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
@@ -213,6 +213,16 @@ pub struct SbtToolWindow {
     expand_focus_handle: FocusHandle,
     collapse_focus_handle: FocusHandle,
     _load: Option<Task<()>>,
+    syncing: Option<Syncing>,
+    sync_request: Option<ide_core::RequestId>,
+    _sync_task: Option<Task<()>>,
+}
+
+/// One live reload's progress (store.ts's Syncing state).
+#[derive(Clone, Debug)]
+struct Syncing {
+    message: String,
+    fraction: Option<f32>,
 }
 
 impl SbtToolWindow {
@@ -232,6 +242,9 @@ impl SbtToolWindow {
             expand_focus_handle,
             collapse_focus_handle,
             _load: None,
+            syncing: None,
+            sync_request: None,
+            _sync_task: None,
         }
     }
 
@@ -308,9 +321,85 @@ impl SbtToolWindow {
         cx.notify();
     }
 
-    /// sbt.reload (index.ts:571): loadModel again.
+    /// sbt.reload (index.ts:571, store.ts syncSbt:816): run the report
+    /// task through sbt_sync and fold the evaluated model back; failures
+    /// reload the pane so a recorded error stops the stale banner.
+    ///
+    /// Declared gap: TS cancels an in-flight reload through the tasks store
+    /// (store.ts:812-823, task "build-sync:sbt" with a cancel that calls
+    /// cancelRequest); the shell has no tasks surface, so the ticket is kept
+    /// in `sync_request` (cancellable via cancel_request) but no cancel
+    /// affordance is drawn. The follow-up lands with a tasks surface.
     pub fn sync(&mut self, cx: &mut Context<Self>) {
-        self.reload(cx);
+        if self.syncing.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        let request = ipc::next_request_id();
+        let runtime = host.runtime.clone();
+        let stream = ipc::Stream::new(cx, request);
+        let progress_state = std::sync::Arc::new(std::sync::Mutex::new(Syncing {
+            message: "Syncing sbt projects".into(),
+            fraction: None,
+        }));
+        let progress_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let handler_state = progress_state.clone();
+        let handler_notify = progress_notify.clone();
+        let _progress_sub = stream.subscribe(std::sync::Arc::new(move |value: &serde_json::Value| {
+            if let Ok(p) = serde_json::from_value::<SyncProgress>(value.clone()) {
+                *handler_state.lock().unwrap() = Syncing { message: p.message, fraction: p.fraction };
+                handler_notify.notify_one();
+            }
+        }));
+        let channel = stream.ops_channel::<SyncProgress>();
+        self.syncing = Some(Syncing { message: "Syncing sbt projects".into(), fraction: None });
+        self.sync_request = Some(request);
+        cx.notify();
+        let progress_fold = cx.spawn(async move |this, cx| {
+            let _sub = _progress_sub;
+            loop {
+                progress_notify.notified().await;
+                let snapshot = progress_state.lock().unwrap().clone();
+                let stop = this
+                    .update(cx, |window: &mut Self, cx| {
+                        if window.syncing.is_some() {
+                            window.syncing = Some(snapshot);
+                            cx.notify();
+                        }
+                        window.syncing.is_none()
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+        });
+        let drain = cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(
+                    async move { ide_host::ops::build::sbt_sync(&host, WindowRegistry::MAIN, request, channel).await },
+                )
+                .await
+                .unwrap_or_else(|e| Err(ide_core::error::IdeError::internal(e.to_string())));
+            let _ = this.update(cx, move |window: &mut Self, cx| {
+                window.syncing = None;
+                window.sync_request = None;
+                match &result {
+                    Ok(model) => {
+                        window.builds = model.sbt.clone();
+                    }
+                    Err(e) => {
+                        // A failed run was still recorded: reload so the
+                        // model no longer reports the build as stale.
+                        tracing::warn!("sbt sync failed: {e}");
+                        window.reload(cx);
+                    }
+                }
+                cx.notify();
+            });
+            let _progress_fold = progress_fold;
+        });
+        self._sync_task = Some(drain);
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -361,6 +450,79 @@ fn walk(node: SbtNode, configs: &[RunConfig], expanded: &BTreeSet<String>, depth
             out.push((child.clone(), depth));
             walk(child, configs, expanded, depth + 1.0, out);
         }
+    }
+}
+
+impl SbtToolWindow {
+    /// Banner (BuildToolView.tsx:253 + reloadBanner.ts:44): the sync
+    /// message, the stale notice with Load sbt Changes, or nothing.
+    fn banner(&self, cx: &Context<Self>) -> AnyElement {
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        if let Some(sync) = &self.syncing {
+            let pct = sync.fraction.map(|f| format!("{}%", (f * 100.0).round() as u32));
+            return div()
+                .id("sbt-sync-banner")
+                .flex_none()
+                .h(px(row_height()))
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .px(px(spacing.two))
+                .border_b_1()
+                .border_color(theme.hairline())
+                .role(Role::Status)
+                .child(Label::new(sync.message.clone()).text_color(theme.ink_secondary()))
+                .when_some(pct, |el, pct| el.child(Label::new(pct).text_color(theme.ink_faint())))
+                .into_any_element();
+        }
+        if self.builds.iter().any(|b| b.synced_at.is_some() && b.stale) {
+            return div()
+                .id("sbt-stale-banner")
+                .flex_none()
+                .h(px(row_height()))
+                .flex()
+                .items_center()
+                .gap(px(spacing.one))
+                .px(px(spacing.two))
+                .border_b_1()
+                .border_color(theme.hairline())
+                .child(
+                    Label::new(tx.tx("Build files changed since the last reload", &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_secondary()),
+                )
+                .child(self.banner_button("sbt.reload", tx.tx("Load sbt Changes", &[])))
+                .into_any_element();
+        }
+        div().into_any_element()
+    }
+
+    /// The banner's action row (mod.rs's banner_button, sbt flavour).
+    fn banner_button(&self, action: &'static str, label: String) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        div()
+            .id(gpui_kit::gpui::ElementId::Name(format!("sbt-banner-{action}").into()))
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(label.clone())
+            .px(px(IslandsTheme::SPACING.one))
+            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+            .hover(|s| s.bg(theme.palette.bg_tree_hover))
+            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+            .child(
+                Label::new(label)
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.accent()),
+            )
+            .on_click(move |_: &gpui_kit::ClickEvent, _window, _cx: &mut App| {
+                crate::actions::push(crate::actions::ShellAction::BuildToolAction { id: action.to_string() });
+            })
     }
 }
 
@@ -465,6 +627,7 @@ impl Render for SbtToolWindow {
                     ),
             )
             .child(self.toolbar(cx))
+            .child(self.banner(cx))
             .when(self.builds.is_empty(), |el| {
                 el.child(
                     div().id("sbt-empty").p(px(spacing.two)).child(
@@ -490,8 +653,15 @@ mod tests {
             version: None,
             projects: projects
                 .iter()
-                .map(|(id, d, root)| ide_build::SbtProject { id: id.to_string(), dir: d.to_string(), root: *root })
+                .map(|(id, d, root)| ide_build::SbtProject {
+                    id: id.to_string(),
+                    dir: d.to_string(),
+                    root: *root,
+                    dependencies: Vec::new(),
+                })
                 .collect(),
+            synced_at: None,
+            stale: false,
         }
     }
 
@@ -531,7 +701,8 @@ mod tests {
         let config = sbt_task_config(&b, root, &["test".to_string()]);
         assert_eq!(config.args, vec!["test".to_string()]);
         assert!(config.is_test);
-        let core = ide_build::SbtProject { id: "core".into(), dir: "core".into(), root: false };
+        let core =
+            ide_build::SbtProject { id: "core".into(), dir: "core".into(), root: false, dependencies: Vec::new() };
         let scoped = sbt_task_config(&b, &core, &["run".to_string()]);
         assert_eq!(scoped.args, vec!["core/run".to_string()]);
     }
@@ -539,7 +710,8 @@ mod tests {
     #[test]
     fn node_config_joins_tasks_of_one_project() {
         let b = build("", &[("root", "", true)]);
-        let root = ide_build::SbtProject { id: "root".into(), dir: String::new(), root: true };
+        let root =
+            ide_build::SbtProject { id: "root".into(), dir: String::new(), root: true, dependencies: Vec::new() };
         let tasks = vec![
             SbtNode::Task { key: "k1".into(), build: b.clone(), project: root.clone(), task: "compile".into() },
             SbtNode::Task { key: "k2".into(), build: b.clone(), project: root.clone(), task: "test".into() },
