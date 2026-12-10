@@ -25,4 +25,5 @@ pub mod shell_summary;
 pub mod skills;
 pub mod stream;
 pub mod swarm;
+pub mod swarm_graph;
 pub mod swarm_pane;
