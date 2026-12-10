@@ -58,6 +58,9 @@ pub struct NotebookPane {
     pending: Vec<(String, String)>,
     /// Whether the uncommitted-edits disclosure is open.
     pending_open: bool,
+    /// The fsChanged subscription of reloadExternal (session.ts:342-347);
+    /// held so it unsubscribes with the pane.
+    _fs_sub: Option<ipc::Subscription>,
 }
 
 impl NotebookPane {
@@ -80,9 +83,75 @@ impl NotebookPane {
             execute_request: None,
             pending: Default::default(),
             pending_open: false,
+            _fs_sub: None,
         };
         this.load(cx);
+        this.listen_fs(cx);
         this
+    }
+
+    /// Another program wrote the file (session.ts:342-347): a created or
+    /// modified event on the pane's path takes the change from disk
+    /// through reloadExternal, whose own guards (unsaved changes, a run
+    /// in flight) decide whether anything is taken.
+    fn listen_fs(&mut self, cx: &mut Context<Self>) {
+        // The uitest harness constructs panes without the IPC globals; no
+        // host means no events to hear either (the tree's guard).
+        if !cx.has_global::<ipc::EventBus>() {
+            return;
+        }
+        let path = self.path.clone();
+        let bus = cx.global::<ipc::EventBus>();
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let fs_notify = notify.clone();
+        self._fs_sub = Some(bus.subscribe(
+            WindowRegistry::MAIN,
+            "fsChanged",
+            Arc::new(move |event: &ide_core::IdeEvent| {
+                if let ide_core::IdeEvent::FsChanged { created, modified, .. } = event {
+                    let touched = created.iter().chain(modified).any(|p| p.as_ref() == path);
+                    if touched {
+                        fs_notify.notify_one();
+                    }
+                }
+            }),
+        ));
+        cx.spawn(async move |this, cx| {
+            loop {
+                notify.notified().await;
+                let _ = this.update(cx, |pane, cx| pane.reload_external(cx));
+            }
+        })
+        .detach();
+    }
+
+    /// reloadExternal (session.ts:367-379): only a clean, idle notebook
+    /// takes the change; the backend checks again under its lock, and a
+    /// `None` answer means nothing was taken.
+    fn reload_external(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot.clone() else { return };
+        let dirty = snapshot.dirty
+            || snapshot.cells.iter().filter(|c| c.cell_type == "code").any(|c| self.pending_source(c, cx).is_some());
+        if self.loading || self.running || dirty {
+            return;
+        }
+        let host = self.host.clone();
+        let id = snapshot.id.clone();
+        cx.spawn(async move |this, cx| {
+            let reloaded = ide_host::ops::notebook::notebook_reload_external(&host, WindowRegistry::MAIN, id)
+                .await
+                .unwrap_or(None);
+            let _ = this.update(cx, |pane, cx| {
+                if let Some(reloaded) = reloaded
+                    && let Some(snapshot) = &pane.snapshot
+                    && snapshot.id == reloaded.id
+                {
+                    pane.loaded(reloaded, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The path the tab shows.
