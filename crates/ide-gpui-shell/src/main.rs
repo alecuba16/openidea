@@ -417,6 +417,9 @@ struct Shell {
     service_import_dialog: Option<Entity<ide_gpui_shell::run::service_import::ServiceImportDialog>>,
     /// The kind the open service-import dialog picks for.
     service_import_kind: Option<String>,
+    /// ef.ts:270-274: an Add run in flight whose newest migration file
+    /// opens in the editor when the run succeeds.
+    pending_ef_add: Option<(std::path::PathBuf, String)>,
     /// NavBarPopup.tsx's popup (navigate.navigationBar).
     nav_bar_popup: Option<Entity<ide_gpui_shell::overlays::nav_bar::NavBarPopup>>,
     /// The Select In popup (navigate.selectIn, actions.ts:135).
@@ -2110,7 +2113,19 @@ impl Shell {
                     // publishes) reach the shell as stripes + when keys; the
                     // shell republishes on the next render pass.
                     ide_gpui_shell::build_window::BuildPaneEvent::RunningChanged(_) => cx.notify(),
-                    ide_gpui_shell::build_window::BuildPaneEvent::LastStatus(_) => cx.notify(),
+                    // ef.ts:270-274: a finished Add opens the newest
+                    // migration file (any other outcome just drops the
+                    // pending open).
+                    ide_gpui_shell::build_window::BuildPaneEvent::LastStatus(status) => {
+                        if status == "success"
+                            && let Some((dir, name)) = shell.pending_ef_add.take()
+                        {
+                            shell.dotnet_ef_open_newest_migration(dir, name, window, cx);
+                        } else {
+                            shell.pending_ef_add = None;
+                        }
+                        cx.notify();
+                    }
                 }
                 let _ = (shell, window);
             },
@@ -6754,6 +6769,13 @@ impl Shell {
         if input.args.is_empty() {
             input.args = dotnet_ef::ef_args(&input.command, &input.value, &input.context);
         }
+        // ef.ts:270-274: a successful Add opens the newest migration
+        // file when the run finishes; the project's folder and the
+        // migration name are what newestMigration walks.
+        self.pending_ef_add = (input.command == "add").then(|| {
+            let dir = input.project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| input.project.clone());
+            (dir, input.value.clone())
+        });
         if let ShellState::Ready { build, .. } = &self.state {
             self.bottom_window = Some(BottomWindow::Build);
             cx.notify();
@@ -6768,6 +6790,32 @@ impl Shell {
                 )
             });
         }
+    }
+
+    /// ef.ts:270-274: after a successful Add, the newest
+    /// `<timestamp>_<name>` migration file opens in the editor; the
+    /// directory walk runs off the UI thread over the host's fs_read_dir
+    /// (the TS newestMigration's fsReadDir BFS).
+    fn dotnet_ef_open_newest_migration(
+        &mut self,
+        dir: std::path::PathBuf,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let file = runtime
+                .spawn(async move { dotnet_ef::newest_migration_file(&host, dir, &name).await })
+                .await
+                .ok()
+                .flatten();
+            if let Some(file) = file {
+                let _ = this.update_in(cx, |shell, window, cx| shell.open_editor(file, window, cx));
+            }
+        })
+        .detach();
     }
 
     /// dotnet.assembly.decompile / dotnet.assembly.showIl without an Assembly view:
@@ -32091,6 +32139,7 @@ fn main() {
                         download_jdk_dialog: None,
                         service_import_dialog: None,
                         service_import_kind: None,
+                        pending_ef_add: None,
                         nav_bar_popup: None,
                         select_in_popup: None,
                         pair_dialog: None,
@@ -33223,6 +33272,7 @@ mod tests {
             download_jdk_dialog: None,
             service_import_dialog: None,
             service_import_kind: None,
+            pending_ef_add: None,
             nav_bar_popup: None,
             select_in_popup: None,
             pair_dialog: None,

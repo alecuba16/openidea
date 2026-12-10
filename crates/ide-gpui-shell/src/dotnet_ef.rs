@@ -317,6 +317,48 @@ pub fn migration_name_valid(name: &str) -> bool {
     chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// The file rows `newestMigration` (ef.ts:61-74) accepts: the
+/// `<timestamp>_<name>` migration source file `dotnet ef migrations add`
+/// wrote.
+pub fn is_migration_file(name: &str, migration: &str) -> bool {
+    let Some((stamp, rest)) = name.split_once('_') else { return false };
+    let Some((stem, ext)) = rest.rsplit_once('.') else { return false };
+    stamp.len() == 14
+        && stamp.bytes().all(|b| b.is_ascii_digit())
+        && stem == migration
+        && matches!(ext, "cs" | "fs" | "vb")
+}
+
+/// newestMigration (ef.ts:61-74) over the host's directory listing: a BFS
+/// of `dir` (skipping dot, `bin` and `obj` folders) for the newest
+/// `<timestamp>_<name>.(cs|fs|vb)` file of the Add run that just finished.
+/// One level of listing per queue pop, like the TS walk.
+pub async fn newest_migration_file(
+    host: &std::sync::Arc<ide_host::Host>,
+    dir: std::path::PathBuf,
+    migration: &str,
+) -> Option<std::path::PathBuf> {
+    let mut queue = vec![dir];
+    let mut found: Option<(String, std::path::PathBuf)> = None;
+    while let Some(folder) = queue.pop() {
+        let entries = ide_host::ops::fs::fs_read_dir(host, ide_gpui::platform::window::WindowRegistry::MAIN, folder)
+            .await
+            .ok()?;
+        for entry in entries {
+            if entry.kind == ide_vfs::EntryKind::Dir {
+                if !entry.name.starts_with('.') && entry.name != "bin" && entry.name != "obj" {
+                    queue.push(entry.path.into_path_buf());
+                }
+            } else if is_migration_file(&entry.name, migration)
+                && found.as_ref().is_none_or(|(name, _)| entry.name > *name)
+            {
+                found = Some((entry.name, entry.path.into_path_buf()));
+            }
+        }
+    }
+    found.map(|(_, path)| path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +373,20 @@ mod tests {
         assert_eq!(ef_args("update", "20240101_Init", ""), ["database", "update", "20240101_Init"]);
         assert_eq!(ef_args("update", "0", "AppDb"), ["database", "update", "0", "--context", "AppDb"]);
         assert_eq!(ef_args("list", "", "AppDb"), ["migrations", "list", "--context", "AppDb"]);
+    }
+
+    #[test]
+    fn migration_file_rows_match_the_ts_regex() {
+        assert!(is_migration_file("20240101000000_Init.cs", "Init"));
+        assert!(is_migration_file("20240101000000_Add_Orders.fs", "Add_Orders"));
+        assert!(is_migration_file("20240101000000_Init.vb", "Init"));
+        // A wrong stamp, a wrong name or a wrong extension never matches
+        // (the TS wanted regex is anchored and case-insensitive, but
+        // migration names are identifiers and stamps digits).
+        assert!(!is_migration_file("240101000000_Init.cs", "Init"));
+        assert!(!is_migration_file("20240101000000_Other.cs", "Init"));
+        assert!(!is_migration_file("20240101000000_Init.csproj", "Init"));
+        assert!(!is_migration_file("Init.cs", "Init"));
     }
 
     #[test]
