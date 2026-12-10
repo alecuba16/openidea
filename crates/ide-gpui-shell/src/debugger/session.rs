@@ -235,6 +235,9 @@ pub struct DebugSession {
     pub id: DebugSessionId,
     pub name: String,
     pub adapter: String,
+    /// A child session's parent (`Started { parent }`); `None` for a
+    /// launch (index.ts:151 filters `parent == null` for the Stop rows).
+    pub parent: Option<DebugSessionId>,
     pub state: SessionState,
     /// The thread the last `Stopped` named; `None` while running.
     pub current_thread: Option<i64>,
@@ -376,6 +379,7 @@ impl DebugSession {
             id,
             name: String::new(),
             adapter: String::new(),
+            parent: None,
             state: SessionState::Starting,
             current_thread: None,
             frames: Vec::new(),
@@ -396,9 +400,10 @@ impl DebugSession {
     pub fn apply(&mut self, event: &ide_core::event::DebugEvent) -> EventOutcome {
         use ide_core::event::DebugEvent;
         match event {
-            DebugEvent::Started { name, adapter, .. } => {
+            DebugEvent::Started { name, adapter, parent, .. } => {
                 self.name = name.clone();
                 self.adapter = adapter.clone();
+                self.parent = *parent;
                 EventOutcome::Unchanged
             }
             DebugEvent::Initialized => {
