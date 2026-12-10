@@ -1475,6 +1475,12 @@ impl ProjectTree {
                 "Clean .NET Project",
                 "Run dotnet format",
                 "Publish .NET Project…",
+                "Entity Framework Core",
+                "Add Migration…",
+                "Remove Last Migration…",
+                "List Migrations",
+                "Update Database…",
+                "Manage User Secrets",
                 "Upload to Default Server",
                 "Download from Default Server",
                 "Sync with Deployed…",
@@ -1513,6 +1519,9 @@ impl ProjectTree {
         let path = row.path.clone();
         let is_dir = row.is_dir;
         let row_path_lower = row.path.to_string_lossy().to_ascii_lowercase();
+        let is_dotnet_project_row = row_path_lower.ends_with(".csproj")
+            || row_path_lower.ends_with(".fsproj")
+            || row_path_lower.ends_with(".vbproj");
         // Registered actions run through the shell (RunAction), so the live
         // context and the drain's inert handling decide what really happens.
         let run_id = {
@@ -1761,11 +1770,37 @@ impl ProjectTree {
                         || lower.ends_with(".slnx")
                 },
                 |menu| {
-                    menu.separator()
+                    let menu = menu
+                        .separator()
                         .item(PopupMenuItem::new(tx("Build .NET Project")).on_click(run_id("dotnet.build")))
                         .item(PopupMenuItem::new(tx("Clean .NET Project")).on_click(run_id("dotnet.clean")))
                         .item(PopupMenuItem::new(tx("Run dotnet format")).on_click(run_id("dotnet.format")))
-                        .item(PopupMenuItem::new(tx("Publish .NET Project…")).on_click(run_id("dotnet.publish")))
+                        .item(PopupMenuItem::new(tx("Publish .NET Project…")).on_click(run_id("dotnet.publish")));
+                    // projectToolItems (dotnet/index.ts:61-71, reached only
+                    // through isDotnetProjectPath at :343): the EF rows under
+                    // the "Entity Framework Core" submenu with their short
+                    // menu labels (EF_ACTIONS at :54-59), then User Secrets,
+                    // on project rows only.
+                    if !is_dotnet_project_row {
+                        return menu;
+                    }
+                    let ef_menu = tx("Entity Framework Core");
+                    let add_migration = tx("Add Migration…");
+                    let remove_migration = tx("Remove Last Migration…");
+                    let list_migrations = tx("List Migrations");
+                    let update_database = tx("Update Database…");
+                    let manage_secrets = tx("Manage User Secrets");
+                    let run_ef = {
+                        let run_id = run_id.clone();
+                        move |id: &'static str| run_id(id)
+                    };
+                    menu.submenu_with_icon(None, ef_menu, _window, cx, move |menu, _window, _cx| {
+                        menu.item(PopupMenuItem::new(add_migration.clone()).on_click(run_ef("dotnet.ef.add")))
+                            .item(PopupMenuItem::new(remove_migration.clone()).on_click(run_ef("dotnet.ef.remove")))
+                            .item(PopupMenuItem::new(list_migrations.clone()).on_click(run_ef("dotnet.ef.list")))
+                            .item(PopupMenuItem::new(update_database.clone()).on_click(run_ef("dotnet.ef.update")))
+                    })
+                    .item(PopupMenuItem::new(manage_secrets).on_click(run_id("dotnet.userSecrets")))
                 },
             )
             // deployment (deployment/index.ts:98, order 60): the transfer
