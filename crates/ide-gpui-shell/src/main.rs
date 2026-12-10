@@ -27753,17 +27753,17 @@ impl Shell {
                     (frame.source_url.clone(), location)
                 };
                 self.show_bottom_window(BottomWindow::Debug, window, cx);
+                // openFrame (state.ts:1411-1413): every jump cancels a fetch
+                // still running, before the local-path early return.
+                if let Some(previous) = self.debug_source_fetch.take() {
+                    ipc::host(cx).cancel_request(previous);
+                }
                 // Source Link (openFrame state.ts:1401): the cache file the frame's
                 // URL names is downloaded first when missing.
                 let Some(url) = source_url.filter(|_| !location.path.exists()) else {
                     self.open_editor_at(location.path, location.line, 0, window, cx);
                     return;
                 };
-                // openFrame (state.ts:1411): a newer frame cancels a fetch
-                // still running.
-                if let Some(previous) = self.debug_source_fetch.take() {
-                    ipc::host(cx).cancel_request(previous);
-                }
                 let host = ipc::host(cx);
                 let request = ide_core::RequestId::next();
                 self.debug_source_fetch = Some(request);
