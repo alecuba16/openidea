@@ -3389,6 +3389,36 @@ impl EditorPane {
         cx.emit(EditorPaneEvent::BookmarksChanged);
     }
 
+    /// ⌃⇧digit, navigate.toggleBookmark0-9 (search/index.ts:608-615):
+    /// store.ts toggleMnemonic on the caret line with the bound digit.
+    pub fn toggle_bookmark_mnemonic_at_caret(&mut self, digit: &str, cx: &mut Context<Self>) {
+        let line = self.cursor_position(cx).line;
+        let text = self.line_text(line).unwrap_or_default();
+        if let Ok(mut list) = self.bookmarks.lock() {
+            *list = crate::bookmarks::toggle_mnemonic(&list, &self.path, line, &text, digit);
+        }
+        self.refresh_bookmark_marks(cx);
+        cx.emit(EditorPaneEvent::BookmarksChanged);
+    }
+
+    /// The chooser's choice, store.ts assignMnemonic (BookmarkPopups.tsx
+    /// choose :87-89): the line's bookmark takes the mnemonic, created if
+    /// needed.
+    pub fn assign_bookmark_mnemonic(&mut self, line: u32, text: &str, mnemonic: &str, cx: &mut Context<Self>) {
+        if let Ok(mut list) = self.bookmarks.lock() {
+            *list = crate::bookmarks::assign_mnemonic(&list, &self.path, line, text, Some(mnemonic));
+        }
+        self.refresh_bookmark_marks(cx);
+        cx.emit(EditorPaneEvent::BookmarksChanged);
+    }
+
+    /// The caret line for the chooser target (search/index.ts:599-602
+    /// caretLine): (line, text) or None while the doc loads.
+    pub fn caret_line_text(&self, cx: &mut Context<Self>) -> Option<(u32, String)> {
+        let line = self.cursor_position(cx).line;
+        self.line_text(line).map(|text| (line, text))
+    }
+
     /// The shared list's snapshot, for the shell's picker / tool window.
     pub fn bookmarks_snapshot(&self) -> Vec<crate::bookmarks::Bookmark> {
         self.bookmarks.lock().map(|list| list.clone()).unwrap_or_default()

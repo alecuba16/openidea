@@ -9032,5 +9032,12 @@
   "Agents": "Agents",
   "Check Agents": "Check Agents",
   "No agent found": "No agent found",
-  "Coordinator's or Agent's Default": "Coordinator's or Agent's Default"
+  "Coordinator's or Agent's Default": "Coordinator's or Agent's Default",
+  "Toggle Bookmark {n}": "Toggle Bookmark {n}",
+  "Go to Bookmark {n}": "Go to Bookmark {n}",
+  "Add Mnemonic Bookmark": "Add Mnemonic Bookmark",
+  "Change Mnemonic": "Change Mnemonic",
+  "Assign Mnemonic": "Assign Mnemonic",
+  "Assigned bookmark": "Assigned bookmark",
+  "Current bookmark": "Current bookmark"
 }

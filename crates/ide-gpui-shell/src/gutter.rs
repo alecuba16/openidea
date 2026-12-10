@@ -819,6 +819,7 @@ mod tests {
             line: 4,
             text: "let x".into(),
             list: crate::bookmarks::DEFAULT_LIST_ID.into(),
+            mnemonic: None,
         };
         let decoration = bookmark_line_decoration(&theme, &mark);
         assert_eq!(decoration.row(), 4, "IPC 0-based line is the row");

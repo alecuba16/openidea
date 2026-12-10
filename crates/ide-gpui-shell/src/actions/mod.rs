@@ -1129,6 +1129,15 @@ pub enum ShellAction {
     /// caret's line, or remove its bookmark. The gutter's ⌘-click and the
     /// editor context menu funnel into the same row.
     ToggleBookmark,
+    /// navigate.toggleBookmark0-9 (search/index.ts:608-615, ⌃⇧digit):
+    /// toggleMnemonic on the caret line with the bound digit.
+    ToggleBookmarkMnemonic(u8),
+    /// navigate.gotoBookmark0-9 (search/index.ts:618-626, ⌃digit):
+    /// jump to the bookmark carrying the bound digit.
+    GotoBookmarkMnemonic(u8),
+    /// navigate.toggleBookmarkWithMnemonic (search/index.ts:596-605,
+    /// ⌥F3): open the mnemonic chooser on the caret line.
+    ToggleBookmarkWithMnemonic,
     /// navigate.showBookmarks (search/index.ts:629, ⌘F3): the bookmarks
     /// picker over the shell's bookmark list.
     ShowBookmarks,
@@ -8013,16 +8022,37 @@ fn install_f1_registry(cx: &App) {
             )
         },
     );
-    // navigate.toggleBookmark1 (search/index.ts:608-615 digit loop): the
-    // mnemonic bookmark rows; the port's bookmarks carry no mnemonics.
-    register(cx, hidden_spec_when("navigate.toggleBookmark1", "Toggle Bookmark 1", "projectOpen && textEditorActive"));
+    // navigate.toggleBookmark0-9 / gotoBookmark0-9 (search/index.ts:608-626,
+    // the digit loop): toggleMnemonic / bookmarkByMnemonic with the row's
+    // digit. TS's digit order is "0123456789"; the ids land on that digit.
+    for d in "0123456789".chars() {
+        register(
+            cx,
+            hidden_spec_when_action(
+                &format!("navigate.toggleBookmark{d}"),
+                &format!("Toggle Bookmark {d}"),
+                "projectOpen && textEditorActive",
+                ShellAction::ToggleBookmarkMnemonic(d as u8 - b'0'),
+            ),
+        );
+        register(
+            cx,
+            hidden_spec_when_action(
+                &format!("navigate.gotoBookmark{d}"),
+                &format!("Go to Bookmark {d}"),
+                "projectOpen",
+                ShellAction::GotoBookmarkMnemonic(d as u8 - b'0'),
+            ),
+        );
+    }
     // navigate.toggleBookmarkWithMnemonic (search/index.ts:596).
     register(
         cx,
-        hidden_spec_when(
+        hidden_spec_when_action(
             "navigate.toggleBookmarkWithMnemonic",
             "Toggle Bookmark with Mnemonic",
             "projectOpen && textEditorActive",
+            ShellAction::ToggleBookmarkWithMnemonic,
         ),
     );
     // navigate.selectIn (project-tree/actions.ts:272, OPEN :72): the

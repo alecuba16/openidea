@@ -253,6 +253,16 @@ impl BookmarksToolWindow {
                     menu
                 }
             })
+            .when_some(bookmark.mnemonic.clone(), |el, mnemonic| {
+                // markRow :352-354: the mnemonic shows in place of the
+                // bookmark icon.
+                el.child(
+                    Label::new(mnemonic)
+                        .font_family(typography.font_mono)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.accent()),
+                )
+            })
             .child(
                 Label::new(label)
                     .font_family(typography.font_ui)
