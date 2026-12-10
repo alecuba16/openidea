@@ -34123,10 +34123,10 @@ fn main() {
                             ide_gpui_shell::mobile::shared()
                                     .unwrap_or_else(|| {
                                         let base = app_base_dir();
-                                        Arc::new(ide_host::ops::mobile::Mobile::new(
+                                        ide_host::ops::mobile::Mobile::new(
                                             &base.join("config"),
                                             &base,
-                                        ))
+                                        )
                                     })
                         },
                         review_dialog: None,
