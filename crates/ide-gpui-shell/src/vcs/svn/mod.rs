@@ -3,11 +3,15 @@
 //! browser, export, switch, compare, configure), `panels.rs` (the
 //! working-copies tool window).
 
+pub mod checkout;
 pub mod core;
 pub mod dialogs;
 pub mod merge_from;
 pub mod panels;
 
+pub use checkout::{
+    CHECKOUT_DEPTH_KEYS, SvnCheckoutPlan, checkout_relative_path, checkout_targets, valid_repository_url,
+};
 pub use core::{
     DEPTH_KEYS, IgnoreGroup, MERGE_WHITESPACE_KEYS, branch_choices, depth_of, escape_ignore_literal,
     format_merge_revision_flags, format_version, group_ignore_ops, group_ignore_targets, ignore_patterns_for_path,
