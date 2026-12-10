@@ -32879,6 +32879,27 @@ fn main() {
                         }
                     })
                     .detach();
+                    // tasks.ts's startup snapshot (commands.activeTasks): a
+                    // newly opened window adopts the host's still-running
+                    // clone/checkout tasks as live rows before the first render.
+                    {
+                        let host = ipc::host(cx).clone();
+                        let active = ide_host::ops::project::active_tasks(&host);
+                        if let Ok(mut tasks) = shell.tasks.lock() {
+                            for task in active {
+                                if !tasks.iter().any(|t| t.id == task.id.0) {
+                                    tasks.push(statusbar::BackgroundTaskInfo {
+                                        id: task.id.0,
+                                        title: task.title,
+                                        message: task.message,
+                                        fraction: task.fraction,
+                                        done: false,
+                                        cancellable: task.cancellable,
+                                    });
+                                }
+                            }
+                        }
+                    }
                     // Live system-mode follow: registered once the shell entity
                     // exists (the observer callback only receives the App, so it
                     // needs the handle); it re-resolves only while the committed

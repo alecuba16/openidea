@@ -6,6 +6,7 @@
 pub mod agent_secrets;
 pub mod automations;
 pub mod catalogue;
+pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
@@ -170,7 +171,8 @@ pub struct Host {
     /// One project per window, keyed by window label.
     projects: RwLock<HashMap<String, Arc<Project>>>,
     pub(crate) external_logs: RwLock<HashMap<String, Vec<Arc<ide_vcs::Repo>>>>,
-    requests: requests::Requests,
+    pub(crate) requests: Arc<requests::Requests>,
+    pub(crate) clone_tasks: Arc<clone::CloneTasks>,
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
@@ -273,6 +275,7 @@ impl Host {
         ssh.set_configs(global_settings.effective().ssh.configs);
         let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
         let automations = automations::AutomationService::new(&data_dir, boot_override);
+        let global_sink = (sink_for)("main");
         let host = Self {
             plugin_host: RwLock::default(),
             local_desktop: false,
@@ -327,7 +330,8 @@ impl Host {
             runtime,
             projects: RwLock::default(),
             external_logs: RwLock::default(),
-            requests: Default::default(),
+            requests: Arc::default(),
+            clone_tasks: Arc::new(clone::CloneTasks::new(global_sink)),
             project_requests: RwLock::default(),
             closing: Default::default(),
             agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
@@ -823,6 +827,17 @@ impl Host {
     }
 
     // ---- cancellable requests: the UI allocates ids, `cancel_request` cancels ----
+
+    /// Sets the global event sink used for app-wide background task updates.
+    pub fn with_global_sink(self, sink: SharedSink) -> Self {
+        self.clone_tasks.set_sink(sink);
+        self
+    }
+
+    /// Snapshot of currently running host-level background tasks (clone / checkout).
+    pub fn active_tasks(&self) -> Vec<clone::ActiveTask> {
+        self.clone_tasks.active_tasks()
+    }
 
     pub fn begin_request(&self, id: RequestId) -> CancellationToken {
         self.requests.begin(id)
