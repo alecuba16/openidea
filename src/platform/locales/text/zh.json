@@ -13758,5 +13758,7 @@
   "There are local changes that can potentially intersect with merge changes.\nDo you want to continue?": "有本地更改可能会与合并的更改相交。\n要继续吗？",
   "There are local changes that will intersect with merge changes.\nDo you want to continue?": "有本地更改会与合并的更改相交。\n要继续吗？",
   "The following file(s) have local changes that will intersect with merge changes:": "以下文件的本地更改会与合并的更改相交：",
-  "{title}, Local Changes Intersection": "{title}，本地更改相交"
+  "{title}, Local Changes Intersection": "{title}，本地更改相交",
+  "Quick Manual Select": "快速手动选择",
+  "Select With Pre-Filter": "预过滤后选择"
 }

@@ -9085,5 +9085,7 @@
   "There are local changes that can potentially intersect with merge changes.\nDo you want to continue?": "There are local changes that can potentially intersect with merge changes.\nDo you want to continue?",
   "There are local changes that will intersect with merge changes.\nDo you want to continue?": "There are local changes that will intersect with merge changes.\nDo you want to continue?",
   "The following file(s) have local changes that will intersect with merge changes:": "The following file(s) have local changes that will intersect with merge changes:",
-  "{title}, Local Changes Intersection": "{title}, Local Changes Intersection"
+  "{title}, Local Changes Intersection": "{title}, Local Changes Intersection",
+  "Quick Manual Select": "Quick Manual Select",
+  "Select With Pre-Filter": "Select With Pre-Filter"
 }
