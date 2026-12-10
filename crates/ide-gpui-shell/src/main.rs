@@ -2656,6 +2656,15 @@ impl Shell {
                     .map(|s| (s.name, s.pattern))
                     .collect::<Vec<_>>()
             });
+            // markDirectory.ts currentRoots' data: the project structure
+            // settings the row-level Mark File as menu decides on.
+            let tree2 = tree.clone();
+            let host2 = ide_gpui::platform::ipc::host(cx);
+            let runtime2 = host2.runtime.clone();
+            let structure = runtime2.spawn_blocking(move || {
+                ide_host::ops::project::settings_get(&host2, ide_gpui::platform::window::WindowRegistry::MAIN)
+                    .project_structure
+            });
             cx.spawn_in(window, async move |this, cx| {
                 if let Ok(scopes) = result.await {
                     this.update_in(cx, |shell: &mut Shell, _window, cx| {
@@ -2664,6 +2673,9 @@ impl Shell {
                         }
                     })
                     .ok();
+                }
+                if let Ok(ps) = structure.await {
+                    tree2.update(cx, |tree, cx| tree.set_project_structure(ps, cx));
                 }
             })
             .detach();
@@ -2803,6 +2815,12 @@ impl Shell {
                 // on its own settings refresh.
                 shell.set_tab_file_color(path.clone(), color.as_deref(), window, cx);
                 let _ = dir;
+            }
+            ProjectTreeEvent::MarkFileExclusion { path, excluded } => {
+                // markDirectory.ts markDirectories over the single file
+                // (languageSettings.ts markFolder with role excluded/null):
+                // the projectStructure.excluded list's settings write.
+                shell.set_file_exclusion(path.clone(), *excluded, cx);
             }
             ProjectTreeEvent::OptionChanged | ProjectTreeEvent::ExpandSelectedDone => {
                 // The tree repaints itself; nothing shell-side to do
@@ -12593,6 +12611,47 @@ impl Shell {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// markDirectory.ts markDirectories (files) + loadSettings: the
+    /// `projectStructure.excluded` write (markFolder: mark/unmark, sorted),
+    /// then the tree's cached structure refreshes from the same read.
+    fn set_file_exclusion(&mut self, path: PathBuf, excluded: bool, cx: &mut Context<Self>) {
+        let Some(rel) = self.project_relative_path_of(cx, &path) else { return };
+        let rel = ide_workspace::roots::normalize(&rel);
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result = runtime.spawn_blocking(move || {
+            let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
+            let mut list = settings.project_structure.excluded.clone();
+            list.retain(|x| ide_workspace::roots::normalize(x) != rel);
+            if excluded {
+                list.push(rel);
+                list.sort();
+            }
+            let raw = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+            ide_host::ops::project::settings_set(
+                &host,
+                WindowRegistry::MAIN,
+                SettingsScope::Project,
+                "projectStructure.excluded".to_string(),
+                raw,
+            )
+            .map(|_| settings.project_structure)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(this) = this.upgrade() {
+                if let Ok(next) = result.await.map_err(|_| ()).and_then(|r| r.map_err(|_| ())) {
+                    this.update(cx, |shell: &mut Shell, cx| {
+                        if let ShellState::Ready { tree, .. } = &shell.state {
+                            tree.update(cx, |tree, cx| tree.set_project_structure(next, cx));
+                        }
+                    });
+                }
+            }
         })
         .detach();
         cx.notify();
