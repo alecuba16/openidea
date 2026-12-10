@@ -4838,6 +4838,7 @@
   "{count} tests": "{count} tests",
   "Discovering tests…": "Discovering tests…",
   "No .NET test projects": "No .NET test projects",
+  "No tests": "No tests",
   "Unit Tests": "Unit Tests",
   "build failed": "build failed",
   "Select a test to see its output": "Select a test to see its output",

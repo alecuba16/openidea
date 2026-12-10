@@ -718,6 +718,13 @@ struct Shell {
     /// The Unit Tests tool window pane (run/index.ts:619-627
     /// "unitTests", bottom slot, stripe "onUse"), built on first show.
     unit_tests_window: Option<Entity<ide_gpui_shell::unit_tests::UnitTestsPane>>,
+    /// The running unit test discovery's generation (discover's
+    /// `generation`, unitTests.ts:85): a Stop or new Refresh invalidates
+    /// older results.
+    unit_tests_generation: u64,
+    /// The running discovery's cancel RequestIds (unitTests.ts:83
+    /// `requests`), cancelled by Stop.
+    unit_tests_requests: Vec<ide_core::RequestId>,
     /// The Coverage tool window shell (z6-30), built on first show.
     coverage_window: Option<Entity<ide_gpui_shell::coverage::CoveragePane>>,
     /// run.coverage's pending exit slot: the run pane's Exited event fills
@@ -3374,6 +3381,15 @@ impl Shell {
                 pane.update(cx, |pane, cx| pane.set_loading(cx));
                 self.load_unit_tests(Some(pane), cx);
             }
+            ide_gpui_shell::unit_tests::UnitTestsEvent::Stop => {
+                // stopDiscovery (unitTests.ts:142): cancel the running
+                // discoveries and mark every project done.
+                self.unit_tests_generation += 1;
+                self.unit_tests_requests.clear();
+                pane.update(cx, |pane, cx| {
+                    pane.stop_discovery(cx);
+                });
+            }
         }
     }
 
@@ -3525,33 +3541,94 @@ impl Shell {
         .detach();
     }
 
-    /// Loads the test projects (discover, unitTests.ts:87): the
-    /// detected configs' dotnet-test rows. `pane` set keeps the pane
-    /// posted (its first load and every Refresh); without one (the
-    /// run_configs watch) the load only refreshes the Run pane's list.
+    /// Loads the test projects (discover, unitTests.ts:87): the detected
+    /// configs' dotnet-test rows, then each project's tests through
+    /// `run_dotnet_discover_tests`, one at a time (discover's loop,
+    /// unitTests.ts:119: they share referenced projects' outputs). `pane`
+    /// set keeps the pane posted (its first load and every Refresh);
+    /// without one (the run_configs watch) the load only refreshes the
+    /// Run pane's list.
     fn load_unit_tests(
         &mut self,
         pane: Option<Entity<ide_gpui_shell::unit_tests::UnitTestsPane>>,
         cx: &mut Context<Self>,
     ) {
         let host = ide_gpui::platform::ipc::host(cx);
+        // discover's `generation` (unitTests.ts:85): this load's results
+        // land only while it stays current.
+        self.unit_tests_generation += 1;
+        let generation = self.unit_tests_generation;
+        self.unit_tests_requests.clear();
+        let Some(pane) = pane else { return };
         cx.spawn(async move |this, cx| {
             let inner = host.clone();
             let configs = host.blocking(move || ide_host::ops::run::configs(&inner, WindowRegistry::MAIN)).await;
-            let _ = this.update(cx, move |_shell: &mut Shell, cx| {
-                match configs {
-                    Ok(configs) => {
-                        if let Some(pane) = &pane {
-                            pane.update(cx, |pane, cx| pane.configs_updated(configs, cx));
-                        }
-                    }
-                    Err(e) => {
-                        if let Some(pane) = &pane {
-                            pane.update(cx, |pane, cx| pane.load_failed(e.to_string(), cx));
-                        }
-                    }
-                }
+            let Ok(configs) = configs else {
+                let error = configs.err().map(|e| e.to_string()).unwrap_or_default();
+                let _ = this.update(cx, move |_shell: &mut Shell, cx| {
+                    pane.update(cx, |pane, cx| pane.load_failed(error, cx));
+                });
+                return;
+            };
+            let pane_clone = pane.clone();
+            let _ = this.update(cx, move |shell: &mut Shell, cx| {
+                shell.unit_tests_requests = Vec::new();
+                pane_clone.update(cx, |pane, cx| pane.configs_updated(configs, cx));
                 cx.notify();
+            });
+            let projects: Vec<(String, String)> = pane.read_with(cx, |pane, _| pane.row_ids());
+            for (project, framework) in projects {
+                let request = ide_gpui::platform::ipc::next_request_id();
+                let _ = this.update(cx, |shell: &mut Shell, _| {
+                    shell.unit_tests_requests.push(request);
+                });
+                let inner = host.clone();
+                let call_project = project.clone();
+                let call_framework = framework.clone();
+                let found = host
+                    .runtime
+                    .spawn(async move {
+                        ide_host::ops::run::commands::run_dotnet_discover_tests(
+                            &inner,
+                            WindowRegistry::MAIN,
+                            call_project,
+                            call_framework,
+                            false,
+                            request,
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
+                let _ = this.update(cx, |shell: &mut Shell, cx| {
+                    shell.unit_tests_requests.retain(|r| *r != request);
+                    if shell.unit_tests_generation != generation {
+                        return;
+                    }
+                    match found {
+                        Ok(found) => {
+                            let tests = found.error.is_none().then_some(found.tests.clone());
+                            pane.update(cx, |pane, cx| {
+                                pane.discovery_updated(
+                                    &project,
+                                    found.target_path.clone(),
+                                    found.error.clone(),
+                                    tests,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(e) => pane.update(cx, |pane, cx| {
+                            pane.discovery_updated(&project, String::new(), Some(e.to_string()), None, cx);
+                        }),
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, move |shell: &mut Shell, cx| {
+                if shell.unit_tests_generation == generation {
+                    pane.update(cx, |pane, cx| pane.discovery_finished(cx));
+                }
             });
         })
         .detach();
@@ -32735,6 +32812,8 @@ fn main() {
                         logcat_window: None,
                         nuget_window: None,
                         unit_tests_window: None,
+                        unit_tests_generation: 0,
+                        unit_tests_requests: Vec::new(),
                         coverage_window: None,
                         coverage_exit_code: Arc::default(),
                         coverage_exit_wake: None,
@@ -33881,6 +33960,8 @@ mod tests {
             logcat_window: None,
             nuget_window: None,
             unit_tests_window: None,
+            unit_tests_generation: 0,
+            unit_tests_requests: Vec::new(),
             coverage_window: None,
             coverage_exit_code: Arc::default(),
             coverage_exit_wake: None,
