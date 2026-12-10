@@ -2863,6 +2863,7 @@ describe("batch import", () => {
     cwd: null,
     updatedMs: 0,
     inUse: false,
+    forkable: true,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -2979,9 +2980,16 @@ describe("fork external session", () => {
 
 describe("import sessions dialog", () => {
   const sessions = [
-    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
-    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
-    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
+    { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0, forkable: true },
+    { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0, forkable: true },
+    {
+      provider: "jcode",
+      sessionId: "session_one",
+      title: "Parser fix",
+      cwd: "/work/app",
+      updatedMs: 0,
+      forkable: true,
+    },
   ];
   const third = {
     provider: "claude",
@@ -2990,6 +2998,7 @@ describe("import sessions dialog", () => {
     cwd: "/work/api",
     updatedMs: 0,
     inUse: false,
+    forkable: true,
   };
   const open = () => {
     render(<ImportSessionsOverlay />);
