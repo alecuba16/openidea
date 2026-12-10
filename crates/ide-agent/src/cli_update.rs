@@ -320,6 +320,10 @@ fn maintain(
     }
     let offer = AgentCliOffer { current, latest, prefix: prefix.to_owned() };
     if !installation.writable()? {
+        // This branch never produces InstallManaged or a populated Unmanaged:
+        // detect_cli_version/install_managed_version are absent here, unlike
+        // upstream cli_update.rs:404/410/419/423, so the managed-install UI
+        // branches in registry.rs are unreachable on this branch.
         return Ok(Permission {
             current: offer.current,
             latest: offer.latest,
