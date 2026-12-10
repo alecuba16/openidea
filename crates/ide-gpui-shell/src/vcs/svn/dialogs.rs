@@ -143,6 +143,11 @@ pub struct SvnOverlay {
     // Browser
     browser_root: String,
     browser_roots: Vec<String>,
+    /// The browser's effective revision (effectiveRev, svnBrowser.tsx:113):
+    /// the revision its listings and history read; empty = HEAD. The browser
+    /// has no revision bar yet, so this stays empty and Checkout opens on
+    /// the HEAD strategy, as the TS does with no revision typed.
+    browser_revision: String,
     browser_expanded: HashSet<String>,
     browser_children: Vec<(String, Vec<ops::SvnRemoteEntry>)>,
     browser_selected: Option<(String, bool)>,
@@ -293,6 +298,7 @@ impl SvnOverlay {
             _eligible: None,
             browser_root: String::new(),
             browser_roots: Vec::new(),
+            browser_revision: String::new(),
             browser_expanded: HashSet::new(),
             browser_children: Vec::new(),
             browser_selected: None,
@@ -863,8 +869,19 @@ impl SvnOverlay {
     pub fn checkout_open(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.checkout_url = normalize_url(&url);
         self.error = None;
+        // The browser's effective revision seeds the Specified strategy
+        // (svnBrowser.tsx:166 passes effectiveRev into askSvnCheckout;
+        // svnCheckout.tsx:628-633: non-empty and not HEAD checks the radio
+        // and fills the revision field).
+        let seeded = self.browser_revision.trim().to_string();
+        let has_seeded = !seeded.is_empty() && !seeded.eq_ignore_ascii_case("HEAD");
+        self.checkout_specified = has_seeded;
+        if has_seeded {
+            self.revision_input.update(cx, |state, cx| state.set_value(seeded, window, cx));
+        }
         // Destination Directory (chooseCheckoutDirectory, svnCheckout.tsx:818-824):
-        // the OS picker runs before the async work (clone.rs's create_repository shape).
+        // the OS picker runs before the async work
+        // (clone.rs:232-236 create_repository's shape).
         let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
             files: false,
             directories: true,

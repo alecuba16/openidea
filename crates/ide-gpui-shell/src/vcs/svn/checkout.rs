@@ -13,8 +13,10 @@ use super::core::normalize_url;
 use ide_host::ops::svn as ops;
 
 /// svn's `--depth` values, as the checkout's DepthCombo names them
-/// (CHECKOUT_DEPTHS, svnCheckout.tsx:536-539); `infinity` first, the
-/// dialog's default (svnCheckout.tsx:637).
+/// (CHECKOUT_DEPTHS, svnCheckout.tsx:553-557); `infinity` first because
+/// it is the dialog's default selection (svnCheckout.tsx:648), which the
+/// port's row(0) reproduces. The TS lists them empty-first; only the
+/// default differs, no user-visible difference.
 pub const CHECKOUT_DEPTH_KEYS: [&str; 4] = ["infinity", "immediates", "files", "empty"];
 
 /// `dir.split(/[/\\]+/).filter(Boolean)` (segmentsOf, svnCheckout.tsx:36).
@@ -155,7 +157,9 @@ pub fn checkout_relative_path(url: &str, repository_root: Option<&str>) -> Strin
 }
 
 /// Whether `url` is a URL svn could take (validRepositoryUrl,
-/// svnCheckout.tsx:119: IntelliJ's "Could not parse url" check).
+/// svnCheckout.tsx:119: IntelliJ's "Could not parse url" check). No port
+/// consumer yet: it serves the repository-location manager
+/// (svnLocations.ts), a declared gap alongside the browser's locations list.
 pub fn valid_repository_url(url: &str) -> bool {
     let trimmed = url.trim();
     let Some((scheme, rest)) = trimmed.split_once("://") else { return false };
