@@ -363,6 +363,8 @@ struct Shell {
     about_dialog: Option<Entity<ide_gpui_shell::overlays::about::AboutDialog>>,
     /// help.keymapReference's sheet (KeymapReference.tsx's overlay).
     keymap_reference_dialog: Option<Entity<ide_gpui_shell::overlays::keymap_reference::KeymapReferenceDialog>>,
+    /// vim.actionList's overlay (ActionList.tsx's dialog).
+    vim_action_list_dialog: Option<Entity<ide_gpui_shell::overlays::vim_action_list::VimActionListDialog>>,
     /// app.checkForUpdates' in-flight check (updates.tsx's `checking`
     /// singleton): a second click joins the running check.
     update_check: Option<Task<()>>,
@@ -8538,6 +8540,65 @@ impl Shell {
         })
         .detach();
         self.keymap_reference_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// vim.actionList (ActionList.tsx, vim/index.ts:100-105): the
+    /// Action List overlay over the registry rows and the effective
+    /// bindings (the same walk open_keymap_reference does), with the
+    /// IDEA_ACTIONS mapping (idea_actions.rs) as the IDEA id column.
+    fn open_vim_action_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_gpui_shell::overlays::vim_action_list::{VimActionListDialog, VimActionListEvent, VimActionRow};
+        if self.vim_action_list_dialog.is_some() {
+            return;
+        }
+        let registry = ide_gpui::platform::actions::registry(cx);
+        let settings = ide_host::ops::project::settings_get_global(&ide_gpui::platform::ipc::host(cx));
+        let draft = ide_gpui_shell::settings::keymap_page::draft_from_settings(&settings);
+        // effectiveBindings (ActionList.tsx:67-72) over the live keymap.
+        let mut bindings: Vec<(String, Vec<String>)> = Vec::new();
+        registry.all_sorted(|a| {
+            let keys = ide_gpui_shell::settings::keymap_page::resolve_bindings(&draft, &a.id);
+            if !keys.is_empty() {
+                bindings.push((a.id.clone(), keys));
+            }
+        });
+        let rows: Vec<VimActionRow> = registry.all_sorted(|a| VimActionRow {
+            id: a.id.clone(),
+            title: a.title(),
+            category: a.category.clone(),
+            keywords: a.keywords(),
+            hidden: a.hidden,
+            keymap: a.keymap,
+        });
+        let idea_ids: Vec<(String, String)> = ide_gpui_shell::idea_actions::IDEA_ACTIONS
+            .iter()
+            .map(|(idea, id)| (idea.to_string(), id.to_string()))
+            .collect();
+        let dialog = cx.new(|cx| VimActionListDialog::new(rows, &idea_ids, bindings, String::new(), window, cx));
+        cx.subscribe_in(&dialog, window, |shell, _, event: &VimActionListEvent, window, cx| match event {
+            VimActionListEvent::Closed => {
+                shell.vim_action_list_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            VimActionListEvent::RunAction(id) => {
+                shell.vim_action_list_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                // executeAction after close (ActionList.tsx:135-138).
+                let ctx = ide_gpui::platform::key_adapter::with_context(cx, |live| live.snapshot()).unwrap_or_default();
+                if let Err(e) = ide_gpui::platform::actions::execute_action(cx, id, &ctx) {
+                    tracing::warn!("vim action list run {id}: {e:?}");
+                }
+            }
+            VimActionListEvent::CopyAndClose => {
+                shell.vim_action_list_dialog = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.vim_action_list_dialog = Some(dialog);
         cx.notify();
     }
 
@@ -25003,6 +25064,7 @@ impl Shell {
                 }
                 cx.notify();
             }
+            A::OpenVimActionList => self.open_vim_action_list(window, cx),
             A::OpenVimSettings => {
                 self.open_settings_page(ide_gpui_shell::settings::model::PageId::EditorVim, window, cx)
             }
@@ -31098,6 +31160,11 @@ impl Render for Shell {
                     .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
+                self.vim_action_list_dialog
+                    .clone()
+                    .map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
+            )
+            .children(
                 self.askpass_dialog.clone().map(|dialog| div().absolute().top_0().left_0().size_full().child(dialog)),
             )
             .children(
@@ -32286,6 +32353,7 @@ fn main() {
                         new_popup: None,
                         about_dialog: None,
                         keymap_reference_dialog: None,
+                        vim_action_list_dialog: None,
                         update_check: None,
                         cli_run: None,
                         askpass_dialog: None,
@@ -33409,6 +33477,7 @@ mod tests {
             new_popup: None,
             about_dialog: None,
             keymap_reference_dialog: None,
+            vim_action_list_dialog: None,
             update_check: None,
             cli_run: None,
             askpass_dialog: None,
