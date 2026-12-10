@@ -9127,5 +9127,10 @@
   "Quick Manual Select": "Quick Manual Select",
   "Select With Pre-Filter": "Select With Pre-Filter",
   "Exception types": "Exception types",
-  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these."
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+  "Aspire Dashboard is ready": "Aspire Dashboard is ready",
+  "Open Dashboard": "Open Dashboard",
+  "Find by main class": "Find by main class",
+  "Runtime classpath of the module": "Runtime classpath of the module",
+  "Default (the module's JDK)": "Default (the module's JDK)"
 }
