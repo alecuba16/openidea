@@ -9127,5 +9127,14 @@
   "Quick Manual Select": "Quick Manual Select",
   "Select With Pre-Filter": "Select With Pre-Filter",
   "Exception types": "Exception types",
-  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these."
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+  "List {paths}": "List {paths}",
+  "Read {paths}": "Read {paths}",
+  "Count lines in {paths}": "Count lines in {paths}",
+  "Search {paths}": "Search {paths}",
+  "Check Git status": "Check Git status",
+  "Read first {count} lines of {paths}": "Read first {count} lines of {paths}",
+  "Shell script": "Shell script",
+  "current folder": "current folder",
+  "Background tasks · {count} running": "Background tasks · {count} running"
 }
