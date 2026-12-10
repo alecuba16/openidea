@@ -751,6 +751,9 @@ pub struct ProjectTree {
     /// pattern, appended to the pane menu after a separator. The shell feeds
     /// them (a settings read is not free at menu build).
     user_scopes: Vec<(String, String)>,
+    /// The project's `projectStructure` settings (markDirectory.ts
+    /// currentRoots' data): None until the shell loads them.
+    project_structure: Option<ide_core::settings::ProjectStructureSettings>,
     scratch_rows: Vec<Row>,
 }
 
@@ -841,6 +844,14 @@ pub enum ProjectTreeEvent {
     /// Open in Associated Application (contextMenu.ts:396,
     /// actions.ts:579): the OS opener on the row's file.
     OpenWithAssociatedApp(PathBuf),
+    /// Mark File as › Excluded / Cancel Exclusion pick (markDirectory.ts
+    /// markFileMenu over markDirectories): `excluded` true marks the file,
+    /// false unmarks it. The shell owns the `projectStructure.excluded`
+    /// settings write.
+    MarkFileExclusion {
+        path: PathBuf,
+        excluded: bool,
+    },
     /// Select Opened File (HeaderActions.tsx:116, selectInProjectView): the
     /// active editor's file revealed in the tree. The header button drains
     /// through RunAction (project.selectOpenedFile); the shell supplies the
@@ -849,6 +860,29 @@ pub enum ProjectTreeEvent {
     /// Expand Selected finished (the tree expanded and listed everything
     /// reachable); the shell may steal focus per autoscrollToSource.
     ExpandSelectedDone,
+}
+
+/// markDirectory.ts markFileMenu's decision over one in-project file:
+/// None when no structure is loaded or a containing folder is already
+/// excluded (rootFor's kind excluded), Some(true) when the file itself is
+/// excluded (Cancel Exclusion), Some(false) when not (Excluded). Reads the
+/// user marks only (effectiveRoots minus detected roots); detected roots
+/// are unknown tree-side, and the user-driven flows decide on marks.
+pub fn file_exclusion_state_of(ps: Option<&ide_core::settings::ProjectStructureSettings>, rel: &str) -> Option<bool> {
+    let ps = ps?;
+    let rel = ide_workspace::roots::normalize(rel);
+    if ps.excluded.iter().any(|p| ide_workspace::roots::normalize(p) == rel) {
+        return Some(true);
+    }
+    // The file's innermost containing root (languageSettings.ts rootFor):
+    // only excluded folders hide the menu; other roles stay markable.
+    let excluded_parent = ps.excluded.iter().map(|p| ide_workspace::roots::normalize(p)).any(|root| {
+        root.is_empty() || (rel != root && (rel.starts_with(&root) && rel.as_bytes().get(root.len()) == Some(&b'/')))
+    });
+    if excluded_parent {
+        return None;
+    }
+    Some(false)
 }
 
 /// The fs ops the tree's context menu drives, one per ide-host op the
@@ -917,6 +951,7 @@ impl ProjectTree {
             changed_files: Vec::new(),
             scope_files: Vec::new(),
             user_scopes: Vec::new(),
+            project_structure: None,
             scratch_rows: Vec::new(),
         };
         let root = tree.model.root().to_path_buf();
@@ -1190,6 +1225,21 @@ impl ProjectTree {
     pub fn set_changed_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.changed_files = paths;
         cx.notify();
+    }
+
+    /// The project structure the tree's row-level Mark File as menu
+    /// decides on (markDirectory.ts directoryGroups/currentRoots): the
+    /// effective `projectStructure` lists, host-loaded once at open and
+    /// refreshed on the shell's settings refresh.
+    pub fn set_project_structure(&mut self, ps: ide_core::settings::ProjectStructureSettings, cx: &mut Context<Self>) {
+        self.project_structure = Some(ps);
+        cx.notify();
+    }
+
+    /// markDirectory.ts markFileMenu's decision over one in-project file
+    /// (see [`file_exclusion_state_of`]).
+    pub fn file_exclusion_state(&self, rel: &str) -> Option<bool> {
+        file_exclusion_state_of(self.project_structure.as_ref(), rel)
     }
 
     /// The user scopes (scopes.ts userScopes): (name, pattern), in settings
@@ -1511,6 +1561,9 @@ impl ProjectTree {
                 "Delete from Server",
                 "Browse Remote Host",
                 "Compare File with Editor",
+                "Mark File as",
+                "Excluded",
+                "Cancel Exclusion",
                 "File Color",
             ];
             keys.iter().map(|k| (*k, tx.tx(k, &[]).to_string())).collect::<std::collections::BTreeMap<_, _>>()
@@ -1539,6 +1592,7 @@ impl ProjectTree {
         let new_label = labels["New"].clone();
         let tx = |k: &'static str| labels[k].clone();
         let path = row.path.clone();
+        let mark_path = row.path.clone();
         let is_dir = row.is_dir;
         let row_path_lower = row.path.to_string_lossy().to_ascii_lowercase();
         let is_dotnet_project_row = row_path_lower.ends_with(".csproj")
@@ -1567,14 +1621,42 @@ impl ProjectTree {
             }
         };
         let weak_menu = weak;
+        // markDirectory.ts markFileMenu: only files inside the project carry
+        // it; None also when the structure is not loaded or a containing
+        // folder is excluded.
+        let mark_file_state = if is_dir {
+            None
+        } else {
+            weak_menu.upgrade().and_then(|tree| {
+                let root = tree.read(cx).model.root().to_path_buf();
+                mark_path
+                    .strip_prefix(root)
+                    .ok()
+                    .and_then(|rel| tree.read(cx).file_exclusion_state(&rel.to_string_lossy().replace('\\', "/")))
+            })
+        };
         // contextMenu.ts:266: the New submenu over the row's folder.
         let menu = menu.submenu_with_icon(None, new_label, _window, cx, {
             let weak = weak_menu.clone();
             let path = path.clone();
             move |mut menu: PopupMenu, _window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>| {
-                let new_file = i18n::text_catalogs(cx).tx("New File", &[]);
-                let new_directory = i18n::text_catalogs(cx).tx("New Directory", &[]);
+                let tx = i18n::text_catalogs(cx);
+                let new_file = tx.tx("New File", &[]);
+                let new_directory = tx.tx("New Directory", &[]);
+                // app/index.ts:39-46 contributes project.newModule to the
+                // New group at order -100, labeled just "Module…" (the
+                // action keeps its full title elsewhere, #9322).
+                let module = tx.tx("Module…", &[]);
                 menu = menu
+                    .item(PopupMenuItem::new(module).on_click({
+                        let weak = weak.clone();
+                        move |_, _, cx| {
+                            weak.update(cx, |_, cx| {
+                                cx.emit(ProjectTreeEvent::RunAction("project.newModule".to_string()))
+                            })
+                            .ok();
+                        }
+                    }))
                     .item(PopupMenuItem::new(new_file).on_click({
                         let weak = weak.clone();
                         let path = path.clone();
@@ -1850,6 +1932,28 @@ impl ProjectTree {
             // registry row and its drain own the live context.
             .separator()
             .item(PopupMenuItem::new(tx("Compare File with Editor")).on_click(run_id("diff.compareFileWithEditor")))
+            // contextMenu.ts:496-499 markFileMenu (single file, in project,
+            // no virtual folder): Excluded when the file is not excluded,
+            // Cancel Exclusion when it is, hidden when a containing folder
+            // is excluded. The shell owns the projectStructure.excluded
+            // write on MarkFileExclusion.
+            .when(mark_file_state.is_some(), |menu| {
+                let weak = weak_menu.clone();
+                let path = mark_path.clone();
+                let excluded = mark_file_state.unwrap_or(false);
+                let label = if excluded { "Cancel Exclusion" } else { "Excluded" };
+                menu.submenu_with_icon(None, tx("Mark File as"), _window, cx, move |menu, _window, cx| {
+                    let item = i18n::text_catalogs(cx).tx(label, &[]);
+                    let weak = weak.clone();
+                    let path = path.clone();
+                    menu.item(PopupMenuItem::new(item).on_click(move |_, _window, cx| {
+                        weak.update(cx, |_, cx| {
+                            cx.emit(ProjectTreeEvent::MarkFileExclusion { path: path.clone(), excluded: !excluded })
+                        })
+                        .ok();
+                    }))
+                })
+            })
             // contextMenu.ts:531 fileColorMenu: the palette rows over the row's
             // own scope, Clear when one is set, then Edit File Colors…
             // (file.editColors opens the settings page). Only rows inside the
@@ -1954,6 +2058,7 @@ impl ProjectTree {
             "Delete from Server",
             "Browse Remote Host",
             "Compare File with Editor",
+            "Mark File as",
             "File Color",
         ]
     }
@@ -3086,6 +3191,22 @@ mod tests {
         assert_eq!(names, vec!["alpha", "beta.txt", "zeta.rs"]);
     }
 
+    /// markDirectory.ts markFileMenu's decision over the user's excluded
+    /// marks: Cancel Exclusion when marked, None under an excluded folder,
+    /// Some(false) (Excluded) otherwise.
+    #[test]
+    fn file_exclusion_state_marks_and_hides() {
+        let mut ps = ide_core::settings::ProjectStructureSettings::default();
+        ps.excluded = vec!["build/out.log".into(), "vendor".into()];
+        let ps = Some(ps);
+        assert_eq!(file_exclusion_state_of(ps.as_ref(), "build/out.log"), Some(true));
+        assert_eq!(file_exclusion_state_of(ps.as_ref(), "src/main.rs"), Some(false));
+        // rootFor's kind excluded hides the menu (markFileMenu null).
+        assert_eq!(file_exclusion_state_of(ps.as_ref(), "vendor/lib.rs"), None);
+        assert_eq!(file_exclusion_state_of(ps.as_ref(), "./build/out.log/"), Some(true));
+        assert_eq!(file_exclusion_state_of(None, "src/main.rs"), None);
+    }
+
     fn file_with(dir: &Path, name: &str, mtime_ms: f64) -> FileEntry {
         let mut e = entry(dir, name, EntryKind::File);
         e.mtime_ms = mtime_ms;
@@ -3409,6 +3530,7 @@ mod tests {
             "Reload Project Tree from Disk",
             "Copy Path",
             "Copy Reference",
+            "Mark File as",
             "File Color",
         ] {
             assert!(labels.contains(&key), "menu row {key} missing");
