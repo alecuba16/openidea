@@ -330,9 +330,10 @@ pub fn is_migration_file(name: &str, migration: &str) -> bool {
 }
 
 /// newestMigration (ef.ts:61-74) over the host's directory listing: a BFS
-/// of `dir` (skipping dot, `bin` and `obj` folders) for the newest
-/// `<timestamp>_<name>.(cs|fs|vb)` file of the Add run that just finished.
-/// One level of listing per queue pop, like the TS walk.
+/// of `dir` (skipping dot, `bin`, `obj` and `node_modules` folders, the
+/// ef.ts:69 skip set) for the newest `<timestamp>_<name>.(cs|fs|vb)` file
+/// of the Add run that just finished. One level of listing per queue pop,
+/// like the TS walk.
 pub async fn newest_migration_file(
     host: &std::sync::Arc<ide_host::Host>,
     dir: std::path::PathBuf,
@@ -346,7 +347,11 @@ pub async fn newest_migration_file(
             .ok()?;
         for entry in entries {
             if entry.kind == ide_vfs::EntryKind::Dir {
-                if !entry.name.starts_with('.') && entry.name != "bin" && entry.name != "obj" {
+                if !entry.name.starts_with('.')
+                    && entry.name != "bin"
+                    && entry.name != "obj"
+                    && entry.name != "node_modules"
+                {
                     queue.push(entry.path.into_path_buf());
                 }
             } else if is_migration_file(&entry.name, migration)

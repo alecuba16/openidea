@@ -13716,6 +13716,7 @@
   "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "浏览程序集使用 ilspycmd，以 .NET 工具方式安装（需要 .NET 10 SDK）。",
   "Loading assembly": "正在加载程序集",
   "Loading types…": "正在加载类型…",
+  "Loading was cancelled": "加载已取消",
   "Cannot open the assembly": "无法打开程序集",
   "This assembly defines no types": "此程序集未定义类型",
   "Machines": "机器",
