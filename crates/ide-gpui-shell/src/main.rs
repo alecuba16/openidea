@@ -14274,6 +14274,30 @@ impl Shell {
                         shell.refresh_notifications(cx);
                         cx.notify();
                     }
+                    SvnEvent::ConfirmDiscard { url } => {
+                        // The Discard confirm (svnCheckout.tsx discard):
+                        // the shell's prompt overlay answers, the overlay
+                        // drops the location when OK wins.
+                        let t = i18n::text_catalogs(cx);
+                        let title = t.tx("Discard Location", &[]).to_string();
+                        let message = t
+                            .tx("Would you like to discard the location '{url}'?", &[("url", url.as_str())])
+                            .to_string();
+                        let ok = t.tx("Discard", &[]).to_string();
+                        let spec =
+                            ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message).with_ok_label(ok);
+                        let discard_url = url.clone();
+                        self.open_prompt(
+                            spec,
+                            move |shell, _result, _window, cx| {
+                                let Some(overlay) = shell.svn_overlay.clone() else { return };
+                                overlay.update(cx, |overlay, cx| overlay.discard_location(discard_url.clone(), cx));
+                            },
+                            |_, _, _| {},
+                            window,
+                            cx,
+                        );
+                    }
                     SvnEvent::Closed => {
                         shell.svn_overlay = None;
                         shell.focus_editor_after_overlay(window, cx);

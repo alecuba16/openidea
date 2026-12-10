@@ -9155,5 +9155,21 @@
   "Open Dashboard": "Open Dashboard",
   "Find by main class": "Find by main class",
   "Runtime classpath of the module": "Runtime classpath of the module",
-  "Default (the module's JDK)": "Default (the module's JDK)"
+  "Default (the module's JDK)": "Default (the module's JDK)",
+  "Add Repository Location": "Add Repository Location",
+  "Add repository location": "Add repository location",
+  "Cannot save the repository locations": "Cannot save the repository locations",
+  "Choose Revision": "Choose Revision",
+  "Discard Location": "Discard Location",
+  "Discard": "Discard",
+  "Edit Location URL": "Edit Location URL",
+  "Edit Location URL…": "Edit Location URL…",
+  "No repository locations added.": "No repository locations added.",
+  "Repositories:": "Repositories:",
+  "Show/Hide Details": "Show/Hide Details",
+  "Would you like to discard the location '{url}'?": "Would you like to discard the location '{url}'?",
+  "Could not parse url": "Could not parse url",
+  "Repositories": "Repositories",
+  "Revisions": "Revisions",
+  "Recent repository URLs": "Recent repository URLs"
 }

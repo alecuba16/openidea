@@ -102,6 +102,12 @@ pub struct SvnSettings {
     pub config_dir: String,
     /// Configured trunk/branch locations keyed by normalized repository root URL or WC root.
     pub branch_configurations: std::collections::BTreeMap<String, SvnBranchConfig>,
+    /// Repository locations of Get from VCS / Browse Subversion Repository,
+    /// newest first (svnLocations.ts `urls`, `vcs.svn.checkoutUrls`).
+    pub checkout_urls: Vec<String>,
+    /// URLs typed into New Repository Location / Edit Location URL, newest
+    /// first, capped at 20 (svnLocations.ts `typed`, `vcs.svn.typedUrls`).
+    pub typed_urls: Vec<String>,
 }
 
 impl Default for SvnSettings {
@@ -114,6 +120,8 @@ impl Default for SvnSettings {
             use_custom_config_dir: false,
             config_dir: String::new(),
             branch_configurations: std::collections::BTreeMap::new(),
+            checkout_urls: Vec::new(),
+            typed_urls: Vec::new(),
         }
     }
 }
