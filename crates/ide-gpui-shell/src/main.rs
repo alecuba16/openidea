@@ -31745,8 +31745,10 @@ fn main() {
         // not the 106-icon default bundle: the default subset ships the
         // diagnostics icons but not the breakpoint glyphs (circle-dot,
         // circle-off, circle-dot-dashed, diamond), which would silently
-        // paint nothing in the gutter.
-        .with_assets(gpui_kit::assets::AllAssets::new(""))
+        // paint nothing in the gutter. BookmarkMnemonicAssets wraps it: the
+        // gutter's mnemonic glyphs (gutter.ts:29-35) are minted per
+        // character, the kit catalog has no per-character set.
+        .with_assets(ide_gpui_shell::gutter::BookmarkMnemonicAssets::new(gpui_kit::assets::AllAssets::new("")))
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             // Boot order (§2.4): kit -> window registry -> theme -> ipc (the
