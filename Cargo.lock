@@ -6736,10 +6736,12 @@ dependencies = [
 name = "ide-drag-out"
 version = "0.1.57"
 dependencies = [
+ "block2 0.6.2",
  "gtk",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
  "raw-window-handle",
  "tempfile",
  "windows 0.62.2",
