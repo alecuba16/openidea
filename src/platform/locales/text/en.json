@@ -9243,5 +9243,14 @@
   "CMake Install": "CMake Install",
   "Compose files": "Compose files",
   "Relative to the project; empty uses the project's default file.": "Relative to the project; empty uses the project's default file.",
-  "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"": "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\""
+  "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"": "Replaces old \"recursive\" option. \"Recursive\"=false is equivalent to \"immediates\", \"recursive\"=true is equivalent to \"infinity\"",
+  "Add Facet": "Add Facet",
+  "Deployment descriptor version": "Deployment descriptor version",
+  "Use existing descriptor": "Use existing descriptor",
+  "Creates a missing web.xml on Apply. Existing deployment descriptors are preserved.": "Creates a missing web.xml on Apply. Existing deployment descriptors are preserved.",
+  "Create the deployment descriptor inside the opened project": "Create the deployment descriptor inside the opened project",
+  "Hibernate": "Hibernate",
+  "JavaEE Application": "JavaEE Application",
+  "Kotlin": "Kotlin",
+  "Groovy": "Groovy"
 }

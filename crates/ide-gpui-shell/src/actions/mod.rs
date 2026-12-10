@@ -108,6 +108,10 @@ pub enum ShellAction {
     /// python.interpreterPopup's fallback: Settings › Languages &
     /// Frameworks › Python.
     OpenPythonSettings,
+    /// settings.projectStructure / file.projectStructure
+    /// (settings/index.ts:85/:101): the settings window's Project
+    /// Structure page (ProjectStructurePage.tsx modules + facets).
+    OpenProjectStructure,
     /// java.downloadJdk (platform/jdk.ts:11 DOWNLOAD_JDK_ACTION):
     /// the Download JDK dialog (DownloadJdkDialog.tsx).
     OpenDownloadJdkDialog,
@@ -7985,9 +7989,19 @@ fn install_f1_registry(cx: &App) {
     // coverage.manageReports (coverage/index.ts:67): the coverage report
     // manager overlay; no coverage surface exists in the shell.
     register(cx, hidden_spec_when("coverage.manageReports", "Manage Coverage Reports…", "projectOpen"));
-    // file.projectStructure (settings/index.ts:100): the Project Structure
-    // dialog; the port has no module/facet model to structure.
-    register(cx, hidden_spec("file.projectStructure", "Project Structure…"));
+    // file.projectStructure (settings/index.ts:100): the Project
+    // Structure dialog, the settings window's Project Structure page
+    // (same overlay host as settings.projectStructure below).
+    register(
+        cx,
+        spec(
+            "file.projectStructure",
+            "Project Structure…",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenProjectStructure,
+        ),
+    );
     // file.saveAs (project-tree/actions.ts:505): Save All with a path pick;
     // the port has no save-as dialog, the drain chains the save sweep
     // (the same honesty as SaveActiveDoc's arm).
@@ -8975,22 +8989,27 @@ fn install_settings_chrome(cx: &App) {
     // page-arg arm, so the rows open the window's top (flagged).
     register(cx, spec("settings.keymap", "Keymap…", None, None, ShellAction::OpenSettings));
     register(cx, spec("settings.appearance", "Appearance…", None, None, ShellAction::OpenSettings));
-    // settings.projectStructure: TS hosts the Project Structure dialog
-    // under this overlay id; the port has no Project Structure page, so
-    // the dialog's strings (ProjectStructurePage.tsx "Add Facet",
-    // "Deployment descriptor version", "Use existing descriptor",
-    // "Creates a missing web.xml on Apply. Existing deployment descriptors
-    // are preserved.", projectFacets.ts "Create the deployment descriptor
-    // inside the opened project", "Hibernate", "JavaEE Application") stay
-    // unported with it, the file.projectStructure row carries the same
-    // notice.
-    register(cx, hidden_spec("settings.projectStructure", "Project Structure…"));
+    // settings.projectStructure (settings/index.ts:85): TS hosts the
+    // Project Structure dialog under this overlay id; the port's
+    // settings window opens its Project Structure page
+    // (ProjectStructurePage.tsx modules + facets).
+    register(
+        cx,
+        spec(
+            "settings.projectStructure",
+            "Project Structure…",
+            Some("projectOpen"),
+            None,
+            ShellAction::OpenProjectStructure,
+        ),
+    );
     // settings.assignShortcut (settings/index.ts:120-127): hidden, arg
     // carries the action id; the port's keymap page owns shortcut editing
     // inline, no standalone assign dialog exists.
     register(cx, hidden_spec("settings.assignShortcut", "Assign Shortcut…"));
     // project.openModuleSettings (settings/index.ts:110-117): F4 on a
-    // module in the tree; same missing Project Structure surface.
+    // module in the tree; the Project Structure page exists but its
+    // module-target argument (projectStructureModule) is not carried.
     register(cx, hidden_spec_when("project.openModuleSettings", "Open Module Settings", "projectOpen"));
     // settings.presentationAssistant is an overlay host, not an action:
     // the visible toggle is view.togglePresentationAssistant
@@ -9132,7 +9151,6 @@ mod tests {
                 "settings.dialog",
                 "settings.keymap",
                 "settings.appearance",
-                "settings.projectStructure",
                 "settings.assignShortcut",
                 "project.openModuleSettings",
                 "workbench.customizeToolbar",
