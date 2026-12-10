@@ -14,6 +14,7 @@ mod cli;
 mod commands;
 #[cfg(debug_assertions)]
 mod dev;
+mod dictation;
 mod events;
 mod jump_list;
 #[cfg(any(target_os = "linux", test))]
