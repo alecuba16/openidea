@@ -10,6 +10,7 @@ pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod desktop_web_server;
 pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
@@ -157,6 +158,10 @@ pub struct Host {
     /// The built-in web server (Open In › Browser, the editor's browser bar). On a remote host the
     /// client forwards its ports.
     pub web: ide_web::WebServer,
+    /// The embedded web IDE server's manager (Settings › Tools › Web Server's
+    /// start/stop; src-tauri's DesktopWebServer, living here because the GPUI
+    /// shell has no src-tauri).
+    pub web_server: crate::desktop_web_server::DesktopWebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
     /// Tokens of the Jupyter servers notebooks run on, by server base URL.
@@ -304,6 +309,7 @@ impl Host {
             docker_tunnels: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),
+            web_server: Default::default(),
             global_settings,
             dependency_versions: Arc::new(ide_workspace::dependencies::VersionCache::new(
                 data_dir.join("cache/dependency-versions"),

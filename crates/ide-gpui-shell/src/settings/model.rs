@@ -155,6 +155,10 @@ pub enum PageId {
     ToolsRemoteDevelopment,
     /// Tools › SSH Configurations (ssh.ts:9).
     ToolsSshConfigurations,
+    /// Tools › Web Server (webServer.tsx:208's `tools.webServer`, order
+    /// 606): the embedded web IDE server's status and sign-in/bind
+    /// settings. A self-rendered page (the TS page's custom rows).
+    ToolsWebServer,
     /// Settings › Version Control › Shelf (vcs.tsx:1326).
     VcsShelf,
     /// Settings › Version Control › Issue Navigation (vcs.tsx:1344).
@@ -317,6 +321,7 @@ impl PageId {
             Self::ToolsDownloadSources => "Download Mirrors",
             Self::ToolsRemoteDevelopment => "Remote Development",
             Self::ToolsSshConfigurations => "SSH Configurations",
+            Self::ToolsWebServer => "Web Server",
             Self::VcsShelf => "Shelf",
             Self::VcsIssueNavigation => "Issue Navigation",
             Self::VcsMappings => "Directory Mappings",
@@ -384,6 +389,7 @@ impl PageId {
                 | Self::BuildDeploymentOptions
                 | Self::ToolsExternalTools
                 | Self::ToolsSshConfigurations
+                | Self::ToolsWebServer
                 | Self::VcsIssueNavigation
                 | Self::VcsMappings
                 | Self::HttpProxy
@@ -511,6 +517,7 @@ pub fn page_list() -> Vec<(PageId, &'static str)> {
         (PageId::ToolsExternalDiff, "External Diff Tools"),
         (PageId::ToolsRemoteDevelopment, "Remote Development"),
         (PageId::ToolsSshConfigurations, "SSH Configurations"),
+        (PageId::ToolsWebServer, "Web Server"),
         (PageId::VcsShelf, "Shelf"),
         (PageId::VcsIssueNavigation, "Issue Navigation"),
         (PageId::VcsMappings, "Directory Mappings"),
@@ -814,6 +821,27 @@ pub fn search_labels(page: PageId) -> Vec<&'static str> {
             "Save password",
             "Save passphrase",
             "Test Connection",
+        ],
+        // webServer.tsx:212 keywords plus the status words the TS test
+        // checks (start, stop, status, running).
+        PageId::ToolsWebServer => vec![
+            "web",
+            "browser",
+            "login",
+            "credentials",
+            "token",
+            "headless",
+            "openidea-server",
+            "port",
+            "host",
+            "start",
+            "stop",
+            "status",
+            "running",
+            "Username",
+            "Password",
+            "Access token",
+            "Sign-in",
         ],
         PageId::BuildDeployment => vec![
             "local",
@@ -3967,6 +3995,7 @@ pub fn active_page_rows(page: PageId) -> Vec<SettingsRow> {
         PageId::Appearance => appearance_rows(),
         PageId::PresentationAssistant => presentation_assistant_rows(),
         PageId::HttpProxy => vec![],
+        PageId::ToolsWebServer => vec![],
         PageId::SettingsSync => settings_sync_rows(),
         PageId::ProjectTrust => vec![],
         PageId::Notifications => notifications_rows(),
@@ -5650,8 +5679,8 @@ mod tests {
         let all = page_list();
         assert_eq!(
             all.len(),
-            201,
-            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the .NET page, the four language pages, the six agents pages, HTTP Proxy, Settings Sync, Project Structure, the build pages with Gradle, Maven and Deployment, the six Tools pages, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
+            202,
+            "Appearance, Presentation Assistant, Behavior, Notifications, Keymap, Editor with its depth pages, Postfix Completion, File and Code Templates, Live Templates and TODO, Vim, Plugins, File Types, Version Control, Terminal, Database, MCP Server, the Python pages, the .NET page, the four language pages, the six agents pages, HTTP Proxy, Settings Sync, Project Structure, the build pages with Gradle, Maven and Deployment, the six Tools pages plus Web Server, the VCS subpages, File Encodings, Inspections, the sixteen language/formatter pages plus Language Servers, Code Style, Other File Types and the 94 Code Style language pages, plus Project Trust, plus Color Scheme, plus Plugins"
         );
         assert_eq!(all[0], (PageId::Appearance, "Appearance"));
         assert_eq!(all[1], (PageId::PresentationAssistant, "Presentation Assistant"));
@@ -5725,22 +5754,23 @@ mod tests {
         assert_eq!(all[74], (PageId::ToolsExternalDiff, "External Diff Tools"));
         assert_eq!(all[75], (PageId::ToolsRemoteDevelopment, "Remote Development"));
         assert_eq!(all[76], (PageId::ToolsSshConfigurations, "SSH Configurations"));
-        assert_eq!(all[77], (PageId::VcsShelf, "Shelf"));
-        assert_eq!(all[80], (PageId::EditorFileEncodings, "File Encodings"));
-        assert_eq!(all[81], (PageId::EditorInspections, "Inspections"));
-        assert_eq!(all[86], (PageId::VcsSvn, "Subversion"));
+        assert_eq!(all[77], (PageId::ToolsWebServer, "Web Server"));
+        assert_eq!(all[78], (PageId::VcsShelf, "Shelf"));
+        assert_eq!(all[81], (PageId::EditorFileEncodings, "File Encodings"));
+        assert_eq!(all[82], (PageId::EditorInspections, "Inspections"));
+        assert_eq!(all[87], (PageId::VcsSvn, "Subversion"));
         // then Code Style, Other File Types and the 94 language pages.
-        assert_eq!(all[87], (PageId::Flutter, "Flutter"));
-        assert_eq!(all[88], (PageId::Markdown, "Markdown"));
-        assert_eq!(all[89], (PageId::JsonSchemas, "JSON Schema Mappings"));
-        assert_eq!(all[90], (PageId::LanguagesServers, "Language Servers"));
-        assert_eq!(all[91], (PageId::Prettier, "Prettier"));
-        assert_eq!(all[103], (PageId::TypeScript, "TypeScript"));
-        assert_eq!(all[104], (PageId::Zig, "Zig"));
-        assert_eq!(all[105], (PageId::EditorCodeStyle, "Code Style"));
-        assert_eq!(all[106], (PageId::EditorCodeStyleOther, "Other File Types"));
-        assert_eq!(all[107], (PageId::CodeStyleLanguage(0), "Arduino"));
-        assert_eq!(all[200], (PageId::CodeStyleLanguage(93), "Zig"));
+        assert_eq!(all[88], (PageId::Flutter, "Flutter"));
+        assert_eq!(all[89], (PageId::Markdown, "Markdown"));
+        assert_eq!(all[90], (PageId::JsonSchemas, "JSON Schema Mappings"));
+        assert_eq!(all[91], (PageId::LanguagesServers, "Language Servers"));
+        assert_eq!(all[92], (PageId::Prettier, "Prettier"));
+        assert_eq!(all[104], (PageId::TypeScript, "TypeScript"));
+        assert_eq!(all[105], (PageId::Zig, "Zig"));
+        assert_eq!(all[106], (PageId::EditorCodeStyle, "Code Style"));
+        assert_eq!(all[107], (PageId::EditorCodeStyleOther, "Other File Types"));
+        assert_eq!(all[108], (PageId::CodeStyleLanguage(0), "Arduino"));
+        assert_eq!(all[201], (PageId::CodeStyleLanguage(93), "Zig"));
         assert_eq!(search_pages(""), all, "an empty query keeps every page");
         let hits = search_pages("editor");
         // Title match plus row-label matches (spec.ts:77 the label filter):

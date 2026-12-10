@@ -357,6 +357,9 @@ pub enum IdeEvent {
     FileApiConfirmDone {
         id: u64,
     },
+    /// The embedded web IDE server started or stopped (webServer.tsx's
+    /// `webServerStatusChanged` subscription).
+    WebServerStatusChanged,
     /// The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
     /// `dead`); `message` says why it failed to start or died.
     NotebookKernel {

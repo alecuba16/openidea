@@ -127,6 +127,10 @@ pub struct SettingsWindow {
     vcs_mappings_page: Option<gpui_kit::Entity<vcs_pages::MappingsPage>>,
     /// The HTTP Proxy page entity (httpProxy.tsx).
     http_proxy_page: Option<gpui_kit::Entity<system_pages::HttpProxyPage>>,
+    web_server_page: Option<gpui_kit::Entity<system_pages::WebServerPage>>,
+    /// The Web Server page's `webServerStatusChanged` subscription
+    /// (webServer.tsx:30 onIdeEvent), dropped when the page unmounts.
+    _web_server_events: Option<ide_gpui::platform::ipc::Subscription>,
     /// The Settings Sync page entity (settingsSync.tsx SyncNowRow).
     settings_sync_page: Option<gpui_kit::Entity<system_pages::SettingsSyncPage>>,
     /// The Notifications per-group section entity (behavior.tsx:894).
@@ -233,6 +237,8 @@ impl SettingsWindow {
             vcs_issue_navigation_page: None,
             vcs_mappings_page: None,
             http_proxy_page: None,
+            web_server_page: None,
+            _web_server_events: None,
             settings_sync_page: None,
             notifications_page: None,
             interpreters_page: None,
@@ -568,6 +574,52 @@ impl SettingsWindow {
         } else {
             None
         };
+        // The Web Server page mounts its entity the same way; its events
+        // ride the window's settings connection and the web_server ops.
+        self.web_server_page = if self.page == PageId::ToolsWebServer {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| system_pages::WebServerPage::new(&settings, window, cx));
+            cx.subscribe_in(&page, window, |this, _, event: &system_pages::SystemPageEvent, window, cx| {
+                this.commit_system_page(event, window, cx);
+            })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        // webServer.tsx:30: reload the status row when the server reports a
+        // new status (the start/stop ops emit it), and when a webServer*
+        // setting changes (the settingsChanged filter).
+        self._web_server_events = self.web_server_page.as_ref().and_then(|page| {
+            if !cx.has_global::<ide_gpui::platform::ipc::EventBus>() {
+                return None;
+            }
+            let weak = page.downgrade();
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let handler_notify = notify.clone();
+            let bus = cx.global::<ide_gpui::platform::ipc::EventBus>();
+            let subscription = bus.subscribe(
+                WindowRegistry::MAIN,
+                "webServerStatusChanged",
+                Arc::new(move |event: &ide_core::IdeEvent| {
+                    if matches!(event, ide_core::IdeEvent::WebServerStatusChanged) {
+                        handler_notify.notify_one();
+                    }
+                }),
+            );
+            cx.spawn(async move |_, cx| {
+                loop {
+                    notify.notified().await;
+                    if let Some(handle) = weak.upgrade() {
+                        let _ = handle.update(cx, |_, cx: &mut Context<system_pages::WebServerPage>| {
+                            cx.emit(system_pages::SystemPageEvent::WebServerLoad)
+                        });
+                    }
+                }
+            })
+            .detach();
+            Some(subscription)
+        });
         self.settings_sync_page = if self.page == PageId::SettingsSync {
             let settings = self.settings.clone();
             let page = cx.new(|cx| system_pages::SettingsSyncPage::new(&settings, window, cx));
@@ -1691,6 +1743,61 @@ impl SettingsWindow {
                 })
                 .detach();
             }
+            system_pages::SystemPageEvent::WebServerLoad => {
+                // webServer.tsx useStatus's load (web_server_status).
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let result = runtime.spawn_blocking(move || ide_host::ops::web::web_server_status(&host));
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.web_server_page.clone() {
+                            page.update(cx, |page, cx| page.status_updated(outcome, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::WebServerStatus(result) => {
+                if let Some(page) = self.web_server_page.clone() {
+                    page.update(cx, |page, cx| page.status_updated(result.clone(), cx));
+                }
+                cx.notify();
+            }
+            system_pages::SystemPageEvent::WebServerToggle => {
+                // ServerControl's toggle: start when stopped, stop when
+                // running (the page already flipped pending).
+                let host = ide_gpui::platform::ipc::host(cx);
+                let runtime = host.runtime.clone();
+                let running = self.web_server_page.as_ref().and_then(|page| page.read(cx).running()).unwrap_or(false);
+                let result = runtime.spawn_blocking(move || {
+                    if running {
+                        host.runtime.block_on(ide_host::ops::web::web_server_stop(&host))
+                    } else {
+                        host.runtime.block_on(ide_host::ops::web::web_server_start(&host)).map(|_| ())
+                    }
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let outcome = result.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                    let _ = this.update_in(cx, move |this: &mut SettingsWindow, _, cx| {
+                        if let Some(page) = this.web_server_page.clone() {
+                            match outcome {
+                                // done(): reload the status row.
+                                Ok(()) => page.update(cx, |page, cx| page.toggle_done(cx)),
+                                Err(message) => page.update(cx, |page, cx| page.toggle_failed(message, cx)),
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            system_pages::SystemPageEvent::WebServerOpenUrl(url) => {
+                // webServer.tsx's Open in Browser (web_open).
+                let url = url.clone();
+                let _ = ide_web::open(&url, None);
+            }
         }
     }
 
@@ -1808,6 +1915,9 @@ impl SettingsWindow {
     fn refresh_system_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.clone();
         if let Some(page) = self.http_proxy_page.clone() {
+            page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
+        }
+        if let Some(page) = self.web_server_page.clone() {
             page.update(cx, |page, cx| page.settings_updated(settings.clone(), window, cx));
         }
         if let Some(page) = self.settings_sync_page.clone() {
@@ -2441,6 +2551,7 @@ impl Render for SettingsWindow {
                                     .children(self.vcs_issue_navigation_page.iter().cloned())
                                     .children(self.vcs_mappings_page.iter().cloned())
                                     .children(self.http_proxy_page.iter().cloned())
+                                    .children(self.web_server_page.iter().cloned())
                                     .children(self.settings_sync_page.iter().cloned())
                                     .children(self.notifications_page.iter().cloned())
                                     .children(self.interpreters_page.iter().cloned())
