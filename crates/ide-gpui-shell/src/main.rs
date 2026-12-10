@@ -4037,6 +4037,11 @@ impl Shell {
             EditorPaneEvent::DefinitionChooserRequested { targets } => {
                 shell.open_definition_chooser(targets.clone(), window, cx);
             }
+            // springAopGutter.ts's openTargets popup: the same chooser with
+            // the AOP title and per-row advice detail.
+            EditorPaneEvent::AopChooserRequested { title, rows, targets } => {
+                shell.open_aop_chooser(title.clone(), rows.clone(), targets.clone(), window, cx);
+            }
             // code.quickDefinition: the popup overlay with the sliced targets.
             EditorPaneEvent::QuickDefinitionPopupRequested { targets } => {
                 shell.open_quick_definition_popup(targets.clone(), window, cx);
@@ -4421,6 +4426,46 @@ impl Shell {
             return;
         }
         let chooser = cx.new(|cx| DefinitionChooser::new(targets, window, cx));
+        cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
+            DefinitionChooserEvent::Chosen { path, line, col } => {
+                shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {
+                    path: path.clone(),
+                    line: *line,
+                    col: *col,
+                });
+                shell.open_editor_at(path.clone(), *line, *col, window, cx);
+                shell.definition_chooser = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+            DefinitionChooserEvent::Closed => {
+                shell.definition_chooser = None;
+                shell.focus_editor_after_overlay(window, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        chooser.update(cx, |chooser, cx| chooser.focus(window, cx));
+        self.definition_chooser = Some(chooser);
+        cx.notify();
+    }
+
+    /// springAopGutter.ts's openTargets popup: the same chooser overlay
+    /// with the AOP title (Navigate to AOP Advices / Advised Methods) and
+    /// the rows' labels as detail; a pick navigates like the definition
+    /// chooser's.
+    fn open_aop_chooser(
+        &mut self,
+        title: String,
+        rows: Vec<(String, String)>,
+        targets: Vec<GotoTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let chooser = cx.new(|cx| DefinitionChooser::new_titled(targets, title, rows, window, cx));
         cx.subscribe_in(&chooser, window, |shell, _, event: &DefinitionChooserEvent, window, cx| match event {
             DefinitionChooserEvent::Chosen { path, line, col } => {
                 shell.nav_history.record(ide_gpui_shell::navigation::CaretLocation {

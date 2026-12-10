@@ -231,6 +231,11 @@ impl<S: gpui_kit::gpui::AssetSource> gpui_kit::gpui::AssetSource for BookmarkMne
         {
             return Ok(Self::glyph(mnemonic).map(std::borrow::Cow::Owned));
         }
+        // The Spring AOP gutter icons (icons.tsx gutter-spring-aop-*), the
+        // shell's own SVGs the kit catalog has no copy of.
+        if let Some(bytes) = crate::editor::spring_aop::aop_icon_bytes(path) {
+            return Ok(Some(std::borrow::Cow::Borrowed(bytes)));
+        }
         self.inner.load(path)
     }
 

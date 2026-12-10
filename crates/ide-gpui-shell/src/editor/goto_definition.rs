@@ -84,6 +84,16 @@ impl EventEmitter<DefinitionChooserEvent> for DefinitionChooser {}
 /// list rendering out, no kit popup dependency.
 pub struct DefinitionChooser {
     targets: Vec<GotoTarget>,
+    /// The AOP chooser's custom header (springAopGutter.ts's chooser title);
+    /// the definition chooser keeps the count header.
+    title: Option<String>,
+    /// Per-row primary label override (the target's own name, e.g.
+    /// "before · AuditAspect.before()"); the definition chooser keeps the
+    /// `path:line` where-label.
+    labels: Vec<String>,
+    /// Per-row detail label (the advice's kind and order, adviceDetail);
+    /// empty rows show the primary label alone.
+    details: Vec<String>,
     focus_handle: FocusHandle,
     /// Tracks the chooser list scroll for the themed scrollbar overlay.
     scroll_handle: ScrollHandle,
@@ -91,7 +101,35 @@ pub struct DefinitionChooser {
 
 impl DefinitionChooser {
     pub fn new(targets: Vec<GotoTarget>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { targets, focus_handle: cx.focus_handle(), scroll_handle: ScrollHandle::new() }
+        Self {
+            targets,
+            title: None,
+            labels: Vec::new(),
+            details: Vec::new(),
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+        }
+    }
+
+    /// The AOP chooser (springAopGutter.ts's openTargets popup): a custom
+    /// title, one label and one detail per target row (advice rows say
+    /// their kind and order).
+    pub fn new_titled(
+        targets: Vec<GotoTarget>,
+        title: String,
+        rows: Vec<(String, String)>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (labels, details): (Vec<String>, Vec<String>) = rows.into_iter().unzip();
+        Self {
+            targets,
+            title: Some(title),
+            labels,
+            details,
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+        }
     }
 
     pub fn target_count(&self) -> usize {
@@ -109,18 +147,21 @@ impl Render for DefinitionChooser {
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let count = self.targets.len();
-        let header = {
-            // One key per plural variant, C1's find conventions. navigation.ts
-            // chooserTitle prints the count unpluralised (`Choose Declaration
-            // (${count} found)`, navigation.ts:1011), which the shell mirrors
-            // with its single key instead of a 1/N split.
-            let key = "Choose Definition ({count} found)";
-            let params = [("count", count.to_string())];
-            let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
-            i18n::text_catalogs(cx).tx(key, &borrowed)
+        let header = match &self.title {
+            Some(title) => title.clone(),
+            None => {
+                // One key per plural variant, C1's find conventions. navigation.ts
+                // chooserTitle prints the count unpluralised (`Choose Declaration
+                // (${count} found)`, navigation.ts:1011), which the shell mirrors
+                // with its single key instead of a 1/N split.
+                let key = "Choose Definition ({count} found)";
+                let params = [("count", count.to_string())];
+                let borrowed: Vec<(&str, &str)> = params.iter().map(|(name, value)| (*name, value.as_str())).collect();
+                i18n::text_catalogs(cx).tx(key, &borrowed)
+            }
         };
         let mut list = div().id("definition-chooser-list").flex().flex_col().p(px(spacing.two)).gap(px(spacing.one));
-        for target in &self.targets {
+        for (index, target) in self.targets.iter().enumerate() {
             let chosen = target.clone();
             list = list.child(
                 div()
@@ -143,10 +184,18 @@ impl Render for DefinitionChooser {
                         });
                     }))
                     .child(
-                        Label::new(target.where_label.clone())
+                        Label::new(self.labels.get(index).cloned().unwrap_or_else(|| target.where_label.clone()))
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small)),
-                    ),
+                    )
+                    .when(self.details.get(index).is_some_and(|detail| !detail.is_empty()), |row| {
+                        row.child(
+                            Label::new(self.details[index].clone())
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_secondary()),
+                        )
+                    }),
             );
         }
         div()
