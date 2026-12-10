@@ -1799,3 +1799,14 @@ async fn a_project_inside_a_checkout_cannot_change_its_format() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{err:?}");
     assert_eq!(format(), before);
 }
+
+/// svn_url_repository_root (svnCheckout.tsx:826 relativePathOf): the root a checkout names its
+/// destination by; the trunk's root is the fixture's repository URL.
+#[tokio::test]
+async fn url_repository_root_resolves_the_repos_url() {
+    let Some(fx) = fixture() else { return };
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    let trunk = format!("{}/trunk", fx.url);
+    let root = svn::svn_url_repository_root(&host, "main", ide_core::RequestId::next(), trunk).await.unwrap();
+    assert_eq!(root, fx.url);
+}

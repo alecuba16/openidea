@@ -6,7 +6,10 @@
 //! (`cancel_request`), and `vcs.createRepository` (`vcs_init` on a picked
 //! folder). The clone's depth option (shallow) rides the depth select's
 //! shallow default; the SVN checkout is out of this lane (desktop-only
-//! `svn_checkout`, not in the shell host).
+//! `svn_checkout`, not in the shell host). Its Repository Browser
+//! prelude, `svn_url_repository_root` (svnCheckout.tsx:826
+//! relativePathOf), is a host op with no shell surface here: the shell's
+//! browser (vcs/svn) has no Checkout… flow to call it from.
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{Input, InputState};
