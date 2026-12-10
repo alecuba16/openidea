@@ -297,14 +297,18 @@ pub(super) async fn prepare(
     args.push(file.to_string_lossy().into_owned());
 
     let class = class_name(&file, package.as_deref());
-    let cwd = file.parent().map(Path::to_path_buf).unwrap_or(cwd);
-    let javac_args = args;
+    // Windows hands javac its command line in the ANSI code page, which loses characters it
+    // cannot hold (Chinese on an English system). So the arguments go through a UTF-8
+    // argument file, named relative to the working directory, which has no such limit.
+    std::fs::write(out.join(ARG_FILE), arg_file(&args))
+        .map_err(|e| IdeError::internal(format!("Cannot write the javac argument file ({e})")))?;
+    let cwd = out.clone();
     let javac_program = javac.clone();
     let compiled = tokio::time::timeout(
         COMPILE_TIMEOUT,
         tokio::task::spawn_blocking(move || {
             let mut command = Command::new(&javac_program);
-            command.args(&javac_args).current_dir(&cwd).stdin(Stdio::null());
+            command.args(["-J-Dfile.encoding=UTF-8", &format!("@{ARG_FILE}")]).current_dir(&cwd).stdin(Stdio::null());
             // A release build is a GUI process: without CREATE_NO_WINDOW, Windows opens a
             // console window for javac (a dev build shares its launcher's console instead).
             ide_core::process::prepare(&mut command).output()
@@ -357,6 +361,13 @@ pub(super) async fn prepare(
     Ok(())
 }
 
+const ARG_FILE: &str = "javac.args";
+
+/// One quoted argument per line; both javac tokenizers (JDK 8 and 9+) unescape `\` and `\"`.
+fn arg_file(args: &[String]) -> String {
+    args.iter().map(|arg| format!("\"{}\"\n", arg.replace('\\', "\\\\").replace('"', "\\\""))).collect()
+}
+
 fn with_newline(mut text: String) -> String {
     if !text.ends_with('\n') {
         text.push('\n');
@@ -394,6 +405,101 @@ mod tests {
 
     fn no_output() -> Emit<OutputChunk> {
         Arc::new(|_chunk: OutputChunk| {})
+    }
+
+    #[test]
+    fn javac_is_told_utf8_when_the_module_declares_no_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("中文 目录/Main.java");
+        write(&file, "class Main { String s = \"中文\"; }\n");
+        let encoding = source_encoding(None, &documents(&Settings::default(), dir.path()), &file);
+        let args = javac_args(Path::new("out"), &[], &[], &encoding, &file);
+        assert!(args.windows(2).any(|w| w == ["-encoding", "UTF-8"]), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), file.to_str());
+    }
+
+    #[test]
+    fn the_source_encoding_is_the_one_the_editor_reads_the_file_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // "中文" in GBK and in UTF-8.
+        let gbk = root.join("m/src/Gbk.java");
+        std::fs::create_dir_all(gbk.parent().unwrap()).unwrap();
+        std::fs::write(&gbk, b"// \xd6\xd0\xce\xc4\n").unwrap();
+        let utf8 = root.join("m/src/Utf8.java");
+        write(&utf8, "// 中文\n");
+        let mut settings = Settings::default();
+        settings.editor.encodings.project = "gbk".into();
+        let project = documents(&settings, root);
+        assert_eq!(source_encoding(None, &project, &gbk), "GBK");
+        // A project encoding is only for files that are not UTF-8.
+        assert_eq!(source_encoding(None, &project, &utf8), "UTF-8");
+        // Maven's `project.build.sourceEncoding` reaches the file through the document layer.
+        let maven = documents(&Settings::default(), root);
+        maven.set_pom_encodings(vec![(root.join("m/src"), "iso-8859-15".into())]);
+        assert_eq!(source_encoding(None, &maven, &gbk), "ISO-8859-15");
+        // "Reopen with Encoding" on the open file wins over detection.
+        let defaults = documents(&Settings::default(), root);
+        let id = defaults.open(&utf8).unwrap().id;
+        defaults.set_encoding(id, "windows-1252", true).unwrap();
+        assert_eq!(source_encoding(None, &defaults, &utf8), "windows-1252");
+        // Eclipse's own declaration is kept.
+        let module = JavaFileModule {
+            dir: root.to_path_buf(),
+            sources: Vec::new(),
+            libraries: Vec::new(),
+            encoding: Some("GB2312".into()),
+        };
+        assert_eq!(source_encoding(Some(&module), &project, &utf8), "GB2312");
+    }
+
+    #[test]
+    fn the_source_launcher_only_reads_utf8_and_ascii_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let ascii = dir.path().join("Ascii.java");
+        write(&ascii, "class Ascii {}\n");
+        let chinese = dir.path().join("Chinese.java");
+        write(&chinese, "// 中文\n");
+        assert!(launcher_can_read(&chinese, "UTF-8"));
+        assert!(launcher_can_read(&ascii, "GBK"));
+        assert!(!launcher_can_read(&chinese, "GBK"));
+    }
+
+    /// Standalone files on a real JDK 11+: UTF-8 goes to the source launcher, GBK is compiled
+    /// first, and both print the literal as written. Skipped when no JDK is configured.
+    #[tokio::test]
+    async fn standalone_files_run_with_their_own_encoding() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else { return };
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home.to_string_lossy().into_owned();
+        settings.editor.encodings.project = "gbk".into();
+        let dir = tempfile::tempdir().unwrap();
+        let Some(jdk) = java_jdk(dir.path(), None, &settings).filter(|jdk| jdk.major >= 11) else { return };
+        // "中文" in both encodings; the program prints code points, so the console's
+        // encoding plays no part. No ANSI code page holds both scripts of the GBK folder,
+        // so on Windows javac only reads that path from its argument file.
+        let utf8_option = (jdk.major < 18).then_some("-Dfile.encoding=UTF-8");
+        for (folder, literal, option) in
+            [("utf8", "中文".as_bytes(), utf8_option), ("中文 한글 gbk", b"\xd6\xd0\xce\xc4".as_slice(), Some("-cp"))]
+        {
+            let file = dir.path().join(folder).join("Hi.java");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mut source = b"public class Hi { public static void main(String[] a) { for (char c : \"".to_vec();
+            source.extend(literal);
+            source.extend(b"\".toCharArray()) System.out.print((int) c + \" \"); } }");
+            std::fs::write(&file, source).unwrap();
+            let mut config = file_config(&file, vec![file.to_string_lossy().into_owned()]);
+            let documents = documents(&settings, dir.path());
+            prepare(documents, dir.path(), dir.path(), &settings, &mut config, &no_output(), &CancellationToken::new())
+                .await
+                .unwrap();
+            if let Some(option) = option {
+                assert_eq!(config.args[0], option);
+            }
+            let run = Command::new(&config.command).args(&config.args).output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "20013 25991", "{folder}");
+        }
     }
 
     #[test]
