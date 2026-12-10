@@ -739,7 +739,7 @@ impl PluginsPage {
                 let text = if point.contributors.is_empty() {
                     tx.tx("No contributions", &[]).to_string()
                 } else {
-                    tx.tx("Contributed by {list}", &[("list", &point.contributors.join(", "))]).to_string()
+                    tx.tx("Contributed by {join}", &[("join", &point.contributors.join(", "))]).to_string()
                 };
                 children.push(
                     div()
