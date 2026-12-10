@@ -209,7 +209,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let subdir = dunce::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&server_home, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
     let ssh = ssh_server(&home, &server_home, &project).await;
 
     // --- Session 1: open project, start a TUI terminal (`watch date`) and a compose-like run ---
@@ -406,7 +406,7 @@ async fn agent_roundtrip(stop_during_turn: bool) {
     let project = home.join("agent-demo");
     std::fs::create_dir_all(&project).unwrap();
     let server_home = tmp.path().join("s");
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&server_home, &home, "~/agent-demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
     let agents_dir = server_home.join("config/agents");
     std::fs::create_dir_all(&agents_dir).unwrap();
 
@@ -551,7 +551,7 @@ async fn an_idle_open_project_expires_but_an_attached_view_does_not() {
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("hello.py"), "def kept_during_index():\n    pass\n").unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (peer, _) = attach_client(&home, &base, "~/demo", 1);
     initialize(&peer).await;
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
@@ -578,7 +578,7 @@ async fn unsaved_edits_of_a_dropped_connection_keep_an_idle_daemon() {
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("app.py"), "print(1)\n").unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (peer, _) = attach_client(&home, &base, "~/demo", 1);
     initialize(&peer).await;
     invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
@@ -622,7 +622,7 @@ async fn saved_idle_policy(never: bool) {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut daemon = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -698,7 +698,7 @@ async fn a_takeover_notifies_the_first_window_and_keeps_its_terminal() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let _guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let (first, original) = attach_client(&home, &base, "~/demo", 1);
     initialize(&first).await;
     invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
@@ -732,7 +732,9 @@ async fn upgraded_build_refuses_live_work_and_then_replaces_idle_backend() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
+    // An earlier version's daemon for the project, at its per-project socket.
     let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _new = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut previous_build = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -808,7 +810,7 @@ async fn replace_stops_another_builds_busy_backend() {
     let base = tmp.path().join("s");
     let project = home.join("demo");
     std::fs::create_dir_all(&project).unwrap();
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let mut previous_build = tokio::process::Command::new(SERVER)
         .arg("--daemon")
         .arg(&guard.0)
@@ -882,7 +884,7 @@ async fn compose_service_survives_disconnect_and_is_removed_on_stop() {
     }
 
     let _compose = ComposeCleanup(&docker, &project, &name);
-    let guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
     let compose_ids = |all| {
         let mut cmd = tokio::process::Command::new(&docker);
         cmd.current_dir(&project).args(["compose", "-p", &name, "ps", "-q"]);
@@ -990,7 +992,7 @@ done
     )
     .unwrap();
 
-    let _guard = DaemonGuard(ide_host::daemon::paths_for(&base, &home, "~/demo").unwrap().socket);
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
 
     // 1. Connect first client, open project, and start a long-running agent task.
     let (first, _) = attach_client(&home, &base, "~/demo", 1);

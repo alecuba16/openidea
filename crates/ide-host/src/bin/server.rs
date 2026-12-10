@@ -1,7 +1,7 @@
 //! `openidea-server`: the headless IDE backend.
 //!
 //! * `--stdio`: JSON-RPC over stdin/stdout for SSH / remote development clients.
-//! * `--attach <project>`: persistent per-project remote development daemon.
+//! * `--attach <project>`: the host's persistent remote development daemon, serving `<project>`.
 //! * `--web`: HTTP + WebSocket server exposing the full OpenIDEA web interface on a configurable port.
 //! * `--mcp-stdio`: MCP stdio bridge.
 //! * `--connect <host> <port>`: TCP relay over stdin/stdout.
@@ -401,8 +401,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
         }
         #[cfg(unix)]
         Mode::Daemon(socket, build) => {
-            let peer = Arc::new(rpc::PeerSlot::default());
-            let sink_peer = peer.clone();
+            let clients = Arc::new(ide_host::clients::Clients::default());
+            let sink_clients = clients.clone();
             let plugins_data = data_dir.clone();
             let host = Arc::new(
                 Host::new(HostConfig {
@@ -411,7 +411,7 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                     data_dir,
                     languages,
                     syntax: Arc::default(),
-                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
+                    sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
                     owner: |w| w,
                     runtime: tokio::runtime::Handle::current(),
                     project_environment: true,
@@ -420,16 +420,18 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 .with_subversion(false),
             );
             start_mcp(&host, &base);
-            let plugins = start_plugins(&plugins_data, &host, peer.clone());
+            let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
             let dispatcher = build_dispatcher(&plugins, plugin_languages);
+            let shutdown = ide_core::CancellationToken::new();
             let result = ide_host::daemon::serve(
                 &socket,
                 build,
                 host.clone(),
                 dispatcher,
-                peer,
+                clients,
+                shutdown,
                 shutdown_all(&host, plugins.as_ref()),
             )
             .await;

@@ -147,6 +147,10 @@ pub struct TerminalSessionInfo {
     pub cwd: String,
     pub app_title: Option<String>,
     pub command_running: bool,
+    /// The window that listed it already shows its output (it opened or attached it); another
+    /// window of the same project may adopt the rest.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// Snapshot and live binding returned when reattaching to an existing session.
@@ -238,7 +242,7 @@ type OutputFn = Box<dyn Fn(String) + Send>;
 
 struct OutputState {
     scrollback: scrollback::Scrollback,
-    /// Where the output goes, by viewer (a window showing the terminal). (TS 3b9a8ee5f)
+    /// Where the output goes, by viewer (a window showing the terminal).
     viewers: Vec<(String, OutputFn)>,
 }
 
@@ -576,15 +580,15 @@ impl TerminalManager {
         self.sessions.lock().contains_key(&id)
     }
 
+    /// What terminal `id` is filed under ([`Self::list_key`]).
+    pub fn key_of(&self, id: TerminalId) -> Option<String> {
+        self.sessions.lock().get(&id).map(|s| s.key.clone())
+    }
+
     pub fn list(&self) -> Vec<TerminalInfo> {
         let mut out: Vec<TerminalInfo> = self.sessions.lock().values().map(|s| s.info.clone()).collect();
         out.sort_by_key(|i| i.id);
         out
-    }
-
-    /// What terminal `id` is filed under ([`Self::list_key`]).
-    pub fn key_of(&self, id: TerminalId) -> Option<String> {
-        self.sessions.lock().get(&id).map(|s| s.key.clone())
     }
 
     /// Live sessions belonging to `key`, with their current working directory,
@@ -607,6 +611,7 @@ impl TerminalManager {
     /// Sends `id`'s output to `viewer`'s `on_output` (instead of its earlier one), returning its
     /// buffered scrollback and current state without dropping or duplicating bytes between them.
     /// Other viewers keep getting it.
+    #[allow(clippy::too_many_arguments)]
     pub fn reattach(
         &self,
         id: TerminalId,
@@ -656,6 +661,7 @@ impl TerminalManager {
                 cwd,
                 app_title,
                 command_running: osc_running || busy,
+                shown: true,
             },
             buffered,
         })
@@ -830,6 +836,14 @@ mod win {
 pub struct DetachedTerminals(Vec<Arc<Session>>);
 
 impl DetachedTerminals {
+    pub fn extend(&mut self, other: DetachedTerminals) {
+        self.0.extend(other.0);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn terminate(self) {
         for session in self.0 {
             terminate(&session);
@@ -943,9 +957,14 @@ fn spawn_waiter(
 }
 
 fn session_info(session: &Session, busy: bool, viewer: &str) -> TerminalSessionInfo {
-    let (cwd, app_title, osc_running) = {
+    let (cwd, app_title, osc_running, shown) = {
         let out = session.output.lock();
-        (out.scrollback.cwd.clone(), out.scrollback.app_title.clone(), out.scrollback.command_running)
+        (
+            out.scrollback.cwd.clone(),
+            out.scrollback.app_title.clone(),
+            out.scrollback.command_running,
+            out.shown_to(viewer),
+        )
     };
     TerminalSessionInfo {
         id: session.info.id,
@@ -954,6 +973,7 @@ fn session_info(session: &Session, busy: bool, viewer: &str) -> TerminalSessionI
         cwd,
         app_title,
         command_running: osc_running || busy,
+        shown,
     }
 }
 

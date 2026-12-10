@@ -3,7 +3,6 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
 use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
-use std::sync::Arc;
 
 mod images;
 
@@ -47,9 +46,10 @@ pub async fn term_spawn(
         .ok()
         .filter(|p| p.is_trusted())
         .and_then(|p| ide_sdk::apply::terminal_activation(&p.root, &p.settings.effective(), &shell));
+    let key = host.owner_window(window).to_owned();
     let info = host.terminals.spawn(
         options,
-        (host.owner_window(window).to_owned(), host.owner_window(window).to_owned()),
+        (host.terminal_key(window), key),
         host.window_sink(window),
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
@@ -59,7 +59,18 @@ pub async fn term_spawn(
     if let Some(line) = activation {
         let _ = host.terminals.write(info.id, &format!(" {line}\r"));
     }
+    announce_terminal(host, window, &info);
     Ok(info)
+}
+
+/// Tells the project's other windows about a terminal `window` opened, so they show it too.
+fn announce_terminal(host: &Host, window: &str, info: &TerminalInfo) {
+    if let Ok(project) = host.project(window) {
+        project.views.emit_except(
+            host.owner_window(window),
+            ide_core::IdeEvent::TerminalOpened { terminal: info.id, title: info.title.clone() },
+        );
+    }
 }
 
 /// Settings › Tools › Terminal › Max FPS also paces the terminal and Run console output
@@ -123,15 +134,17 @@ pub async fn spawn_ssh(
         feed.exited(code.and_then(|c| i32::try_from(c).ok()));
     });
     let title = if config.name.trim().is_empty() { config.label() } else { config.name.clone() };
-    host.terminals.attach(
+    let info = host.terminals.attach(
         title,
         size,
         Box::new(SshTerminal(input)),
         output,
-        (host.owner_window(window).to_owned(), host.owner_window(window).to_owned()),
+        (host.terminal_key(window), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| on_output(chunk)),
-    )
+    )?;
+    announce_terminal(host, window, &info);
+    Ok(info)
 }
 
 enum SshInput {
@@ -175,16 +188,12 @@ pub fn term_kill(host: &Host, id: TerminalId) -> IdeResult<()> {
 
 /// This window stops showing terminal `id` because it leaves the project: the terminal ends
 /// unless the project stays open in another window, which can still show it. The window may
-/// already show another project (or none) when it says so. (TS 3b9a8ee5f ide-host/src/ops/term.rs;
-/// one project per window here, so a shared project never holds it and release ends the PTY.)
+/// already show another project (or none) when it says so.
 #[command(trust = always)]
 pub fn term_release(host: &Host, window: &str, id: TerminalId) -> IdeResult<()> {
     let owner = host.owner_window(window);
     let shared = host.terminals.key_of(id).is_some_and(|key| {
-        host.projects().iter().any(|p| {
-            _ = key;
-            host.project(owner).is_ok_and(|open| Arc::ptr_eq(p, &open)) && host.windows().iter().any(|w| w != owner)
-        })
+        host.projects().iter().any(|p| p.views.key() == key && p.views.windows().iter().any(|w| w != owner))
     });
     if shared {
         host.terminals.drop_viewer_of(id, owner);
@@ -194,10 +203,11 @@ pub fn term_release(host: &Host, window: &str, id: TerminalId) -> IdeResult<()> 
     }
 }
 
-/// Live terminal sessions of this window, for reattaching after a reconnect.
+/// Live terminal sessions of this window's project (all its windows'), for reattaching after a
+/// reconnect and for showing those another window opened.
 #[command(trust = always)]
 pub async fn term_list(host: &Host, window: &str) -> Vec<TerminalSessionInfo> {
-    host.terminals.list_key(host.owner_window(window), host.owner_window(window))
+    host.terminals.list_key(&host.terminal_key(window), host.owner_window(window))
 }
 
 /// Reattaches to an existing terminal session `id`, returning its buffered output
@@ -214,7 +224,7 @@ pub async fn term_attach(
     let key = host.owner_window(window);
     host.terminals.reattach(
         id,
-        key,
+        &host.terminal_key(window),
         key,
         cols,
         rows,
