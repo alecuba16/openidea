@@ -65,6 +65,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   panel: {
     scope: "all",
   },
+  swarm: { machines: {}, memberModels: {} },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {

@@ -151,7 +151,7 @@ class MarkersPlugin {
       if (!this.refresh.current(ticket) || this.view.state.doc !== text || !this.view.dom.isConnected) return;
       if (markers.status !== "ok") return;
       const resolved = await Promise.all(
-        markers.data.map(async (marker) => ({
+        markers.data.markers.map(async (marker) => ({
           ...marker,
           icon: await resolveMarkerIcon(marker.pluginId, marker.icon),
         })),
