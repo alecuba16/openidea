@@ -14287,7 +14287,7 @@ impl Shell {
                         let spec =
                             ide_gpui_shell::overlays::prompt::PromptSpec::confirm(title, message).with_ok_label(ok);
                         let discard_url = url.clone();
-                        self.open_prompt(
+                        shell.open_prompt(
                             spec,
                             move |shell, _result, _window, cx| {
                                 let Some(overlay) = shell.svn_overlay.clone() else { return };
