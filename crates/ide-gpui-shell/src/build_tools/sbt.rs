@@ -324,6 +324,12 @@ impl SbtToolWindow {
     /// sbt.reload (index.ts:571, store.ts syncSbt:816): run the report
     /// task through sbt_sync and fold the evaluated model back; failures
     /// reload the pane so a recorded error stops the stale banner.
+    ///
+    /// Declared gap: TS cancels an in-flight reload through the tasks store
+    /// (store.ts:812-823, task "build-sync:sbt" with a cancel that calls
+    /// cancelRequest); the shell has no tasks surface, so the ticket is kept
+    /// in `sync_request` (cancellable via cancel_request) but no cancel
+    /// affordance is drawn. The follow-up lands with a tasks surface.
     pub fn sync(&mut self, cx: &mut Context<Self>) {
         if self.syncing.is_some() {
             return;

@@ -506,7 +506,7 @@ pub fn sync_maven(
         // `dependency:tree` output of concurrent modules, which the sync parses
         // as one stream. Plain mvn is serial already, and its multi-threaded
         // builder crashes on `-T1` with some plugin sets (NPE in
-        // MultiThreadedBuilder, issue #9099) — so only the daemon gets the flag.
+        // MultiThreadedBuilder, issue #9099), so only the daemon gets the flag.
         let mut args: Vec<String> = vec!["-B".into(), "-fae".into(), "-Dstyle.color=never".into()];
         if maven::is_mvnd_command(command) {
             args.push("-T1".into());
@@ -1373,7 +1373,7 @@ mod tests {
         assert!(!loaded_with_jdk(&project, Some(17)).stale);
     }
 
-    /// #9099: plain Maven must not receive `-T1` — its multi-threaded builder
+    /// #9099: plain Maven must not receive `-T1`: its multi-threaded builder
     /// crashes with an NPE on some plugin sets when handed that flag.
     #[cfg(unix)]
     #[test]

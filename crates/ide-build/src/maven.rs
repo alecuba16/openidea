@@ -745,7 +745,7 @@ fn parse_maven_version(v: &str) -> Option<MavenVersion> {
     Some((major, minor, patch))
 }
 
-/// Whether `command` starts the mvnd daemon, by its file name — its wrapper script can be any
+/// Whether `command` starts the mvnd daemon, by its file name: its wrapper script can be any
 /// wrapper script anywhere on the path. Unknown names count as plain Maven,
 /// which is the safe default: plain mvn is serial already, so a missed daemon
 /// only loses the `-T1` pin, while flagging mvn as mvnd would crash its
