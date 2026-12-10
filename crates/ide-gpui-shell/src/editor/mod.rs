@@ -25,6 +25,7 @@ pub mod jinja;
 pub mod large_file;
 pub mod lens;
 pub mod merge;
+pub mod merge_imports;
 pub mod merge_toolbar;
 pub mod motions;
 pub mod multi_cursor;
@@ -2376,6 +2377,25 @@ impl EditorPane {
     /// (the uitest surface, expect_merge_pending).
     pub fn merge_summary(&self) -> Option<merge::MergeSummary> {
         (!self.merge_blocks.is_empty()).then(|| merge::MergeSummary::of(&self.merge_blocks))
+    }
+
+    /// Resolve Conflicts in Import Statements (mergeActions.ts:19, Java
+    /// only): every import-only conflict block in a Java buffer takes the
+    /// deduplicated union of both sides (merge_imports.rs). Java gate per
+    /// the TS (`supportsImportResolve`, MergeEditor.tsx:173); one ChangeSet
+    /// carries the whole rewrite, the same DocSync path a typed edit takes.
+    pub fn merge_resolve_imports(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let PaneState::Ready { doc, .. } = &mut self.state else { return };
+        if doc.read_only || doc.language.as_str() != "java" {
+            return;
+        }
+        let Some(resulting) = merge_imports::resolve_java_import_conflicts(&doc.text) else { return };
+        let changes = full_replace_change_set(&doc.text, &resulting);
+        let Some(sync) = &self.sync else { return };
+        sync.send(EditBatch { base_text: doc.text.clone(), changes, resulting_text: resulting.clone() });
+        doc.text = resulting;
+        self.merge_blocks = merge::parse_conflicts(&doc.text);
+        cx.notify();
     }
 
     /// The visible buffer rows the last rainbow paint covered: the overlay
@@ -7274,7 +7294,9 @@ impl Render for EditorPane {
                 // so it mounts and unmounts with the parse, nothing kept.
                 let merge_strip = (!self.merge_blocks.is_empty()).then(|| {
                     let summary = merge::MergeSummary::of(&self.merge_blocks);
-                    merge_toolbar::render_toolbar(&summary, &theme, cx)
+                    let is_java =
+                        matches!(&self.state, PaneState::Ready { doc, .. } if doc.language.as_str() == "java");
+                    merge_toolbar::render_toolbar(&summary, &theme, is_java, cx)
                 });
                 // console.tsx:419-548 ConsoleBar: the toolbar row above the
                 // code of a bound console file. Order follows the reference:

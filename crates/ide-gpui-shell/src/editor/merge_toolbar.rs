@@ -25,11 +25,23 @@ use gpui_kit::{AnyElement, Context, div, px};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::theme::Palette;
 
+/// Resolve Conflicts in Import Statements (mergeActions.ts:19, the
+/// settings-menu row mergeMenus.ts:62): the toolbar button the pane wires
+/// to merge_resolve_imports. Java only, same gate as the pane method.
+pub const RESOLVE_IMPORTS_KEY: &str = "Resolve Conflicts in Import Statements";
+
 /// The block an accept applies to (conflictsUi.ts's `blockAt` rule,
 /// spelled in merge.rs's tests too): the one holding the caret, else the
 /// first block, `None` when nothing remains (the pane no-ops).
 pub fn target_block(blocks: &[ConflictBlock], caret: usize) -> Option<&ConflictBlock> {
     blocks.iter().find(|b| caret >= b.from && caret < b.to).or_else(|| blocks.first())
+}
+
+/// Whether the resolve-imports button renders (mergeActions.ts's
+/// `enabled("resolveImportConflicts")`: the TS gates on the language
+/// being Java, MergeEditor.tsx:173). `is_java` is the doc's language.
+pub fn show_resolve_imports(is_java: bool) -> bool {
+    is_java
 }
 
 /// The strip's paint, called from the pane's render while the merge state
@@ -39,6 +51,7 @@ pub fn target_block(blocks: &[ConflictBlock], caret: usize) -> Option<&ConflictB
 pub fn render_toolbar(
     summary: &MergeSummary,
     theme: &IslandsTheme,
+    is_java: bool,
     cx: &mut Context<crate::editor::EditorPane>,
 ) -> AnyElement {
     let p = &theme.palette;
@@ -121,6 +134,24 @@ pub fn render_toolbar(
         .child(separator(p))
         .children(accept_buttons)
         .child(separator(p))
+        // Resolve Conflicts in Import Statements: Java files only
+        // (show_resolve_imports), the wand the TS menus give it.
+        .when(show_resolve_imports(is_java), |row| {
+            let label = i18n::text_catalogs(cx).tx(RESOLVE_IMPORTS_KEY, &[]);
+            row.child(
+                Button::new("merge-resolve-imports")
+                    .icon(gpui_kit::assets::IconName::Wand)
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .xsmall()
+                    .compact()
+                    .custom(icon_variant(cx))
+                    .on_click(cx.listener(move |pane: &mut crate::editor::EditorPane, _, window, cx| {
+                        pane.merge_resolve_imports(window, cx);
+                    })),
+            )
+        })
+        .child(separator(p))
         // The status readout (MergeToolbar.tsx's role=status span): a plain
         // styled div, tabular numerals, ink --fg-subtle.
         .child(
@@ -147,9 +178,16 @@ fn separator(p: &Palette) -> gpui_kit::Div {
 #[cfg(test)]
 mod tests {
     use super::super::merge::{Resolution, parse_conflicts};
-    use super::target_block;
+    use super::{show_resolve_imports, target_block};
 
     const TWO: &str = "<<<<<<< A\none\n=======\n1\n>>>>>>> B\nmiddle\n<<<<<<< C\ntwo\n=======\n2\n>>>>>>> D\n";
+
+    #[test]
+    fn resolve_imports_button_follows_the_java_gate() {
+        // The TS's supportsImportResolve (MergeEditor.tsx:173).
+        assert!(show_resolve_imports(true));
+        assert!(!show_resolve_imports(false));
+    }
 
     #[test]
     fn target_block_follows_the_caret_then_falls_back_to_the_first() {
