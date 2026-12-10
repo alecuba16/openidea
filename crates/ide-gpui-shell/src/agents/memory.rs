@@ -283,7 +283,13 @@ impl MemoryPage {
             add_name: cx.new(|cx| InputState::new(window, cx)),
             add_description: cx.new(|cx| InputState::new(window, cx)),
             add_paths: cx.new(|cx| InputState::new(window, cx)),
-            add_content: cx.new(|cx| InputState::new(window, cx)),
+            // MemoryPage.tsx:759's content placeholder.
+            add_content: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    i18n::text_catalogs(cx)
+                        .tx("Markdown instructions the agent reads, for example: Use pnpm, not npm.", &[]),
+                )
+            }),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _load: None,
