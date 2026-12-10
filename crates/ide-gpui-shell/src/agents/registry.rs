@@ -224,17 +224,25 @@ pub fn uses_managed_cli(provider: &ide_agent::AgentProvider) -> bool {
 
 /// The one-line status of a finished check/update (AgentCli.tsx:250-300
 /// result paragraphs, tx templates). `None` for the error status, which
-/// renders through the error line instead.
+/// renders through the error line instead (AgentCli.tsx:303-305).
 pub fn cli_status_line(result: &AgentCliUpdateResult) -> Option<String> {
     match result {
         AgentCliUpdateResult::Available(offer) => {
             Some(format!("Installed: {} · npm latest: {} · {}", offer.current, offer.latest, offer.prefix.display()))
         }
-        AgentCliUpdateResult::Permission(offer) => Some(format!(
-            "Installed: {} · npm latest: {}. No write permission for the npm installation at {}.",
+        // AgentCli.tsx:263-266.
+        AgentCliUpdateResult::InstallManaged(offer) => Some(format!(
+            "Installed: {} · npm latest: {}. OpenIDEA can install and manage {} at {}.",
             offer.current,
             offer.latest,
+            offer.latest,
             offer.prefix.display()
+        )),
+        AgentCliUpdateResult::Permission { current, latest, prefix, .. } => Some(format!(
+            "Installed: {} · npm latest: {}. No write permission for the npm installation at {}.",
+            current,
+            latest,
+            prefix.display()
         )),
         AgentCliUpdateResult::Current { current } => Some(format!("Installed: {current} · No newer npm release.")),
         AgentCliUpdateResult::Channel { current } => {
@@ -243,10 +251,28 @@ pub fn cli_status_line(result: &AgentCliUpdateResult) -> Option<String> {
         AgentCliUpdateResult::Updated { current } => {
             Some(format!("Updated to {current}. New sessions will use this version."))
         }
-        AgentCliUpdateResult::Unmanaged => {
+        // AgentCli.tsx:284-293: both versions, current only, or bare.
+        AgentCliUpdateResult::Unmanaged { current: Some(current), latest: Some(latest) } => Some(format!(
+            "Installed: {} · npm latest: {}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+            current, latest
+        )),
+        AgentCliUpdateResult::Unmanaged { current: Some(current), latest: None } => Some(format!(
+            "Installed: {}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+            current
+        )),
+        AgentCliUpdateResult::Unmanaged { current: None, .. } => {
             Some("This is not a global npm install OpenIDEA can update. Use its original installer.".to_string())
         }
         AgentCliUpdateResult::Error { .. } => None,
+    }
+}
+
+/// The error-status reply line (AgentCli.tsx:303-305), rendered through
+/// the error paragraph like `error`.
+pub fn cli_status_error(result: &AgentCliUpdateResult) -> Option<String> {
+    match result {
+        AgentCliUpdateResult::Error { code } => Some(format!("npm could not complete the operation ({code}).")),
+        _ => None,
     }
 }
 
@@ -693,20 +719,36 @@ impl RegistryPage {
                     .on_click(cx.listener(|page, _: &ClickEvent, _, cx| page.cli_cancel(cx))),
             );
         }
-        // AgentCli.tsx:229-238: the offer buttons run the update with the
-        // checked offer; the port's Permission variant carries the same
-        // offer shape.
-        if let Some(AgentCliUpdateResult::Available(offer) | AgentCliUpdateResult::Permission(offer)) = &self.cli.result
+        // AgentCli.tsx:229-245: the offer buttons run the update with the
+        // checked offer; permission results offer the managed prefix copy
+        // when the backend attached one (AgentCli.tsx:241-245).
+        let offer_button =
+            |result: &AgentCliUpdateResult, tx: &i18n::TextCatalogs| -> Option<(AgentCliOffer, String)> {
+                match result {
+                    AgentCliUpdateResult::Available(offer) => {
+                        Some((offer.clone(), tx.tx("Update to {latest}", &[("latest", offer.latest.as_str())])))
+                    }
+                    // AgentCli.tsx:232-240.
+                    AgentCliUpdateResult::InstallManaged(offer) => {
+                        Some((offer.clone(), tx.tx_template(&format!("Install {} in OpenIDEA", offer.latest))))
+                    }
+                    // AgentCli.tsx:241-245: only when a managed offer is attached.
+                    AgentCliUpdateResult::Permission { managed_offer: Some(offer), .. } => {
+                        Some((offer.clone(), tx.tx_template(&format!("Install {} in OpenIDEA", offer.latest))))
+                    }
+                    _ => None,
+                }
+            };
+        if let Some(result) = &self.cli.result
+            && let Some((offer, label)) = offer_button(result, &tx)
             && busy.is_none()
         {
-            let offer = offer.clone();
-            actions = actions.child(
-                Button::new("cli-update")
-                    .label(tx.tx("Update to {latest}", &[("latest", offer.latest.as_str())]))
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| page.cli_update(&id, offer.clone(), cx))),
-            );
+            actions =
+                actions.child(
+                    Button::new("cli-update").label(label).small().primary().on_click(
+                        cx.listener(move |page, _: &ClickEvent, _, cx| page.cli_update(&id, offer.clone(), cx)),
+                    ),
+                );
         }
         // The Remove OpenIDEA copy button (AgentCli.tsx:244-248), only
         // for a managed builtin.
@@ -759,7 +801,7 @@ impl RegistryPage {
                 Label::new(tx.tx_template(&line)).text_size(px(typography.fs_small)).text_color(theme.ink_secondary()),
             );
             // The permission fix link (AgentCli.tsx:269-279).
-            if matches!(result, AgentCliUpdateResult::Permission(_)) {
+            if matches!(result, AgentCliUpdateResult::Permission { .. }) {
                 line_el = line_el.child(
                     Button::new("cli-permission-fixes")
                         .label(tx.tx("View permission fixes", &[]))
@@ -773,9 +815,13 @@ impl RegistryPage {
             }
             section = section.child(line_el);
         }
-        if let Some(error) = &self.cli.error {
-            section =
-                section.child(Label::new(error.clone()).text_size(px(typography.fs_small)).text_color(theme.danger()));
+        if let Some(error) = self
+            .cli
+            .error
+            .clone()
+            .or_else(|| self.cli.result.as_ref().and_then(cli_status_error).map(|line| tx.tx_template(&line)))
+        {
+            section = section.child(Label::new(error).text_size(px(typography.fs_small)).text_color(theme.danger()));
         }
         section.into_any_element()
     }
@@ -1831,7 +1877,17 @@ mod tests {
             Some("Installed: 1.0.0 · npm latest: 1.1.0 · /usr/local".into())
         );
         assert_eq!(
-            cli_status_line(&AgentCliUpdateResult::Permission(offer)),
+            cli_status_line(&AgentCliUpdateResult::InstallManaged(offer.clone())),
+            Some("Installed: 1.0.0 · npm latest: 1.1.0. OpenIDEA can install and manage 1.1.0 at /usr/local.".into())
+        );
+        let permission = AgentCliUpdateResult::Permission {
+            current: "1.0.0".into(),
+            latest: "1.1.0".into(),
+            prefix: "/usr/local".into(),
+            managed_offer: None,
+        };
+        assert_eq!(
+            cli_status_line(&permission),
             Some(
                 "Installed: 1.0.0 · npm latest: 1.1.0. No write permission for the npm installation at /usr/local."
                     .into()
@@ -1849,10 +1905,31 @@ mod tests {
             cli_status_line(&AgentCliUpdateResult::Updated { current: "1.1.0".into() }),
             Some("Updated to 1.1.0. New sessions will use this version.".into())
         );
+        // AgentCli.tsx:284-293: the three unmanaged branches.
         assert_eq!(
-            cli_status_line(&AgentCliUpdateResult::Unmanaged),
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: Some("1.0.0".into()), latest: Some("1.1.0".into()) }),
+            Some(
+                "Installed: 1.0.0 · npm latest: 1.1.0. This is not a global npm install OpenIDEA can update. Use its original installer."
+                    .into()
+            )
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: Some("1.0.0".into()), latest: None }),
+            Some(
+                "Installed: 1.0.0. This is not a global npm install OpenIDEA can update. Use its original installer."
+                    .into()
+            )
+        );
+        assert_eq!(
+            cli_status_line(&AgentCliUpdateResult::Unmanaged { current: None, latest: None }),
             Some("This is not a global npm install OpenIDEA can update. Use its original installer.".into())
         );
+        // AgentCli.tsx:303-305: an error status renders through the error line.
         assert_eq!(cli_status_line(&AgentCliUpdateResult::Error { code: "io".into() }), None);
+        assert_eq!(
+            cli_status_error(&AgentCliUpdateResult::Error { code: "io".into() }),
+            Some("npm could not complete the operation (io).".into())
+        );
+        assert_eq!(cli_status_error(&AgentCliUpdateResult::Current { current: "1.0.0".into() }), None);
     }
 }

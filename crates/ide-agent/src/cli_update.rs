@@ -21,12 +21,30 @@ pub struct AgentCliOffer {
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum AgentCliUpdateResult {
     Available(AgentCliOffer),
-    Permission(AgentCliOffer),
-    Current { current: String },
-    Channel { current: String },
-    Updated { current: String },
-    Unmanaged,
-    Error { code: String },
+    InstallManaged(AgentCliOffer),
+    #[serde(rename_all = "camelCase")]
+    Permission {
+        current: String,
+        latest: String,
+        prefix: PathBuf,
+        managed_offer: Option<AgentCliOffer>,
+    },
+    Current {
+        current: String,
+    },
+    Channel {
+        current: String,
+    },
+    Updated {
+        current: String,
+    },
+    Unmanaged {
+        current: Option<String>,
+        latest: Option<String>,
+    },
+    Error {
+        code: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -119,13 +137,13 @@ impl AgentManager {
     ) -> IdeResult<AgentCliUpdateResult> {
         let spec = self.shared.spec(id).ok_or_else(|| IdeError::invalid(format!("unknown agent {id}")))?;
         let (Some(pkg), Some(builtin)) = (package(id), provider::builtin_spec(id)) else {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+            return Ok(AgentCliUpdateResult::Unmanaged { current: None, latest: None });
         };
         if spec.source != AgentSource::Builtin {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+            return Ok(AgentCliUpdateResult::Unmanaged { current: None, latest: None });
         }
         let Some(npm) = ide_core::process::find_executable("npm", &ide_core::tool_path::search_path()) else {
-            return Ok(AgentCliUpdateResult::Unmanaged);
+            return Ok(AgentCliUpdateResult::Unmanaged { current: None, latest: None });
         };
         let prefix = self.shared.paths.cli_dir.join(id);
         let managed = spec.managed_cli.is_some().then_some(prefix.as_path());
@@ -289,7 +307,9 @@ fn maintain(
         return Err(IdeError::invalid("Invalid npm global prefix"));
     }
     let installation = Installation::at(prefix, pkg, bin);
-    let Some(current) = installation.version(program, pkg, bin)? else { return Ok(Unmanaged) };
+    let Some(current) = installation.version(program, pkg, bin)? else {
+        return Ok(Unmanaged { current: None, latest: None });
+    };
     let latest: String = serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
         .map_err(|_| IdeError::invalid("Invalid npm version response"))?;
     let (Some(before), Some(after)) = (stable(&current), stable(&latest)) else {
@@ -300,7 +320,12 @@ fn maintain(
     }
     let offer = AgentCliOffer { current, latest, prefix: prefix.to_owned() };
     if !installation.writable()? {
-        return Ok(Permission(offer));
+        return Ok(Permission {
+            current: offer.current,
+            latest: offer.latest,
+            prefix: offer.prefix,
+            managed_offer: None,
+        });
     }
     if approved != Some(&offer) {
         return Ok(Available(offer));
@@ -449,7 +474,7 @@ esac"#;
         assert!(matches!(run(Some(&offer)), Channel { .. }));
         fs::write(&latest, r#""2.1.12""#).unwrap();
         f.manifest("other-package", "2.1.9");
-        assert_eq!(run(Some(&offer)), Unmanaged);
+        assert_eq!(run(Some(&offer)), Unmanaged { current: None, latest: None });
         assert!(!f.root.path().join("installed").exists());
         f.manifest(PKG, "2.1.12");
         fs::copy(f.install.folder.join("package.json"), f.root.path().join("updated.json")).unwrap();
@@ -473,7 +498,11 @@ esac"#;
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o555)).unwrap();
         // root can write even when no mode bit grants write permission.
         if tempfile::tempfile_in(&f.install.folder).is_err() {
-            assert_eq!(run(Some(&offer)), AgentCliUpdateResult::Permission(offer));
+            let AgentCliUpdateResult::Permission { current: _, latest: _, prefix: _, managed_offer: None } =
+                run(Some(&offer))
+            else {
+                panic!("expected a permission result")
+            };
         }
         fs::set_permissions(&f.install.folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!f.root.path().join("installed").exists());
