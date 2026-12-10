@@ -121,16 +121,44 @@ impl RemoteHostPane {
     }
 
     /// Expands a server row: fetch its root entries (RemoteHostView's
-    /// first expand, `~` when the server has no root path).
+    /// first expand, `~` when the server has no root path). The root
+    /// resolves through `remote_resolve_root` first (remoteHost.ts:89,
+    /// `~` becomes the remote home directory) and the resolved path
+    /// becomes the tree's root.
     pub fn toggle_server(&mut self, server: &str, cx: &mut Context<Self>) {
         let Some(id_server) = self.servers.iter().find(|s| s.id == server) else { return };
-        let root = if id_server.root_path.trim().is_empty() {
+        let raw_root = if id_server.root_path.trim().is_empty() {
             "~".to_string()
         } else {
             id_server.root_path.trim().to_string()
         };
-        self.roots.insert(server.to_string(), root.clone());
-        self.fetch_entries(server, root, cx);
+        let Some(connection) = self.connections.get(server).cloned() else { return };
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let server_id = server.to_string();
+        let resolve = cx.spawn(async move |this, cx| {
+            let inner_host = host.clone();
+            let root = runtime
+                .spawn(
+                    async move { ide_host::ops::deploy::remote_resolve_root(&inner_host, connection, raw_root).await },
+                )
+                .await
+                .unwrap_or_else(|_| Err(ide_core::IdeError::internal("remote resolve join failed")));
+            let _ = this.update(cx, move |pane: &mut Self, cx| {
+                match root {
+                    Ok(root) => {
+                        pane.roots.insert(server_id.clone(), root.clone());
+                        pane.fetch_entries(&server_id, root, cx);
+                    }
+                    Err(_) => {
+                        // No answer: the tree falls back to the raw path.
+                        pane.roots.insert(server_id.clone(), "~".to_string());
+                        pane.fetch_entries(&server_id, "~".to_string(), cx);
+                    }
+                }
+            });
+        });
+        self._load = Some(resolve);
     }
 
     /// remote_list on the host runtime; the folder toggles in place.

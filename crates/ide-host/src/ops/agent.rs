@@ -697,6 +697,24 @@ pub async fn agent_cli_install(
     result
 }
 
+/// Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH.
+#[command(trust = trusted)]
+pub async fn agent_cli_remove_managed(host: &Host, window: &str, provider: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let projects = host.projects();
+    blocking(move || {
+        let _installing = installing;
+        project.agents.cli_remove_managed(&provider)?;
+        for project in projects {
+            project.agents.reload_providers();
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Installs the exact version offered if the selected installation still matches.
 #[command(trust = trusted)]
 pub async fn agent_cli_update(
@@ -3050,6 +3068,7 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_install,
+    agent_cli_remove_managed,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,

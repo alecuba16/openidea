@@ -6519,7 +6519,10 @@ fn install_agents_parity(cx: &App) {
     register(cx, hidden_spec("agents.dockTask", "Open Agent Task in Tool Window"));
     // AgentCli.tsx:72 (installCli): installs the agent CLI binary
     // through the IDE MCP backend; no CLI-install op exists in
-    // ide-host ops/agent.rs, inert.
+    // ide-host ops/agent.rs, inert. AgentCli.tsx:78 (removeManagedCli)
+    // removes the managed prefix via agent_cli_remove_managed (ops/agent.rs,
+    // registry.ts:74); the CLI banner surface itself is not ported yet,
+    // so the op stays host-side until it lands.
     register(cx, spec_noop("agents.installCli", "Install CLI", None));
     // index.ts:348 (openSwarm): opens the swarm's editor input for the
     // active coordinator task (swarmTarget, index.ts:577-586).
