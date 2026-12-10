@@ -205,6 +205,21 @@ pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
     Ok(endpoint)
 }
 
+/// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
+/// for a server under test on one machine.
+pub async fn bind_desktop_loopback(key_file: &Path) -> Result<Endpoint, PairError> {
+    let key = load_or_create_key(key_file)?;
+    Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(key)
+        .relay_mode(iroh::RelayMode::Disabled)
+        .alpns(vec![ALPN.to_vec()])
+        .bind_addr("127.0.0.1:0")
+        .map_err(|e| PairError::Connect(e.to_string()))?
+        .bind()
+        .await
+        .map_err(|e| PairError::Connect(e.to_string()))
+}
+
 /// An endpoint on the loopback interface without relays or address lookup; `accept` makes it
 /// accept phones. For tests on one machine.
 #[cfg(any(test, feature = "testing"))]

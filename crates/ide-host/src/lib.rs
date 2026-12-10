@@ -173,10 +173,13 @@ pub struct Host {
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
     pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
-    pub(crate) sink_for: SinkFactory,
+    pub(crate) sink_for: parking_lot::Mutex<SinkFactory>,
     /// A window's own sink, without the diagnostics recording [`Self::sink_for`] adds: a project
     /// records once for all its windows ([`ProjectViews`]).
     window_sink_for: Arc<dyn Fn(&str) -> SharedSink + Send + Sync>,
+    /// Phones paired with this desktop (ops/mobile.rs's `Mobile`, the TS state.rs `mobile`
+    /// field), replaced once by [`Host::install_mobile`].
+    mobile: RwLock<Arc<ops::mobile::Mobile>>,
     owner: fn(&str) -> &str,
     pub runtime: tokio::runtime::Handle,
     /// The project of each window, keyed by window label. Windows that opened the same folder
@@ -354,11 +357,12 @@ impl Host {
             metrics_sampler: Default::default(),
             languages,
             syntax,
+            mobile: RwLock::new(ops::mobile::Mobile::new(&config_dir, &data_dir)),
             config_dir,
             data_dir,
             local_data_dir,
             home_dir: dirs::home_dir(),
-            sink_for,
+            sink_for: parking_lot::Mutex::new(sink_for),
             window_sink_for,
             owner,
             runtime,
@@ -446,6 +450,34 @@ impl Host {
         }
     }
 
+    /// The host's `sink_for` factory, swapped out for a new one ([`Host::install_mobile`]
+    /// chains through [`ops::mobile::Mobile::sink`]).
+    pub fn take_sink_for(&self) -> SinkFactory {
+        let null: SinkFactory = Box::new(|_| Arc::new(ide_core::NullSink));
+        std::mem::replace(&mut *self.sink_for.lock(), null)
+    }
+
+    /// The sink of `window` as `HostConfig.sink_for` builds it (the TS `state.rs` sink
+    /// chain; a phone window's events go over its connection once phones are served).
+    pub fn sink_of(&self, window: &str) -> SharedSink {
+        (self.sink_for.lock())(window)
+    }
+
+    /// Serves phones (`ops/mobile.rs`) with this host: the `sink_for` chain `take_sink_for`
+    /// handed out, wrapped so a phone window's events go over its connection (the TS
+    /// state.rs sink chain's first stop). Returns the `main` sink.
+    pub fn install_mobile(&self, mobile: Arc<ops::mobile::Mobile>, sink_for: SinkFactory) -> ide_core::SharedSink {
+        *self.mobile.write() = mobile;
+        *self.sink_for.lock() = sink_for;
+        (self.sink_for.lock())("main")
+    }
+
+    /// The phones paired with this desktop: the one the shell installed, else the host's
+    /// own (a server, or a shell that never serves them).
+    pub fn mobile(&self) -> Arc<ops::mobile::Mobile> {
+        self.mobile.read().clone()
+    }
+
     /// The window that owns what `window` starts.
     pub fn owner_window<'a>(&self, window: &'a str) -> &'a str {
         (self.owner)(window)
@@ -465,7 +497,7 @@ impl Host {
     pub fn window_sink(&self, window: &str) -> SharedSink {
         match self.project(window) {
             Ok(p) => p.sink.clone(),
-            Err(_) => (self.sink_for)((self.owner)(window)),
+            Err(_) => self.sink_of((self.owner)(window)),
         }
     }
 

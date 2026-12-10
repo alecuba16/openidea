@@ -10,7 +10,6 @@
 //! (mobileCancelPairing). The device list refreshes on
 //! mobileDevicesChanged.
 
-use crate::mobile::{Mobile, MobilePairing};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::live_region::LiveRegion;
@@ -23,6 +22,7 @@ use gpui_kit::{MouseButton, MouseDownEvent, StatefulInteractiveElement};
 use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
+use ide_host::ops::mobile::{Mobile, MobileDevice, MobilePairing};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,7 +57,7 @@ pub struct PairDialog {
     /// Seconds left on the code (TS `left` state).
     left: u64,
     /// The paired devices (TS `useDevices`).
-    devices: Vec<crate::mobile::MobileDevice>,
+    devices: Vec<MobileDevice>,
     focus_handle: FocusHandle,
     /// The mobileDevicesChanged subscription, dropped with the dialog.
     _events: Option<ipc::Subscription>,

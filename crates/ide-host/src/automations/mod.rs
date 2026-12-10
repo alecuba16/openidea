@@ -3267,7 +3267,7 @@ impl AutomationService {
         for project in host.projects() {
             project.sink.emit(IdeEvent::AutomationsChanged);
         }
-        (host.sink_for)("main").emit(IdeEvent::AutomationsChanged);
+        host.sink_of("main").emit(IdeEvent::AutomationsChanged);
     }
 
     fn emit_root_notify(
@@ -3285,7 +3285,7 @@ impl AutomationService {
             proj.sink.emit(ev);
             return;
         }
-        (host.sink_for)("main").emit(ev);
+        host.sink_of("main").emit(ev);
     }
 
     fn emit_project_notify(

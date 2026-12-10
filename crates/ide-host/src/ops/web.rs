@@ -138,7 +138,7 @@ pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebS
     // already sits under their shared parent (`base`).
     let base = host.config_dir.parent().unwrap_or(&host.config_dir).to_owned();
     let status = host.web_server.start(&settings, &base).await?;
-    (host.sink_for)("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
     Ok(status)
 }
 
@@ -147,6 +147,6 @@ pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebS
 #[command(trust = outside_restricted)]
 pub async fn web_server_stop(host: &Host) -> IdeResult<()> {
     host.web_server.stop().await?;
-    (host.sink_for)("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
     Ok(())
 }
