@@ -29493,7 +29493,13 @@ impl Shell {
     fn toggle_maximize_active_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dock) = self.focused_dock(window, cx) {
             self.maximized_dock = if self.maximized_dock == Some(dock) { None } else { Some(dock) };
-            self.view_maximize_session = None;
+            cx.notify();
+            return;
+        }
+        // A maximized dock with focus elsewhere restores it (:45-49
+        // visibleToolWindowOnMaximizedSide; the port's docks are
+        // single-slot, so the maximized slot is the maximized window).
+        if self.maximized_dock.take().is_some() {
             cx.notify();
             return;
         }
@@ -29535,9 +29541,8 @@ impl Shell {
     /// focused tool window, store.ts:868-869; the publish block's
     /// per-slot reads folded into one lookup). None: no dock focused.
     /// The left dock joins even on Project (the tree pane owns focus);
-    /// a right window only when its pane holds focus (the publish
-    /// block's Agents/Endpoints reads, main.rs right's match has no
-    /// focus surface for the rest).
+    /// the right slot only through the panes right_window_focused
+    /// checks, which the editor branch then covers for the rest.
     fn focused_dock(&self, window: &Window, cx: &App) -> Option<DockKind> {
         let bottom = self.bottom_window.filter(|w| self.bottom_window_focused(*w, window, cx)).map(DockKind::Bottom);
         let left = self.left_window_focused(self.left_window, window, cx).then_some(DockKind::Left(self.left_window));
@@ -29546,8 +29551,13 @@ impl Shell {
         bottom.or(left).or(right)
     }
 
-    /// The right slot's focused check (the publish block's Agents /
-    /// Endpoints reads; the paneless right windows hold no focus).
+    /// The right slot's focused check: only Agents and Endpoints have
+    /// their focus read here, so a focused Maven/Gradle/Sbt/
+    /// Notifications/RemoteHost/Plots/Hierarchy/Documentation window
+    /// falls to the editor branch (TS tw.focused covers every tool
+    /// window, maximizeActiveView.ts:42-52; the per-pane handles in
+    /// activate_right_window_on are the future fix, out of this lane's
+    /// scope).
     fn right_window_focused(&self, window_id: RightWindow, window: &Window, cx: &App) -> bool {
         let ShellState::Ready { agents, endpoints, .. } = &self.state else { return false };
         match window_id {
