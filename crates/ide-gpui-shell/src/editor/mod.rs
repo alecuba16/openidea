@@ -1859,7 +1859,7 @@ impl EditorPane {
         if doc.read_only || doc.language.as_str() != "csharp" {
             return;
         }
-        // editorPrefs().smartKeys.insertDocStub (docCommentStub.ts:32).
+        // editorPrefs().smartKeys.insertDocStub (docCommentStub.ts:49).
         if !ide_host::ops::project::settings_get(&self.host, WindowRegistry::MAIN).editor.smart_keys.insert_doc_stub {
             return;
         }
@@ -1873,7 +1873,7 @@ impl EditorPane {
         let line = resulting[line_start(&resulting, caret_byte)..].split('\n').next().unwrap_or("");
         let before_caret = &line[..(caret_byte - line_start(&resulting, caret_byte)).min(line.len())];
         let after_caret = &line[(caret_byte - line_start(&resulting, caret_byte)).min(line.len())..];
-        // ^[ \t]*///$ and nothing after the caret (docCommentStub.ts:28-29).
+        // ^[ \t]*///$ and nothing after the caret (docCommentStub.ts:48, stale checks at :29).
         if !before_caret.trim_start_matches([' ', '\t']).eq("///")
             || before_caret.len() < 3
             || !after_caret.trim().is_empty()
@@ -1922,25 +1922,27 @@ impl EditorPane {
                 }
                 let snippet = edit.new_text.replace("\r\n", "\n");
                 let caret = snippet.find("$0");
-                let insert_len = snippet.replace("$0", "").len();
                 let insert = snippet.replace("$0", "");
-                // The Roslyn reply inserts at the caret (the range is
-                // empty there, roslyn_doc_comment.rs's first assertion), and
-                // the stale checks above guarantee that spot is still the
-                // caret in the unchanged text.
-                let from = caret_byte;
-                let to = caret_byte;
+                // The server's range governs (docCommentStub.ts:30): the
+                // Roslyn reply is empty at the caret (roslyn_doc_comment.rs's
+                // first assertion), and the stale checks above guarantee an
+                // empty range still means the caret in the unchanged text.
+                let from = position_to_byte_offset(&doc.text, edit.range.start);
+                let to = position_to_byte_offset(&doc.text, edit.range.end);
+                let target_byte = if from == to { caret_byte } else { from };
                 let editor = current.clone();
                 editor.update(cx, |state, cx| {
                     state.set_selected_range(from..to, cx);
                     state.replace(insert, window, cx);
-                    // The caret lands on `$0`'s place (insertStub's anchor):
-                    // the replacement leaves it at the insert's end, so a
-                    // `$0` re-positions through the kit's cursor API.
+                    // TS isolates the stub insert so one undo removes it
+                    // (docCommentStub.ts:36 isolateHistory.of("full")); the
+                    // kit's `replace` records the stub as one Atomic undo
+                    // step and coalesces nothing into it, which is the same
+                    // user-visible outcome here.
                     if let Some(caret) = caret
-                        && caret < insert_len
+                        && caret < insert.len()
                     {
-                        let target_byte = from + caret;
+                        let target_byte = target_byte + caret;
                         let line = doc.text[..target_byte].bytes().filter(|b| *b == b'\n').count() as u32;
                         let line_at = line_start(&doc.text, target_byte);
                         let col = utf16_len(&doc.text[line_at..target_byte]) as u32;
