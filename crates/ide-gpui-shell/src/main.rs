@@ -752,8 +752,14 @@ struct Shell {
     tool_window_view_modes: std::collections::HashMap<String, ide_gpui_shell::detached::ToolWindowViewMode>,
     /// One detached host per tool window id (DetachedToolWindow.tsx's
     /// surface, one per `mode` prop instance): the pane entity is
-    /// borrowed, re-docking keeps its state.
-    detached_tool_windows: std::collections::HashMap<String, Entity<ide_gpui_shell::detached::DetachedToolWindow>>,
+    /// borrowed, re-docking keeps its state. The handle names the OS
+    /// window so the re-dock arm can close it; dropping the entity
+    /// alone does not close a gpui window (base::Root holds its own
+    /// strong ref).
+    detached_tool_windows: std::collections::HashMap<
+        String,
+        (gpui_kit::AnyWindowHandle, Entity<ide_gpui_shell::detached::DetachedToolWindow>),
+    >,
     /// The closed-tabs ring behind editor.reopenClosedTab (tabs.rs
     /// ClosedTabs, tabs.ts:50 MAX_CLOSED).
     closed_tabs: ide_gpui_shell::tabs::ClosedTabs,
@@ -3995,8 +4001,19 @@ impl Shell {
             self.open_detached_tool_window(id, mode, window, cx);
         } else if !detached_now && had_window {
             // The re-dock: the dock shows the pane again (the pane was
-            // only borrowed) and the OS window's host is dropped.
-            self.detached_tool_windows.remove(id);
+            // only borrowed) and the child window closes, as TS's
+            // setToolWindowViewMode closes it on docked modes
+            // (store.ts:263-278). remove_window is what retires the OS
+            // window (window.rs:2749, same call the close callback
+            // runs); the entity drop alone leaves the window alive
+            // because base::Root holds a strong ref to the host.
+            if let Some((handle, _host)) = self.detached_tool_windows.remove(id) {
+                // The user close already went through this removal on
+                // its Closed round-trip, and the OS close callback may
+                // still be in flight: update fails on a closed or
+                // removed window, so a second close is a no-op.
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
         }
         cx.notify();
     }
@@ -4130,8 +4147,8 @@ impl Shell {
             },
         );
         match result {
-            Ok((_handle, host)) => {
-                self.detached_tool_windows.insert(id.to_string(), host);
+            Ok((handle, host)) => {
+                self.detached_tool_windows.insert(id.to_string(), (handle, host));
             }
             Err(_) => {
                 // DetachedToolWindow.tsx:91-98 failed().

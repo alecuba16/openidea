@@ -1841,6 +1841,9 @@ fn install_toolwindows(cx: &App) {
     register(cx, spec("toolwindow.run", "Run", None, None, ShellAction::ActivateRun));
     // toolwindow.viewMode.<mode> (actions.ts:330-355): the View Mode
     // submenu's five actions, run with the tool window id as the arg.
+    // Declared gap: spec run ignores the arg, so the id stays empty and
+    // the dispatch resolves the focused bottom window; TS targets the
+    // menu's window id.
     for mode in crate::detached::VIEW_MODES {
         register(
             cx,
