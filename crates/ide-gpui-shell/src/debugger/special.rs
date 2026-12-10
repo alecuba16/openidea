@@ -54,12 +54,16 @@ pub fn filter_hint(adapter: &str, filter: &str) -> Option<&'static str> {
 }
 
 fn seed(filter: &str, label: &str, default: bool) -> ExceptionFilter {
+    seed_with_condition(filter, label, default, false)
+}
+
+fn seed_with_condition(filter: &str, label: &str, default: bool, condition: bool) -> ExceptionFilter {
     ExceptionFilter {
         filter: filter.to_owned(),
         label: label.to_owned(),
         description: None,
         default,
-        supports_condition: false,
+        supports_condition: condition,
     }
 }
 
@@ -77,6 +81,10 @@ pub fn builtin_filters(adapter: &str) -> Vec<ExceptionFilter> {
             vec![seed("caught", "Caught Exceptions", false), seed("uncaught", "Uncaught Exceptions", false)]
         }
         "js-debug" => vec![seed("all", "Caught Exceptions", false), seed("uncaught", "Uncaught Exceptions", false)],
+        "netcoredbg" => vec![
+            seed_with_condition("user-unhandled", "User-Unhandled Exceptions", false, true),
+            seed_with_condition("all", "All Exceptions", false, true),
+        ],
         "codelldb" => vec![
             seed("rust_panic", "Rust: on panic", true),
             seed("cpp_throw", "C++: on throw", false),
@@ -88,7 +96,7 @@ pub fn builtin_filters(adapter: &str) -> Vec<ExceptionFilter> {
 
 /// The adapters `builtin_filters` knows (the dialog's pre-session groups).
 pub fn builtin_adapters() -> Vec<&'static str> {
-    vec!["codelldb", "debugpy", "java-debug", "js-debug"]
+    vec!["codelldb", "debugpy", "java-debug", "js-debug", "netcoredbg"]
 }
 
 /// One adapter's group in the dialog: the filters with their effective state
@@ -283,6 +291,9 @@ pub struct SpecialStore {
     classes: Vec<ExceptionClassEntry>,
     status: BTreeMap<u64, BreakpointStatus>,
     exception_choices: BTreeMap<String, bool>,
+    /// A condition-supporting filter's typed types list (conditions,
+    /// exceptions.ts:215-225): keyed like the choices, blank/absent unset.
+    exception_conditions: BTreeMap<String, String>,
     exception_known: BTreeMap<String, Vec<ExceptionFilter>>,
     next_id: u64,
 }
@@ -344,6 +355,11 @@ impl SpecialStore {
     /// (exceptions.ts:159-168), adapter-scoped keys (`choice_key` shape).
     pub fn exception_choices(&self) -> &BTreeMap<String, bool> {
         &self.exception_choices
+    }
+
+    /// The stored conditions (push's second half, exceptions.ts:190).
+    pub fn exception_conditions(&self) -> &BTreeMap<String, String> {
+        &self.exception_conditions
     }
 
     /// Merges verification states by id: the sync-free half of
@@ -528,6 +544,28 @@ impl SpecialStore {
         true
     }
 
+    /// Sets one condition-supporting filter's types list
+    /// (`setExceptionCondition`, exceptions.ts:215-225): trimmed, blank
+    /// deletes. Returns `true` when the value changed.
+    pub fn set_exception_condition(&mut self, adapter: &str, filter: &str, condition: &str) -> bool {
+        let key = choice_key(adapter, filter);
+        let value = condition.trim();
+        if value.is_empty() {
+            return self.exception_conditions.remove(&key).is_some();
+        }
+        if self.exception_conditions.get(&key).map(String::as_str) == Some(value) {
+            return false;
+        }
+        self.exception_conditions.insert(key, value.to_owned());
+        true
+    }
+
+    /// One filter's stored types list, `""` when unset (ExceptionCondition's
+    /// `saved`, Overlays.tsx:813).
+    pub fn exception_condition(&self, adapter: &str, filter: &str) -> String {
+        self.exception_conditions.get(&choice_key(adapter, filter)).cloned().unwrap_or_default()
+    }
+
     /// The any-exception checkbox sets both filters together (Overlays.tsx's
     /// `anyException` handler, :638-642). Returns `true` when either choice
     /// changed.
@@ -623,6 +661,12 @@ impl SpecialStore {
     /// (exceptions.ts:159-168).
     pub fn sync_exception_choices(&self) -> BTreeMap<String, bool> {
         self.exception_choices.clone()
+    }
+
+    /// Both halves of the push (exceptions.ts:190): the choices and the
+    /// conditions ride one `debugSetExceptionBreakpoints` call.
+    pub fn sync_exception_state(&self) -> (BTreeMap<String, bool>, BTreeMap<String, String>) {
+        (self.exception_choices.clone(), self.exception_conditions.clone())
     }
 }
 
@@ -822,6 +866,12 @@ mod tests {
         assert_eq!(codelldb[0].label, "Rust: on panic");
         assert!(codelldb[0].default);
         assert!(builtin_filters("unknown").is_empty());
+        // netcoredbg's filters take a types-list condition
+        // (exceptions.ts:87-90, both seeds true).
+        let netcoredbg = builtin_filters("netcoredbg");
+        assert_eq!(netcoredbg.len(), 2);
+        assert!(netcoredbg.iter().all(|f| f.supports_condition));
+        assert!(!netcoredbg.iter().any(|f| f.default));
     }
 
     #[test]
@@ -884,10 +934,21 @@ mod tests {
     #[test]
     fn builtin_filters_seed_the_known_cache() {
         let store = SpecialStore::new();
-        assert_eq!(store.exception_known.len(), 4);
+        assert_eq!(store.exception_known.len(), 5);
         assert!(store.exception_known.contains_key("codelldb"));
+        assert!(store.exception_known.contains_key("netcoredbg"));
         let groups = store.exception_groups();
         assert!(groups.iter().all(|g| !g.filters.is_empty()));
+    }
+
+    #[test]
+    fn set_exception_condition_trims_and_blank_deletes() {
+        let mut store = SpecialStore::new();
+        assert!(store.set_exception_condition("netcoredbg", "all", " System.IO.IOException "));
+        assert_eq!(store.exception_condition("netcoredbg", "all"), "System.IO.IOException");
+        assert!(!store.set_exception_condition("netcoredbg", "all", "System.IO.IOException"), "same value is a no-op");
+        assert!(store.set_exception_condition("netcoredbg", "all", "   "), "blank deletes");
+        assert_eq!(store.exception_condition("netcoredbg", "all"), "");
     }
 
     // --- exception classes ---------------------------------------------------

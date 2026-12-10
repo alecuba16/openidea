@@ -18476,6 +18476,9 @@ impl Shell {
             debugger::pane::DebugPaneEvent::BreakpointsDialogDrafts(drafts) => {
                 self.apply_breakpoint_dialog_drafts(pane, drafts, window, cx);
             }
+            debugger::pane::DebugPaneEvent::BreakpointsDialogConditions(conditions) => {
+                self.apply_exception_conditions(conditions.clone(), window, cx);
+            }
             debugger::pane::DebugPaneEvent::BreakpointsDialog(event) => {
                 self.drain_breakpoints_dialog_event(pane, (**event).clone(), window, cx);
             }
@@ -18835,9 +18838,9 @@ impl Shell {
     /// The exception-filters sync (exceptions.ts:159-168 push): one
     /// windowless op with the choices map, after every filter flip.
     fn sync_debug_exception_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = {
+        let (choices, conditions) = {
             let Ok(store) = self.debugger.lock() else { return };
-            store.special.exception_choices().clone()
+            store.special.sync_exception_state()
         };
         let host = ipc::host(cx).clone();
         cx.spawn_in(window, async move |_this, _cx| {
@@ -18845,7 +18848,7 @@ impl Shell {
             let host_for_filters = host.clone();
             let _ = runtime
                 .spawn(async move {
-                    ide_host::ops::debug::debug_set_exception_breakpoints(&host_for_filters, choices).await
+                    ide_host::ops::debug::debug_set_exception_breakpoints(&host_for_filters, choices, conditions).await
                 })
                 .await;
         })
@@ -19053,6 +19056,44 @@ impl Shell {
                 self.sync_debug_exception_filters(window, cx);
                 self.refresh_breakpoints_dialog(pane, window, cx);
             }
+            // A netcoredbg filter's types list, typed in the field under
+            // the checkbox (setExceptionCondition, exceptions.ts:215-225
+            // → push).
+            E::SetExceptionCondition { adapter, filter, condition } => {
+                let changed = self
+                    .debugger
+                    .lock()
+                    .ok()
+                    .map(|mut store| store.special.set_exception_condition(&adapter, &filter, &condition))
+                    .unwrap_or(false);
+                if changed {
+                    self.sync_debug_exception_filters(window, cx);
+                }
+            }
+        }
+    }
+
+    /// The condition inputs' close commit (Overlays.tsx:817-820): each
+    /// entry keys `adapter:filter` like the store.
+    fn apply_exception_conditions(
+        &mut self,
+        conditions: std::collections::BTreeMap<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        if let Ok(mut store) = self.debugger.lock() {
+            for key in conditions.keys() {
+                let Some((adapter, filter)) = key.split_once(':') else { continue };
+                changed |= store.special.set_exception_condition(
+                    adapter,
+                    filter,
+                    conditions.get(key).map(String::as_str).unwrap_or(""),
+                );
+            }
+        }
+        if changed {
+            self.sync_debug_exception_filters(window, cx);
         }
     }
 

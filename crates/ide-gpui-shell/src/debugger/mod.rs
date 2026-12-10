@@ -60,6 +60,7 @@ impl DebuggerState {
             special_status: self.special.statuses(),
             muted: self.breakpoints.muted(),
             exception_groups: self.special.exception_groups(),
+            exception_conditions: self.special.exception_conditions().clone(),
         }
     }
 

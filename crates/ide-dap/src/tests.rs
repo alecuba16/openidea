@@ -1640,7 +1640,7 @@ async fn unknown_adapter_is_unavailable() {
 #[tokio::test]
 async fn exception_filters_and_set_variable() {
     let h = harness(Script::default());
-    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)])).await.unwrap();
+    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)]), BTreeMap::new()).await.unwrap();
     let id = h.start(config()).await.unwrap();
     let sets = || -> Vec<Value> {
         h.log
@@ -1660,16 +1660,22 @@ async fn exception_filters_and_set_variable() {
     assert_eq!(all[0].filters[1].description.as_deref(), Some("Uncaught exceptions"));
 
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]))
+        .set_exception_breakpoints(
+            BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(sets().last().unwrap(), &json!([]), "live update");
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([
-            ("debugpy:raised".into(), true),
-            ("raised".into(), false),
-            ("js-debug:uncaught".into(), true),
-        ]))
+        .set_exception_breakpoints(
+            BTreeMap::from([
+                ("debugpy:raised".into(), true),
+                ("raised".into(), false),
+                ("js-debug:uncaught".into(), true),
+            ]),
+            BTreeMap::from([("netcoredbg:all".into(), "System.IO.IOException".into())]),
+        )
         .await
         .unwrap();
     assert_eq!(

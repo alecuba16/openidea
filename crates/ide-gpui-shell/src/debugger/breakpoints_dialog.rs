@@ -16,7 +16,7 @@ use super::breakpoints::{BreakpointEntry, BreakpointStatus};
 use super::special::{ExceptionClassEntry, ExceptionGroup, FieldWatchpoint, MethodBreakpoint};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -182,9 +182,71 @@ pub enum BreakpointsDialogEvent {
         filter: String,
         enabled: bool,
     },
+    /// A netcoredbg filter's exception types list, committed on blur
+    /// and at close (setExceptionCondition, exceptions.ts:215-225).
+    SetExceptionCondition {
+        adapter: String,
+        filter: String,
+        condition: String,
+    },
 }
 
 impl EventEmitter<BreakpointsDialogEvent> for BreakpointsDialog {}
+
+/// conditionField (exceptions.ts:110-115): only netcoredbg's filters
+/// take a types-list condition, every one of them.
+fn condition_field(adapter: &str) -> Option<(&'static str, &'static str)> {
+    (adapter == "netcoredbg").then_some(("Exception types", "System.IO.IOException"))
+}
+
+/// One condition input per supporting filter (ExceptionCondition, Overlays.tsx
+/// :812-838): seeded from the stored list, committed on blur.
+fn build_condition_inputs(
+    groups: &[ExceptionGroup],
+    conditions: &BTreeMap<String, String>,
+    window: &mut Window,
+    cx: &mut Context<BreakpointsDialog>,
+) -> BTreeMap<String, Entity<InputState>> {
+    let mut inputs = BTreeMap::new();
+    for group in groups {
+        if condition_field(&group.adapter).is_none() {
+            continue;
+        }
+        for f in &group.filters {
+            if !f.filter.supports_condition {
+                continue;
+            }
+            let key = format!("{}:{}", group.adapter, f.filter.filter);
+            let saved = conditions.get(&key).cloned().unwrap_or_default();
+            let state = cx.new(|cx| InputState::new(window, cx));
+            if !saved.is_empty() {
+                state.update(cx, |state, cx| state.set_value(saved, window, cx));
+            }
+            // The field commits on blur (ExceptionCondition's onBlur,
+            // Overlays.tsx:833) and its live text rides the dialog state.
+            let (adapter, filter) = (group.adapter.clone(), f.filter.filter.clone());
+            cx.subscribe(&state, move |dialog, _, event: &InputEvent, cx| match event {
+                InputEvent::Blur => {
+                    let condition = dialog
+                        .exception_condition_inputs
+                        .get(&format!("{}:{}", adapter, filter))
+                        .map(|input| input.read(cx).value().to_string())
+                        .unwrap_or_default();
+                    cx.emit(BreakpointsDialogEvent::SetExceptionCondition {
+                        adapter: adapter.clone(),
+                        filter: filter.clone(),
+                        condition,
+                    });
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            })
+            .detach();
+            inputs.insert(key, state);
+        }
+    }
+    inputs
+}
 
 /// One detail editor's typed texts (the commitRef drafts, :535/:845/:72):
 /// per-row slots kept until the dialog closes. Line rows: condition, hit
@@ -231,6 +293,10 @@ pub struct BreakpointsDialog {
     /// the unverified badges (:690/:711).
     running: bool,
     exception_groups: Vec<ExceptionGroup>,
+    /// The stored types lists (`conditions`), for the inputs' seeds.
+    exception_conditions: BTreeMap<String, String>,
+    /// Each netcoredbg filter's input, keyed `adapter:filter`.
+    exception_condition_inputs: BTreeMap<String, Entity<InputState>>,
     drafts: BTreeMap<SharedString, DraftFields>,
     /// The detail inputs of the selected row, rebuilt on selection
     /// change only (TS remounts the detail per row, :738-745's `key`).
@@ -250,11 +316,16 @@ pub struct DialogSnapshot {
     pub special_status: BTreeMap<u64, BreakpointStatus>,
     pub muted: bool,
     pub exception_groups: Vec<ExceptionGroup>,
+    /// Each condition-supporting filter's stored types list
+    /// (`conditions`, exceptions.ts:17), keyed `adapter:filter`.
+    pub exception_conditions: BTreeMap<String, String>,
 }
 
 impl BreakpointsDialog {
     pub fn new(snapshot: DialogSnapshot, running: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let DialogSnapshot { rows, line_status, special_status, muted, exception_groups } = snapshot;
+        let DialogSnapshot { rows, line_status, special_status, muted, exception_groups, exception_conditions } =
+            snapshot;
+        let exception_condition_inputs = build_condition_inputs(&exception_groups, &exception_conditions, window, cx);
         let items: Vec<DialogRow> = rows.iter().filter(|r| !matches!(r, DialogRow::Section { .. })).cloned().collect();
         let selected = items.first().map(row_key).unwrap_or_else(|| ANY_EXCEPTION_KEY.into());
         let mut dialog = Self {
@@ -267,6 +338,8 @@ impl BreakpointsDialog {
             muted,
             running,
             exception_groups,
+            exception_conditions,
+            exception_condition_inputs,
             drafts: Default::default(),
             detail_inputs: None,
             focus_handle: cx.focus_handle(),
@@ -280,7 +353,10 @@ impl BreakpointsDialog {
     /// The pane's fold-back after a store change: new rows and statuses,
     /// the selection kept when its row survives (:549's re-resolve).
     pub fn refresh(&mut self, snapshot: DialogSnapshot, window: &mut Window, cx: &mut Context<Self>) {
-        let DialogSnapshot { rows, line_status, special_status, muted, exception_groups } = snapshot;
+        let DialogSnapshot { rows, line_status, special_status, muted, exception_groups, exception_conditions } =
+            snapshot;
+        // The condition inputs keep their typed text; only the seeds move.
+        self.exception_conditions = exception_conditions;
         self.items = rows.iter().filter(|r| !matches!(r, DialogRow::Section { .. })).cloned().collect();
         if !self.items.iter().any(|r| row_key(r) == self.selected) {
             self.selected = self.items.first().map(row_key).unwrap_or_else(|| ANY_EXCEPTION_KEY.into());
@@ -414,6 +490,15 @@ impl BreakpointsDialog {
 
     pub fn muted(&self) -> bool {
         self.muted
+    }
+
+    /// Every condition input's typed text, for the close commit (the
+    /// useEffect commit at unmount, Overlays.tsx:817-820).
+    pub fn exception_condition_drafts(&self, cx: &App) -> BTreeMap<String, String> {
+        self.exception_condition_inputs
+            .iter()
+            .map(|(key, input)| (key.clone(), input.read(cx).value().to_string()))
+            .collect()
     }
 
     /// The selected row's key (the `current` lookup, :549).
@@ -700,6 +785,75 @@ impl BreakpointsDialog {
                             cx.notify();
                         })),
                 );
+                // The types-list field under a supporting filter
+                // (`f.supportsCondition && conditionField`, :799-801).
+                if let (Some((label, placeholder)), Some(input)) = (
+                    condition_field(&group.adapter),
+                    self.exception_condition_inputs.get(&format!("{}:{}", group.adapter, f.filter.filter)),
+                ) {
+                    let aria = format!("{}: {}", tx.tx(label, &[]), f.filter.label);
+                    let placeholder = tx.tx(placeholder, &[]);
+                    // The input's title text (Overlays.tsx:832): the kit
+                    // Input has no tooltip affordance, so the wrapper div
+                    // sets the window tooltip on hover (the gutter mark
+                    // pattern, editor/mod.rs show_gutter_tooltip).
+                    let title = tx.tx(
+                        "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+                        &[],
+                    );
+                    group_el = group_el.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "bp-filter-condition-wrap-{}-{}",
+                                group.adapter, f.filter.filter
+                            )))
+                            .on_hover(move |hovered: &bool, window, cx| {
+                                if !*hovered {
+                                    return;
+                                }
+                                let position = window.mouse_position();
+                                let title = title.clone();
+                                let tooltip = cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(title));
+                                window.set_tooltip(gpui_kit::gpui::AnyTooltip {
+                                    view: tooltip.into(),
+                                    mouse_position: position,
+                                    check_visible_and_update: std::rc::Rc::new(move |_, window, _| {
+                                        !window.last_input_was_keyboard() && window.mouse_position() == position
+                                    }),
+                                });
+                            })
+                            .child(
+                                Input::new(input)
+                                    .id(SharedString::from(format!(
+                                        "bp-filter-condition-{}-{}",
+                                        group.adapter, f.filter.filter
+                                    )))
+                                    .aria_label(aria)
+                                    .disabled(!f.enabled)
+                                    .h(px(26.))
+                                    .w_full()
+                                    .prefix(
+                                        div()
+                                            .id("bp-filter-condition-seed")
+                                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                                            .text_color(theme.palette.fg_muted)
+                                            .when(
+                                                self.exception_condition_inputs
+                                                    .get(&format!("{}:{}", group.adapter, f.filter.filter))
+                                                    .is_some_and(|i| i.read(cx).value().is_empty()),
+                                                |el| {
+                                                    el.child(
+                                                        Label::new(placeholder)
+                                                            .font_family(IslandsTheme::TYPOGRAPHY.font_ui)
+                                                            .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
+                                                            .text_color(theme.palette.fg_muted),
+                                                    )
+                                                },
+                                            ),
+                                    ),
+                            ),
+                    );
+                }
             }
             section = section.child(group_el);
         }

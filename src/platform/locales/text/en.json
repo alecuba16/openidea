@@ -9125,5 +9125,7 @@
   "The following file(s) have local changes that will intersect with merge changes:": "The following file(s) have local changes that will intersect with merge changes:",
   "{title}, Local Changes Intersection": "{title}, Local Changes Intersection",
   "Quick Manual Select": "Quick Manual Select",
-  "Select With Pre-Filter": "Select With Pre-Filter"
+  "Select With Pre-Filter": "Select With Pre-Filter",
+  "Exception types": "Exception types",
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these."
 }
