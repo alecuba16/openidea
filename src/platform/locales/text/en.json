@@ -9274,5 +9274,21 @@
   "Hibernate": "Hibernate",
   "JavaEE Application": "JavaEE Application",
   "Kotlin": "Kotlin",
-  "Groovy": "Groovy"
+  "Groovy": "Groovy",
+  "Web Server": "Web Server",
+  "Sign-in": "Sign-in",
+  "Sign-in password for the web IDE. Default: user": "Sign-in password for the web IDE. Default: user",
+  "Sign-in username for the web IDE. Default: user": "Sign-in username for the web IDE. Default: user",
+  "Access token": "Access token",
+  "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.": "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.",
+  "Listener": "Listener",
+  "Enter a port between 1 and 65535.": "Enter a port between 1 and 65535.",
+  "Used when --port and OPENIDEA_PORT are absent.": "Used when --port and OPENIDEA_PORT are absent.",
+  "Used when --host and OPENIDEA_HOST are absent.": "Used when --host and OPENIDEA_HOST are absent.",
+  "Running on {url}": "Running on {url}",
+  "Start Web Server": "Start Web Server",
+  "Stop Web Server": "Stop Web Server",
+  "Settings changes take effect the next time the server starts.": "Settings changes take effect the next time the server starts.",
+  "Web UI server": "Web UI server",
+  "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed"
 }

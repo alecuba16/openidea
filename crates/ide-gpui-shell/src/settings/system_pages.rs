@@ -260,7 +260,7 @@ const CHEVRON_RIGHT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" wid
 /// The event every page here emits. The window owns the host runtime: it
 /// persists `Commit` keys, runs the Sync Now / Check Connection host calls
 /// and answers the interpreter queries.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SystemPageEvent {
     /// Persist `key` (raw JSON) at `scope`.
     Commit(SettingsScope, String, String),
@@ -302,6 +302,14 @@ pub enum SystemPageEvent {
     DotnetStatus,
     /// Pin the SDK version in the project's global.json (sdk_dotnet_pin).
     DotnetPin(String),
+    /// Refresh the Web Server page's status row (webServerStatus).
+    WebServerLoad,
+    /// The status row's answer (webServer.tsx useStatus's load).
+    WebServerStatus(Result<ide_core::settings::WebServerStatus, String>),
+    /// Start/Stop Web Server (web_server_start / web_server_stop).
+    WebServerToggle,
+    /// Open in Browser (web_open of the running server's url).
+    WebServerOpenUrl(String),
 }
 
 /// One language row of the Language Servers page: the tools that serve it
@@ -4598,6 +4606,387 @@ impl Render for DotnetPage {
                 ),
         );
         page.into_any_element()
+    }
+}
+
+/// webServer.tsx's parsePort: 1-65535 or None.
+fn parse_web_port(text: &str) -> Option<u16> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) || trimmed.len() > 5 {
+        return None;
+    }
+    let value: u32 = trimmed.parse().ok()?;
+    (1..=65535).contains(&value).then_some(value as u16)
+}
+
+/// The Web Server page (webServer.tsx): the embedded server's Status row
+/// with Start/Stop and Open in Browser, then the Sign-in section
+/// (Username, Password, Access token) and the Listener section (Port,
+/// Host). Global only; every field commits one `settings_set` on Enter or
+/// blur-equivalent (the TS `useSetting` writers).
+pub struct WebServerPage {
+    theme: IslandsTheme,
+    username_input: Entity<InputState>,
+    password_input: Entity<InputState>,
+    token_input: Entity<InputState>,
+    port_input: Entity<InputState>,
+    host_input: Entity<InputState>,
+    /// The running server's status (useStatus); None before the first
+    /// `web_server_status` answer.
+    status: Option<ide_core::settings::WebServerStatus>,
+    /// A Start/Stop in flight (ServerControl's pending).
+    pending: bool,
+    /// The Start/Stop failure line (ServerControl's error).
+    error: Option<String>,
+    /// The URL row's read-only input state, created on first render while
+    /// the server runs.
+    url_input: Option<Entity<InputState>>,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<SystemPageEvent> for WebServerPage {}
+
+impl WebServerPage {
+    pub fn new(settings: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = ide_gpui::platform::theme::theme(cx).clone();
+        let web = &settings.web_server;
+        let this = Self {
+            theme,
+            username_input: value_input(&web.username, window, cx),
+            password_input: value_input(&web.password, window, cx),
+            token_input: value_input(&web.token, window, cx),
+            port_input: value_input(&web.port.map(|p| p.to_string()).unwrap_or_default(), window, cx),
+            host_input: value_input(web.host.as_deref().unwrap_or_default(), window, cx),
+            status: None,
+            pending: false,
+            error: None,
+            url_input: None,
+            focus_handle: cx.focus_handle(),
+        };
+        // The status row loads on mount (webServer.tsx useStatus).
+        cx.emit(SystemPageEvent::WebServerLoad);
+        this
+    }
+
+    pub fn settings_updated(&mut self, settings: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        let web = settings.web_server;
+        for (input, value) in [
+            (&self.username_input, web.username.clone()),
+            (&self.password_input, web.password.clone()),
+            (&self.token_input, web.token.clone()),
+            (&self.port_input, web.port.map(|p| p.to_string()).unwrap_or_default()),
+            (&self.host_input, web.host.clone().unwrap_or_default()),
+        ] {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The status row's answer (useStatus's load).
+    pub fn status_updated(
+        &mut self,
+        status: Result<ide_core::settings::WebServerStatus, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match status {
+            Ok(status) => self.status = Some(status),
+            Err(message) => self.error = Some(message),
+        }
+        cx.notify();
+    }
+
+    /// Start/Stop resolved: reload the status row (ServerControl's done).
+    pub fn toggle_done(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
+        cx.emit(SystemPageEvent::WebServerLoad);
+        cx.notify();
+    }
+
+    /// Start/Stop failed (ServerControl's catch).
+    pub fn toggle_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.error = Some(message);
+        cx.notify();
+    }
+
+    /// Whether the server runs (ServerControl's `running`).
+    pub fn running(&self) -> Option<bool> {
+        self.status.as_ref().map(|s| s.running)
+    }
+
+    fn commit_field(&mut self, key: &'static str, text: String, cx: &mut Context<Self>) {
+        let raw = match key {
+            // PortRow: empty clears the setting (setPort(null)); invalid
+            // text never commits (parsePort gate).
+            "webServer.port" => match parse_web_port(&text) {
+                Some(port) => serde_json::json!(port).to_string(),
+                None if text.trim().is_empty() => "null".into(),
+                None => return,
+            },
+            // HostRow: empty clears the setting (setHost(null)).
+            "webServer.host" if text.trim().is_empty() => "null".into(),
+            _ => serde_json::json!(text).to_string(),
+        };
+        cx.emit(SystemPageEvent::Commit(SettingsScope::Global, key.to_string(), raw));
+    }
+}
+
+impl Render for WebServerPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status.clone();
+        let running = status.as_ref().is_some_and(|s| s.running);
+        let url_input = running.then(|| self.url_display(window, cx));
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let mut page = div().id("web-server-page").flex().flex_col().gap(px(spacing.two));
+
+        // The page's section label (webServer.tsx:230 "Web UI server").
+        page = page.child(
+            Label::new(tx.tx("Web UI server", &[]))
+                .font_family(typography.font_ui)
+                .text_size(px(typography.fs_ui))
+                .text_color(theme.ink()),
+        );
+
+        // ServerControl (webServer.tsx:44-110, section label "Web UI server"):
+        // Status, the toggle button, the URL row and the two running notes.
+        if let Some(status) = &status {
+            let line = if running {
+                match &status.error {
+                    Some(error) => tx.tx("Failed to start: {error}", &[("error", error)]),
+                    None => tx.tx("Running on {url}", &[("url", status.url.as_deref().unwrap_or(""))]),
+                }
+            } else {
+                tx.tx("Stopped", &[])
+            };
+            page = page
+                .child(
+                    div()
+                        .id("web-server-status-row")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.two))
+                        .child(
+                            div().w(px(220.0)).child(
+                                Label::new(tx.tx("Status", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink()),
+                            ),
+                        )
+                        .child(
+                            Label::new(line)
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(if status.error.is_some() {
+                                    theme.danger()
+                                } else {
+                                    theme.ink_secondary()
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("web-server-toggle-row")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.two))
+                        .child(page_button(
+                            cx,
+                            "web-server-toggle".into(),
+                            if running { "Stop Web Server" } else { "Start Web Server" },
+                            self.pending,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.error = None;
+                                this.pending = true;
+                                cx.emit(SystemPageEvent::WebServerToggle);
+                            }),
+                        ))
+                        .when_some(self.error.clone(), |row, error| {
+                            row.child(
+                                Label::new(error)
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_small))
+                                    .text_color(theme.danger()),
+                            )
+                        }),
+                );
+            if running && let Some(url) = status.url.clone() {
+                page = page.child(
+                    div()
+                        .id("web-server-url-row")
+                        .flex()
+                        .items_center()
+                        .gap(px(spacing.two))
+                        .child(
+                            div().w(px(220.0)).child(
+                                Label::new(tx.tx("URL", &[]))
+                                    .font_family(typography.font_ui)
+                                    .text_size(px(typography.fs_ui))
+                                    .text_color(theme.ink()),
+                            ),
+                        )
+                        .child(
+                            div().flex_1().max_w(px(320.0)).child(
+                                Input::new(&url_input.expect("running"))
+                                    .h(px(FIELD_HEIGHT))
+                                    .bordered(true)
+                                    .readonly(true)
+                                    .font_family(typography.font_mono)
+                                    .text_size(px(typography.fs_ui)),
+                            ),
+                        )
+                        .child(page_button(cx, "web-server-open".into(), "Open in Browser", false, {
+                            let url = url.clone();
+                            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(SystemPageEvent::WebServerOpenUrl(url.clone()))
+                            })
+                        })),
+                );
+            }
+            if running {
+                for (id, text) in [
+                    ("web-server-note-apply", "Settings changes take effect the next time the server starts."),
+                    (
+                        "web-server-note-background",
+                        "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed",
+                    ),
+                ] {
+                    page = page.child(
+                        div().id(id).child(
+                            Label::new(tx.tx(text, &[]))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_small))
+                                .text_color(theme.ink_muted()),
+                        ),
+                    );
+                }
+            }
+        }
+
+        // Sign-in section (webServer.tsx:230-256).
+        page = page
+            .child(
+                Label::new(tx.tx("Sign-in", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(self.field_row(cx, "web-server-username", "Username", &self.username_input, "webServer.username", Some("Sign-in username for the web IDE. Default: user")))
+            .child(self.field_row(cx, "web-server-password", "Password", &self.password_input, "webServer.password", Some("Sign-in password for the web IDE. Default: user")))
+            .child(self.field_row(cx, "web-server-token", "Access token", &self.token_input, "webServer.token", Some("Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.")));
+
+        // Listener section (webServer.tsx:258-262).
+        page = page
+            .child(
+                Label::new(tx.tx("Listener", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_ui))
+                    .text_color(theme.ink()),
+            )
+            .child(self.field_row(
+                cx,
+                "web-server-port",
+                "Port",
+                &self.port_input,
+                "webServer.port",
+                Some("Used when --port and OPENIDEA_PORT are absent."),
+            ))
+            .child(self.field_row(
+                cx,
+                "web-server-host",
+                "Host",
+                &self.host_input,
+                "webServer.host",
+                Some("Used when --host and OPENIDEA_HOST are absent."),
+            ));
+        page
+    }
+}
+
+impl WebServerPage {
+    /// The URL row's read-only input state (created on first render while
+    /// the server runs, refreshed with each status).
+    fn url_display(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let url = self.status.as_ref().and_then(|s| s.url.clone()).unwrap_or_default();
+        if let Some(state) = self.url_input.clone() {
+            state.update(cx, |state, cx| state.set_value(url, window, cx));
+            return state;
+        }
+        let state = value_input(&url, window, cx);
+        self.url_input = Some(state.clone());
+        state
+    }
+
+    /// One label + input row with an optional hint (Form Row). Enter
+    /// commits the field (the TS writers run on change/blur; the port also
+    /// shows the invalid hint while the draft parses to nothing).
+    fn field_row(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        label: &'static str,
+        input: &Entity<InputState>,
+        key: &'static str,
+        hint: Option<&'static str>,
+    ) -> Stateful<Div> {
+        let tx = i18n::text_catalogs(cx);
+        let theme = self.theme.clone();
+        let typography = IslandsTheme::TYPOGRAPHY;
+        let input = input.clone();
+        let input_for_key = input.clone();
+        let mut hint_text = hint.map(|h| tx.tx(h, &[]));
+        if key == "webServer.port" {
+            let draft = input.read(cx).value().to_string();
+            if !draft.trim().is_empty() && parse_web_port(&draft).is_none() {
+                hint_text = Some(tx.tx("Enter a port between 1 and 65535.", &[]));
+            }
+        }
+        let mut row = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(IslandsTheme::SPACING.two))
+            .child(
+                div().w(px(220.0)).child(
+                    Label::new(tx.tx(label, &[]))
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_ui))
+                        .text_color(theme.ink()),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .max_w(px(260.0))
+                    .on_key_down(cx.listener(move |this: &mut WebServerPage, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            let text = input_for_key.read(cx).value().to_string();
+                            this.commit_field(key, text, cx);
+                        }
+                    }))
+                    .child(
+                        Input::new(&input)
+                            .h(px(FIELD_HEIGHT))
+                            .bordered(true)
+                            .when(key == "webServer.password", |i| i.mask_toggle())
+                            .font_family(typography.font_ui)
+                            .text_size(px(typography.fs_ui)),
+                    ),
+            );
+        if let Some(hint) = hint_text {
+            row = row.child(
+                div().flex_1().child(
+                    Label::new(hint)
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_tiny))
+                        .text_color(theme.ink_faint()),
+                ),
+            );
+        }
+        row
     }
 }
 #[cfg(test)]
