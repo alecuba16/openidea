@@ -9218,7 +9218,5 @@
   "Message just sent": "Message just sent",
   "Open thread {name}": "Open thread {name}",
   "A member needs input": "A member needs input",
-  "Plan a team of agents that work on this in parallel": "Plan a team of agents that work on this in parallel",
-  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "The agent adds members as the work needs them, each in its own task. Uses more of your quota.",
-  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
+  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "The agent adds members as the work needs them, each in its own task. Uses more of your quota."
 }

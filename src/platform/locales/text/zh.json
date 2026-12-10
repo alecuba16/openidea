@@ -13874,7 +13874,5 @@
   "Message just sent": "刚发送的消息",
   "Open thread {name}": "打开工作线 {name}",
   "A member needs input": "有成员需要处理",
-  "Plan a team of agents that work on this in parallel": "规划一组并行完成此任务的智能体",
-  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "智能体会按需添加成员，每个成员是一个独立任务。会消耗更多用量。",
-  "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站"
+  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "智能体会按需添加成员，每个成员是一个独立任务。会消耗更多用量。"
 }

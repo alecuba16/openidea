@@ -135,6 +135,9 @@ pub struct SwarmPane {
     recipient: String,
     /// The Board's follow toggle (SwarmPanel.tsx:225's `follow`).
     follow: bool,
+    /// The post count the last render saw: new posts re-pin the scroll
+    /// while follow is on (SwarmPanel.tsx:252-254's effect).
+    seen_posts: usize,
     /// The Graph tab's state (SwarmGraph.tsx:43-53).
     pub(crate) graph: super::swarm_graph::GraphState,
     pub(crate) _replay: Option<Task<()>>,
@@ -191,6 +194,7 @@ impl SwarmPane {
             sender: String::new(),
             recipient: String::new(),
             follow: true,
+            seen_posts: 0,
             graph: super::swarm_graph::GraphState::new(),
             _replay: None,
             _load: None,
@@ -299,6 +303,12 @@ impl SwarmPane {
         self.model.swarm = store.swarms.get(id).cloned();
         self.model.posts = store.posts.get(id).cloned().unwrap_or_default();
         self.model.loaded = true;
+        // Follow re-pins the scroll on every new post while on
+        // (SwarmPanel.tsx:252-254's effect), not just at toggle-on.
+        if self.follow && self.model.posts.len() > self.seen_posts {
+            self.seen_posts = self.model.posts.len();
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     /// `stopSwarm`/`resumeSwarm` (swarm.ts:181-182) on the host runtime;
@@ -756,6 +766,7 @@ impl SwarmPane {
                     .on_click(cx.listener(|pane, _: &ClickEvent, _, cx| {
                         pane.follow = !pane.follow;
                         if pane.follow {
+                            pane.seen_posts = pane.model.posts.len();
                             pane.scroll_to_bottom();
                         }
                         cx.notify();
