@@ -86,6 +86,18 @@ pub enum RunPaneEvent {
         run: RunId,
         code: Option<i32>,
     },
+    /// A run session's output matched the Aspire dashboard login URL
+    /// (aspireDashboard.ts:24-33): the shell owns the notification and
+    /// its Open Dashboard action; `name` is the config's display name.
+    AspireDashboard {
+        url: String,
+        name: String,
+    },
+    /// A run session ended and its Aspire offer expired
+    /// (aspireDashboard.ts:37-39 expireAspireDashboard).
+    AspireExpired {
+        session_key: String,
+    },
     /// A rerun of `config` would stop `live` running instances of it
     /// (store.ts:1103-1113, the pre-start confirm): the shell owns the
     /// dialog, so the pane hands the decision over. `reuse` is the tab
@@ -221,6 +233,10 @@ struct RunTab {
     /// Stdin is closed (EOF sent, or the config redirects input from a
     /// file, store.ts:357): the input row hides for this tab.
     stdin_closed: bool,
+    /// The Aspire dashboard offer (aspireDashboard.ts watchAspireDashboard):
+    /// present while a .NET run's session is live, `None` once its URL
+    /// matched or the run ended.
+    aspire: Option<super::aspire::AspireWatch>,
 }
 
 /// One analyzed stack trace tab (stackTrace.tsx `TraceTab`): the title
@@ -230,6 +246,15 @@ struct TraceTab {
     id: u64,
     title: String,
     lines: Vec<ConsoleLine>,
+}
+
+/// The text one output chunk carries (the run console feeds stdout and
+/// stderr alike; the Aspire watcher sees both, aspireDashboard.ts:15).
+fn chunk_text(chunk: &ide_run::OutputChunk) -> Option<&str> {
+    match chunk {
+        ide_run::OutputChunk::Stdout { text } | ide_run::OutputChunk::Stderr { text } => Some(text),
+        ide_run::OutputChunk::System { .. } => None,
+    }
 }
 
 /// Normalizes pasted text (stackTrace.tsx `normalizeTrace`): line
@@ -708,6 +733,14 @@ impl RunPane {
         let tab_id = self.next_tab_id();
         let tab_name = name.to_string();
         let tab_focus = (tabbable(cx), tabbable(cx));
+        // store.ts:1309-1311: only a launch whose params carry the
+        // AppHost flag gets the Aspire watch. The port's config model has
+        // no aspireHost param yet, so the .NET run kinds are the gate.
+        let aspire = if matches!(config.kind.as_str(), "dotnet" | "dotnet-test") {
+            Some(super::aspire::AspireWatch::new())
+        } else {
+            None
+        };
         self.tabs.push(RunTab {
             id: tab_id,
             name: tab_name,
@@ -719,6 +752,7 @@ impl RunPane {
             console: ConsoleModel::default(),
             paused: None,
             stdin_closed: false,
+            aspire,
         });
         self.tab_focus.insert(tab_id, tab_focus);
         self.active_tab = Some(tab_id);
@@ -796,6 +830,17 @@ impl RunPane {
                     if !chunks.is_empty() {
                         for chunk in &chunks {
                             tab.console.feed(chunk.clone());
+                            // aspireDashboard.ts:14-34: the session's output
+                            // feeds the watch; the first match hands the URL
+                            // to the shell's notification.
+                            if let Some(watch) = tab.aspire.as_mut()
+                                && let Some(text) = chunk_text(chunk)
+                                && let Some(url) = watch.feed(text)
+                            {
+                                let name = tab.name.clone();
+                                cx.emit(RunPaneEvent::AspireDashboard { url, name });
+                                tab.aspire = None;
+                            }
                         }
                         if pane.follow && pane.active_tab == Some(tab_id) {
                             pane.scroll.scroll_to_bottom();
@@ -845,6 +890,14 @@ impl RunPane {
                     {
                         tab.console.flush_open();
                         tab.state = tab.state.on_exit(code);
+                        // aspireDashboard.ts:37-39: the AppHost ended, its
+                        // dashboard and token went with it.
+                        if tab.aspire.take().is_none()
+                            && let Some(session) = pane.sessions.get(&tab_id)
+                        {
+                            let session_key = format!("aspire:{}", session.id());
+                            cx.emit(RunPaneEvent::AspireExpired { session_key });
+                        }
                         cx.emit(RunPaneEvent::Exited { run: id, code });
                     }
                     cx.notify();
@@ -2372,6 +2425,7 @@ mod tests {
             console: Default::default(),
             paused: None,
             stdin_closed: false,
+            aspire: None,
         };
         let live = RunState::Running;
         // Live tomcat / spring-boot without a target: updatable, JVM.
@@ -2436,6 +2490,7 @@ mod tests {
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
+                aspire: None,
             },
             super::RunTab {
                 id: 2,
@@ -2448,6 +2503,7 @@ mod tests {
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
+                aspire: None,
             },
             super::RunTab {
                 id: 3,
@@ -2460,6 +2516,7 @@ mod tests {
                 console: Default::default(),
                 paused: None,
                 stdin_closed: false,
+                aspire: None,
             },
         ];
         assert_eq!(ids(&tabs), vec![1, 2, 3]);

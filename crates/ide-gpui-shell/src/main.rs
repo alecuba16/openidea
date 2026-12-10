@@ -2358,6 +2358,43 @@ impl Shell {
                 ide_gpui_shell::run::pane::RunPaneEvent::StartFailed { config, message } => {
                     shell.run_start_remedies(config.clone(), message.clone(), window, cx);
                 }
+                // aspireDashboard.ts:24-33: the AppHost printed its login
+                // URL; the balloon offers the dashboard with its Open
+                // Dashboard action. The port has no per-notification sticky
+                // flag, so the balloon rides the stack's own dismissal.
+                ide_gpui_shell::run::pane::RunPaneEvent::AspireDashboard { url, name } => {
+                    let t = i18n::text_catalogs(cx);
+                    let title = t.tx("Aspire Dashboard is ready", &[]).to_string();
+                    let label = t.tx("Open Dashboard", &[]).to_string();
+                    let session_key = format!("Aspire Dashboard is ready\n{name}");
+                    let action = std::sync::Arc::new(ide_gpui_shell::notifications::NotificationAction {
+                        label,
+                        run: std::sync::Arc::new({
+                            let url = url.clone();
+                            move || {
+                                ide_gpui_shell::actions::push(
+                                    ide_gpui_shell::actions::ShellAction::OpenAspireDashboard { url: url.clone() },
+                                )
+                            }
+                        }),
+                    });
+                    ide_gpui_shell::notifications::notify_grouped(
+                        NotificationLevel::Info,
+                        &title,
+                        Some(session_key),
+                        vec![action],
+                        "run",
+                        true,
+                    );
+                    shell.refresh_notifications(cx);
+                    cx.notify();
+                }
+                // aspireDashboard.ts:37-39 expireAspireDashboard: the run
+                // ended, the balloon leaves the stack.
+                ide_gpui_shell::run::pane::RunPaneEvent::AspireExpired { session_key } => {
+                    ide_gpui_shell::run::aspire::expire_notification(session_key);
+                    shell.refresh_notifications(cx);
+                }
                 ide_gpui_shell::run::pane::RunPaneEvent::Exited { .. } => {}
             })
             .detach();
@@ -27024,6 +27061,9 @@ impl Shell {
             // offerTool's Install action (ef.ts:117-127): `dotnet tool
             // restore` or `dotnet tool install --global dotnet-ef` in the
             // flow's folder, then the ready or failed notification.
+            A::OpenAspireDashboard { url } => {
+                self.open_external_url(&url, cx);
+            }
             A::EfInstall(install) => {
                 let host = ipc::host(cx);
                 let runtime = host.runtime.clone();

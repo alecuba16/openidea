@@ -2,6 +2,7 @@
 //! shell's bottom dock (main.rs). React reference: src/features/run/
 //! (ConsoleView.tsx, RunView.tsx, store.ts, console.ts).
 
+pub mod aspire;
 pub mod chooser;
 pub mod config_types;
 pub mod console;
