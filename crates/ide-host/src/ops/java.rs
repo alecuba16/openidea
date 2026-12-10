@@ -1622,6 +1622,116 @@ mod tests {
             );
         }
     }
+
+    /// A class file `name` declaring `public static final` `fields`, each a String or an int constant.
+    type Fields<'a> = &'a [(&'a str, Result<&'a str, i32>)];
+
+    fn class_file(name: &str, fields: Fields) -> Vec<u8> {
+        let mut pool: Vec<Vec<u8>> = Vec::new();
+        let utf8 = |pool: &mut Vec<Vec<u8>>, s: &str| {
+            pool.push([&[1u8][..], &(s.len() as u16).to_be_bytes(), s.as_bytes()].concat());
+            pool.len() as u16
+        };
+        let this = utf8(&mut pool, name);
+        pool.push([&[7u8][..], &this.to_be_bytes()].concat());
+        let object = utf8(&mut pool, "java/lang/Object");
+        pool.push([&[7u8][..], &object.to_be_bytes()].concat());
+        let constant_value = utf8(&mut pool, "ConstantValue");
+        let mut members = Vec::new();
+        for (field, value) in fields {
+            let descriptor = if value.is_ok() { "Ljava/lang/String;" } else { "I" };
+            let (field, descriptor) = (utf8(&mut pool, field), utf8(&mut pool, descriptor));
+            match value {
+                Ok(text) => {
+                    let text = utf8(&mut pool, text);
+                    pool.push([&[8u8][..], &text.to_be_bytes()].concat());
+                }
+                Err(n) => pool.push([&[3u8][..], &n.to_be_bytes()].concat()),
+            }
+            let value = pool.len() as u16;
+            members.extend(
+                [
+                    &0x0019u16.to_be_bytes()[..], // public static final
+                    &field.to_be_bytes(),
+                    &descriptor.to_be_bytes(),
+                    &1u16.to_be_bytes(),
+                    &constant_value.to_be_bytes(),
+                    &2u32.to_be_bytes(),
+                    &value.to_be_bytes(),
+                ]
+                .concat(),
+            );
+        }
+        [
+            &0xCAFE_BABEu32.to_be_bytes()[..],
+            &[0, 0, 0, 52],
+            &(pool.len() as u16 + 1).to_be_bytes(),
+            &pool.concat(),
+            &0x0031u16.to_be_bytes(), // public final super
+            &2u16.to_be_bytes(),
+            &4u16.to_be_bytes(),
+            &0u16.to_be_bytes(),
+            &(fields.len() as u16).to_be_bytes(),
+            &members,
+            &[0, 0, 0, 0],
+        ]
+        .concat()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn library_constants_of_member_classes() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let (root, gradle) = (base.join("project"), base.join("gradle-home"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("build.gradle"),
+            "plugins { id 'java' }\ndependencies {\n    implementation 'com.example:a-member:1.0.0'\n    implementation 'com.example:api-constants:1.0.0'\n}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.gradle]\nuserHome = \"{}\"\n", gradle.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let jar = |artifact: &str, classes: &[(&str, Fields)]| {
+            let dir = gradle.join(format!("caches/modules-2/files-2.1/com.example/{artifact}/1.0.0/0123abcd"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = std::fs::File::create(dir.join(format!("{artifact}-1.0.0.jar"))).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            for (name, fields) in classes {
+                zip.start_file(format!("{name}.class"), zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut zip, &class_file(name, fields)).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        // The library listed first has only a class named like a member of `com.Acme`.
+        jar("a-member", &[("com/Acme$Paths", &[("ROOT", Ok("/member"))])]);
+        jar(
+            "api-constants",
+            &[
+                ("com/example/api/Paths", &[("ROOT", Ok("/"))]),
+                ("com/example/api/Paths$V1", &[("USERS", Ok("/v1/users"))]),
+                ("com/Acme/Paths", &[("ROOT", Ok("/acme"))]),
+            ],
+        );
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let lookup = |class: &str| java_library_constants(&host, "main", class.to_owned());
+
+        // `import com.example.api.Paths.V1;` names a member class.
+        assert_eq!(
+            lookup("com.example.api.Paths.V1").await.unwrap().unwrap(),
+            "package com.example.api;\npublic final class V1 {\n  public static final String USERS = \"/v1/users\";\n}\n"
+        );
+        // A class of that name, in any library, comes first: `import com.Acme.Paths;` in package `com.Acme`.
+        let acme = lookup("com.Acme.Paths").await.unwrap().unwrap();
+        assert!(acme.contains("ROOT = \"/acme\""), "{acme}");
+        host.close_project("main");
+    }
 }
 
 /// The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
