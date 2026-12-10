@@ -57,8 +57,9 @@ pub fn inheritors_label(kind: SymbolKind, interface: bool, abstract_method: bool
 
 /// implementationLens.ts inheritorCandidates: extensible types and the methods
 /// they can override, explicit only (Go's implicit satisfaction excluded). The
-/// shell reads the method's abstractness from the parent symbol's kind, which
-/// the syntax merge in doc_outline reports.
+/// method's abstractness follows lineMarkers.ts:204: an interface/trait member
+/// without a `default` body, an `abstract`-keyword declaration
+/// (lineMarkers.ts:84), or in Rust a trait member without a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InheritorCandidate {
     pub kind: SymbolKind,
@@ -70,9 +71,17 @@ pub struct InheritorCandidate {
     pub col: usize,
 }
 
-/// The inheritable candidates of an outline, in document order.
-pub fn inheritor_candidates(items: &[OutlineItem]) -> Vec<InheritorCandidate> {
-    fn collect(items: &[OutlineItem], parent_abstract: bool, out: &mut Vec<InheritorCandidate>) {
+/// The inheritable candidates of an outline, in document order. `text` is the
+/// document's current text (lineMarkers.ts's lineText), `rust` whether it is
+/// Rust (implementationGutter.ts:181 `rustTraits: ctx.language === "rust"`).
+pub fn inheritor_candidates(items: &[OutlineItem], text: &str, rust: bool) -> Vec<InheritorCandidate> {
+    fn collect(
+        items: &[OutlineItem],
+        parent_abstract: bool,
+        out: &mut Vec<InheritorCandidate>,
+        text: &str,
+        rust: bool,
+    ) {
         for item in items {
             let interface = matches!(item.kind, SymbolKind::Interface | SymbolKind::Trait);
             let inheritable =
@@ -86,20 +95,80 @@ pub fn inheritor_candidates(items: &[OutlineItem]) -> Vec<InheritorCandidate> {
                     col: item.selection_range.start.col as usize,
                 });
             } else if matches!(item.kind, SymbolKind::Method) {
+                // lineMarkers.ts:204: a Rust trait member is abstract without
+                // a body; otherwise an interface/trait member without
+                // `default`, or an `abstract`-keyword declaration.
+                let prefix = declaration_prefix(item, text);
+                let abstract_method = if rust {
+                    parent_abstract && rust_bodyless(item, text)
+                } else {
+                    (parent_abstract && !has_word(&prefix, "default")) || has_word(&prefix, "abstract")
+                };
                 out.push(InheritorCandidate {
                     kind: item.kind,
                     interface: false,
-                    abstract_method: parent_abstract,
+                    abstract_method,
                     line: item.selection_range.start.line as usize,
                     col: item.selection_range.start.col as usize,
                 });
             }
-            collect(&item.children, parent_abstract || interface, out);
+            collect(&item.children, parent_abstract || interface, out, text, rust);
         }
     }
     let mut out = Vec::new();
-    collect(items, false, &mut out);
+    collect(items, false, &mut out, text, rust);
     out
+}
+
+/// The declaration's text before its identifier, annotations stripped
+/// (declarationPrefix, lineMarkers.ts:88-103).
+fn declaration_prefix(item: &OutlineItem, text: &str) -> String {
+    let start = item.range.start;
+    let at = item.selection_range.start;
+    let line = |l: u32| line_text(text, l as usize).unwrap_or("").to_string();
+    if start.line > at.line {
+        return line(at.line).chars().take(at.col as usize).collect();
+    }
+    let mut lines = Vec::new();
+    let mut l = start.line;
+    while l <= at.line && lines.len() < 12 {
+        let raw = line(l);
+        lines.push(if l == at.line {
+            let from = if l == start.line { start.col as usize } else { 0 };
+            let to = at.col as usize;
+            raw.chars().skip(from).take(to.saturating_sub(from)).collect::<String>()
+        } else if l == start.line {
+            raw.chars().skip(start.col as usize).collect()
+        } else {
+            raw
+        });
+        l += 1;
+    }
+    // Annotation arguments (`@Foo(final = ...)` in the joined text) are not
+    // modifiers (lineMarkers.ts:102).
+    static ANNOTATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let annotation = ANNOTATION.get_or_init(|| regex::Regex::new(r"@[\w.]+(\([^)]*\))?").expect("static pattern"));
+    annotation.replace_all(&lines.join(" "), " ").trim().to_string()
+}
+
+/// `text`'s `line`-th line (`lineText` in lineMarkers.ts).
+fn line_text<'a>(text: &'a str, line: usize) -> Option<&'a str> {
+    text.lines().nth(line)
+}
+
+/// Whether `word` appears as a modifier of the prefix (the ABSTRACT and
+/// DEFAULT word tests, lineMarkers.ts:84, :86).
+fn has_word(prefix: &str, word: &str) -> bool {
+    prefix.split_whitespace().any(|w| w.trim_matches(|c: char| !c.is_alphanumeric()) == word)
+}
+
+/// A declaration whose range ends with `;`: a Rust trait method without a
+/// default body (rustBodyless, lineMarkers.ts:223-227).
+fn rust_bodyless(item: &OutlineItem, text: &str) -> bool {
+    let end = item.range.end;
+    line_text(text, end.line as usize)
+        .and_then(|l| l.chars().nth(end.col.saturating_sub(1) as usize))
+        .is_some_and(|c| c == ';')
 }
 
 /// One spacer row per candidate that has inheritors (implementationLens.ts
@@ -222,6 +291,27 @@ mod tests {
         }
     }
 
+    /// An outline item whose declaration spans `range` (the text the prefix
+    /// rules read).
+    fn outlined(
+        kind: SymbolKind,
+        range: ide_core::Range,
+        selection_start: ide_core::Pos,
+        children: Vec<OutlineItem>,
+    ) -> OutlineItem {
+        OutlineItem {
+            name: String::new(),
+            detail: None,
+            kind,
+            range,
+            selection_range: ide_core::Range::new(selection_start, selection_start),
+            children,
+            visibility: None,
+            implements: None,
+            self_type: None,
+        }
+    }
+
     #[test]
     fn inheritors_labels_word_by_kind() {
         let plain = |text: &str| text.to_string();
@@ -241,7 +331,7 @@ mod tests {
             outline_item(SymbolKind::Interface, 3, 10, vec![outline_item(SymbolKind::Method, 4, 4, Vec::new())]),
             outline_item(SymbolKind::Function, 6, 5, Vec::new()),
         ];
-        let candidates = inheritor_candidates(&items);
+        let candidates = inheritor_candidates(&items, "", false);
         assert_eq!(candidates.len(), 4);
         assert_eq!(
             candidates[0],
@@ -267,6 +357,134 @@ mod tests {
             candidates[3],
             InheritorCandidate { kind: SymbolKind::Method, interface: false, abstract_method: true, line: 4, col: 4 }
         );
+    }
+
+    #[test]
+    fn abstract_keyword_method_reads_implementations() {
+        // A Java abstract class: its `abstract` methods read implementations
+        // (lineMarkers.ts:204 ABSTRACT.test(p)), a plain one stays overrides.
+        let text = "abstract class A {\n  abstract void fill();\n  void done() {}\n}\n";
+        let klass = outlined(
+            SymbolKind::Class,
+            ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(3, 1)),
+            ide_core::Pos::new(0, 13),
+            vec![
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(1, 22)),
+                    ide_core::Pos::new(1, 16),
+                    Vec::new(),
+                ),
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(2, 2), ide_core::Pos::new(2, 15)),
+                    ide_core::Pos::new(2, 7),
+                    Vec::new(),
+                ),
+            ],
+        );
+        let candidates = inheritor_candidates(&[klass], text, false);
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates[1].abstract_method, "the abstract keyword marks the method");
+        assert!(!candidates[2].abstract_method, "a plain method stays an override");
+        let plain = |t: &str| t.to_string();
+        assert_eq!(plain(inheritors_label(candidates[1].kind, false, true, 2)), "{n} implementations");
+        assert_eq!(plain(inheritors_label(candidates[2].kind, false, false, 2)), "{n} overrides");
+    }
+
+    #[test]
+    fn rust_bodyless_trait_method_reads_implementations() {
+        // A Rust trait: a bodyless member is abstract, one with a default body
+        // is not (rustBodyless, lineMarkers.ts:223-227).
+        let text = "trait T {\n    fn required(&self);\n    fn provided(&self) {}\n}\n";
+        let tr = outlined(
+            SymbolKind::Trait,
+            ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(3, 1)),
+            ide_core::Pos::new(0, 6),
+            vec![
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 22)),
+                    ide_core::Pos::new(1, 7),
+                    Vec::new(),
+                ),
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(2, 4), ide_core::Pos::new(2, 26)),
+                    ide_core::Pos::new(2, 7),
+                    Vec::new(),
+                ),
+            ],
+        );
+        let candidates = inheritor_candidates(&[tr], text, true);
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates[1].abstract_method, "a bodyless trait member is abstract");
+        assert!(!candidates[2].abstract_method, "a default body is not abstract");
+    }
+
+    #[test]
+    fn interface_default_method_is_not_abstract() {
+        // A Java interface method with a `default` body stays an override
+        // (lineMarkers.ts:204 !DEFAULT.test(p)).
+        let text = "interface I {\n  default void warm() {}\n  void cold();\n}\n";
+        let iface = outlined(
+            SymbolKind::Interface,
+            ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(3, 1)),
+            ide_core::Pos::new(0, 10),
+            vec![
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(1, 24)),
+                    ide_core::Pos::new(1, 15),
+                    Vec::new(),
+                ),
+                outlined(
+                    SymbolKind::Method,
+                    ide_core::Range::new(ide_core::Pos::new(2, 2), ide_core::Pos::new(2, 14)),
+                    ide_core::Pos::new(2, 7),
+                    Vec::new(),
+                ),
+            ],
+        );
+        let candidates = inheritor_candidates(&[iface], text, false);
+        assert_eq!(candidates.len(), 3);
+        assert!(!candidates[1].abstract_method, "a default interface method is not abstract");
+        assert!(candidates[2].abstract_method, "a plain interface method is abstract");
+    }
+
+    #[test]
+    fn annotation_arguments_are_not_modifiers() {
+        // `@SuppressWarnings("final")` must not read as a modifier on a
+        // method of an interface (declarationPrefix, lineMarkers.ts:102).
+        let text = "interface I {\n  @SuppressWarnings(\"abstract\") void odd();\n}\n";
+        let iface = outlined(
+            SymbolKind::Interface,
+            ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(2, 1)),
+            ide_core::Pos::new(0, 10),
+            vec![outlined(
+                SymbolKind::Method,
+                ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(1, 46)),
+                ide_core::Pos::new(1, 32),
+                Vec::new(),
+            )],
+        );
+        let candidates = inheritor_candidates(&[iface], text, false);
+        // Abstract as an interface member, not from the annotation argument.
+        assert_eq!(candidates[1].abstract_method, true);
+        // The same method of a plain class would not read abstract.
+        let klass = outlined(
+            SymbolKind::Class,
+            ide_core::Range::new(ide_core::Pos::new(0, 0), ide_core::Pos::new(2, 1)),
+            ide_core::Pos::new(0, 6),
+            vec![outlined(
+                SymbolKind::Method,
+                ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(1, 46)),
+                ide_core::Pos::new(1, 32),
+                Vec::new(),
+            )],
+        );
+        let candidates = inheritor_candidates(&[klass], text, false);
+        assert_eq!(candidates[1].abstract_method, false);
     }
 
     #[test]

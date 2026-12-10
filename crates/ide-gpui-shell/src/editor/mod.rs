@@ -3144,6 +3144,8 @@ impl EditorPane {
         let runtime = self.runtime.clone();
         let doc_id = doc.id;
         let path = self.path.clone();
+        let language = doc.language.clone();
+        let text = doc.text.clone();
         let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
         self._inheritors_fetch = Some(cx.spawn(async move |this, cx| {
             // The candidate positions are the current outline's, not an edit
@@ -3155,7 +3157,7 @@ impl EditorPane {
                 .ok()
                 .and_then(|result| result.ok())
                 .unwrap_or_default();
-            let candidates = lens::inheritor_candidates(&items);
+            let candidates = lens::inheritor_candidates(&items, &text, language.as_str() == "rust");
             if candidates.is_empty() {
                 let _ = this.update(cx, |pane: &mut EditorPane, cx| {
                     pane.inheritors_spacers = None;
