@@ -1923,12 +1923,14 @@ impl EditorPane {
                 let snippet = edit.new_text.replace("\r\n", "\n");
                 let caret = snippet.find("$0");
                 let insert = snippet.replace("$0", "");
+                let insert_len = insert.len();
                 // The server's range governs (docCommentStub.ts:30): the
                 // Roslyn reply is empty at the caret (roslyn_doc_comment.rs's
                 // first assertion), and the stale checks above guarantee an
                 // empty range still means the caret in the unchanged text.
-                let from = position_to_byte_offset(&doc.text, edit.range.start);
-                let to = position_to_byte_offset(&doc.text, edit.range.end);
+                let from =
+                    position_to_byte_offset(&doc.text, Position::new(edit.range.start.line, edit.range.start.col));
+                let to = position_to_byte_offset(&doc.text, Position::new(edit.range.end.line, edit.range.end.col));
                 let target_byte = if from == to { caret_byte } else { from };
                 let editor = current.clone();
                 editor.update(cx, |state, cx| {
@@ -1940,7 +1942,7 @@ impl EditorPane {
                     // step and coalesces nothing into it, which is the same
                     // user-visible outcome here.
                     if let Some(caret) = caret
-                        && caret < insert.len()
+                        && caret < insert_len
                     {
                         let target_byte = target_byte + caret;
                         let line = doc.text[..target_byte].bytes().filter(|b| *b == b'\n').count() as u32;
