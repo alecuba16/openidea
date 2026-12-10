@@ -95,14 +95,15 @@ pub fn import_conflict_resolution(block: &ConflictBlock) -> Option<String> {
     if ours.is_empty() && theirs.is_empty() {
         return None;
     }
-    // A base import no side kept stays removed (mergeJavaImports.ts:118-121).
-    // Without a base section the port has no removal evidence, the gap
-    // above.
+    // A base import either side removed stays removed: deletion wins
+    // (mergeJavaImports.ts:118-121, a key survives only when both sides
+    // kept it). Without a base section the port has no removal evidence,
+    // the gap above.
     let base = block.base.as_deref().map(|b| pure_imports(b).unwrap_or_default()).unwrap_or_default();
-    let kept = |key: &str| {
-        ours.iter().any(|s| normalize_import(s) == key) || theirs.iter().any(|s| normalize_import(s) == key)
+    let kept_by_both = |key: &str| {
+        ours.iter().any(|s| normalize_import(s) == key) && theirs.iter().any(|s| normalize_import(s) == key)
     };
-    let removed: Vec<String> = base.iter().map(|s| normalize_import(s)).filter(|key| !kept(key)).collect();
+    let removed: Vec<String> = base.iter().map(|s| normalize_import(s)).filter(|key| !kept_by_both(key)).collect();
     let mut seen = std::collections::HashSet::new();
     let merged: Vec<String> = ours
         .iter()
@@ -202,12 +203,12 @@ mod tests {
     fn base_import_removed_by_a_side_stays_removed() {
         // mergeJavaImports.test.ts "drops a base import that one side
         // removed instead of bringing it back": base a.A, ours b.B,
-        // theirs a.A + c.C. a.A is in theirs, so it is kept; nothing
-        // removed stays out when a side kept it.
+        // theirs a.A + c.C: ours removed a.A, so deletion wins and a.A
+        // stays out (mergeJavaImports.test.ts:144-155).
         let text = "package app;\n\n<<<<<<< H\nimport b.B;\n||||||| base\nimport a.A;\n=======\nimport a.A;\nimport c.C;\n>>>>>>> T\n\nclass App {}\n";
         let blocks = super::super::merge::parse_conflicts(text);
         let resolution = import_conflict_resolution(&blocks[0]).unwrap();
-        assert_eq!(resolution, "import b.B;\nimport a.A;\nimport c.C;\n");
+        assert_eq!(resolution, "import b.B;\nimport c.C;\n");
     }
 
     #[test]
