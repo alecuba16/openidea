@@ -9173,5 +9173,6 @@
   "Could not parse url": "Could not parse url",
   "Repositories": "Repositories",
   "Revisions": "Revisions",
-  "Recent repository URLs": "Recent repository URLs"
+  "Recent repository URLs": "Recent repository URLs",
+  "No recent repository URLs": "No recent repository URLs"
 }

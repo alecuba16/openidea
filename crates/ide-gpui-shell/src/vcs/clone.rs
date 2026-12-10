@@ -12,6 +12,7 @@
 //! browser (vcs/svn) has no Checkout… flow to call it from.
 
 use crate::theme::IslandsTheme;
+use gpui_kit::Focusable;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::accesskit::Role;
@@ -29,6 +30,100 @@ use std::sync::Arc;
 pub const PANEL_WIDTH: f32 = 460.0;
 const ROW_HEIGHT: f32 = 28.0;
 const DRAIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
+/// clone.tsx:45 MAX_RECENT_URLS.
+const MAX_RECENT_URLS: usize = 10;
+/// The hosts that serve both SSH and HTTPS (clone.tsx:92 HTTPS_HOSTS).
+const HTTPS_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"];
+
+/// The TS localStorage keys' file twin: one JSON in the config dir, the
+/// clone dialog's conveniences (cloneParent + cloneRecentUrls,
+/// clone.tsx:43-44).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct CloneMemory {
+    #[serde(default)]
+    parent: String,
+    #[serde(default)]
+    recent_urls: Vec<String>,
+}
+
+fn memory_file(config_dir: &std::path::Path) -> std::path::PathBuf {
+    config_dir.join("clone-memory.json")
+}
+
+fn read_memory(config_dir: &std::path::Path) -> CloneMemory {
+    std::fs::read_to_string(memory_file(config_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// writeParent/rememberUrl (clone.tsx:123-149): the remembering is a
+/// convenience, failures stay silent like the TS catch arms.
+fn write_memory(config_dir: &std::path::Path, memory: &CloneMemory) {
+    let _ = std::fs::create_dir_all(config_dir);
+    let _ = std::fs::write(memory_file(config_dir), serde_json::to_string(memory).unwrap_or_default());
+}
+
+/// parentOf (clone.tsx:151): strip trailing separators then the last
+/// segment.
+pub fn parent_of(p: &str) -> String {
+    let trimmed = p.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(at) => trimmed[..at].to_string(),
+        None => String::new(),
+    }
+}
+
+/// httpsCloneUrl (clone.tsx:93): the HTTPS address of an SSH URL on a
+/// hosting service that serves both, or None.
+pub fn https_clone_url(url: &str) -> Option<String> {
+    let u = url.trim();
+    let m = regex::Regex::new(r"(?i)^ssh://(?:[\w.-]+@)?([\w.-]+)(?::\d+)?/(.+)$")
+        .ok()
+        .and_then(|re| re.captures(u))
+        .or_else(|| regex::Regex::new(r"^[\w.-]+@([\w.-]+):(.+)$").ok().and_then(|re| re.captures(u)))?;
+    let host = m.get(1)?.as_str().to_ascii_lowercase();
+    let path = m.get(2)?.as_str().trim_start_matches('/');
+    if HTTPS_HOSTS.contains(&host.as_str()) && !path.is_empty() { Some(format!("https://{host}/{path}")) } else { None }
+}
+
+/// isSshAccessError (clone.tsx:103): git's message says the SSH key was
+/// refused or cannot see the repository.
+pub fn is_ssh_access_error(message: &str) -> bool {
+    message.contains("Repository not found")
+        || message.contains("Permission denied (publickey")
+        || message.contains("Could not read from remote repository")
+}
+
+/// One cloneFinished event as the drain consumes it (the subscribe side
+/// of installCloneFinishedEvents, clone.tsx:213-245).
+pub struct CloneOutcome {
+    pub dest: String,
+    pub vcs: String,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
+/// baseName (vcs/model.ts:126): the last path segment.
+pub fn base_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(at) => trimmed[at + 1..].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+/// writeParent after a finished clone (clone.tsx:230-236): remember the
+/// destination's parent, keeping the saved recent URLs.
+pub fn remember_parent(config_dir: &std::path::Path, dest: &str) {
+    let parent = parent_of(dest);
+    if parent.is_empty() {
+        return;
+    }
+    let mut memory = read_memory(config_dir);
+    memory.parent = parent;
+    write_memory(config_dir, &memory);
+}
 
 /// What the overlay is showing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +155,7 @@ impl EventEmitter<CloneEvent> for CloneOverlay {}
 pub struct CloneOverlay {
     theme: IslandsTheme,
     host: Arc<ide_host::Host>,
+    config_dir: std::path::PathBuf,
     view: CloneView,
     url_input: gpui_kit::gpui::Entity<InputState>,
     parent_input: gpui_kit::gpui::Entity<InputState>,
@@ -80,17 +176,46 @@ pub struct CloneOverlay {
     /// The clone task.
     _op: Option<Task<()>>,
     _drain: Option<Task<()>>,
+    /// The last error message (the https retry hint reads it).
+    error: Option<String>,
+    /// The SSH URL's HTTPS twin when the failure was an SSH access error
+    /// (clone.tsx:355 httpsRetry).
+    https_retry: Option<String>,
+    /// The URL history dropdown (showUrlHistory's PopupMenu).
+    url_menu: Option<gpui_kit::gpui::Entity<gpui_kit::component::menu::PopupMenu>>,
+    url_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The remembered URLs (readRecentUrls), read once at open.
+    recent_urls: Vec<String>,
     focus_handle: FocusHandle,
 }
 
 impl CloneOverlay {
     pub fn new(host: Arc<ide_host::Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let config_dir = host.config_dir.clone();
+        let memory = read_memory(&config_dir);
+        let recent_urls = memory.recent_urls.iter().take(MAX_RECENT_URLS).cloned().collect::<Vec<_>>();
+        let default_parent = if memory.parent.is_empty() {
+            // defaultParent (clone.tsx:153): the saved parent, else the
+            // parent of the most recent project.
+            ide_workspace::RecentProjects::load(&config_dir)
+                .list()
+                .first()
+                .map(|p| parent_of(&p.path.to_string_lossy()))
+                .unwrap_or_default()
+        } else {
+            memory.parent.clone()
+        };
         let this = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             host,
+            config_dir,
             view: CloneView::Form,
             url_input: cx.new(|cx| InputState::new(window, cx)),
-            parent_input: cx.new(|cx| InputState::new(window, cx)),
+            parent_input: cx.new(|cx| {
+                let mut state = InputState::new(window, cx);
+                state.set_value(default_parent, window, cx);
+                state
+            }),
             dir_input: cx.new(|cx| InputState::new(window, cx)),
             output: Vec::new(),
             fraction: None,
@@ -99,6 +224,11 @@ impl CloneOverlay {
             _init: None,
             _op: None,
             _drain: None,
+            error: None,
+            https_retry: None,
+            url_menu: None,
+            url_menu_at: gpui_kit::point(px(0.), px(0.)),
+            recent_urls,
             focus_handle: cx.focus_handle(),
         };
         this.url_input.update(cx, |state, cx| state.focus(window, cx));
@@ -120,15 +250,37 @@ impl CloneOverlay {
         if self.request.is_some() {
             return;
         }
+        self.submit_url(None, _window, cx);
+    }
+
+    /// The Clone submit; `picked` is the https retry URL when the retry
+    /// button re-runs the clone (clone.tsx:513 clone(httpsRetry)).
+    fn submit_url(&mut self, picked: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.request.is_some() {
+            return;
+        }
         let url = self.url_input.read(cx).value().trim().to_string();
         let parent = self.parent_input.read(cx).value().trim().to_string();
-        let dir = self.derived_dir(cx);
+        let url = picked.unwrap_or(url);
+        // clone.tsx:514: the target derives from the URL that runs
+        // (cloneDirName(cloneUrl)), the custom dir name keeps its edit.
+        let custom = self.dir_input.read(cx).value().trim().to_string();
+        let dir = if custom.is_empty() { clone_dir_name(&url) } else { custom };
         let target = join_path(&parent, &dir);
         if let Some(error) = validate_clone(&url, &target) {
             let message = error.text(cx);
             cx.emit(CloneEvent::Failed { message });
             return;
         }
+        // rememberUrl (clone.tsx:515) on the URL that ran.
+        let mut memory = read_memory(&self.config_dir);
+        memory.recent_urls = vec![url.clone()]
+            .into_iter()
+            .chain(memory.recent_urls.into_iter().filter(|item| item != &url))
+            .take(MAX_RECENT_URLS)
+            .collect();
+        write_memory(&self.config_dir, &memory);
+        self.recent_urls = memory.recent_urls.clone();
         let request_id = ipc::next_request_id();
         let stream = ipc::Stream::new(cx, request_id);
         let queue = self.queue.clone();
@@ -170,6 +322,7 @@ impl CloneOverlay {
         }));
         let host = self.host.clone();
         let target_for_open = target.clone();
+        let url_for_error = url.clone();
         self._op = Some(cx.spawn(async move |this, cx| {
             let result = ide_host::ops::vcs::vcs_clone(
                 &host,
@@ -192,12 +345,29 @@ impl CloneOverlay {
                 cx.notify();
                 match result {
                     Ok(()) => {
+                        // writeParent (clone.tsx:487) on success.
+                        let mut memory = read_memory(&this.config_dir);
+                        memory.parent = parent_of(&target_for_open);
+                        write_memory(&this.config_dir, &memory);
+                        this.https_retry = None;
+                        this.error = None;
                         cx.emit(CloneEvent::Cloned { dir: target_for_open });
                     }
                     Err(e) => {
                         let cancelled = e.kind == ide_core::error::ErrorKind::Cancelled;
-                        let message =
-                            if cancelled { i18n::text_catalogs(cx).tx("Clone cancelled", &[]) } else { e.message };
+                        let message = if cancelled {
+                            i18n::text_catalogs(cx).tx("Clone cancelled", &[]).to_string()
+                        } else {
+                            e.message.clone()
+                        };
+                        this.error = (!cancelled).then_some(message.clone());
+                        // The https retry hint (clone.tsx:500): only git,
+                        // only when the message says the SSH key lost.
+                        this.https_retry = if !cancelled && is_ssh_access_error(&e.message) {
+                            https_clone_url(&url_for_error)
+                        } else {
+                            None
+                        };
                         cx.emit(CloneEvent::Failed { message });
                     }
                 }
@@ -237,6 +407,60 @@ impl CloneOverlay {
         }
         cx.emit(CloneEvent::Closed);
         cx.notify();
+    }
+
+    /// showUrlHistory (clone.tsx:388): the remembered URLs as a popup at
+    /// the field, a row picked into the URL field. The welcome more-menu
+    /// pattern (PopupMenu::build + dismiss subscription).
+    fn show_url_history(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recent_urls.is_empty() {
+            return;
+        }
+        let items = self.recent_urls.clone();
+        let weak = cx.entity().downgrade();
+        let menu = gpui_kit::component::menu::PopupMenu::build(window, cx, move |menu, _window, _cx| {
+            let mut menu = menu;
+            for item in items {
+                let weak = weak.clone();
+                menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(item.clone()).on_click(
+                    move |_, window, cx| {
+                        weak.update(cx, |this, cx| {
+                            this.url_menu = None;
+                            this.url_input.update(cx, |state, cx| {
+                                state.set_value(item.clone(), window, cx);
+                            });
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                ));
+            }
+            menu
+        });
+        cx.subscribe(&menu, |pane, _, _: &gpui_kit::gpui::DismissEvent, cx| {
+            pane.url_menu = None;
+            cx.notify();
+        })
+        .detach();
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.url_menu = Some(menu);
+        self.url_menu_at = position;
+        cx.notify();
+    }
+
+    /// The Clone with HTTPS button (clone.tsx:722): re-run the clone with
+    /// the https twin of the SSH URL that failed.
+    pub fn clone_with_https(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(https) = self.https_retry.clone() {
+            self.https_retry = None;
+            self.error = None;
+            self.submit_url(Some(https), window, cx);
+        }
     }
 
     /// `vcs.createRepository` (Get from VCS › Create): the OS folder
@@ -368,6 +592,8 @@ impl Render for CloneOverlay {
         let fraction = self.fraction;
         let output: Vec<SharedString> = self.output.iter().rev().take(6).rev().map(SharedString::from).collect();
         let title = tx.tx("Get from Version Control", &[]);
+        let has_recent_urls = !self.recent_urls.is_empty();
+        let https_retry = self.https_retry.clone();
         div()
             .id("clone-overlay")
             .aria_label(title.clone())
@@ -432,7 +658,48 @@ impl Render for CloneOverlay {
                                         .text_size(px(typography.fs_small))
                                         .text_color(theme.ink_secondary()),
                                 )
-                                .child(Input::new(&url).h(px(28.)).w_full().aria_label(tx.tx("Repository URL:", &[])))
+                                .child(
+                                    div().id("clone-url-row").flex().w_full().gap(px(spacing.one)).child(
+                                        div()
+                                            .id("clone-url-input")
+                                            .flex_1()
+                                            .child(Input::new(&url).h(px(28.)).w_full().aria_label(tx.tx("Repository URL:", &[]))),
+                                    )
+                                    // The URL history dropdown (clone.tsx:646
+                                    // showUrlHistory's chevron): the remembered
+                                    // URLs as a popup at the field.
+                                    .child(
+                                        div()
+                                            .id("clone-url-history")
+                                            .role(Role::Button)
+                                            .tab_index(0)
+                                            .aria_label(if has_recent_urls {
+                                                tx.tx("Recent repository URLs", &[]).to_string()
+                                            } else {
+                                                tx.tx("No recent repository URLs", &[]).to_string()
+                                            })
+                                            .h(px(28.))
+                                            .flex()
+                                            .items_center()
+                                            .px(px(spacing.one))
+                                            .rounded(px(IslandsTheme::RADIUS.small))
+                                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                                            .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
+                                            .on_mouse_down(
+                                                gpui_kit::MouseButton::Left,
+                                                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.show_url_history(event.position, window, cx);
+                                                }),
+                                            )
+                                            .child(
+                                                Label::new("\u{be}")
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_tiny))
+                                                    .text_color(theme.ink_muted()),
+                                            ),
+                                    ),
+                                )
                                 .when(!running, |body| {
                                     body.child(
                                         Label::new(tx.tx("Directory:", &[]))
@@ -452,6 +719,71 @@ impl Render for CloneOverlay {
                                             Input::new(&dir).h(px(28.)).w_full().aria_label(tx.tx("Name:", &[])),
                                         ),
                                     )
+                                    // The form's feedback row (clone.tsx:707):
+                                    // the failure message above the https hint.
+                                    .when_some(self.error.clone(), |body, error| {
+                                        body.child(
+                                            Label::new(error)
+                                                .font_family(typography.font_ui)
+                                                .text_size(px(typography.fs_small))
+                                                .text_color(theme.danger()),
+                                        )
+                                    })
+                                    // The https retry hint (clone.tsx:714-723):
+                                    // the SSH key may belong to another account,
+                                    // Clone with HTTPS re-runs on the https twin.
+                                    .when_some(https_retry, |body, https| {
+                                        body.child(
+                                            div()
+                                                .id("clone-https-retry")
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(spacing.one))
+                                                .p(px(spacing.one))
+                                                .border_1()
+                                                .border_color(theme.hairline())
+                                                .rounded(px(IslandsTheme::RADIUS.small))
+                                                .child(
+                                                    Label::new(
+                                                        tx.tx(
+                                                            "The SSH key may belong to another account. HTTPS uses the credentials of your Git credential helper, such as GitHub CLI.",
+                                                            &[],
+                                                        ),
+                                                    )
+                                                    .font_family(typography.font_ui)
+                                                    .text_size(px(typography.fs_small))
+                                                    .text_color(theme.ink_secondary()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id("clone-https-button")
+                                                        .role(Role::Button)
+                                                        .tab_index(0)
+                                                        .aria_label(tx.tx("Clone with HTTPS", &[]).to_string())
+                                                        .h(px(ROW_HEIGHT))
+                                                        .flex()
+                                                        .w_auto()
+                                                        .items_center()
+                                                        .px(px(spacing.one))
+                                                        .rounded(px(IslandsTheme::RADIUS.small))
+                                                        .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                                                        .focus_visible(|s| {
+                                                            s.border_1().border_color(theme.focus_ring())
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _: &ClickEvent, window, cx| {
+                                                                this.clone_with_https(window, cx);
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            Label::new(tx.tx("Clone with HTTPS", &[]))
+                                                                .font_family(typography.font_ui)
+                                                                .text_size(px(typography.fs_small))
+                                                                .text_color(theme.accent()),
+                                                        ),
+                                                ),
+                                        )
+                                    })
                                 })
                                 .when(running, |body| {
                                     body.child(
@@ -599,6 +931,11 @@ impl Render for CloneOverlay {
                         ),
                 ),
             )
+            // The URL history popup (the welcome more-menu rendering).
+            .children(self.url_menu.clone().map(|menu| {
+                let at = self.url_menu_at;
+                div().id("clone-url-menu").absolute().top(at.y).left(at.x).child(menu)
+            }))
     }
 }
 

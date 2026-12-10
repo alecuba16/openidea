@@ -1495,6 +1495,12 @@ pub enum ShellAction {
     OpenAspireDashboard {
         url: String,
     },
+    /// The cloneFinished offer's Open button (clone.tsx:229-237): open the
+    /// freshly cloned folder, or when a project is open open it as a new
+    /// window's project.
+    OpenClonedProject {
+        path: std::path::PathBuf,
+    },
     /// macro.* (macros/index.ts:171-219): the recorder now exists
     /// (macros.rs); the arms run through the shell for the prompt and
     /// notification surfaces.

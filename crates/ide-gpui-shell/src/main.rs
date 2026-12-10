@@ -17055,6 +17055,59 @@ impl Shell {
         .detach();
     }
 
+    /// installCloneFinishedEvents' consumer (clone.tsx:213-245): a
+    /// cancelled clone is silent, an error notifies Checkout/Clone
+    /// failed, and a success remembers the parent dir and offers Open
+    /// (openCloned, clone.tsx:198-208). The Open action rides the action
+    /// queue: dispatch decides between open and window-open by state.
+    fn on_clone_finished(&mut self, outcome: ide_gpui_shell::vcs::clone::CloneOutcome, cx: &mut Context<Self>) {
+        if outcome.cancelled {
+            return;
+        }
+        let t = ide_gpui::platform::i18n::text_catalogs(cx);
+        if let Some(error) = outcome.error {
+            let title = t.tx(if outcome.vcs == "subversion" { "Checkout failed" } else { "Clone failed" }, &[]);
+            ide_gpui_shell::notifications::notify_grouped(
+                ide_gpui_shell::notifications::NotificationLevel::Error,
+                &title,
+                Some(error),
+                vec![],
+                "vcs",
+                true,
+            );
+            return;
+        }
+        let host = ipc::host(cx);
+        ide_gpui_shell::vcs::clone::remember_parent(&host.config_dir, &outcome.dest);
+        let name = {
+            let base = ide_gpui_shell::vcs::clone::base_name(&outcome.dest);
+            if base.is_empty() { outcome.dest.clone() } else { base }
+        };
+        let title = if outcome.vcs == "subversion" {
+            t.tx("Checked out {name}", &[("name", &name)])
+        } else {
+            t.tx("Cloned {name}", &[("name", &name)])
+        };
+        let open_label = t.tx("Open", &[]);
+        let path = std::path::PathBuf::from(outcome.dest.clone());
+        let open = std::sync::Arc::new(ide_gpui_shell::notifications::NotificationAction {
+            label: open_label,
+            run: std::sync::Arc::new(move || {
+                ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::OpenClonedProject {
+                    path: path.clone(),
+                })
+            }),
+        });
+        ide_gpui_shell::notifications::notify_grouped(
+            ide_gpui_shell::notifications::NotificationLevel::Info,
+            &title,
+            Some(outcome.dest),
+            vec![open],
+            "vcs",
+            true,
+        );
+    }
+
     /// The Endpoints window's Submit Request (generatedRequests' HTTP
     /// half, runRequest on the generated block): a fresh RequestId, the
     /// block runs on the host runtime, and the outcome lands as a
@@ -27212,6 +27265,15 @@ impl Shell {
             A::OpenAspireDashboard { url } => {
                 self.open_external_url(&url, cx);
             }
+            A::OpenClonedProject { path } => {
+                // The offer's Open button (clone.tsx:229-237): no project
+                // open (or only light edit) opens the folder, a Ready
+                // project switches to it like openRecentNow.
+                match &self.state {
+                    ShellState::Ready { .. } => self.open_recent_switch(path, window, cx),
+                    _ => self.open_from_welcome(path, window, cx),
+                }
+            }
             A::EfInstall(install) => {
                 let host = ipc::host(cx);
                 let runtime = host.runtime.clone();
@@ -32697,6 +32759,54 @@ fn main() {
                             let _ = this.update(cx, |shell: &mut Shell, cx| {
                                 shell.refresh_background_image(cx);
                             });
+                        }
+                    })
+                    .detach();
+                    // installCloneFinishedEvents (clone.tsx:213-245):
+                    // the cloneFinished event closes the loop. Cancelled is
+                    // silent; error notifies Checkout/Clone failed; success
+                    // remembers the parent dir and offers Open. Same
+                    // queue/notify drain as the interpreter's.
+                    type CloneFinishedQueue = Arc<Mutex<Vec<ide_gpui_shell::vcs::clone::CloneOutcome>>>;
+                    let clone_finished: CloneFinishedQueue = Arc::default();
+                    let clone_finished_pending = clone_finished.clone();
+                    let clone_wake = Arc::new(tokio::sync::Notify::new());
+                    let clone_handler_wake = clone_wake.clone();
+                    let _clone_events = cx
+                        .global::<ipc::EventBus>()
+                        .subscribe(
+                            WindowRegistry::MAIN,
+                            "cloneFinished",
+                            Arc::new(move |event: &IdeEvent| {
+                                if let IdeEvent::CloneFinished { dest, vcs, error, cancelled, .. } = event {
+                                    clone_finished_pending
+                                        .lock()
+                                        .unwrap()
+                                        .push(ide_gpui_shell::vcs::clone::CloneOutcome {
+                                            dest: dest.0.to_string_lossy().to_string(),
+                                            vcs: vcs.clone(),
+                                            error: error.clone(),
+                                            cancelled: *cancelled,
+                                        });
+                                    clone_handler_wake.notify_one();
+                                }
+                            }),
+                        );
+                    let clone_drain_pending = clone_finished.clone();
+                    let clone_drain_wake = clone_wake.clone();
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            clone_drain_wake.notified().await;
+                            let outcomes = {
+                                let mut q = clone_drain_pending.lock().unwrap();
+                                if q.is_empty() { continue; }
+                                std::mem::take(&mut *q)
+                            };
+                            for outcome in outcomes {
+                                let _ = this.update(cx, |shell: &mut Shell, cx| {
+                                    shell.on_clone_finished(outcome, cx);
+                                });
+                            }
                         }
                     })
                     .detach();
