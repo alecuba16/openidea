@@ -621,6 +621,7 @@ struct Shell {
     shelf_overlay: Option<Entity<ide_gpui_shell::vcs::shelf::ShelfOverlay>>,
     /// The svn.* dialogs' overlay (one view at a time, merge.rs rule).
     svn_overlay: Option<Entity<ide_gpui_shell::vcs::svn::dialogs::SvnOverlay>>,
+    merge_from_overlay: Option<Entity<ide_gpui_shell::vcs::svn::merge_from::MergeFromDialog>>,
     /// The open Changelists overlay (b.md #29): the lists, New/Edit/Move
     /// forms and the delete confirm.
     changelists_overlay: Option<Entity<ide_gpui_shell::vcs::changelists::ChangelistOverlay>>,
@@ -14171,6 +14172,92 @@ impl Shell {
         cx.notify();
     }
 
+    /// The Merge From… flow (startSvnMergeFrom, svnMergeFrom.tsx:55-67):
+    /// svn.merge opens the Quick Merge dialog chain over the primary
+    /// Subversion root (rootOfKind operationRepo "subversion",
+    /// actions.tsx:1366).
+    fn open_merge_from(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, ShellState::Ready { .. }) {
+            return;
+        }
+        if let Some(overlay) = self.merge_from_overlay.clone() {
+            let focus = overlay.read(cx).focus_handle(cx).clone();
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
+        let host = ide_gpui::platform::ipc::host(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let repo = ide_host::ops::vcs::vcs_roots(&host, WindowRegistry::MAIN).await.ok().and_then(|roots| {
+                roots
+                    .into_iter()
+                    .find(|root| root.kind == ide_vcs::VcsKind::Subversion)
+                    .map(|root| root.root.into_path_buf())
+            });
+            let _ = this.update_in(cx, |shell: &mut Shell, window, cx| {
+                if shell.merge_from_overlay.is_some() {
+                    return;
+                }
+                let host = ide_gpui::platform::ipc::host(cx);
+                let overlay = cx.new(|cx| ide_gpui_shell::vcs::svn::merge_from::MergeFromDialog::start(repo, host, cx));
+                cx.subscribe_in(
+                    &overlay,
+                    window,
+                    |shell, _, event: &ide_gpui_shell::vcs::svn::merge_from::MergeFromEvent, window, cx| {
+                        use ide_gpui_shell::vcs::svn::merge_from::MergeFromEvent;
+                        match event {
+                            MergeFromEvent::Done { title } => {
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Info, title, None);
+                                shell.merge_from_overlay = None;
+                                shell.refresh_notifications(cx);
+                                shell.focus_editor_after_overlay(window, cx);
+                            }
+                            MergeFromEvent::Conflicts { title } => {
+                                if let ShellState::Ready { vcs, .. } = &mut shell.state {
+                                    vcs.update(cx, |vcs, cx| vcs.refresh_now(cx));
+                                }
+                                let t = i18n::text_catalogs(cx);
+                                let action = std::sync::Arc::new(ide_gpui_shell::notifications::NotificationAction {
+                                    label: t.tx("Resolve…", &[]),
+                                    run: std::sync::Arc::new(|| {
+                                        ide_gpui_shell::actions::push(
+                                            ide_gpui_shell::actions::ShellAction::ResolveConflicts,
+                                        )
+                                    }),
+                                });
+                                ide_gpui_shell::notifications::notify_grouped(
+                                    NotificationLevel::Warning,
+                                    title,
+                                    None,
+                                    vec![action],
+                                    "vcs",
+                                    true,
+                                );
+                                shell.merge_from_overlay = None;
+                                shell.refresh_notifications(cx);
+                                shell.focus_editor_after_overlay(window, cx);
+                            }
+                            MergeFromEvent::Failed { message } => {
+                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, message, None);
+                                shell.refresh_notifications(cx);
+                            }
+                            MergeFromEvent::Closed => {
+                                shell.merge_from_overlay = None;
+                                shell.focus_editor_after_overlay(window, cx);
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+                shell.merge_from_overlay = Some(overlay);
+                cx.notify();
+            });
+        });
+    }
+
     /// The commit panel's checked rows as strings - svn's focusedPaths
     /// (actions.tsx passes the same rows to every path-scoped svn id).
     fn svn_focused_paths(&self, cx: &App) -> Vec<String> {
@@ -21948,9 +22035,13 @@ impl Shell {
                     "switch" => SvnAction::Switch(None),
                     "compare" => SvnAction::Compare(None, None),
                     "branches" => SvnAction::ConfigureBranches(None),
+                    "mergeFrom" => {
+                        self.open_merge_from(window, cx);
+                        return Ok(());
+                    }
                     _ => {
                         return Err(format!(
-                            "svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches, got '{view}'"
+                            "svn_open needs updateOptions|cleanup|lock|unlock|relocate|properties|merge|browser|export|switch|compare|branches|mergeFrom, got '{view}'"
                         ));
                     }
                 };
@@ -21965,11 +22056,19 @@ impl Shell {
                 Ok(())
             }
             Action::ExpectSvnView(want) => {
-                let Some(overlay) = self.svn_overlay.as_ref() else {
-                    return Err("expect_svn_view: the SVN overlay is not open".into());
-                };
-                let got = overlay.read(cx).uitest_view();
-                if got == *want { Ok(()) } else { Err(format!("expect_svn_view: expected {want}, view is {got}")) }
+                if *want >= 12 {
+                    let Some(overlay) = self.merge_from_overlay.as_ref() else {
+                        return Err("expect_svn_view: the Merge From overlay is not open".into());
+                    };
+                    let got = overlay.read(cx).uitest_view();
+                    if got == *want { Ok(()) } else { Err(format!("expect_svn_view: expected {want}, view is {got}")) }
+                } else {
+                    let Some(overlay) = self.svn_overlay.as_ref() else {
+                        return Err("expect_svn_view: the SVN overlay is not open".into());
+                    };
+                    let got = overlay.read(cx).uitest_view();
+                    if got == *want { Ok(()) } else { Err(format!("expect_svn_view: expected {want}, view is {got}")) }
+                }
             }
             Action::ExpectShelfView(want) => {
                 let Some(overlay) = self.shelf_overlay.as_ref() else {
@@ -26555,7 +26654,7 @@ impl Shell {
                 self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Relocate(None), window, cx);
             }
             A::OpenSvnMerge => {
-                self.open_svn(ide_gpui_shell::vcs::svn::dialogs::SvnAction::Merge(None), window, cx);
+                self.open_merge_from(window, cx);
             }
             A::SvnRevertRevision => {
                 // Reverse merge of a history commit's revision
@@ -31372,6 +31471,11 @@ impl Render for Shell {
                 self.svn_overlay.clone().map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
             )
             .children(
+                self.merge_from_overlay
+                    .clone()
+                    .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
+            )
+            .children(
                 self.changelists_overlay
                     .clone()
                     .map(|overlay| div().absolute().top_0().left_0().size_full().child(overlay)),
@@ -32518,6 +32622,7 @@ fn main() {
                         stashes_overlay: None,
                         shelf_overlay: None,
                         svn_overlay: None,
+                        merge_from_overlay: None,
                         changelists_overlay: None,
                         patch_overlay: None,
                         tags_overlay: None,
@@ -33663,6 +33768,7 @@ mod tests {
             stashes_overlay: None,
             shelf_overlay: None,
             svn_overlay: None,
+            merge_from_overlay: None,
             changelists_overlay: None,
             patch_overlay: None,
             tags_overlay: None,

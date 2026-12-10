@@ -5,6 +5,7 @@
 
 pub mod core;
 pub mod dialogs;
+pub mod merge_from;
 pub mod panels;
 
 pub use core::{
