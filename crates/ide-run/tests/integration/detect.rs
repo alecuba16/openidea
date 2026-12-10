@@ -986,9 +986,19 @@ fn cmake_names_only_include_context_that_distinguishes_duplicates() {
         let root = project(&[("CMakeLists.txt", "project(demo)")]);
         cmake_reply(root.path(), "build", &[(configuration, &["hello", "other"])]);
         let single = detect(root.path());
-        let expected = ["CMake Configure", "CMake Build", "CTest", "Build hello", "hello", "Build other", "other"];
+        let expected = [
+            "CMake Configure",
+            "CMake Build",
+            "CTest",
+            "CMake Install",
+            "Build hello",
+            "hello",
+            "Build other",
+            "other",
+        ];
         assert_eq!(single.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), expected);
         assert_eq!(find(&single, &format!("cmake:build:{configuration}:hello")).name, "hello");
+        assert_eq!(find(&single, "cmake:build:install").name, "CMake Install");
 
         cmake_reply(root.path(), "build-debug", &[(configuration, &["hello", "unique"])]);
         let multiple = detect(root.path());
@@ -1102,7 +1112,7 @@ fn cmake_ignores_malformed_file_api_replies() {
         ("build/.cmake/api/v1/reply/index-1.json", "not JSON"),
     ]);
     let configs = detect(dir.path());
-    assert_eq!(configs.iter().filter(|c| c.kind == "cmake").count(), 3);
+    assert_eq!(configs.iter().filter(|c| c.kind == "cmake").count(), 4);
     assert!(!configs.iter().any(|c| c.kind == "cmake-application"));
 }
 

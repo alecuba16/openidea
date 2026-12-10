@@ -9218,5 +9218,21 @@
   "Message just sent": "Message just sent",
   "Open thread {name}": "Open thread {name}",
   "A member needs input": "A member needs input",
-  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "The agent adds members as the work needs them, each in its own task. Uses more of your quota."
+  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "The agent adds members as the work needs them, each in its own task. Uses more of your quota.",
+  "Select Compose File": "Select Compose File",
+  "Choose a service": "Choose a service",
+  "Destination Directory": "Destination Directory",
+  "Merge From failed": "Merge From failed",
+  "Loading branches failed": "Loading branches failed",
+  "There are some switched paths in the working copy. Do you want to continue?": "There are some switched paths in the working copy. Do you want to continue?",
+  "Merging r{revisionList} from {branch}": "Merging r{revisionList} from {branch}",
+  "Merging all from {branch}": "Merging all from {branch}",
+  "Runs the tests selected in the Unit Tests window, or all of them.": "Runs the tests selected in the Unit Tests window, or all of them.",
+  "Debugs the tests selected in the Unit Tests window, or all of them.": "Debugs the tests selected in the Unit Tests window, or all of them.",
+  "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "Runs the tests selected in the Unit Tests window, or all of them, with coverage.",
+  "Builds the .NET test projects and lists their tests again.": "Builds the .NET test projects and lists their tests again.",
+  "Installs the CMake project (cmake --install) after building it": "Installs the CMake project (cmake --install) after building it",
+  "CMake Install": "CMake Install",
+  "Compose files": "Compose files",
+  "Relative to the project; empty uses the project's default file.": "Relative to the project; empty uses the project's default file."
 }

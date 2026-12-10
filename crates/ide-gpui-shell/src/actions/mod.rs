@@ -2571,6 +2571,17 @@ fn install_run(cx: &App) {
     register(cx, hidden_spec("run.cmakeSettings", "CMake Settings…"));
     register(cx, hidden_spec("run.cmakeReload", "Reload CMake Project"));
     register(cx, hidden_spec("run.cmakeResetCache", "Reset Cache and Reload CMake Project"));
+    // run.cmakeInstall (index.ts:901-914): the profile's `cmake --install`
+    // config (the `:install` ids the detector emits). No build-title menu
+    // in the shell owns it; hidden keeps the id resolvable.
+    register(
+        cx,
+        ActionSpec {
+            category: Some("Build".into()),
+            description: Some("Installs the CMake project (cmake --install) after building it".into()),
+            ..hidden_spec_when("run.cmakeInstall", "Install", "projectOpen && run.cmakeBuild")
+        },
+    );
     // The Flutter family (index.ts:819-868, flutterBuild/flutterMachine):
     // no flutter device, daemon, attach or hot-reload surface exists in
     // the shell; the gap is declared here.
@@ -7135,13 +7146,36 @@ fn install_services_remote_data(cx: &App) {
     // (index.ts:651) and stopDiscovery (index.ts:672) stay hidden:
     // the port has no coverage executor for dotnet-test and no
     // cancellable discovery (the same missing op owns the RequestId).
-    register(cx, spec("unitTests.run", "Run Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRun));
-    register(cx, spec("unitTests.debug", "Debug Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsDebug));
     register(
         cx,
-        spec("unitTests.refresh", "Refresh Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRefresh),
+        ActionSpec {
+            description: Some("Runs the tests selected in the Unit Tests window, or all of them.".into()),
+            ..spec("unitTests.run", "Run Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRun)
+        },
     );
-    register(cx, hidden_spec_when("unitTests.runWithCoverage", "Run Unit Tests with Coverage", "projectOpen"));
+    register(
+        cx,
+        ActionSpec {
+            description: Some("Debugs the tests selected in the Unit Tests window, or all of them.".into()),
+            ..spec("unitTests.debug", "Debug Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsDebug)
+        },
+    );
+    register(
+        cx,
+        ActionSpec {
+            description: Some("Builds the .NET test projects and lists their tests again.".into()),
+            ..spec("unitTests.refresh", "Refresh Unit Tests", Some("projectOpen"), None, ShellAction::UnitTestsRefresh)
+        },
+    );
+    register(
+        cx,
+        ActionSpec {
+            description: Some(
+                "Runs the tests selected in the Unit Tests window, or all of them, with coverage.".into(),
+            ),
+            ..hidden_spec_when("unitTests.runWithCoverage", "Run Unit Tests with Coverage", "projectOpen")
+        },
+    );
     register(cx, hidden_spec_when("unitTests.stopDiscovery", "Stop Test Discovery", "projectOpen"));
     // The package-manager dependency rows (BL35, the run feature's
     // npmInstall.ts / installDependencies.ts / goActions.ts /

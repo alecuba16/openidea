@@ -13874,5 +13874,19 @@
   "Message just sent": "刚发送的消息",
   "Open thread {name}": "打开工作线 {name}",
   "A member needs input": "有成员需要处理",
-  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "智能体会按需添加成员，每个成员是一个独立任务。会消耗更多用量。"
+  "The agent adds members as the work needs them, each in its own task. Uses more of your quota.": "智能体会按需添加成员，每个成员是一个独立任务。会消耗更多用量。",
+  "Select Compose File": "选择 Compose 文件",
+  "Choose a service": "选择服务",
+  "Destination Directory": "目标目录",
+  "Merge From failed": "合并自失败",
+  "Loading branches failed": "加载分支失败",
+  "There are some switched paths in the working copy. Do you want to continue?": "工作副本中有一些已切换的路径。要继续吗？",
+  "Merging r{revisionList} from {branch}": "正在从 {branch} 合并 r{revisionList}",
+  "Merging all from {branch}": "正在从 {branch} 合并全部",
+  "Runs the tests selected in the Unit Tests window, or all of them.": "运行单元测试窗口中选中的测试，未选中时运行全部测试。",
+  "Debugs the tests selected in the Unit Tests window, or all of them.": "调试单元测试窗口中选中的测试，未选中时调试全部测试。",
+  "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "使用覆盖率运行单元测试窗口中选中的测试，未选中时运行全部测试。",
+  "Builds the .NET test projects and lists their tests again.": "构建 .NET 测试项目并重新列出其中的测试。",
+  "Installs the CMake project (cmake --install) after building it": "构建后安装 CMake 项目（cmake --install）",
+  "CMake Install": "CMake 安装"
 }
