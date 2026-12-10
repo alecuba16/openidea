@@ -10,9 +10,10 @@
 //! - plugin-declared custom marker icons (TS markerIcons.ts) have no
 //!   shell asset seam: the icon name resolves to the fixed glyph set
 //!   below, unknown names show navigate.
-//! - the TS ask-again retry loop for late plugins (languageVisuals.ts
-//!   askAgainLater) rides the next edit's refresh; the shell schedules
-//!   one ask again 1 s later with no further retries.
+//! - the TS ask-again retry loop for late plugins (3 retries 1 s apart,
+//!   languageVisuals.ts:161) is not implemented: `PluginGutterActions.late`
+//!   is reported by the host but currently unconsumed, and no timed re-ask
+//!   happens; a late plugin's actions reappear on the next edit or save.
 //! - the TS stale-action dimming (cm-plugin-actions-stale) has no kit
 //!   decoration seam; a placed action simply keeps its line.
 
