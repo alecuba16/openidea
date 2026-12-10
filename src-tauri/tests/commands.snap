@@ -561,6 +561,10 @@ menu_model                                   always             desktop      bin
 menu_refresh                                 always             desktop      bindings sync
 menu_set_disabled                            always             desktop      bindings sync
 menu_set_remote_recent                       always             desktop      bindings sync
+mobile_cancel_pairing                        always             project_host bindings async
+mobile_device_remove                         outside_restricted project_host bindings async
+mobile_devices                               always             project_host bindings async
+mobile_pair                                  outside_restricted project_host bindings async
 nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
