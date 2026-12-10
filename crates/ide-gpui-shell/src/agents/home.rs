@@ -2010,6 +2010,21 @@ impl HomePane {
                     .text_color(theme.danger()),
             );
         }
+        // HomeEditor.tsx:621-625: the note under the composer when the
+        // swarm switch is on (the TS's `/swarm` command-menu description
+        // rides the chip's tooltip instead, HomeEditor.tsx:278 honest-out:
+        // the port home has no command menu).
+        if self.model.swarm {
+            notes = notes.child(
+                Label::new(tx.tx(
+                    "The agent adds members as the work needs them, each in its own task. Uses more of your quota.",
+                    &[],
+                ))
+                .text_size(px(typography.fs_small))
+                .font_family(typography.font_ui)
+                .text_color(theme.ink_faint()),
+            );
+        }
         notes.into_any_element()
     }
 }

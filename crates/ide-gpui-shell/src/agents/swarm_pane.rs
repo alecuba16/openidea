@@ -5,12 +5,10 @@
 //! SwarmOverview.tsx (the Goal/Open tasks/Threads/Assignments/The team
 //! sections :53-175), model.ts:50-51 (SWARM_KIND, `swarmKey`).
 //!
-//! Tabs shipped: Overview, Board, Members. The TS Graph tab
-//! (SwarmGraph.tsx:1-310, curved SVG mention arrows with arrowheads,
-//! replay slider and the SwarmHive.tsx:1-189 hex-packed avatar mode) is
-//! not ported: the renderer is disproportionate in GPUI; the Members
-//! list carries the same facts (member, machine, state, work, mention
-//! counts, `mention_counts` = the Graph's arrow weights).
+//! Tabs shipped: Overview, Board, Members, Graph. The Graph tab is
+//! SwarmGraph.tsx's port (replay controls, Hive and Mentions modes) in
+//! swarm_graph.rs; the TS's SVG curves and hex packing render as flat
+//! rows and grids there (same facts, no renderer-heavy geometry).
 //!
 //! Host ops (ide-host ops/agent.rs :2982-3041): agent_swarm_get :2988,
 //! agent_swarm_list :2982, agent_swarm_stop :2994, agent_swarm_resume
@@ -27,6 +25,7 @@ use super::swarm::{
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::gpui::accesskit::Role;
@@ -108,9 +107,9 @@ impl EventEmitter<SwarmPaneEvent> for SwarmPane {}
 /// The swarm tab's model: a mirror of the shared [`super::swarm`]
 /// store's slice for this swarm, refreshed by the drain task below.
 #[derive(Clone, Debug, Default)]
-struct SwarmModel {
-    swarm: Option<AgentSwarm>,
-    posts: Vec<SwarmPost>,
+pub(crate) struct SwarmModel {
+    pub(crate) swarm: Option<AgentSwarm>,
+    pub(crate) posts: Vec<SwarmPost>,
     error: Option<String>,
     loaded: bool,
 }
@@ -118,25 +117,42 @@ struct SwarmModel {
 /// The swarm tab's pane: the model above, thin render, host-op hops
 /// (the changes.rs pane shape).
 pub struct SwarmPane {
-    theme: IslandsTheme,
+    pub(crate) theme: IslandsTheme,
     input: SwarmInput,
     tab: Tab,
-    model: SwarmModel,
+    pub(crate) model: SwarmModel,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
-    /// The Board tab's search text (SwarmPanel.tsx:222's `query`).
-    query: String,
+    /// The Board and Members search fields (SwarmPanel.tsx:222's
+    /// SearchField, :486's Members one).
+    board_search: Entity<InputState>,
+    members_search: Entity<InputState>,
+    /// The Board's sender filter (`from`, SwarmPanel.tsx:223); empty
+    /// is "All senders".
+    sender: String,
+    /// The Board's recipient filter (`to`, SwarmPanel.tsx:224); empty
+    /// is "All recipients".
+    recipient: String,
+    /// The Board's follow toggle (SwarmPanel.tsx:225's `follow`).
+    follow: bool,
+    /// The post count the last render saw: new posts re-pin the scroll
+    /// while follow is on (SwarmPanel.tsx:252-254's effect).
+    seen_posts: usize,
+    /// The Graph tab's state (SwarmGraph.tsx:43-53).
+    pub(crate) graph: super::swarm_graph::GraphState,
+    pub(crate) _replay: Option<Task<()>>,
     _load: Option<Task<()>>,
     _drain: Option<Task<()>>,
     _op: Option<Task<()>>,
 }
 
-/// The tab set (SwarmPanel.tsx:43's `Tab` minus "graph", honest-out).
+/// The tab set (SwarmPanel.tsx:43's `Tab`, now with "graph").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Overview,
     Board,
     Members,
+    Graph,
 }
 
 /// Convenience constructor, `changes_pane`'s shape; the editor-kind
@@ -157,7 +173,15 @@ async fn load_board(host: Arc<Host>, id: String) -> ide_core::IdeResult<ide_agen
 }
 
 impl SwarmPane {
-    fn new(input: SwarmInput, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(input: SwarmInput, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let board_search = cx.new(|cx| {
+            let placeholder = i18n::text_catalogs(cx).tx("Search posts", &[]);
+            InputState::new(window, cx).placeholder(placeholder)
+        });
+        let members_search = cx.new(|cx| {
+            let placeholder = i18n::text_catalogs(cx).tx("Search members", &[]);
+            InputState::new(window, cx).placeholder(placeholder)
+        });
         let pane = Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             input,
@@ -165,7 +189,14 @@ impl SwarmPane {
             model: SwarmModel::default(),
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            query: String::new(),
+            board_search,
+            members_search,
+            sender: String::new(),
+            recipient: String::new(),
+            follow: true,
+            seen_posts: 0,
+            graph: super::swarm_graph::GraphState::new(),
+            _replay: None,
             _load: None,
             _drain: None,
             _op: None,
@@ -175,6 +206,8 @@ impl SwarmPane {
             cx.notify();
         })
         .detach();
+        cx.observe(&pane.board_search, |_, _, cx| cx.notify()).detach();
+        cx.observe(&pane.members_search, |_, _, cx| cx.notify()).detach();
         pane
     }
 
@@ -270,6 +303,12 @@ impl SwarmPane {
         self.model.swarm = store.swarms.get(id).cloned();
         self.model.posts = store.posts.get(id).cloned().unwrap_or_default();
         self.model.loaded = true;
+        // Follow re-pins the scroll on every new post while on
+        // (SwarmPanel.tsx:252-254's effect), not just at toggle-on.
+        if self.follow && self.model.posts.len() > self.seen_posts {
+            self.seen_posts = self.model.posts.len();
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     /// `stopSwarm`/`resumeSwarm` (swarm.ts:181-182) on the host runtime;
@@ -460,9 +499,8 @@ impl SwarmPane {
         Some(parts.join(" · "))
     }
 
-    /// The tab strip (SwarmPanel.tsx:125-141): Overview/Board/Members
-    /// with the posts and member counts as trailing badges; the TS Graph
-    /// tab is honest-out (SwarmGraph.tsx:1-310).
+    /// The tab strip (SwarmPanel.tsx:125-141): Overview/Board/Members/
+    /// Graph with the posts and member counts as trailing badges.
     fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
@@ -495,6 +533,7 @@ impl SwarmPane {
             .child(tab(0, tx.tx("Overview", &[]), None, Tab::Overview))
             .child(tab(1, tx.tx("Board", &[]), Some(post_count), Tab::Board))
             .child(tab(2, tx.tx("Members", &[]), Some(member_count), Tab::Members))
+            .child(tab(3, tx.tx("Graph", &[]), None, Tab::Graph))
             .into_any_element()
     }
 
@@ -640,9 +679,10 @@ impl SwarmPane {
 
     /// The Board tab (SwarmPanel.tsx:213-310): the posts in seq order,
     /// each row the author, its mentions and the text. The TS search /
-    /// sender / recipient filters ride the pane's query input
-    /// (`filterPosts`); the TS's live-follow and unread-marker
-    /// interactions are not ported (scroll-only view, honest-out).
+    /// sender / recipient filters ride the pane's filter bar
+    /// (`filterPosts`, swarmBoard.ts:30-44); the follow toggle pins the
+    /// scroll to the newest post (SwarmPanel.tsx:225's `follow`, the
+    /// TS unread-marker rows are not ported).
     fn render_board(&self, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
@@ -652,16 +692,86 @@ impl SwarmPane {
             Some(swarm) => swarm.clone(),
             None => return div().into_any_element(),
         };
-        let needle = self.query.trim().to_lowercase();
-        let shown: Vec<&SwarmPost> = if needle.is_empty() {
-            self.model.posts.iter().collect()
-        } else {
-            self.model
-                .posts
+        let query = self.board_search.read(cx).value().to_string();
+        let recipient_member = swarm.members.iter().find(|m| m.name == self.recipient);
+        let shown = super::swarm::filter_posts(&self.model.posts, &query, &self.sender, recipient_member);
+        let shown: Vec<&SwarmPost> = shown.iter().collect();
+        // The sender/recipient Selects cycle their lists (one click, one
+        // value; SwarmPanel.tsx:240-262's dropdowns).
+        let senders: Vec<String> = {
+            let mut names: Vec<String> = swarm
+                .members
                 .iter()
-                .filter(|p| p.text.to_lowercase().contains(&needle) || p.author.to_lowercase().contains(&needle))
-                .collect()
+                .map(|m| m.name.clone())
+                .chain(self.model.posts.iter().map(|p| p.author.clone()))
+                .collect();
+            names.sort();
+            names.dedup();
+            names
         };
+        let recipients: Vec<String> = swarm.members.iter().map(|m| m.name.clone()).collect();
+        let cycle = |list: &[String], current: &str| -> String {
+            match list.iter().position(|n| n == current) {
+                Some(i) => list.get(i + 1).cloned().unwrap_or_default(),
+                None => list.first().cloned().unwrap_or_default(),
+            }
+        };
+        let next_sender = cycle(&senders, &self.sender);
+        let next_recipient = cycle(&recipients, &self.recipient);
+        let filter_bar = div()
+            .id("swarm-board-bar")
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(spacing.one))
+            .px(px(spacing.two))
+            .py(px(spacing.half))
+            .child(
+                div()
+                    .id("swarm-board-search")
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(Input::new(&self.board_search).h(px(24.0)).bordered(true)),
+            )
+            .child(
+                Button::new("board-filter-sender")
+                    .label(if self.sender.is_empty() { tx.tx("All senders", &[]) } else { self.sender.clone() })
+                    .small()
+                    .accessibility_label(tx.tx("Filter by sender", &[]))
+                    .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
+                        pane.sender = next_sender.clone();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("board-filter-recipient")
+                    .label(if self.recipient.is_empty() {
+                        tx.tx("All recipients", &[])
+                    } else {
+                        self.recipient.clone()
+                    })
+                    .small()
+                    .accessibility_label(tx.tx("Filter by recipient", &[]))
+                    .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
+                        pane.recipient = next_recipient.clone();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("board-follow")
+                    .label(tx.tx("Follow New Posts", &[]))
+                    .small()
+                    .when(self.follow, |b| b.primary())
+                    .on_click(cx.listener(|pane, _: &ClickEvent, _, cx| {
+                        pane.follow = !pane.follow;
+                        if pane.follow {
+                            pane.seen_posts = pane.model.posts.len();
+                            pane.scroll_to_bottom();
+                        }
+                        cx.notify();
+                    })),
+            );
         let mut rows: Vec<AnyElement> = Vec::new();
         if shown.is_empty() {
             rows.push(
@@ -734,7 +844,7 @@ impl SwarmPane {
             );
         }
         let _ = swarm;
-        div().id("swarm-board").flex_col().gap(px(spacing.half)).children(rows).into_any_element()
+        div().id("swarm-board").flex_col().gap(px(spacing.half)).child(filter_bar).children(rows).into_any_element()
     }
 
     /// The Members tab (SwarmPanel.tsx:470-560): the coordinator section,
@@ -747,10 +857,24 @@ impl SwarmPane {
     /// button (SwarmPanel.tsx:391-396's memberMenu tail).
     fn render_members(&self, cx: &Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
+        let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
         let Some(swarm) = &self.model.swarm else { return div().into_any_element() };
         let tasks = self.tasks(cx);
+        let needle = self.members_search.read(cx).value().trim().to_lowercase();
+        let members: Vec<&ide_agent::swarm::SwarmMember> = swarm
+            .members
+            .iter()
+            .filter(|m| {
+                needle.is_empty()
+                    || m.name.to_lowercase().contains(&needle)
+                    || m.owns.to_lowercase().contains(&needle)
+                    || m.machine_label.as_deref().is_some_and(|s| s.to_lowercase().contains(&needle))
+            })
+            .collect();
+        let swarm = AgentSwarm { members: members.into_iter().cloned().collect(), ..swarm.clone() };
+        let swarm = &swarm;
         let counts = mention_counts(&swarm.members, &self.model.posts);
         let latest: BTreeMap<&str, &SwarmPost> = self.model.posts.iter().map(|p| (p.author.as_str(), p)).collect();
         let mut sections: Vec<AnyElement> = Vec::new();
@@ -795,7 +919,21 @@ impl SwarmPane {
                     .into_any_element(),
             );
         }
-        div().id("swarm-members").flex_col().children(sections).into_any_element()
+        div()
+            .id("swarm-members")
+            .flex_col()
+            // The Members search bar (SwarmPanel.tsx:484-491).
+            .child(
+                div()
+                    .id("swarm-members-search")
+                    .flex()
+                    .flex_none()
+                    .px(px(spacing.two))
+                    .py(px(spacing.half))
+                    .child(Input::new(&self.members_search).h(px(24.0)).bordered(true)),
+            )
+            .children(sections)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -848,6 +986,7 @@ impl SwarmPane {
                         let task_id = member.task.clone();
                         let swarm_id_row = swarm_id.clone();
                         let member_name = member.name.clone();
+                        let move_name = member.name.clone();
                         div()
                             .id(gpui_kit::gpui::SharedString::from(format!("swarm-member-{}", member.name)))
                             .flex()
@@ -875,6 +1014,27 @@ impl SwarmPane {
                                         .text_color(theme.ink_faint()),
                                 ),
                             )
+                            .when(member.name != "coordinator" && !member.removed, |el| {
+                                el.child(
+                                    Button::new(gpui_kit::gpui::SharedString::from(format!(
+                                        "swarm-member-move-{}",
+                                        member.name
+                                    )))
+                                    // memberMenu's auto pick (SwarmPanel.tsx:389:
+                                    // `machine: null` = "Any Machine With Room");
+                                    // the per-machine submenu is honest-out, the
+                                    // machines list lives on the settings page.
+                                    .label(tx.tx("Move to Another Machine", &[]))
+                                    .small()
+                                    .tooltip(tx.tx("Any Machine With Room", &[]))
+                                    .on_click(cx.listener(
+                                        move |pane, _: &ClickEvent, _, cx| {
+                                            let member = move_name.clone();
+                                            pane.move_member(member, None, cx);
+                                        },
+                                    )),
+                                )
+                            })
                             .when(member.name != "coordinator" && !member.removed, |el| {
                                 el.child(
                                     Button::new(gpui_kit::gpui::SharedString::from(format!(
@@ -918,6 +1078,12 @@ impl SwarmPane {
     fn remove_body(&self, member: &str, cx: &Context<Self>) -> String {
         let tx = i18n::text_catalogs(cx);
         tx.tx("{name} stops and leaves the swarm. Its task and branch stay.", &[("name", member)])
+    }
+
+    /// `Follow New Posts` pin (SwarmPanel.tsx:225): the board's scroll
+    /// rides at the newest post while the toggle is on.
+    fn scroll_to_bottom(&mut self) {
+        self.scroll.scroll_to_bottom();
     }
 
     /// The pane's live task records: the Agents pane's store mirror.
@@ -987,6 +1153,12 @@ impl Render for SwarmPane {
                 .into_any_element()
         } else {
             let summary = self.summary_text(cx, &tx);
+            let workers = self
+                .model
+                .swarm
+                .as_ref()
+                .map(|s| s.members.iter().filter(|m| m.name != "coordinator").count())
+                .unwrap_or(0);
             div()
                 .id("swarm-body")
                 .flex_col()
@@ -998,10 +1170,23 @@ impl Render for SwarmPane {
                             .text_color(theme.ink_faint()),
                     )
                 })
+                // The waiting note when no workers exist yet
+                // (SwarmPanel.tsx:145-147).
+                .when(workers == 0, |el| {
+                    el.child(
+                        Label::new(
+                            tx.tx("The coordinator adds members as the work needs them. They appear here.", &[]),
+                        )
+                        .font_family(typography.font_ui)
+                        .text_size(px(typography.fs_small))
+                        .text_color(theme.ink_faint()),
+                    )
+                })
                 .child(match self.tab {
                     Tab::Overview => self.render_overview(cx),
                     Tab::Board => self.render_board(cx),
                     Tab::Members => self.render_members(cx),
+                    Tab::Graph => self.render_graph(cx),
                 })
                 .into_any_element()
         };

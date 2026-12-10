@@ -401,6 +401,9 @@ impl AgentsPane {
 
     /// `confirmDelete`'s gating state, taskActions.ts:133: the confirm
     /// dialog's worktree checkbox shows only for worktree-isolated tasks.
+    /// The dialog's session-to-Trash line (deleteTasksDialog.tsx:57) is
+    /// honest-out: the port has no confirm dialog surface, `agent_delete`
+    /// runs directly.
     pub fn delete_selected_confirm(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else { return };
         let Some(task) = self.store.task(&id) else { return };
@@ -903,6 +906,15 @@ impl AgentsPane {
         let id = task.id.clone();
         let unread = self.store.is_unread(&task.id);
         let title = model::display_title(task).to_owned();
+        // AgentsView.tsx:833: a coordinator whose member needs input says
+        // so in the row tooltip.
+        let member_needs_input = task.swarm.as_ref().is_some_and(|swarm| {
+            self.store.tasks().any(|t| {
+                t.swarm.as_ref().is_some_and(|s| s.swarm_id == swarm.swarm_id && s.member != "coordinator")
+                    && t.status == ide_agent::AgentStatus::NeedsInput
+            })
+        });
+        let member_tip = member_needs_input.then(|| i18n::text_catalogs(cx).tx("A member needs input", &[]));
         div()
             .id(("task-row", idx))
             .h(px(ROW_HEIGHT))
@@ -913,6 +925,12 @@ impl AgentsPane {
             .items_center()
             .gap(px(spacing.one))
             .overflow_hidden()
+            .when_some(member_tip, |el, tip| {
+                el.tooltip(move |_, cx| {
+                    let tip = tip.clone();
+                    cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(tip)).into()
+                })
+            })
             .when(selected, |el| el.bg(theme.selection_wash()))
             .hover(|s| if selected { s } else { s.bg(theme.palette.bg_tree_hover) })
             .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
