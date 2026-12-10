@@ -29,13 +29,12 @@ pub fn is_template_source(language: &str) -> bool {
 
 /// namesTemplate (templates.ts:28-29): whether the string opening right
 /// after `before` names a template. Python gates on CALL, jinja on a tag
-/// head. CALL ports as-is (regex crate has what it needs); the tag head has
-/// no direct port (backreference + lookahead), so tags match by keyword and
-/// a small structural scan.
+/// head. CALL has no direct port (backreferences), so both arms are small
+/// structural scans over the same shapes the TS regexes accept.
 fn names_template(language: &str, before: &str) -> bool {
     let window = &before[before.len().saturating_sub(LOOKBACK)..];
     if language == "python" {
-        return CALL.is_match(window);
+        return is_call(window);
     }
     // `{%[-+]? KEYWORD ...` unterminated, the tail between the keyword and
     // the caret string being only what TAG allows: nothing, a list/paren
@@ -102,13 +101,159 @@ fn names_template(language: &str, before: &str) -> bool {
     false
 }
 
-/// CALL (templates.ts:21-22), the Python rendering-call heads, as-is.
-static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(
-        r#"(?:\b(?:render_template|stream_template|get_template|get_or_select_template|select_template|render_to_string)\(\s*(?:template_name(?:_or_list)?\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\1\s*,)*\s*)?|\bTemplateResponse\(\s*(?:(?:request\s*,\s*)?(?:name\s*=\s*)?|request\s*=\s*\w+\s*,\s*name\s*=\s*)|(?:^|[^\w.]|\bshortcuts\.)render\(\s*[\w.]+\s*,\s*(?:template_name\s*=\s*)?(?:\[(?:\s*(["'])[^"'\n]*\2\s*,)*\s*)?|\btemplate_name\s*=\s*)$"#,
-    )
-    .unwrap()
-});
+/// CALL (templates.ts:21-22), the Python rendering-call heads, as a
+/// structural scan: the TS regex leans on `\1`/`\2` backreferences for its
+/// quoted list prefixes, which the plain regex crate does not support, so
+/// the tail after each head is matched by walking it (whitespace, optional
+/// `template_name`/`template_name_or_list` `=`, optional list prefix
+/// of quoted elements and commas, then the string). Covers exactly the
+/// cases the TS regex does, no more.
+fn is_call(before: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let tail = |mut seg: &str| -> bool {
+        seg = seg.trim_start();
+        // `template_name` / `template_name_or_list` keyword argument.
+        for keyword in ["template_name_or_list", "template_name"] {
+            if let Some(rest) = seg.strip_prefix(keyword) {
+                let rest = rest.trim_start();
+                if let Some(after_eq) = rest.strip_prefix('=') {
+                    seg = after_eq.trim_start();
+                }
+                break;
+            }
+        }
+        // A list prefix of quoted elements: `["a.html", "b.html", `
+        // (the TS `(?:\s*(["])...\1\s*,)*` - any element up to the unclosed
+        // tail, commas between, newlines allowed as separators).
+        if seg.starts_with('[') {
+            seg = seg[1..].trim_start();
+            loop {
+                let quote = seg.chars().next().filter(|c| *c == '"' || *c == '\'');
+                if let Some(quote) = quote {
+                    let Some(close) = seg[1..].find(quote) else { return false };
+                    if seg[1..1 + close].contains('\n') {
+                        return false;
+                    }
+                    seg = seg[close + 2..].trim_start();
+                }
+                if seg.is_empty() {
+                    return true;
+                }
+                if seg.starts_with(',') {
+                    seg = seg[1..].trim_start();
+                    continue;
+                }
+                break;
+            }
+        }
+        seg.is_empty()
+    };
+    // `head(` anywhere in `before` (the TS regex is unanchored at the left,
+    // `$` at the right), with the tail from the head to the end matching
+    // exactly what TS allows. Not part of a longer word (`\b`, so a `.`
+    // before it is fine).
+    for head in [
+        "render_template(",
+        "stream_template(",
+        "get_template(",
+        "get_or_select_template(",
+        "select_template(",
+        "render_to_string(",
+    ] {
+        let mut from = 0;
+        while let Some(rel) = before[from..].find(head) {
+            let at = from + rel;
+            from = at + 1;
+            let char_before = before[..at].chars().next_back();
+            if char_before.is_some_and(word) {
+                continue;
+            }
+            if tail(&before[at + head.len()..]) {
+                return true;
+            }
+        }
+    }
+    // `TemplateResponse(` (templates.ts:22 second alternative): `name=`
+    // alone, `request,` then optionally `name=`, or `request=x, name=`.
+    {
+        let head = "TemplateResponse(";
+        let mut from = 0;
+        while let Some(rel) = before[from..].find(head) {
+            let at = from + rel;
+            from = at + 1;
+            let char_before = before[..at].chars().next_back();
+            if char_before.is_some_and(word) {
+                continue;
+            }
+            let after = before[at + head.len()..].trim_start();
+            if after.is_empty()
+                || after.starts_with("name=")
+                || after.strip_prefix("request").is_some_and(|r| {
+                    let r = r.trim_start();
+                    r.is_empty()
+                        || r.starts_with(',')
+                        || (r.starts_with('=') && {
+                            let r = r[1..].trim_start();
+                            let arg = r.chars().take_while(|c| word(*c)).count();
+                            let r = r[arg..].trim_start();
+                            r.starts_with(',') && r[1..].trim_start().starts_with("name=")
+                        })
+                })
+            {
+                return true;
+            }
+        }
+    }
+    // `render(` after a non-word char or `shortcuts.` (never `self.render`,
+    // `prerender`): first argument then `template_name=` or a list
+    // (templates.ts:22 third alternative).
+    {
+        let head = "render(";
+        let mut from = 0;
+        while let Some(rel) = before[from..].find(head) {
+            let at = from + rel;
+            from = at + 1;
+            let char_before = before[..at].chars().next_back();
+            let bounded = match char_before {
+                None => false,
+                Some('.') => before[..at].ends_with("shortcuts."),
+                Some(c) => !word(c),
+            };
+            if !bounded {
+                continue;
+            }
+            let mut rest = before[at + head.len()..].trim_start();
+            let first_len = rest.chars().take_while(|c| word(*c) || *c == '.').count();
+            if first_len == 0 {
+                continue;
+            }
+            rest = rest[first_len..].trim_start();
+            if let Some(after_comma) = rest.strip_prefix(',') {
+                if tail(after_comma.trim_start()) {
+                    return true;
+                }
+            }
+        }
+    }
+    // A bare `template_name =` (class attribute, `as_view` keyword).
+    {
+        let head = "template_name";
+        let mut from = 0;
+        while let Some(rel) = before[from..].find(head) {
+            let at = from + rel;
+            from = at + head.len();
+            let char_before = before[..at].chars().next_back();
+            if char_before.is_some_and(word) {
+                continue;
+            }
+            let after = before[at + head.len()..].trim_start();
+            if after.starts_with('=') {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// templateNameAt (templates.ts:31-46): the template name string around
 /// `offset` of `text`, byte offsets. The line's quoted strings only.

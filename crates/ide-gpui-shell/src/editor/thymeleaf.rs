@@ -14,6 +14,10 @@
 //! completion half of `jinja.templateNames` needs the kit's completion-provider
 //! seam (editor/completion.rs:314 installs one LSP provider per document) and
 //! stays a gap too; the jinja goto half rides in editor/jinja.rs.
+//! The Inspections settings row (inspections.ts:328
+//! `builtin:thymeleaf-references`) has no port settings surface: the
+//! EditorInspections page renders `vec![]`, so the scan runs always-on,
+//! matching the TS default; the toggle lands with a settings lane.
 
 use ide_core::{Diagnostic, Pos, Range, Severity};
 
@@ -102,9 +106,18 @@ struct Region {
     fragment: bool,
 }
 
+/// TS `\w` is ASCII-only (references.ts `[\w-]`, `[\w.-]`): the scan
+/// chars below, never a Unicode identifier char.
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 /// ATTRIBUTE (references.ts:13): a `th:` / `data-th-` attribute with a quoted
 /// value at the head of `rest`. Returns the attribute name, the quote byte
-/// and the value's byte offset.
+/// and the value's byte offset. TS `\s*` around the `=` is any whitespace,
+/// not only spaces; the `\b` prefix boundary holds because the caller walks
+/// byte by byte, so a real prefix starts at a tag or a space, never inside
+/// `xdata-th-`.
 fn find_attr(rest: &str) -> Option<(String, char, usize)> {
     let prefix = if rest.starts_with("th:") {
         3
@@ -114,20 +127,20 @@ fn find_attr(rest: &str) -> Option<(String, char, usize)> {
         return None;
     };
     let after = &rest[prefix..];
-    let name: String = after.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
+    let name: String = after.chars().take_while(|c| is_word(*c) || *c == '-').collect();
     if name.is_empty() {
         return None;
     }
     let mut k = prefix + name.len();
     let rbytes = rest.as_bytes();
-    while k < rbytes.len() && rbytes[k] == b' ' {
+    while k < rbytes.len() && rbytes[k].is_ascii_whitespace() {
         k += 1;
     }
     if k >= rbytes.len() || rbytes[k] != b'=' {
         return None;
     }
     k += 1;
-    while k < rbytes.len() && rbytes[k] == b' ' {
+    while k < rbytes.len() && rbytes[k].is_ascii_whitespace() {
         k += 1;
     }
     let quote = match rbytes.get(k) {
@@ -144,16 +157,21 @@ fn regions(text: &str) -> Vec<Region> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < text.len() {
-        if let Some((name, quote, value_start)) = find_attr(&text[i..]) {
-            let quote_at = i + value_start - 1;
-            if let Some(close) = text[i + value_start..].find(quote) {
-                out.push(Region {
-                    text: text[i + value_start..i + value_start + close].to_string(),
-                    from: quote_at,
-                    fragment: FRAGMENT_ATTRIBUTES.contains(&name.as_str()),
-                });
-                i = i + value_start + close + 1;
-                continue;
+        // TS ATTRIBUTE's `\b`: `xdata-th-` never counts, so the char before
+        // the prefix must not be a `\w` char (byte walk, tag or space before).
+        let bounded = i == 0 || !is_word(text[..i].chars().next_back().unwrap());
+        if bounded {
+            if let Some((name, quote, value_start)) = find_attr(&text[i..]) {
+                let quote_at = i + value_start - 1;
+                if let Some(close) = text[i + value_start..].find(quote) {
+                    out.push(Region {
+                        text: text[i + value_start..i + value_start + close].to_string(),
+                        from: quote_at,
+                        fragment: FRAGMENT_ATTRIBUTES.contains(&name.as_str()),
+                    });
+                    i = i + value_start + close + 1;
+                    continue;
+                }
             }
         }
         i += 1;
@@ -181,9 +199,7 @@ fn regions(text: &str) -> Vec<Region> {
 /// TEMPLATE_NAME (references.ts:16).
 fn template_name_ok(name: &str) -> bool {
     !name.is_empty()
-        && name.split('/').all(|part| {
-            !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.')
-        })
+        && name.split('/').all(|part| !part.is_empty() && part.chars().all(|c| is_word(c) || c == '-' || c == '.'))
 }
 
 /// The references of a fragment expression body at `from` (references.ts:42-60
@@ -211,7 +227,7 @@ fn fragment_references(body: &str, from: usize) -> Vec<ThymeleafReference> {
     if let Some(s) = sep {
         let after = &body[s + 2..];
         let trimmed = after.trim_start();
-        let fragment: String = trimmed.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect();
+        let fragment: String = trimmed.chars().take_while(|c| is_word(*c) || *c == '-').collect();
         if !fragment.is_empty() {
             let start = from + s + 2 + (after.len() - trimmed.len());
             out.push(ThymeleafReference::Fragment {
@@ -232,8 +248,7 @@ fn message_references(region: &Region) -> Vec<ThymeleafReference> {
     while let Some(open) = region.text[i..].find("#{") {
         let rest = &region.text[i + open + 2..];
         let lead = rest.len() - rest.trim_start().len();
-        let key: String =
-            rest[lead..].chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '.').collect();
+        let key: String = rest[lead..].chars().take_while(|c| is_word(*c) || *c == '-' || *c == '.').collect();
         if !key.is_empty() {
             let len = key.len();
             let start = region.from + i + open + 2 + lead;

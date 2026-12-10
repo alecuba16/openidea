@@ -5046,6 +5046,9 @@ impl EditorPane {
         // jinja/index.ts:10 registerNavigationProvider: a caret inside a
         // template name (jinja tags, Python rendering calls) resolves
         // against the project's templates folders first.
+        // jinja/index.ts:12 also skips virtual docs (`doc.virtual`); the
+        // shell has no virtual documents yet (see controller.ts:1141-1146
+        // note above), so there is nothing to gate on here.
         let jinja_language = self
             .doc_meta()
             .map(|(language, ..)| language.as_str().to_string())
