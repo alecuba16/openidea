@@ -18,6 +18,7 @@ pub mod json_schemas_page;
 pub mod keymap_page;
 pub mod model;
 pub mod plugins_page;
+pub mod project_structure_page;
 pub mod scopes_page;
 pub mod spelling_page;
 pub mod swarm_page;
@@ -111,6 +112,9 @@ pub struct SettingsWindow {
     /// The Scopes page entity, mounted while that page is selected
     /// (scopes.ts:26, ScopesBody.tsx ScopesEditor).
     scopes_page: Option<gpui_kit::Entity<scopes_page::ScopesPage>>,
+    /// The Project Structure page entity (settings.projectStructure,
+    /// settings/index.ts:85), mounted while that page is selected.
+    project_structure_page: Option<gpui_kit::Entity<project_structure_page::ProjectStructurePage>>,
     /// The Toolchains page entity (toolchains.tsx ToolchainsBody).
     build_toolchains_page: Option<gpui_kit::Entity<build_pages::ToolchainsPage>>,
     /// The CMake page entity (cmake.tsx).
@@ -222,6 +226,7 @@ impl SettingsWindow {
             swarm_page: None,
             file_colors_page: None,
             scopes_page: None,
+            project_structure_page: None,
             build_toolchains_page: None,
             build_cmake_page: None,
             build_run_targets_page: None,
@@ -418,6 +423,24 @@ impl SettingsWindow {
             cx.subscribe_in(&page, window, |this, _, event: &scopes_page::ScopesPageEvent, window, cx| {
                 this.commit_scopes_page(event, window, cx);
             })
+            .detach();
+            Some(page)
+        } else {
+            None
+        };
+        // The Project Structure page mounts its entity the same way; its
+        // commits ride the window's settings connection and Apply also
+        // creates missing web.xml descriptors (projectFacets.ts:96-121).
+        self.project_structure_page = if self.page == PageId::ProjectStructure {
+            let settings = self.settings.clone();
+            let page = cx.new(|cx| project_structure_page::ProjectStructurePage::new(&settings, window, cx));
+            cx.subscribe_in(
+                &page,
+                window,
+                |this, _, event: &project_structure_page::ProjectStructurePageEvent, window, cx| {
+                    this.commit_project_structure_page(event, window, cx);
+                },
+            )
             .detach();
             Some(page)
         } else {
@@ -866,6 +889,67 @@ impl SettingsWindow {
                     page.update(cx, |page, cx| page.settings_updated(settings, cx));
                 }
                 if let Some(page) = this.scopes_page.clone() {
+                    let settings = this.settings.clone();
+                    page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Persists a Project Structure page commit (projectStructure.facets,
+    /// Project scope like the TS dialog's useProjectSetting) and, on the
+    /// CreateWebDescriptors event, creates the facets' missing web.xml
+    /// descriptors off the UI thread (projectFacets.ts:96-121).
+    fn commit_project_structure_page(
+        &mut self,
+        event: &project_structure_page::ProjectStructurePageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let result = match event {
+            project_structure_page::ProjectStructurePageEvent::Commit(raw) => {
+                let raw = raw.clone();
+                runtime.spawn_blocking(move || {
+                    settings_set(
+                        &host,
+                        WindowRegistry::MAIN,
+                        SettingsScope::Project,
+                        "projectStructure.facets".to_string(),
+                        raw,
+                    )
+                    .map_err(|e| e.to_string())
+                })
+            }
+            project_structure_page::ProjectStructurePageEvent::CreateWebDescriptors { facets, versions } => {
+                let Some(root) = self.project_root(cx) else { return };
+                let root = std::path::PathBuf::from(root);
+                let facets = facets.clone();
+                let versions = versions.clone();
+                let current = self.settings.clone();
+                runtime.spawn_blocking(move || {
+                    project_structure_page::create_web_descriptors(&root, &facets, &versions)
+                        // The pass only writes files; the settings stay as they are.
+                        .map(|_| current)
+                })
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = result.await.map_err(|e| e.to_string()).and_then(|inner| inner);
+            let _ = this.update_in(cx, move |this: &mut SettingsWindow, window, cx| {
+                match outcome {
+                    Ok(settings) => {
+                        this.settings = settings;
+                        this.error = None;
+                        this.footer_error = None;
+                    }
+                    Err(message) => this.error = Some(("projectStructure.facets", message)),
+                }
+                if let Some(page) = this.project_structure_page.clone() {
                     let settings = this.settings.clone();
                     page.update(cx, |page, cx| page.settings_updated(settings, window, cx));
                 }
@@ -2350,6 +2434,7 @@ impl Render for SettingsWindow {
                                     .children(self.swarm_page.iter().cloned())
                                     .children(self.file_colors_page.iter().cloned())
                                     .children(self.scopes_page.iter().cloned())
+                                    .children(self.project_structure_page.iter().cloned())
                                     .children(self.build_toolchains_page.iter().cloned())
                                     .children(self.build_cmake_page.iter().cloned())
                                     .children(self.build_run_targets_page.iter().cloned())

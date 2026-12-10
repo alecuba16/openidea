@@ -26236,6 +26236,9 @@ impl Shell {
             A::OpenPythonSettings => {
                 self.open_settings_page(ide_gpui_shell::settings::model::PageId::Python, window, cx)
             }
+            A::OpenProjectStructure => {
+                self.open_settings_page(ide_gpui_shell::settings::model::PageId::ProjectStructure, window, cx)
+            }
             A::OpenDownloadJdkDialog => self.open_download_jdk(window, cx),
             A::OpenInspectCodeDialog => {
                 self.open_analysis_dialog(ide_gpui_shell::analysis::DialogKind::InspectCode, window, cx)
