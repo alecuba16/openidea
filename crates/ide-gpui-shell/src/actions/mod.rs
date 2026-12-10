@@ -1441,6 +1441,11 @@ pub enum ShellAction {
     /// window.nextTab / window.previousTab (windows.ts:672/:679): cycle
     /// editor tabs, the same route editor.nextTab/prevTab take.
     WindowNextTab(bool),
+    /// window.maximizeActiveView (toolwindows/actions.ts:320, the run is
+    /// workbench maximizeActiveView.ts:38-93): squeeze the docks and split
+    /// siblings so the focused surface takes the workbench; a second press
+    /// restores.
+    ToggleMaximizeActiveView,
     /// toolwindow.hideAll (toolwindows/actions.ts:230): hide every docked
     /// tool window, the port's single-slot docks to None.
     HideAllToolWindows,
@@ -8299,6 +8304,33 @@ fn install_f1_registry(cx: &App) {
     register(cx, hidden_spec_when("toolwindow.hideActive", "Hide Active Tool Window", "projectOpen && !popupOpen"));
     // toolwindow.maximize (toolwindows/actions.ts:308).
     register(cx, hidden_spec_when("toolwindow.maximize", "Maximize Tool Window", "toolWindowFocus"));
+    // window.maximizeActiveView (toolwindows/actions.ts:320-329): the
+    // toggling sibling over the editor area, description and keywords
+    // verbatim from the TS row (the run is maximizeActiveView.ts:38-93,
+    // main.rs toggle_maximize_active_view).
+    register(
+        cx,
+        ActionSpec {
+            id: "window.maximizeActiveView".into(),
+            title: "Maximize Active View".into(),
+            category: Some("Window".into()),
+            description: Some(
+                "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.".into(),
+            ),
+            keywords: vec![
+                "maximize".into(),
+                "restore".into(),
+                "editor".into(),
+                "tool window".into(),
+                "split".into(),
+                "toggle".into(),
+                "squeeze".into(),
+                "pane".into(),
+            ],
+            run: Some(Box::new(|_| push(ShellAction::ToggleMaximizeActiveView))),
+            ..Default::default()
+        },
+    );
     // usages.rerun (code-insight/index.ts:163): the Usages pane's rerun.
     register(
         cx,

@@ -532,6 +532,11 @@ struct Shell {
     /// Whether the Structure split slot shows, `visible["left-split"]`
     /// (store.ts:41-49: null at boot; Meta+7 activate shows/focuses it).
     structure_visible: bool,
+    /// window.maximizeActiveView's editor-branch session
+    /// (maximizeActiveView.ts:10-14 EditorMaximizeSession): the hidden
+    /// slots a press stashed and whether any were, so the second press
+    /// restores them (hidToolWindows + savedSplits, :14).
+    view_maximize_session: Option<((Option<BottomWindow>, Option<RightWindow>, LeftWindow, bool), bool)>,
     /// The debugger lane's shell-side state: the breakpoint store the
     /// debug.* drain arms and the editor gutter read (debugger/mod.rs).
     /// Behind Arc<Mutex> so every EditorPane holds a clone (open_editor)
@@ -29262,6 +29267,9 @@ impl Shell {
             A::WindowNextTab(forward) => {
                 self.cycle_tab(i32::from(forward) * 2 - 1, window, cx);
             }
+            // window.maximizeActiveView (toolwindows/actions.ts:320, the
+            // run is workbench maximizeActiveView.ts:38-93).
+            A::ToggleMaximizeActiveView => self.toggle_maximize_active_view(window, cx),
             // toolwindow.hideAll (toolwindows/actions.ts:230): the port's
             // docks are single-slot, so hiding all is clearing every slot
             // and handing focus back to the editor (hideToolWindows shape).
@@ -29322,6 +29330,87 @@ impl Shell {
             }
             A::MacroPlaySaved => self.macro_play_saved_flow(window, cx),
             A::MacroEdit => self.macro_edit_flow(window, cx),
+        }
+    }
+
+    /// window.maximizeActiveView (maximizeActiveView.ts:38-93
+    /// toggleMaximizeActiveView): one toggle over whichever surface holds
+    /// focus. A dock is maximize/restore like its chrome button
+    /// (:48-52), the editor branch hides every dock (:72 hideAllToolWindows,
+    /// the same slot clear HideAllToolWindows runs) and maximizes the active
+    /// split group (editor_maximize_in_split's toggle); a second press
+    /// restores the session (:89-92, hideAllToolWindows's stashed restore
+    /// + toggleMaximize's clear). Left keeps Project (the tree is the
+    /// dock's spine, hide_dock) and structure hides with the docks; the
+    /// snapshot keeps the exact pre-hide slots (:73-74).
+    fn toggle_maximize_active_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dock) = self.focused_dock(window, cx) {
+            self.maximized_dock = if self.maximized_dock == Some(dock) { None } else { Some(dock) };
+            self.view_maximize_session = None;
+            cx.notify();
+            return;
+        }
+        let ShellState::Ready { splits, .. } = &mut self.state else { return };
+        if let Some((saved, hid_docks)) = self.view_maximize_session.take() {
+            // The restore branch (:89-92).
+            if hid_docks {
+                let (bottom, right, left, structure) = saved;
+                self.bottom_window = bottom;
+                self.right_window = right;
+                self.left_window = left;
+                self.structure_visible = structure;
+            }
+            splits.toggle_maximize(splits.active());
+        } else {
+            let hid_docks = self.bottom_window.is_some()
+                || self.right_window.is_some()
+                || self.left_window != LeftWindow::Project
+                || self.structure_visible;
+            if !hid_docks && !splits.is_split() {
+                return;
+            }
+            if hid_docks {
+                let saved = (self.bottom_window, self.right_window, self.left_window, self.structure_visible);
+                self.bottom_window = None;
+                self.right_window = None;
+                self.left_window = LeftWindow::Project;
+                self.structure_visible = false;
+                self.view_maximize_session = Some((saved, true));
+            } else {
+                self.view_maximize_session = Some(((None, None, LeftWindow::Project, false), false));
+            }
+            splits.toggle_maximize(splits.active());
+        }
+        cx.notify();
+    }
+
+    /// The dock holding focus for toggle_maximize_active_view (the TS
+    /// focused tool window, store.ts:868-869; the publish block's
+    /// per-slot reads folded into one lookup). None: no dock focused.
+    /// The left dock joins even on Project (the tree pane owns focus);
+    /// a right window only when its pane holds focus (the publish
+    /// block's Agents/Endpoints reads, main.rs right's match has no
+    /// focus surface for the rest).
+    fn focused_dock(&self, window: &Window, cx: &App) -> Option<DockKind> {
+        let bottom = self.bottom_window.filter(|w| self.bottom_window_focused(*w, window, cx)).map(DockKind::Bottom);
+        let left = self.left_window_focused(self.left_window, window, cx).then_some(DockKind::Left(self.left_window));
+        let right =
+            self.right_window.and_then(|w| self.right_window_focused(w, window, cx).then_some(DockKind::Right(w)));
+        bottom.or(left).or(right)
+    }
+
+    /// The right slot's focused check (the publish block's Agents /
+    /// Endpoints reads; the paneless right windows hold no focus).
+    fn right_window_focused(&self, window_id: RightWindow, window: &Window, cx: &App) -> bool {
+        let ShellState::Ready { agents, endpoints, .. } = &self.state else { return false };
+        match window_id {
+            RightWindow::Agents
+            | RightWindow::Notifications
+            | RightWindow::Maven
+            | RightWindow::Gradle
+            | RightWindow::Sbt => agents.read(cx).focus_handle().contains_focused(window, cx),
+            RightWindow::Endpoints => endpoints.read(cx).focus_handle().contains_focused(window, cx),
+            RightWindow::RemoteHost | RightWindow::Plots | RightWindow::Hierarchy | RightWindow::Documentation => false,
         }
     }
 
@@ -32152,6 +32241,7 @@ fn main() {
                         left_window: LeftWindow::Project,
             distraction_free: false,
                         structure_visible: false,
+                        view_maximize_session: None,
                         debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
                         nav_history: ide_gpui_shell::navigation::NavHistory::default(),
                         nav_picker: None,
@@ -33293,6 +33383,7 @@ mod tests {
             chrome_maximize_focus: cx.focus_handle(),
             chrome_options_focus: cx.focus_handle(),
             structure_visible: false,
+            view_maximize_session: None,
             debugger: Arc::new(Mutex::new(debugger::DebuggerState::new())),
             nav_history: ide_gpui_shell::navigation::NavHistory::default(),
             nav_picker: None,
