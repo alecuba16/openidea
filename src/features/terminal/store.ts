@@ -15,7 +15,7 @@ import { confirm } from "@/workbench/messages";
 import { CLI_KIND, cliData } from "./cli";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
-import { TerminalSession, type SessionOptions, type SessionSnapshot } from "./session";
+import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
 
 export type SplitOrientation = "horizontal" | "vertical";
 
@@ -160,7 +160,7 @@ function createSession(
   return session;
 }
 
-function disposeSession(key: string, kill = true) {
+function disposeSession(key: string, kill: Dispose = true) {
   const session = sessions.get(key);
   const focus = document.activeElement;
   // Removing the focused pane fires no blur, so `terminalFocus` would stay set (⌘T would keep
@@ -460,7 +460,7 @@ export function requestCloseSession(key: string): Promise<boolean> {
   return tab ? requestCloseTab(tab.id) : Promise.resolve(false);
 }
 
-export function closeAll(kill = true) {
+export function closeAll(kill: Dispose = true) {
   for (const t of useTerminals.getState().tabs) disposeSession(t.session, kill);
   useTerminals.setState({ tabs: [], layout: newGroupId(), selected: {}, activeTab: null, sessions: {} });
 }
@@ -892,7 +892,7 @@ export function syncTerminalProject(root: string | null, scope: string | null = 
   boundRemote = nextRemote;
   pendingRemoteRestore = null;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
     if (!root || !scope) return;
     const saved = readStored(scope);
     if (saved?.tabs.length) restore(saved, root, nextRemote);
@@ -916,7 +916,7 @@ export function unbindTerminals() {
   boundScope = null;
   boundRemote = false;
   try {
-    closeAll(!wasRemote);
+    closeAll(wasRemote ? false : "release");
   } finally {
     restoring = false;
   }

@@ -157,6 +157,16 @@ describe("terminal tab memory", () => {
     expect(getSession(state().tabs[0]!.session)?.state.cwd).toBe("/repo");
   });
 
+  // Ported from upstream persist.test.ts (3b9a8ee5f); the adoptTerminal half rides the
+  // shared-project surface this port lacks.
+  it("releases a local project's terminals on leaving, for the project's other windows", () => {
+    syncTerminalProject("/repo");
+    const tab = newTab("/repo");
+    const session = getSession(tab.session) as unknown as { disposedWithKill?: unknown };
+    syncTerminalProject("/other");
+    expect(session.disposedWithKill).toBe("release");
+  });
+
   it("restored tabs fall back to the project root, fresh tabs do not", () => {
     syncTerminalProject("/repo");
     newTab("/repo/logs");

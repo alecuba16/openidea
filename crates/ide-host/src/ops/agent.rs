@@ -264,7 +264,7 @@ fn spawn_login_pty(
     let exit_channel = on_event.clone();
     host.terminals.spawn_program(
         options,
-        format!("agent-login:{window}"),
+        (format!("agent-login:{window}"), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |data| {
             let _ = on_event.send(AgentLoginEvent::Output { data });

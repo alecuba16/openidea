@@ -234,13 +234,31 @@ enum Io {
     },
 }
 
+type OutputFn = Box<dyn Fn(String) + Send>;
+
 struct OutputState {
     scrollback: scrollback::Scrollback,
-    on_output: Box<dyn Fn(String) + Send>,
+    /// Where the output goes, by viewer (a window showing the terminal). (TS 3b9a8ee5f)
+    viewers: Vec<(String, OutputFn)>,
+}
+
+impl OutputState {
+    fn new(cwd: String, viewer: String, on_output: OutputFn) -> Self {
+        Self { scrollback: scrollback::Scrollback::new(cwd), viewers: vec![(viewer, on_output)] }
+    }
+
+    fn show(&mut self, viewer: &str, on_output: OutputFn) {
+        self.viewers.retain(|(v, _)| v != viewer);
+        self.viewers.push((viewer.to_owned(), on_output));
+    }
+
+    fn shown_to(&self, viewer: &str) -> bool {
+        self.viewers.iter().any(|(v, _)| v == viewer)
+    }
 }
 
 struct Session {
-    /// The window that opened it: closing that window's project closes its terminals.
+    /// The project (or window without one) it belongs to: closing that project closes it.
     key: String,
     info: TerminalInfo,
     io: Io,
@@ -278,15 +296,16 @@ impl TerminalManager {
     /// Starts a shell; output goes to `on_output` from a reader thread, batched
     /// (~4ms) to limit IPC chatter and always split on UTF-8 boundaries.
     /// Calls `on_exit` if supplied and emits `IdeEvent::TerminalExited` to the current sink.
+    /// `key` is what it is filed under ([`Self::list_key`]), `viewer` the window that shows it.
     pub fn spawn(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
     ) -> IdeResult<TerminalInfo> {
-        self.spawn_impl(options, key, sink, on_output, on_exit, false)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, false)
     }
 
     /// Runs an approved absolute executable with exact arguments and cwd.
@@ -294,7 +313,7 @@ impl TerminalManager {
     pub fn spawn_program(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
@@ -305,13 +324,13 @@ impl TerminalManager {
         {
             return Err(IdeError::invalid("a program PTY requires an absolute executable and an existing cwd"));
         }
-        self.spawn_impl(options, key, sink, on_output, on_exit, true)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, true)
     }
 
     fn spawn_impl(
         &self,
         options: TerminalOptions,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
@@ -398,10 +417,7 @@ impl TerminalManager {
             let _ = child.kill();
             let _ = child.wait();
         })?;
-        let output = Arc::new(Mutex::new(OutputState {
-            scrollback: scrollback::Scrollback::new(cwd.to_string_lossy().into_owned()),
-            on_output,
-        }));
+        let output = Arc::new(Mutex::new(OutputState::new(cwd.to_string_lossy().into_owned(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
             key,
@@ -462,15 +478,14 @@ impl TerminalManager {
         size: (u16, u16),
         channel: Box<dyn TerminalChannel>,
         feed: FeedReceiver,
-        key: String,
+        (key, viewer): (String, String),
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
     ) -> IdeResult<TerminalInfo> {
         let id = TerminalId::next();
         let info = TerminalInfo { id, title, pid: None };
         let exited = Arc::new(AtomicBool::new(false));
-        let output =
-            Arc::new(Mutex::new(OutputState { scrollback: scrollback::Scrollback::new(String::new()), on_output }));
+        let output = Arc::new(Mutex::new(OutputState::new(String::new(), viewer, on_output)));
         let sink = Arc::new(Mutex::new(sink));
         let session = Arc::new(Session {
             key,
@@ -567,9 +582,14 @@ impl TerminalManager {
         out
     }
 
+    /// What terminal `id` is filed under ([`Self::list_key`]).
+    pub fn key_of(&self, id: TerminalId) -> Option<String> {
+        self.sessions.lock().get(&id).map(|s| s.key.clone())
+    }
+
     /// Live sessions belonging to `key`, with their current working directory,
-    /// running-program title and busy state.
-    pub fn list_key(&self, key: &str) -> Vec<TerminalSessionInfo> {
+    /// running-program title, busy state and whether `viewer` shows them.
+    pub fn list_key(&self, key: &str, viewer: &str) -> Vec<TerminalSessionInfo> {
         let sessions: Vec<Arc<Session>> = self
             .sessions
             .lock()
@@ -579,17 +599,19 @@ impl TerminalManager {
             .collect();
         let busy = busy_sessions(&sessions);
         let mut out: Vec<TerminalSessionInfo> =
-            sessions.iter().zip(busy).map(|(s, busy)| session_info(s, busy)).collect();
+            sessions.iter().zip(busy).map(|(s, busy)| session_info(s, busy, viewer)).collect();
         out.sort_by_key(|i| i.id);
         out
     }
 
-    /// Rebinds `id`'s output stream to `on_output`, returning its buffered scrollback
-    /// and current state without dropping or duplicating bytes between them.
+    /// Sends `id`'s output to `viewer`'s `on_output` (instead of its earlier one), returning its
+    /// buffered scrollback and current state without dropping or duplicating bytes between them.
+    /// Other viewers keep getting it.
     pub fn reattach(
         &self,
         id: TerminalId,
         key: &str,
+        viewer: &str,
         cols: u16,
         rows: u16,
         sink: SharedSink,
@@ -607,7 +629,7 @@ impl TerminalManager {
             let app_title = out.scrollback.app_title.clone();
             let osc_running = out.scrollback.command_running;
             let alt_screen = out.scrollback.is_alt_screen();
-            out.on_output = on_output;
+            out.show(viewer, on_output);
             (buffered, cwd, app_title, osc_running, alt_screen)
         };
         if cols > 0 && rows > 0 {
@@ -639,12 +661,27 @@ impl TerminalManager {
         })
     }
 
+    /// Stops sending `id`'s output to `viewer`, keeping the session.
+    pub fn drop_viewer_of(&self, id: TerminalId, viewer: &str) {
+        if let Ok(session) = self.session(id) {
+            session.output.lock().viewers.retain(|(v, _)| v != viewer);
+        }
+    }
+
+    /// Stops sending output to `viewer` (a window that left the project), keeping the sessions.
+    pub fn drop_viewer(&self, viewer: &str) {
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+        for s in sessions {
+            s.output.lock().viewers.retain(|(v, _)| v != viewer);
+        }
+    }
+
     /// Drops live client output callbacks when a remote window disconnects, while
     /// keeping the PTYs and their scrollback buffers running.
     pub fn detach_output(&self) {
         let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
         for s in sessions {
-            s.output.lock().on_output = Box::new(|_| {});
+            s.output.lock().viewers.clear();
         }
     }
 
@@ -905,7 +942,7 @@ fn spawn_waiter(
     Ok(())
 }
 
-fn session_info(session: &Session, busy: bool) -> TerminalSessionInfo {
+fn session_info(session: &Session, busy: bool, viewer: &str) -> TerminalSessionInfo {
     let (cwd, app_title, osc_running) = {
         let out = session.output.lock();
         (out.scrollback.cwd.clone(), out.scrollback.app_title.clone(), out.scrollback.command_running)
@@ -941,7 +978,12 @@ fn spawn_pump(
             }
             let mut out = output.lock();
             out.scrollback.push(&text);
-            (out.on_output)(text);
+            if let Some(((_, last), rest)) = out.viewers.split_last() {
+                for (_, show) in rest {
+                    show(text.clone());
+                }
+                last(text);
+            }
         };
         let mut decoder = Utf8Decoder::new();
         let mut pending = String::new();
@@ -1347,7 +1389,7 @@ mod tests {
             .manager
             .spawn(
                 opts,
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -1419,14 +1461,26 @@ mod tests {
         let h = harness();
         let mut options = sh("exit 0");
         options.shell = None;
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         let mut options = sh("exit 0");
         options.shell = Some("sh".into());
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         let mut options = sh("exit 0");
         options.cwd = std::env::temp_dir().join(format!("openidea-missing-{}", std::process::id())).into();
         assert!(!options.cwd.exists());
-        assert!(h.manager.spawn_program(options, "test".into(), h.sink.clone(), Box::new(|_| {}), None).is_err());
+        assert!(
+            h.manager
+                .spawn_program(options, ("test".into(), "test".into()), h.sink.clone(), Box::new(|_| {}), None)
+                .is_err()
+        );
         assert!(h.manager.list().is_empty());
     }
 
@@ -1511,7 +1565,7 @@ mod tests {
                 h.manager.write(info.id, &format!("cd '{dir}'\n")).unwrap();
                 let out = read_until(&rx, "\x1b]133;B\x07");
                 let url = out.rsplit_once("\x1b]7;").and_then(|(_, rest)| rest.split_once('\x07')).map(|(url, _)| url);
-                let cwd = h.manager.list_key("test").first().map(|s| s.cwd.clone());
+                let cwd = h.manager.list_key("test", "test").first().map(|s| s.cwd.clone());
                 if !url.is_some_and(|url| url.ends_with(encoded)) || cwd.as_deref() != Some(dir.as_str()) {
                     wrong.push(format!("{shell} {name:?}: url {url:?}, session cwd {cwd:?}"));
                 }
@@ -1691,7 +1745,10 @@ mod tests {
         let h = harness();
         let (other_sink, other_events) = channel_sink();
         let (mine, _rx) = spawn_collect(&h, sh("exit 1"));
-        let theirs = h.manager.spawn(sh("exit 2"), "other".into(), other_sink, Box::new(|_| {}), None).expect("spawn");
+        let theirs = h
+            .manager
+            .spawn(sh("exit 2"), ("other".into(), "other".into()), other_sink, Box::new(|_| {}), None)
+            .expect("spawn");
         match h.events.recv_timeout(Duration::from_secs(10)).expect("exit event") {
             IdeEvent::TerminalExited { terminal, code } => assert_eq!((terminal, code), (mine.id, Some(1))),
             e => panic!("unexpected {e:?}"),
@@ -1712,7 +1769,7 @@ mod tests {
             .manager
             .spawn_program(
                 sh("read _; exit 7"),
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(|_| {}),
                 Some(Arc::new(move |code| {
@@ -1721,7 +1778,7 @@ mod tests {
             )
             .unwrap();
         let (sink, events) = channel_sink();
-        h.manager.reattach(info.id, "test", 80, 24, sink, Box::new(|_| {})).unwrap();
+        h.manager.reattach(info.id, "test", "test", 80, 24, sink, Box::new(|_| {})).unwrap();
         h.manager.write(info.id, "\n").unwrap();
 
         match events.recv_timeout(Duration::from_secs(10)).expect("exit event after reattach") {
@@ -1801,7 +1858,7 @@ mod tests {
                 (80, 24),
                 Box::new(channel),
                 rx,
-                "test".into(),
+                ("test".into(), "test".into()),
                 h.sink.clone(),
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -1831,7 +1888,15 @@ mod tests {
         let (feed, rx) = feed();
         let info = h
             .manager
-            .attach("host".into(), (80, 24), Box::new(channel), rx, "test".into(), h.sink.clone(), Box::new(|_| {}))
+            .attach(
+                "host".into(),
+                (80, 24),
+                Box::new(channel),
+                rx,
+                ("test".into(), "test".into()),
+                h.sink.clone(),
+                Box::new(|_| {}),
+            )
             .unwrap();
         h.manager.kill(info.id).unwrap();
         assert_eq!(*log.lock(), ["close"]);
@@ -2010,7 +2075,7 @@ mod windows_sessions {
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);
         });
-        (manager.spawn(opts, "test".into(), sink, on_output, None).unwrap(), rx)
+        (manager.spawn(opts, ("test".into(), "test".into()), sink, on_output, None).unwrap(), rx)
     }
 
     /// Output until `needle`, answering ConPTY's start-up queries as xterm.js does: it
@@ -2115,7 +2180,7 @@ mod windows_environment {
         let info = manager
             .spawn(
                 opts,
-                "test".into(),
+                ("test".into(), "test".into()),
                 sink,
                 Box::new(move |s| {
                     let _ = tx.send(s);
@@ -2199,7 +2264,7 @@ mod windows_busy {
         let on_output = Box::new(move |s| {
             let _ = tx.send(s);
         });
-        (manager.spawn(opts, "test".into(), Arc::new(|_| {}), on_output, None).unwrap(), rx)
+        (manager.spawn(opts, ("test".into(), "test".into()), Arc::new(|_| {}), on_output, None).unwrap(), rx)
     }
 
     /// Output for `wait`, or until `needle` shows, answering ConPTY's start-up queries as
@@ -2239,7 +2304,7 @@ mod windows_busy {
         let out = pump(&manager, info.id, &rx, prompt, Duration::from_secs(20));
         assert!(out.contains(prompt), "no prompt: {out:?}");
         assert!(!manager.is_busy(info.id).unwrap(), "an idle Git Bash counts as busy");
-        assert_eq!(manager.list_key("test").iter().map(|s| s.command_running).collect::<Vec<_>>(), [false]);
+        assert_eq!(manager.list_key("test", "test").iter().map(|s| s.command_running).collect::<Vec<_>>(), [false]);
         // MSYS programs are no Windows children of bash: the integration's marks tell.
         manager.write(info.id, "sleep 2\r").unwrap();
         pump(&manager, info.id, &rx, "\x1b]133;C\x07", Duration::from_secs(5));
@@ -2250,7 +2315,7 @@ mod windows_busy {
         manager.write(info.id, "cd /c/Windows\r").unwrap();
         let out = pump(&manager, info.id, &rx, "file://", Duration::from_secs(5));
         pump(&manager, info.id, &rx, prompt, Duration::from_secs(5));
-        assert_eq!(manager.list_key("test")[0].cwd, "C:/Windows", "{out:?}");
+        assert_eq!(manager.list_key("test", "test")[0].cwd, "C:/Windows", "{out:?}");
         let _ = manager.kill(info.id);
     }
 
