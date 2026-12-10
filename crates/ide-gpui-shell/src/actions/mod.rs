@@ -325,6 +325,9 @@ pub enum ShellAction {
     DockerExecShell,
     /// docker.pullImage (services/index.ts:345): the pull prompt.
     DockerPullImage,
+    /// docker.pushImage (ops.ts pushPrompt :172): the Push Image prompt
+    /// over the selected image node.
+    DockerPushImage,
     /// docker.prune (services/index.ts:352): the prune confirm (arg
     /// target, default system).
     DockerPrune,
@@ -7026,6 +7029,10 @@ fn install_services_remote_data(cx: &App) {
     register(
         cx,
         hidden_spec_when_action("docker.pullImage", "Pull Docker Image…", "projectOpen", ShellAction::DockerPullImage),
+    );
+    register(
+        cx,
+        hidden_spec_when_action("docker.pushImage", "Push Docker Image…", "projectOpen", ShellAction::DockerPushImage),
     );
     register(cx, hidden_spec_when_action("docker.prune", "Prune Docker…", "projectOpen", ShellAction::DockerPrune));
     register(

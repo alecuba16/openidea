@@ -581,6 +581,28 @@ impl ServicesPane {
         });
     }
 
+    /// docker.pushImage's op body (ops.ts `pushImage` over `docker_push`):
+    /// `source` tagged as `target` when they differ; the output stream is
+    /// dropped, the snapshot refreshes when the push ends.
+    pub fn docker_push(&mut self, source: String, target: String, cx: &mut Context<Self>) {
+        let Some((conn, _)) = self.current_connection() else { return };
+        let Some(endpoint) = self.docker_endpoint_of(&conn) else { return };
+        let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let inner = host.clone();
+        let request = ide_gpui::platform::ipc::next_request_id();
+        let channel = ide_host::ops::Channel::new(|_line: String| {});
+        let _task = cx.spawn(async move |this, cx| {
+            let _ = runtime
+                .spawn(async move {
+                    let _ =
+                        ide_host::ops::docker::docker_push(&inner, request, endpoint, source, target, channel).await;
+                })
+                .await;
+            let _ = this.update(cx, |pane, cx| pane.refresh_docker(cx));
+        });
+    }
+
     /// docker.prune's op body (ops.ts `prune` over `docker_prune`): the
     /// target the confirm was for, the output stream dropped.
     pub fn docker_prune(&mut self, target: ide_docker::PruneTarget, cx: &mut Context<Self>) {
