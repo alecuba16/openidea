@@ -49,7 +49,9 @@ pub fn askpass_title(kind: ide_core::event::AskpassKind, prompt: &str) -> &'stat
     use ide_core::event::AskpassKind as K;
     match kind {
         K::Secret => {
-            if https || svn_prompt {
+            if is_key_passphrase(prompt) {
+                "SSH Key Passphrase"
+            } else if https || svn_prompt {
                 "Password"
             } else {
                 "SSH Password"
@@ -66,6 +68,12 @@ pub fn askpass_title(kind: ide_core::event::AskpassKind, prompt: &str) -> &'stat
         }
         K::Confirm => "SSH",
     }
+}
+
+/// `ssh`'s prompt for a private key's passphrase (asked again after a wrong
+/// one), `isKeyPassphrase` in askpass.ts:58.
+pub fn is_key_passphrase(prompt: &str) -> bool {
+    prompt.starts_with("Enter passphrase for ") || prompt.starts_with("Bad passphrase, try again for ")
 }
 
 /// The answer a choice maps to (`askpassAnswer`, askpass.ts:28): the typed
@@ -294,9 +302,13 @@ impl Render for AskpassDialog {
             );
             if remember_offered {
                 let checked = self.remember;
+                // AskpassDialog.tsx:63: the checkbox reads "Save passphrase" for a
+                // key passphrase, "Remember for this host" otherwise.
+                let key_passphrase = matches!(self.prompt.kind, K::Secret) && is_key_passphrase(&self.prompt.prompt);
+                let remember_label = if key_passphrase { "Save passphrase" } else { "Remember for this host" };
                 let checkbox = Checkbox::new("askpass-remember")
                     .checked(checked)
-                    .label(SharedString::from(tx.tx("Remember for this host", &[]).to_string()))
+                    .label(SharedString::from(tx.tx(remember_label, &[]).to_string()))
                     .on_click(cx.listener(|this, checked: &bool, _window, cx| {
                         this.remember = *checked;
                         cx.notify();
@@ -432,6 +444,19 @@ mod tests {
         assert_eq!(askpass_title(AskpassKind::Text, "Subversion username: alice"), "Username");
         assert_eq!(askpass_title(AskpassKind::Text, "Client certificate passphrase:"), "Subversion");
         assert_eq!(askpass_title(AskpassKind::Confirm, "continue connecting (yes/no)?"), "SSH");
+    }
+
+    #[test]
+    fn key_passphrase_titles_the_dialog() {
+        // askpass.ts:58: both spellings ssh prints, also after a wrong one.
+        assert_eq!(
+            askpass_title(AskpassKind::Secret, "Enter passphrase for key '/home/u/.ssh/id_ed25519':"),
+            "SSH Key Passphrase"
+        );
+        assert_eq!(
+            askpass_title(AskpassKind::Secret, "Bad passphrase, try again for key '/k': "),
+            "SSH Key Passphrase"
+        );
     }
 
     #[test]
