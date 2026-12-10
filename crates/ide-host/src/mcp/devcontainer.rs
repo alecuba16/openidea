@@ -362,10 +362,12 @@ or null), `configFiles` (every configuration the project has, including `.devcon
             {
                 let folder = target.folder().to_path_buf();
                 let config = ide_core::ipc_path::to_ipc(config);
+                let local_data = call.host.local_data_dir.clone();
                 let resources = call
                     .host
                     .blocking(move || {
                         crate::ops::devcontainer::inspect_status(
+                            &local_data,
                             &DockerEndpoint::Default,
                             &folder,
                             &config,
@@ -516,6 +518,8 @@ async fn start(call: Call) -> IdeResult<Output> {
         }
     }
     let removed = removed.map(str::to_owned);
+    let folder_for_override = target.folder().to_path_buf();
+    let config_for_override = ide_core::ipc_path::to_ipc(config);
     let cancel = call.cancel.clone();
     let up = call
         .host
@@ -535,11 +539,39 @@ async fn start(call: Call) -> IdeResult<Output> {
             )
         })
         .await?;
+    let mut warnings: Vec<String> = Vec::new();
+    {
+        let local_data = call.host.local_data_dir.clone();
+        let cid = up.container.clone();
+        if let Err(error) = call
+            .host
+            .blocking(move || {
+                crate::ops::devcontainer::apply_saved_override(
+                    &local_data,
+                    &DockerEndpoint::Default,
+                    &folder_for_override,
+                    &config_for_override,
+                    &cid,
+                )
+            })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                container = %up.container,
+                "failed to re-apply saved dev container resource limits after devcontainer up"
+            );
+            warnings.push(format!("Could not re-apply saved resource limits: {}", error.message));
+        }
+    }
     let mut out = json!({
         "containerId": up.container, "remoteUser": up.user, "remoteWorkspaceFolder": up.folder, "outcome": "success",
     });
     if rebuild {
         out["removed"] = removed.into();
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = warnings.into();
     }
     Output::json(out)
 }

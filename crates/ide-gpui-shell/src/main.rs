@@ -25820,6 +25820,39 @@ impl Shell {
                     cx,
                 );
             }
+            // docker.pushImage (ops.ts pushPrompt :172, over the image
+            // nodeLabel): the Push Image prompt prefilled with the selected
+            // image, then the push on the selected connection.
+            A::DockerPushImage => {
+                let ShellState::Ready { services, .. } = &self.state else { return };
+                let Some((_, image)) = services.read(cx).selected_image() else { return };
+                let source = image.reference();
+                if source == "<none>" {
+                    return;
+                }
+                let services = services.clone();
+                let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+                    "Push Image",
+                    Some("Push as:".into()),
+                    source.clone(),
+                );
+                spec.placeholder = Some("e.g. registry.example.com/team/app:1.0".into());
+                self.open_prompt(
+                    spec,
+                    move |shell, result, window, cx| {
+                        let target = result.value.trim();
+                        if target.is_empty() {
+                            return;
+                        }
+                        shell.show_bottom_window(BottomWindow::Services, window, cx);
+                        let target = target.to_string();
+                        services.update(cx, |pane, cx| pane.docker_push(source.clone(), target, cx));
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+            }
             // docker.prune (index.ts:352, ops.ts prunePrompt): the
             // confirm's wording over the default system target (the
             // palette row's arg intake stays unported).
