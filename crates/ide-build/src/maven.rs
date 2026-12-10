@@ -745,6 +745,17 @@ fn parse_maven_version(v: &str) -> Option<MavenVersion> {
     Some((major, minor, patch))
 }
 
+/// Whether `command` starts the mvnd daemon, by its file name — its wrapper script can be any
+/// wrapper script anywhere on the path. Unknown names count as plain Maven,
+/// which is the safe default: plain mvn is serial already, so a missed daemon
+/// only loses the `-T1` pin, while flagging mvn as mvnd would crash its
+/// multi-threaded builder (issue #9099).
+pub fn is_mvnd_command(command: &str) -> bool {
+    let name = Path::new(command).file_name().and_then(|n| n.to_str()).unwrap_or(command).to_ascii_lowercase();
+    let stem = [".cmd", ".sh", ".exe"].iter().find_map(|ext| name.strip_suffix(ext)).unwrap_or(&name);
+    stem == "mvnd" || stem == "mvnd-debug"
+}
+
 /// The version of the Maven that `command` starts: a wrapper's `distributionUrl`, else the
 /// `maven-core` jar of the installation the launcher belongs to (`<home>/lib`, or
 /// `<home>/libexec/lib` for Homebrew's layout). `None` when it can't be told (mvnd, another
