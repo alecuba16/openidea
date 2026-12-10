@@ -283,6 +283,9 @@ struct Shell {
     /// VCS fallback menu).
     run_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     run_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The in-flight Source Link fetch (openFrame state.ts:1411 cancels
+    /// the previous one before a new frame's fetch starts).
+    debug_source_fetch: Option<ide_core::RequestId>,
     /// StripeMore's popup (ToolWindows.tsx:460-505): the tool windows
     /// without a stripe button, one row each, click runs the same
     /// `toolwindow.<id>` action the window's shortcut would.
@@ -27756,29 +27759,42 @@ impl Shell {
                     self.open_editor_at(location.path, location.line, 0, window, cx);
                     return;
                 };
+                // openFrame (state.ts:1411): a newer frame cancels a fetch
+                // still running.
+                if let Some(previous) = self.debug_source_fetch.take() {
+                    ipc::host(cx).cancel_request(previous);
+                }
                 let host = ipc::host(cx);
                 let request = ide_core::RequestId::next();
+                self.debug_source_fetch = Some(request);
                 let window_name = debugger::breakpoints::MAIN_WINDOW.to_owned();
                 let line = location.line;
                 cx.spawn_in(window, async move |this, cx| {
                     let result = ide_host::ops::debug::debug_fetch_source(&host, &window_name, request, url).await;
-                    match result {
-                        Ok(fetched) => {
-                            this.update_in(cx, move |shell, window, cx| {
-                                shell.open_editor_at(fetched, line, 0, window, cx);
-                            })
-                            .ok();
-                        }
-                        // openFrame (state.ts:1429) shows why the source did not open;
-                        // cancelled fetches stay silent (a newer frame owns the open).
-                        Err(e) if e.kind != ide_core::error::ErrorKind::Cancelled => {
-                            this.update_in(cx, |_, _, cx| {
-                                ide_gpui_shell::notifications::notify(NotificationLevel::Error, &e.to_string(), None);
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                        Err(_) => {}
+                    // openFrame (state.ts:1436): a superseded fetch drops its
+                    // late completion, whatever it carries.
+                    if this
+                        .update_in(cx, |shell, _, _| shell.debug_source_fetch.is_some_and(|r| r == request))
+                        .unwrap_or(false)
+                    {
+                        this.update_in(cx, move |shell, window, cx| {
+                            shell.debug_source_fetch = None;
+                            match result {
+                                Ok(fetched) => shell.open_editor_at(fetched, line, 0, window, cx),
+                                // openFrame (state.ts:1429) shows why the source did not open;
+                                // cancelled fetches stay silent (a newer frame owns the open).
+                                Err(e) if e.kind != ide_core::error::ErrorKind::Cancelled => {
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Error,
+                                        &e.to_string(),
+                                        None,
+                                    );
+                                    cx.notify();
+                                }
+                                Err(_) => {}
+                            }
+                        })
+                        .ok();
                     }
                 })
                 .detach();
@@ -32621,6 +32637,7 @@ fn main() {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_source_fetch: None,
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,
@@ -33765,6 +33782,7 @@ mod tests {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_source_fetch: None,
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,
