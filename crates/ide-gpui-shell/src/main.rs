@@ -20941,11 +20941,57 @@ impl Shell {
         }
     }
 
-    /// The Bookmarks tool window's list rows (BookmarksView.tsx
-    /// listMenu:275-285, ListNameDialog): the prompt asks the name, the
-    /// fold runs on the shared stores. Delete drops the list with its
-    /// bookmarks (store.ts deleteList, the reference deletes inline).
+    /// navigate.toggleBookmarkWithMnemonic (⌥F3, search/index.ts:596-605):
+    /// the mnemonic chooser over the caret line. The TS popup is a digit
+    /// and letter key grid (BookmarkPopups.tsx MnemonicChooser); the shell
+    /// rides the prompt, its field takes the single mnemonic, and the
+    /// title carries the chooser's three states (Add Mnemonic Bookmark /
+    /// Change Mnemonic / Assign Mnemonic).
+    fn bookmark_mnemonic_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pane) = self.ready_editor() else { return };
+        let target = pane.update(cx, |pane, cx| pane.caret_line_text(cx));
+        let Some((line, text)) = target else { return };
+        let current = self
+            .bookmarks
+            .lock()
+            .ok()
+            .and_then(|list| ide_gpui_shell::bookmarks::bookmark_at(&list, pane.read(cx).path(), line).cloned());
+        let tx = i18n::text_catalogs(cx);
+        let title = match &current {
+            None => tx.tx("Add Mnemonic Bookmark", &[]),
+            Some(b) if b.mnemonic.is_some() => tx.tx("Change Mnemonic", &[]),
+            Some(_) => tx.tx("Assign Mnemonic", &[]),
+        };
+        let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
+            title,
+            None,
+            current.and_then(|b| b.mnemonic).unwrap_or_default(),
+        );
+        spec.ok_label = tx.tx("Assign", &[]).to_string();
+        let pane_for_confirm = pane.clone();
+        self.open_prompt(
+            spec,
+            move |shell, result, _window, cx| {
+                let value = result.value.trim().to_uppercase();
+                if !ide_gpui_shell::bookmarks::is_mnemonic(&value) {
+                    return;
+                }
+                pane_for_confirm.update(cx, |pane, cx| {
+                    pane.assign_bookmark_mnemonic(line, &text, &value, cx);
+                });
+                shell.notify_bookmarks_window(cx);
+            },
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
     fn bookmarks_new_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Bookmarks tool window's list rows (BookmarksView.tsx
+        // listMenu:275-285, ListNameDialog): the prompt asks the name, the
+        // fold runs on the shared stores. Delete drops the list with its
+        // bookmarks (store.ts deleteList, the reference deletes inline).
         let mut spec = ide_gpui_shell::overlays::prompt::PromptSpec::text(
             i18n::text_catalogs(cx).tx("New Bookmark List", &[]).to_string(),
             Some(i18n::text_catalogs(cx).tx("List name:", &[]).to_string()),
@@ -28578,6 +28624,31 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.toggle_bookmark_at_caret(cx));
                 }
             }
+            // navigate.toggleBookmark0-9 (search/index.ts:608-615, ⌃⇧digit):
+            // toggleMnemonic with the bound digit on the caret line.
+            A::ToggleBookmarkMnemonic(digit) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.toggle_bookmark_mnemonic_at_caret(&digit.to_string(), cx));
+                }
+            }
+            // navigate.gotoBookmark0-9 (search/index.ts:618-626, ⌃digit):
+            // openLocation on the bookmark carrying the digit.
+            A::GotoBookmarkMnemonic(digit) => {
+                let mnemonic = digit.to_string();
+                let bookmark = self
+                    .ready_editor()
+                    .map(|pane| pane.read(cx).bookmarks_snapshot())
+                    .or_else(|| self.bookmarks.lock().ok().map(|list| list.clone()))
+                    .and_then(|list| ide_gpui_shell::bookmarks::bookmark_by_mnemonic(&list, &mnemonic).cloned());
+                if let Some(b) = bookmark {
+                    self.open_editor_at(b.path, b.line, 0, window, cx);
+                }
+            }
+            // navigate.toggleBookmarkWithMnemonic (⌥F3): the mnemonic
+            // chooser on the caret line (BookmarkPopups.tsx MnemonicChooser;
+            // the shell has no key-grid popup, the prompt's field takes the
+            // single digit or letter).
+            A::ToggleBookmarkWithMnemonic => self.bookmark_mnemonic_prompt(window, cx),
             // bookmarks.newList (search/index.ts:587): the naming prompt
             // over the shared lists, the tool window's own New List… path.
             A::BookmarksNewList => self.bookmarks_new_list(window, cx),
@@ -28591,12 +28662,20 @@ impl Shell {
                     .unwrap_or_default();
                 let rows = bookmarks
                     .into_iter()
-                    .map(|b| PickerRow {
-                        name: ide_gpui_shell::bookmarks::bookmark_label(&b).to_owned(),
-                        detail: ide_gpui_shell::bookmarks::window::BookmarksToolWindow::row_detail(&b.path, b.line),
-                        path: b.path,
-                        line: b.line,
-                        col: 0,
+                    .map(|b| {
+                        // markRow :352-354: the mnemonic leads the row's
+                        // label when the bookmark carries one.
+                        let name = match &b.mnemonic {
+                            Some(m) => format!("{m} {}", ide_gpui_shell::bookmarks::bookmark_label(&b)),
+                            None => ide_gpui_shell::bookmarks::bookmark_label(&b).to_owned(),
+                        };
+                        PickerRow {
+                            name,
+                            detail: ide_gpui_shell::bookmarks::window::BookmarksToolWindow::row_detail(&b.path, b.line),
+                            path: b.path,
+                            line: b.line,
+                            col: 0,
+                        }
                     })
                     .collect();
                 self.open_nav_picker("Show Bookmarks", PickerSource::Rows(rows), window, cx);

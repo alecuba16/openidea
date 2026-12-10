@@ -1,8 +1,8 @@
 //! Bookmarks (F3, search/index.ts:544 + bookmarks/store.ts): the pure list
 //! model the shell owns. Line bookmarks with named lists this round: path,
 //! 0-based line (IPC coordinates), the line's text for the label, the list
-//! id it belongs to. Mnemonics and file/folder bookmarks are the store's
-//! later lanes.
+//! id it belongs to, and the mnemonic digit or letter (store.ts Bookmark.mnemonic).
+//! File/folder bookmarks are the store's later lanes.
 
 pub mod window;
 
@@ -12,6 +12,15 @@ use std::path::{Path, PathBuf};
 /// user makes another one the default.
 pub const DEFAULT_LIST_ID: &str = "default";
 
+/// store.ts MNEMONICS: "1234567890" then A-Z (isMnemonic's valid set).
+pub const MNEMONICS: &str = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// store.ts isMnemonic: one character of MNEMONICS (single-byte; the set is
+/// ASCII by construction).
+pub fn is_mnemonic(c: &str) -> bool {
+    c.len() == 1 && MNEMONICS.contains(c)
+}
+
 /// One named bookmark list (store.ts BookmarkList).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookmarkList {
@@ -20,7 +29,10 @@ pub struct BookmarkList {
 }
 
 /// One line bookmark, store.ts Bookmark minus the React-only fields. The
-/// line is 0-based (IPC); the gutter shows it +1.
+/// line is 0-based (IPC); the gutter shows it +1. The mnemonic is the
+/// single digit or letter the ⌃⇧digit / chooser flows gave it (store.ts
+/// Bookmark.mnemonic); None is a plain F3 bookmark, the shape every
+/// pre-mnemonic write produced (readBookmarkData's isMnemonic drop rule).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
     pub path: PathBuf,
@@ -32,6 +44,9 @@ pub struct Bookmark {
     /// The list this bookmark belongs to (store.ts Bookmark.list), the
     /// default list until the user moves it.
     pub list: String,
+    /// store.ts Bookmark.mnemonic: Some only while is_mnemonic holds
+    /// (readBookmarkData, store.ts:195).
+    pub mnemonic: Option<String>,
 }
 
 /// The label the picker and the tool window row show, store.ts bookmarkLabel:
@@ -67,9 +82,75 @@ pub fn toggle_bookmark(list: &[Bookmark], path: &Path, line: u32, text: &str) ->
         kept
     } else {
         let mut next = list.to_vec();
-        next.push(Bookmark { path: path.to_path_buf(), line, text: clip(text), list: DEFAULT_LIST_ID.into() });
+        next.push(Bookmark {
+            path: path.to_path_buf(),
+            line,
+            text: clip(text),
+            list: DEFAULT_LIST_ID.into(),
+            mnemonic: None,
+        });
         sort_bookmarks(next)
     }
+}
+
+/// store.ts withoutMnemonic: the bookmark with its mnemonic dropped.
+fn without_mnemonic(b: &Bookmark) -> Bookmark {
+    Bookmark { mnemonic: None, ..b.clone() }
+}
+
+/// store.ts assignMnemonic (store.ts:86-107): the line's bookmark (created
+/// if needed) takes `mnemonic`, taken from any other bookmark that held it;
+/// None clears it.
+pub fn assign_mnemonic(list: &[Bookmark], path: &Path, line: u32, text: &str, mnemonic: Option<&str>) -> Vec<Bookmark> {
+    let here = |b: &Bookmark| b.path == path && b.line == line;
+    let mut out: Vec<Bookmark> = list
+        .iter()
+        .filter(|b| !here(b))
+        .map(|b| {
+            (Some(b.mnemonic.as_deref()) == Some(mnemonic) && mnemonic.is_some())
+                .then(|| without_mnemonic(b))
+                .unwrap_or_else(|| b.clone())
+        })
+        .collect();
+    if let Some(mnemonic) = mnemonic {
+        let mut b = list.iter().find(|b| here(b)).cloned().unwrap_or_else(|| Bookmark {
+            path: path.to_path_buf(),
+            line,
+            text: clip(text),
+            list: DEFAULT_LIST_ID.into(),
+            mnemonic: None,
+        });
+        b.mnemonic = Some(mnemonic.to_string());
+        out.push(b);
+        sort_bookmarks(out)
+    } else if let Some(b) = list.iter().find(|b| here(b)) {
+        out.push(without_mnemonic(b));
+        sort_bookmarks(out)
+    } else {
+        out
+    }
+}
+
+/// store.ts toggleMnemonic (store.ts:113-122, ⌃⇧digit): the line already
+/// has `mnemonic` → remove the bookmark; otherwise assign it.
+pub fn toggle_mnemonic(list: &[Bookmark], path: &Path, line: u32, text: &str, mnemonic: &str) -> Vec<Bookmark> {
+    if bookmark_at(list, path, line).and_then(|b| b.mnemonic.as_deref()) == Some(mnemonic) {
+        let mut kept = list.to_vec();
+        kept.retain(|b| !(b.path == path && b.line == line));
+        kept
+    } else {
+        assign_mnemonic(list, path, line, text, Some(mnemonic))
+    }
+}
+
+/// store.ts bookmarkByMnemonic (store.ts:125).
+pub fn bookmark_by_mnemonic<'a>(list: &'a [Bookmark], mnemonic: &str) -> Option<&'a Bookmark> {
+    list.iter().find(|b| b.mnemonic.as_deref() == Some(mnemonic))
+}
+
+/// store.ts bookmarkAt (store.ts:60).
+pub fn bookmark_at<'a>(list: &'a [Bookmark], path: &Path, line: u32) -> Option<&'a Bookmark> {
+    list.iter().find(|b| b.path == path && b.line == line)
 }
 
 /// store.ts newListId: the first free `list{n}` after the existing ids.
@@ -138,7 +219,57 @@ mod tests {
     use super::*;
 
     fn bm(path: &str, line: u32) -> Bookmark {
-        Bookmark { path: PathBuf::from(path), line, text: format!("line {line}"), list: DEFAULT_LIST_ID.into() }
+        Bookmark {
+            path: PathBuf::from(path),
+            line,
+            text: format!("line {line}"),
+            list: DEFAULT_LIST_ID.into(),
+            mnemonic: None,
+        }
+    }
+
+    /// readBookmarkData (store.ts:180-200): the previous version's rows
+    /// (no mnemonic field) load as plain bookmarks, and an invalid
+    /// mnemonic drops to none.
+    #[test]
+    fn old_data_without_mnemonic_loads_as_none() {
+        assert_eq!(is_mnemonic("3"), true);
+        assert_eq!(is_mnemonic("Q"), true);
+        assert_eq!(is_mnemonic(""), false);
+        assert_eq!(is_mnemonic("ab"), false);
+        assert_eq!(is_mnemonic("!"), false);
+        let old = bm("a.rs", 1);
+        assert_eq!(old.mnemonic, None, "the pre-mnemonic shape stays a plain bookmark");
+    }
+
+    #[test]
+    fn toggle_mnemonic_assigns_then_removes() {
+        // ⌃⇧1 on a fresh line assigns the digit (store.ts toggleMnemonic).
+        let list = toggle_mnemonic(&[], Path::new("a.rs"), 4, "let x = 1;", "1");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].mnemonic.as_deref(), Some("1"));
+        // The same digit on the same line removes the bookmark.
+        let list = toggle_mnemonic(&list, Path::new("a.rs"), 4, "let x = 1;", "1");
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn assign_takes_the_mnemonic_from_the_other_bookmark() {
+        let list = toggle_mnemonic(&[], Path::new("a.rs"), 1, "one", "1");
+        let list = toggle_mnemonic(&list, Path::new("b.rs"), 2, "two", "1");
+        assert_eq!(list[0].mnemonic, None, "the first bookmark lost the digit");
+        assert_eq!(
+            bookmark_by_mnemonic(&list, "1").map(|b| (b.path.clone(), b.line)),
+            Some((PathBuf::from("b.rs"), 2))
+        );
+    }
+
+    #[test]
+    fn clear_mnemonic_keeps_the_bookmark() {
+        let list = toggle_mnemonic(&[], Path::new("a.rs"), 1, "one", "2");
+        let list = assign_mnemonic(&list, Path::new("a.rs"), 1, "one", None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].mnemonic, None);
     }
 
     #[test]
@@ -150,7 +281,8 @@ mod tests {
                 path: PathBuf::from("a.rs"),
                 line: 4,
                 text: "let x = 1;".into(),
-                list: DEFAULT_LIST_ID.into()
+                list: DEFAULT_LIST_ID.into(),
+                mnemonic: None,
             }]
         );
         let list = toggle_bookmark(&list, Path::new("a.rs"), 4, "let x = 1;");
@@ -199,6 +331,7 @@ mod tests {
             line: 0,
             text: "  fn main()  ".into(),
             list: DEFAULT_LIST_ID.into(),
+            mnemonic: None,
         };
         assert_eq!(bookmark_label(&b), "fn main()");
     }
