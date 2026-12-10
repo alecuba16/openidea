@@ -893,7 +893,7 @@ impl ShelfOverlay {
                 div().flex_1().min_w_0().overflow_hidden().flex().justify_end().gap(px(spacing.one)).child(
                     Label::new(
                         i18n::text_catalogs(cx)
-                            .tx(if files == 1 { "1 file" } else { "{n} files" }, &[("n", &files.to_string())]),
+                            .tx(if files == 1 { "1 file" } else { "{count} files" }, &[("count", &files.to_string())]),
                     )
                     .font_family(typography.font_ui)
                     .text_size(px(typography.fs_small))

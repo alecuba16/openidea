@@ -2226,18 +2226,18 @@ impl KeymapPage {
                                 for (raw, display) in &binding_list {
                                     let raw = raw.clone();
                                     menu = menu.item(
-                                        PopupMenuItem::new(
-                                            tx.tx("Remove {shortcut}", &[("shortcut", display.as_str())]),
-                                        )
-                                        .on_click({
-                                            let weak = weak.clone();
-                                            let action_id = action_id.clone();
-                                            let raw = raw.clone();
-                                            move |_, _, cx| {
-                                                weak.update(cx, |page, cx| page.remove_binding(&action_id, &raw, cx))
+                                        PopupMenuItem::new(tx.tx("Remove {name}", &[("name", display.as_str())]))
+                                            .on_click({
+                                                let weak = weak.clone();
+                                                let action_id = action_id.clone();
+                                                let raw = raw.clone();
+                                                move |_, _, cx| {
+                                                    weak.update(cx, |page, cx| {
+                                                        page.remove_binding(&action_id, &raw, cx)
+                                                    })
                                                     .ok();
-                                            }
-                                        }),
+                                                }
+                                            }),
                                     );
                                 }
                                 menu.item(

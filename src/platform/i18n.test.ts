@@ -299,17 +299,39 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     "SCREAMING_SNAKE_CASE",
     "camelCase",
+    // The IDE's product name, in the What's New overlay and its version line.
+    "OpenIDEA",
+    "OpenIDEA {version}",
+    // Folding level numbers, the labels of the Expand/Collapse to Level menu items.
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    // Go SDK and Java runtime directories, shown in the Go settings.
+    "GOROOT",
+    "GOPATH",
+    "JRE",
+    // A keymap's Enter key, shown in the Vim emulation settings' keybinding placeholders.
+    "Enter",
+    "⌘Enter",
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.
     "App.xcodeproj",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
+    "Swift",
+    "Zig",
+    // Languages, the run configuration types and debugger sections.
+    "GraphQL",
+    "Markdown",
     // Apple platforms, the sections of the Xcode project wizard.
     "iOS",
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "GitHub",
     "Git",
     "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
@@ -318,6 +340,27 @@ describe("catalogs", () => {
     "Flutter DevTools",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
+    // The version control system's HEAD reference, the stashes tool window's WIP
+    // placeholder, and the debugger's current frame view.
+    "HEAD",
+    "WIP",
+    // The Vim emulation's name, its settings page title, and the IDE handler's label.
+    "Vim",
+    "IDE",
+    // Secure shell, the database data source's tunnel tab and the connection dialog.
+    "SSH",
+    "SSH/SSL",
+    // Java frameworks and the agents' name, the run configuration types.
+    "Entity Framework Core",
+    "Hibernate",
+    "Groovy",
+    "Swarm",
+    // Formatters, the IDE's external formatter options.
+    "Biome",
+    "dprint",
+    "oxfmt",
+    "Prettier",
+    "Ruff",
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
