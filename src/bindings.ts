@@ -10328,7 +10328,14 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
  *  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
  *  a JSON array of absolute paths (`Event::Other`).
  */
-"project-tree-expanded" | "scheduled" | 
+"project-tree-expanded" | 
+/**  A Maven or Gradle build sync finished (API 1.23): JSON `{tool, ok}` (`Event::Other`). */
+"build-synced" | 
+/**
+ *  A Java debug session redefined classes through HotSwap (API 1.23):
+ *  JSON `{session, config, classes, error}` (`Event::Other`).
+ */
+"java-classes-redefined" | "scheduled" | 
 /**  A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing. */
 "timer";
 
@@ -12723,6 +12730,20 @@ export type IssueLink = {
 export type JavaBuildStatus = "failed" | "succeeded" | 
 /**  Compiled, but some project has compile errors. */
 "withErrors" | "cancelled";
+
+/**
+ *  One Java debug session's HotSwap reload (API 1.23): which session (its debug session id and
+ *  run configuration, as the Debug tool window shows them), the fully qualified names of the
+ *  classes it redefined, and the failure message when the reload failed (or the "JVM contains
+ *  obsolete methods" note). A plugin's agent refreshes its framework registrations in that JVM
+ *  without redefining the classes again, which would drop their breakpoints.
+ */
+export type JavaClassesRedefined = {
+	session: string,
+	config: string | null,
+	classes: string[],
+	error: string | null,
+};
 
 /**  One error diagnostic; `line` / `column` are 1-based for display. */
 export type JavaCompileError = {
@@ -15150,7 +15171,13 @@ export type PhpXdebug = {
 	xdebug: string | null,
 };
 
-/**  An entry of a plugin's `pick` or `pick-many`. */
+/**  Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window. */
+export type PickAnchor = {
+	path: string,
+	line: number,
+};
+
+/**  An entry of a plugin's `pick`, `pick-many` or `pick-at`. */
 export type PickItem = {
 	key: string,
 	label: string,
@@ -16209,7 +16236,7 @@ export type PromoteAgentMemoryInput = {
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
  *  `ui.input-multiline`, `ui.confirm`).
  */
-export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
@@ -20390,32 +20417,40 @@ export type WindowRequest = WindowRequest_Serialize | WindowRequest_Deserialize;
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Deserialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; title?: never } | 
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; title?: never } | 
 /**  Open the native comparison of two commits in this window's Compare tool window. */
-({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; project?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; id?: never; project?: never; tab?: never } | 
+({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; goals?: never; id?: never; name?: never; pom?: never; project?: never; saveConfiguration?: never; tab?: never } | 
 /**  Stop an active run/debug session belonging to this plugin (API 1.21). */
-({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
-({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
-({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Trigger native Maven reload in the invoking window (API 1.23). */
+({ kind: "mavenReload" }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Run, debug, or save a Maven goal configuration in the invoking window (API 1.23). */
+({ kind: "mavenRun"; pom: string; goals: string[]; debug: boolean; name: string | null; saveConfiguration: boolean }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
 
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Serialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; title?: never } | 
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; title?: never } | 
 /**  Open the native comparison of two commits in this window's Compare tool window. */
-({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; project?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; id?: never; project?: never; tab?: never } | 
+({ kind: "revisionComparison"; comparison: RevisionComparison; project: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; comparison?: never; configId?: never; cwd?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { comparison?: never; config?: never; configId?: never; debug?: never; draft?: never; goals?: never; id?: never; name?: never; pom?: never; project?: never; saveConfiguration?: never; tab?: never } | 
 /**  Stop an active run/debug session belonging to this plugin (API 1.21). */
-({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "stopRun"; id: string }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
-({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never } | 
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
 /**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
-({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; comparison?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Trigger native Maven reload in the invoking window (API 1.23). */
+({ kind: "mavenReload" }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; goals?: never; id?: never; key?: never; name?: never; operation?: never; pom?: never; program?: never; project?: never; saveConfiguration?: never; tab?: never; title?: never } | 
+/**  Run, debug, or save a Maven goal configuration in the invoking window (API 1.23). */
+({ kind: "mavenRun"; pom: string; goals: string[]; debug: boolean; name: string | null; saveConfiguration: boolean }) & { args?: never; comparison?: never; config?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; project?: never; tab?: never; title?: never };
 
 export type WindowTab = WindowTab_Serialize | WindowTab_Deserialize;
 
@@ -20449,7 +20484,14 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  */
 { kind: "watchedFilesChanged"; value: FilesChanged } | 
 /**  Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21). */
-{ kind: "projectTreeExpanded"; value: string[] } | { kind: "scheduled" } | 
+{ kind: "projectTreeExpanded"; value: string[] } | 
+/**  A Maven or Gradle build sync finished (API 1.23). */
+{ kind: "buildSynced"; value: {
+	tool: string,
+	ok: boolean,
+} } | 
+/**  A Java debug session redefined classes through HotSwap (API 1.23). */
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" } | 
 /**  A timer this plugin set with `events.schedule` fired (API 1.21): its id. */
 { kind: "timer"; value: string };
 
