@@ -1605,6 +1605,12 @@ export const commands = {
 	 */
 	navInheritance: () => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance")),
 	/**
+	 *  The classes of `paths` only, as [`nav_inheritance`] reports them: an open buffer by its live
+	 *  text, any other file from the index. Lets a save of open files update their entries in a
+	 *  cached whole-project graph without fetching the whole project again.
+	 */
+	navInheritanceOf: (paths: string[]) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance_of", { paths })),
+	/**
 	 *  Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
 	 *  reads of those parameters in their functions; or the parameter or fixture the new name
 	 *  would clash with. Cancellable.
@@ -3200,6 +3206,23 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("web_goto", { doc, pos })),
 	/**  Opens `url` in `browser` (an id from `web_browsers`), or the default browser. */
 	webOpen: (url: string, browser: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("web_open", { url, browser })),
+	/**
+	 *  Starts the embedded web IDE server (Settings › Tools › Web Server's
+	 *  Start button; src-tauri `web_server_start`, trust `outside_restricted`).
+	 *  The server lives in this process, so it always starts from the global
+	 *  settings, whatever window asked.
+	 */
+	webServerStart: () => typedError<WebServerStatus, IdeError>(__TAURI_INVOKE("web_server_start")),
+	/**
+	 *  Whether the embedded web IDE server runs, and where (webServer.tsx's
+	 *  status row; src-tauri `web_server_status`, trust `always`).
+	 */
+	webServerStatus: () => typedError<WebServerStatus, IdeError>(__TAURI_INVOKE("web_server_status")),
+	/**
+	 *  Stops the embedded web IDE server (Settings › Tools › Web Server's Stop
+	 *  button; src-tauri `web_server_stop`, trust `outside_restricted`).
+	 */
+	webServerStop: () => typedError<null, IdeError>(__TAURI_INVOKE("web_server_stop")),
 	/**  Whether `url` (a server on this machine) answers with an HTML document, i.e. has a page to open. */
 	webServesPage: (url: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("web_serves_page", { url })),
 	/**  Paths in an HTML document or stylesheet that name no existing file. */
@@ -3796,8 +3819,8 @@ export type AgentCliOffer = {
 export type AgentCliUpdateResult = {
 	status: "available",
 } & AgentCliOffer | {
-	status: "permission",
-} & AgentCliOffer | ({ status: "current"; current: string }) & { code?: never } | ({ status: "channel"; current: string }) & { code?: never } | ({ status: "updated"; current: string }) & { code?: never } | ({ status: "unmanaged" }) & { code?: never; current?: never } | ({ status: "error"; code: string }) & { current?: never };
+	status: "installManaged",
+} & AgentCliOffer | ({ status: "permission"; current: string; latest: string; prefix: string; managedOffer: AgentCliOffer | null }) & { code?: never } | ({ status: "current"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "channel"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "updated"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "unmanaged"; current: string | null; latest: string | null }) & { code?: never; managedOffer?: never; prefix?: never } | ({ status: "error"; code: string }) & { current?: never; latest?: never; managedOffer?: never; prefix?: never };
 
 export type AgentCommand = {
 	/**  Without the leading `/`. */
@@ -11995,6 +12018,11 @@ remember: boolean }) & { actions?: never; baseVersion?: never; body?: never; byA
 /**  File-open confirmation prompt `id` was answered or cancelled. */
 ({ type: "fileApiConfirmDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
+ *  The embedded web IDE server started or stopped (webServer.tsx's
+ *  `webServerStatusChanged` subscription).
+ */
+({ type: "webServerStatusChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**
  *  The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
  *  `dead`); `message` says why it failed to start or died.
  */
@@ -12148,6 +12176,11 @@ remember: boolean }) & { actions?: never; baseVersion?: never; body?: never; byA
 ({ type: "fileApiConfirm"; id: number; source: string; path: IpcPath; line: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  File-open confirmation prompt `id` was answered or cancelled. */
 ({ type: "fileApiConfirmDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The embedded web IDE server started or stopped (webServer.tsx's
+ *  `webServerStatusChanged` subscription).
+ */
+({ type: "webServerStatusChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
  *  `dead`); `message` says why it failed to start or died.
@@ -12358,6 +12391,8 @@ export type InlayHintsSettings = {
 	codeVisionAuthor?: boolean,
 	/**  Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere). */
 	codeVisionNoUsages?: boolean,
+	/**  Code vision: inheritors / implementations above extensible types (implementationLens.ts). */
+	codeVisionInheritors?: boolean,
 	/**  Code vision: where the usages go, above the declaration or at the end of its line. */
 	codeVisionUsagesPosition?: CodeVisionPosition,
 	/**  Code vision: where the author goes, above the declaration or at the end of its line. */
@@ -20317,6 +20352,20 @@ export type WebServerSettings = {
 	port?: number | null,
 	/**  Bind address used when neither `--host`/`OPENIDEA_HOST` nor a CLI flag is given. */
 	host?: string | null,
+};
+
+/**  Whether the embedded web IDE server runs, and where it listens. */
+export type WebServerStatus = {
+	/**  Whether the server is running in this process. */
+	running: boolean,
+	/**  Bind address of the running server, when it runs. */
+	host: string | null,
+	/**  Listen port of the running server, when it runs. */
+	port: number | null,
+	/**  Browser URL of the running server, when it runs. */
+	url: string | null,
+	/**  The last start failure, shown in Settings › Tools › Web Server. */
+	error: string | null,
 };
 
 export type WebsocketReady = {
