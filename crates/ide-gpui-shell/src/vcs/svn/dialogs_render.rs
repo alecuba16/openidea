@@ -90,6 +90,9 @@ impl SvnOverlay {
             SvnView::ConfigureBranches => {
                 (360.0, i18n_catalog(cx, "Configure Subversion Branches"), self.branches_view(cx).into_any_element())
             }
+            SvnView::Checkout => {
+                (520.0, i18n_catalog(cx, "SVN Checkout Options"), self.checkout_view(cx).into_any_element())
+            }
         }
     }
 
@@ -485,6 +488,14 @@ impl SvnOverlay {
             let (url, depth, meta) = row;
             let url: String = url;
             let selected = self.browser_selected.as_ref().map(|(u, _)| *u == url).unwrap_or(false);
+            // The TS's Checkout… takes folders only (svnBrowser.tsx:245:
+            // `disabled: entry.kind !== "dir"`); the root and every node
+            // with loaded children is a dir, a leaf without children a file.
+            let is_dir = url == self.browser_root
+                || self.browser_children.iter().any(|(u, _)| *u == url)
+                || self.browser_expanded.contains(&url);
+            let click_url = url.clone();
+            let menu_url = url.clone();
             tree = tree.child(
                 div()
                     .id(SharedString::from(format!("svn-browser-row-{}", url.replace('/', "_"))))
@@ -504,14 +515,41 @@ impl SvnOverlay {
                         )
                     })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        let url = url.clone();
-                        let is_dir = this.browser_children.iter().any(|(u, _)| u == &url)
-                            || this.browser_expanded.contains(&url)
-                            || this.browser_root == url;
-                        this.browser_selected = Some((url.clone(), is_dir));
+                        this.browser_selected = Some((click_url.clone(), is_dir));
                         this.load_detail(cx);
                         cx.notify();
-                    })),
+                    }))
+                    // The TS's row menu (svnBrowser.tsx openEntryContextMenu:245:
+                    // Checkout… on folders, Export… on anything).
+                    .context_menu({
+                        let weak = cx.entity().downgrade();
+                        let menu_is_dir = is_dir;
+                        move |menu, _window, cx| {
+                            let tx = i18n::text_catalogs(cx);
+                            let checkout_url = menu_url.clone();
+                            let checkout_weak = weak.clone();
+                            let export_url = menu_url.clone();
+                            let export_weak = weak.clone();
+                            menu.item(PopupMenuItem::new(tx.tx("Checkout…", &[])).disabled(!menu_is_dir).on_click(
+                                move |_, window, cx| {
+                                    checkout_weak
+                                        .update(cx, |this: &mut SvnOverlay, cx| {
+                                            this.run_action(SvnAction::Checkout(checkout_url.clone()), window, cx);
+                                        })
+                                        .ok();
+                                },
+                            ))
+                            .item(PopupMenuItem::new(tx.tx("Export…", &[])).on_click(
+                                move |_, window, cx| {
+                                    export_weak
+                                        .update(cx, |this: &mut SvnOverlay, cx| {
+                                            this.run_action(SvnAction::Export(Some(export_url.clone())), window, cx);
+                                        })
+                                        .ok();
+                                },
+                            ))
+                        }
+                    }),
             );
         }
         let detail_label = if self.browser_detail == 1 { "Preview" } else { "History" };
@@ -649,6 +687,145 @@ impl SvnOverlay {
             }))
             .children(self.error_row(cx))
             .child(self.buttons("svn-export-submit", "Export", cx, Self::submit_export))
+    }
+
+    /// The SVN Checkout Options form (svnCheckout.tsx
+    /// SvnCheckoutOptionsDialog: Checkout:, Destination: targets, the
+    /// revision radios, Depth and Include externals locations).
+    fn checkout_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = self.theme.clone();
+        let revision = self.revision_input.clone();
+        let depth = self.checkout_depth.clone();
+        let url = self.checkout_url.clone();
+        let targets = self.checkout_targets.clone();
+        let picked = self.checkout_target.clone();
+        let specified = self.checkout_specified;
+        let mut form = div()
+            .id("svn-checkout-form")
+            .flex()
+            .flex_col()
+            .gap(px(IslandsTheme::SPACING.one))
+            .p(px(IslandsTheme::SPACING.one_half))
+            .child(field_label(&theme, i18n_catalog(cx, "Checkout:")))
+            .child(
+                div()
+                    .id("svn-checkout-url")
+                    .child(Label::new(SharedString::from(url)).text_color(theme.ink_secondary())),
+            )
+            .child(field_label(&theme, i18n_catalog(cx, "Destination:")));
+        let mut list = div().id("svn-checkout-targets").flex().flex_col().gap(px(IslandsTheme::SPACING.half));
+        for target in targets {
+            let selected = picked.as_ref() == Some(&target);
+            let row = target.clone();
+            let row_id = row.clone();
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("svn-checkout-target-{}", row_id.replace('/', "_"))))
+                    .role(Role::ListBoxOption)
+                    .aria_selected(selected)
+                    .tab_index(0)
+                    .h(px(super::super::ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .rounded(px(IslandsTheme::RADIUS.small))
+                    .when(selected, |s| s.bg(theme.palette.bg_stripe_hover))
+                    .when(!selected, |s| s.hover(|s| s.bg(theme.palette.bg_stripe_hover)))
+                    .child(Label::new(SharedString::from(row.clone())))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.checkout_target = Some(row.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        form = form
+            .child(
+                div()
+                    .id("svn-checkout-destination")
+                    .flex()
+                    .flex_row()
+                    .gap(px(IslandsTheme::SPACING.one))
+                    .child(div().id("svn-checkout-target-list").flex_1().child(list))
+                    .child(
+                        div()
+                            .id("svn-checkout-browse")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .aria_label(i18n_catalog(cx, "Checkout Directory"))
+                            .h(px(super::super::ROW_HEIGHT))
+                            .px(px(IslandsTheme::SPACING.two))
+                            .flex()
+                            .items_center()
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                            .child(Label::new(SharedString::from("…")))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.checkout_choose_dir(window, cx);
+                            })),
+                    ),
+            )
+            .child(field_label(&theme, i18n_catalog(cx, "Update/Switch to revision:")))
+            .child(
+                div()
+                    .id("svn-checkout-revision-head")
+                    .flex()
+                    .items_center()
+                    .gap(px(IslandsTheme::SPACING.half))
+                    .child(
+                        div()
+                            .id("svn-checkout-revision-head-radio")
+                            .role(Role::RadioButton)
+                            .aria_selected(!specified)
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap(px(IslandsTheme::SPACING.half))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(!specified, |s| s.bg(theme.palette.bg_stripe_hover))
+                            .child(Label::new(SharedString::from("HEAD")))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.checkout_specified = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("svn-checkout-revision-specified")
+                            .role(Role::RadioButton)
+                            .aria_selected(specified)
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap(px(IslandsTheme::SPACING.half))
+                            .rounded(px(IslandsTheme::RADIUS.small))
+                            .when(specified, |s| s.bg(theme.palette.bg_stripe_hover))
+                            .child(Label::new(SharedString::from(i18n_catalog(cx, "Specified"))))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.checkout_specified = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(Input::new(&revision).h(px(28.)).w(px(160.)).aria_label(i18n_catalog(cx, "Revision"))),
+            );
+        form.child(
+            div()
+                .id("svn-checkout-depth")
+                .flex()
+                .flex_col()
+                .gap(px(IslandsTheme::SPACING.half))
+                .child(field_label(&theme, i18n_catalog(cx, "Depth:")))
+                .child(Select::new(&depth).line_height(px(IslandsTheme::TYPOGRAPHY.fs_ui * 1.5))),
+        )
+        .child(self.check(
+            "svn-checkout-externals",
+            "Include externals locations",
+            self.checkout_externals,
+            cx,
+            |this| {
+                this.checkout_externals = !this.checkout_externals;
+            },
+        ))
+        .children(self.error_row(cx))
+        .child(self.buttons("svn-checkout-submit", "Check Out", cx, Self::submit_checkout))
     }
 
     /// The Switch form (svnPanels.tsx SvnSwitchUrlDialog).

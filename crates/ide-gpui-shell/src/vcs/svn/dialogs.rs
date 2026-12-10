@@ -1,7 +1,8 @@
 //! The svn.* overlays (slice 5): Update Directory…, Cleanup, Lock…,
 //! Unlock, Properties…, Relocate…, Merge From…, the repository
 //! browser, Export from Subversion…, Switch to URL…, Compare with
-//! Branch… and Configure Branches…. One overlay entity, one view per
+//! Branch…, Configure Branches… and SVN Checkout Options (the browser's
+//! Checkout… flow, svnCheckout.tsx). One overlay entity, one view per
 //! dialog, the remote overlay's centred-card geometry. The Update
 //! File (updateFiles) and row ops (copy URL, svn:ignore, reverse
 //! merge) run straight through the host, no dialog.
@@ -13,6 +14,7 @@ use crate::theme::IslandsTheme;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::gpui::AnyElement;
 use gpui_kit::gpui::accesskit::Role;
@@ -43,6 +45,7 @@ pub enum SvnView {
     Switch,
     Compare,
     ConfigureBranches,
+    Checkout,
 }
 
 /// What opened the overlay (the svn.* action ids; main.rs routes).
@@ -60,6 +63,9 @@ pub enum SvnAction {
     Switch(Option<String>),
     Compare(Option<String>, Option<String>),
     ConfigureBranches(Option<String>),
+    /// Check Out of the browser's selected folder (svnBrowser.tsx
+    /// checkoutTarget → askSvnCheckout, svnCheckout.tsx:830-848).
+    Checkout(String),
 }
 
 /// What the overlay tells the shell (merge.rs MergeEvent shape).
@@ -153,6 +159,16 @@ pub struct SvnOverlay {
     branches_locations: Vec<String>,
     branches_new: gpui_kit::Entity<InputState>,
 
+    // Checkout (svnCheckout.tsx's options dialog)
+    checkout_url: String,
+    checkout_relative_path: String,
+    checkout_base_dir: String,
+    checkout_targets: Vec<String>,
+    checkout_target: Option<String>,
+    checkout_specified: bool,
+    checkout_depth: gpui_kit::Entity<SelectState<Vec<String>>>,
+    checkout_externals: bool,
+
     busy: bool,
     error: Option<String>,
     log: Vec<String>,
@@ -200,6 +216,11 @@ impl SvnOverlay {
         });
         let branches_trunk = cx.new(|cx| InputState::new(window, cx));
         let branches_new = cx.new(|cx| InputState::new(window, cx));
+        let checkout_depth_options: Vec<String> =
+            super::checkout::CHECKOUT_DEPTH_KEYS.iter().map(|s| s.to_string()).collect();
+        let checkout_depth = cx.new(|cx| {
+            SelectState::new(checkout_depth_options, Some(gpui_kit::base::IndexPath::default().row(0)), window, cx)
+        });
         let focus_handle = cx.focus_handle();
 
         let (view, repo) = match &action {
@@ -215,6 +236,7 @@ impl SvnOverlay {
             SvnAction::Switch(repo) => (SvnView::Switch, repo.clone()),
             SvnAction::Compare(repo, _) => (SvnView::Compare, repo.clone()),
             SvnAction::ConfigureBranches(repo) => (SvnView::ConfigureBranches, repo.clone()),
+            SvnAction::Checkout(url) => (SvnView::Checkout, Some(url.clone())),
         };
         let lock_paths = match &action {
             SvnAction::Lock(paths) | SvnAction::Unlock(paths) => paths.clone(),
@@ -284,6 +306,14 @@ impl SvnOverlay {
             branches_trunk,
             branches_locations: Vec::new(),
             branches_new,
+            checkout_url: String::new(),
+            checkout_relative_path: String::new(),
+            checkout_base_dir: String::new(),
+            checkout_targets: Vec::new(),
+            checkout_target: None,
+            checkout_specified: false,
+            checkout_depth,
+            checkout_externals: true,
             busy: false,
             error: None,
             log: Vec::new(),
@@ -313,7 +343,7 @@ impl SvnOverlay {
     /// The current dialog as a stable number for expect_svn_view:
     /// 0 updateOptions, 1 cleanup, 2 lock, 3 unlock, 4 relocate,
     /// 5 properties, 6 merge, 7 browser, 8 export, 9 switch,
-    /// 10 compare, 11 branches.
+    /// 10 compare, 11 branches, 12 checkout.
     pub fn uitest_view(&self) -> usize {
         match self.view {
             SvnView::UpdateOptions => 0,
@@ -328,6 +358,7 @@ impl SvnOverlay {
             SvnView::Switch => 9,
             SvnView::Compare => 10,
             SvnView::ConfigureBranches => 11,
+            SvnView::Checkout => 12,
         }
     }
 
@@ -392,6 +423,10 @@ impl SvnOverlay {
                 self.view = SvnView::ConfigureBranches;
                 self.repo = repo;
                 self.load_working_copy_for_branches(window, cx);
+            }
+            SvnAction::Checkout(url) => {
+                self.view = SvnView::Checkout;
+                self.checkout_open(url, window, cx);
             }
         }
         let _ = window;
@@ -819,6 +854,174 @@ impl SvnOverlay {
                 cx.notify();
             });
         }));
+    }
+
+    /// Check Out's prelude (askSvnCheckout, svnCheckout.tsx:830-848):
+    /// Destination Directory (chooseCheckoutDirectory, the OS picker),
+    /// and the relative path the checkout is named by (relativePathOf:
+    /// svn_url_repository_root unless the browser's root itself).
+    pub fn checkout_open(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.checkout_url = normalize_url(&url);
+        self.error = None;
+        // Destination Directory (chooseCheckoutDirectory, svnCheckout.tsx:818-824):
+        // the OS picker runs before the async work (clone.rs's create_repository shape).
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        let is_root = self.browser_selected.as_ref().map(|(_, r)| *r).unwrap_or(true);
+        let host = self.host.clone();
+        let url_for_root = self.checkout_url.clone();
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                let _ = this.update(cx, |this: &mut Self, cx| cx.emit(SvnEvent::Closed));
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                let _ = this.update(cx, |this: &mut Self, cx| cx.emit(SvnEvent::Closed));
+                return;
+            };
+            // relativePathOf (svnCheckout.tsx:823-828)
+            let root = if is_root {
+                None
+            } else {
+                ops::svn_url_repository_root(
+                    &host,
+                    WindowRegistry::MAIN,
+                    ide_core::RequestId::next(),
+                    url_for_root.clone(),
+                )
+                .await
+                .ok()
+            };
+            let _ = this.update_in(cx, |this: &mut Self, _window, cx| {
+                let dir = dir.to_string_lossy().into_owned();
+                let relative = super::checkout::checkout_relative_path(&this.checkout_url, root.as_deref());
+                let targets = super::checkout::checkout_targets(&dir, &relative);
+                // The TS picks `dir` when it is a target, the first otherwise
+                // (svnCheckout.tsx:630).
+                let target = if targets.contains(&dir) { Some(dir.clone()) } else { targets.first().cloned() };
+                this.checkout_base_dir = dir;
+                this.checkout_relative_path = relative;
+                this.checkout_targets = targets;
+                this.checkout_target = target;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The options dialog's `…` browse (chooseDir, svnCheckout.tsx:654-661):
+    /// re-picks the base folder and recomputes the targets.
+    pub fn checkout_choose_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        let relative = self.checkout_relative_path.clone();
+        self._load = Some(cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                let dir = dir.to_string_lossy().into_owned();
+                let targets = super::checkout::checkout_targets(&dir, &relative);
+                let target = if targets.contains(&dir) { Some(dir.clone()) } else { targets.first().cloned() };
+                this.checkout_base_dir = dir;
+                this.checkout_targets = targets;
+                this.checkout_target = target;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Check Out's submit (finish + runSvnCheckout, svnCheckout.tsx:640-653
+    /// and clone.tsx:193): `svn_checkout` with the plan; the streamed lines
+    /// collect into the log and the notice names the checked-out folder.
+    pub fn submit_checkout(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let revision_text = if self.checkout_specified {
+            let rev = self.input_text(&self.revision_input, cx).trim().to_string();
+            if rev.is_empty() { "HEAD".to_string() } else { rev }
+        } else {
+            "HEAD".to_string()
+        };
+        if super::core::revision_error(&revision_text).is_some() {
+            let t = i18n::text_catalogs(cx);
+            self.error =
+                Some(t.tx("Invalid svn revision: {revisionText}", &[("revisionText", revision_text.as_str())]));
+            cx.notify();
+            return;
+        }
+        let Some(target) = self.checkout_target.clone() else {
+            self.error = Some(i18n_catalog(cx, "Select a destination directory"));
+            cx.notify();
+            return;
+        };
+        let plan = super::checkout::SvnCheckoutPlan::finish(
+            self.checkout_url.clone(),
+            target,
+            revision_text,
+            self.checkout_depth_of(cx),
+            self.checkout_externals,
+        );
+        let host = self.host.clone();
+        let name = std::path::Path::new(&plan.dest)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| plan.dest.clone());
+        self.busy = true;
+        self.log.clear();
+        cx.notify();
+        self._op = Some(cx.spawn(async move |this, cx| {
+            let lines: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+            let sink = lines.clone();
+            let result = ops::svn_checkout(
+                &host,
+                WindowRegistry::MAIN,
+                ide_core::RequestId::next(),
+                plan.url,
+                path_to_buf(plan.dest),
+                ide_host::ops::Channel::new(move |line| {
+                    if let Ok(mut log) = sink.lock() {
+                        if log.len() < 500 {
+                            log.push(line);
+                        }
+                    }
+                }),
+                plan.revision,
+                Some(plan.depth),
+                Some(plan.ignore_externals),
+            )
+            .await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.busy = false;
+                this._op = None;
+                this.log = lines.lock().map(|l| l.clone()).unwrap_or_default();
+                match result {
+                    Ok(()) => {
+                        this.error = None;
+                        let t = i18n::text_catalogs(cx);
+                        cx.emit(SvnEvent::Done { title: t.tx("Checked out {name}", &[("name", name.as_str())]) });
+                    }
+                    Err(e) => this.error = Some(e.message.clone()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The checkout dialog's selected depth (CHECKOUT_DEPTHS' row).
+    fn checkout_depth_of(&self, cx: &App) -> ops::SvnDepth {
+        let index = self.checkout_depth.read(cx).selected_index(cx).map(|i| i.row).unwrap_or(0);
+        super::core::depth_of(index)
     }
 
     /// Switch's submit (SvnSwitchUrlDialog.submit, svn_switch_url).
