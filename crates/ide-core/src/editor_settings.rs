@@ -206,6 +206,7 @@ pub enum ImportsOnPaste {
 #[serde(default, rename_all = "camelCase")]
 pub struct FoldingSettings {
     pub show_outline: bool,
+    pub show_bottom_arrows: bool,
     pub outline_visibility: FoldingOutlineVisibility,
     pub file_header: bool,
     pub imports: bool,
@@ -217,6 +218,7 @@ impl Default for FoldingSettings {
     fn default() -> Self {
         Self {
             show_outline: true,
+            show_bottom_arrows: true,
             outline_visibility: FoldingOutlineVisibility::Hover,
             file_header: true,
             imports: true,

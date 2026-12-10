@@ -1003,6 +1003,7 @@ impl SettingsRow {
             "editor.completion.parameterInfo" => bool_text(settings.editor.completion.parameter_info),
             "editor.completion.parameterInfoDelay" => settings.editor.completion.parameter_info_delay.to_string(),
             "editor.folding.showOutline" => bool_text(settings.editor.folding.show_outline),
+            "editor.folding.showBottomArrows" => bool_text(settings.editor.folding.show_bottom_arrows),
             "editor.folding.outlineVisibility" => match settings.editor.folding.outline_visibility {
                 ide_core::editor_settings::FoldingOutlineVisibility::Hover => "hover".into(),
                 ide_core::editor_settings::FoldingOutlineVisibility::Always => "always".into(),
@@ -1327,6 +1328,7 @@ impl SettingsRow {
             "languages.rust.toolchain" => settings.languages.rust.toolchain.clone(),
             "languages.rust.stdlib" => settings.languages.rust.stdlib.clone(),
             "languages.rust.checkOnSave" => bool_text(settings.languages.rust.check_on_save),
+            "languages.rust.checkOnTheFly" => bool_text(settings.languages.rust.check_on_the_fly),
             "languages.rust.checkCommand" => settings.languages.rust.check_command.clone(),
             "languages.rust.rustfmtArgs" => settings.languages.rust.rustfmt_args.clone(),
             "languages.zig.zig" => settings.languages.zig.zig.clone(),
@@ -2498,6 +2500,13 @@ pub fn editor_folding_rows() -> Vec<SettingsRow> {
         SettingsRow {
             key: "editor.folding.showOutline",
             label: "Show code folding outline",
+            hint: "",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "editor.folding.showBottomArrows",
+            label: "Show bottom arrows",
             hint: "",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
@@ -5061,6 +5070,13 @@ pub fn rust_rows() -> Vec<SettingsRow> {
             key: "languages.rust.checkOnSave",
             label: "Run external linter on save",
             hint: "rust-analyzer runs the tool after each save",
+            kind: RowKind::Boolean,
+            scope: SettingsScope::Project,
+        },
+        SettingsRow {
+            key: "languages.rust.checkOnTheFly",
+            label: "Run external linter on the fly",
+            hint: "Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it.",
             kind: RowKind::Boolean,
             scope: SettingsScope::Project,
         },

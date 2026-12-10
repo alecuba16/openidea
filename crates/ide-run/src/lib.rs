@@ -137,6 +137,15 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+/// A per-configuration replacement of a Compose run target's published ports and
+/// run options (TS ComposeOverride, ConfigForm.tsx:1187-1213).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeOverride {
+    pub ports: Vec<String>,
+    pub run_options: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RunExtras {
@@ -211,6 +220,12 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub target: Option<String>,
+    /// Per-configuration replacement of a Compose target's published ports and run options
+    /// (ConfigForm.tsx:1203 "Inherit ports and run options from target"); applies only to
+    /// this launch, never interpreter probes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compose_override: Option<ComposeOverride>,
     /// The test framework a test configuration runs when detection recognised one that the
     /// command line doesn't name (a `package.json` script running `playwright test`): picks the
     /// test output parser and how a single test is selected.
@@ -254,6 +269,7 @@ impl Default for RunExtras {
             emulate_terminal: false,
             stop_command: None,
             target: None,
+            compose_override: None,
             test_runner: None,
             watch: false,
             executor: None,

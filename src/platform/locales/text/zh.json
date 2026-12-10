@@ -13831,5 +13831,9 @@
   "Repositories:": "仓库：",
   "Show/Hide Details": "显示/隐藏详细信息",
   "Would you like to discard the location '{url}'?": "是否丢弃位置“{url}”？",
-  "Could not parse url": "无法解析 URL"
+  "Could not parse url": "无法解析 URL",
+  "Run external linter on the fly": "实时运行外部 Linter",
+  "Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it.": "在 Rust 文件中停止输入片刻后保存文件，让外部工具检查正在编辑的代码。",
+  "Show bottom arrows": "显示底部箭头",
+  "Inherit ports and run options from target": "从运行目标继承端口和运行选项"
 }

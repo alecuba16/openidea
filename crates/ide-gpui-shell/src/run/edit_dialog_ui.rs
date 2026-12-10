@@ -20,7 +20,9 @@ use gpui_kit::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Role, ScrollHandle,
     Window, div, px,
 };
+use ide_core::remote_settings::RunTargetKind;
 use ide_gpui::platform::i18n;
+use ide_gpui::platform::window::WindowRegistry;
 use ide_run::BuildPolicy;
 use ide_run::RunConfig;
 
@@ -1510,6 +1512,14 @@ impl EditConfigsDialog {
             // separately.
             form = form.child(self.cwd_macro_button(cx));
             form = form.child(self.run_on_field(cx));
+            // ConfigForm.tsx:1197-1213 ComposeRunFields' checkbox: shown
+            // when the config's target is a Compose run target; unchecked it
+            // stores an override seeded from the target, checked it clears it.
+            // The published-ports/run-options inputs ride a later slice; the
+            // checkbox alone is what the port's dialog can honestly show.
+            if self.compose_target_of_selected(cx).is_some() {
+                form = form.child(self.inherit_compose_field(cx));
+            }
             form = form
                 .child(field("env_files", env_files_label, entry.get("env_files").cloned(), None))
                 .child(field("stdin_file", stdin_label, entry.get("stdin_file").cloned(), None))
@@ -1571,6 +1581,74 @@ impl EditConfigsDialog {
         let state = self.input_for("run_on");
         let open = self.select_open == Some("run_on");
         self.select_field("run_on", label, RUN_TARGETS, open, state, cx)
+    }
+
+    /// The Compose run target the selected config runs on, when its `target`
+    /// names one (`compose`, ConfigForm.tsx:363); `None` otherwise.
+    fn compose_target_of_selected(&self, cx: &App) -> Option<ide_core::remote_settings::RunTarget> {
+        let config = self.selected_config()?;
+        let target_id = config.extras.target.as_deref()?.trim().to_owned();
+        if target_id.is_empty() {
+            return None;
+        }
+        let settings = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
+        settings.run_targets.into_iter().find(|t| t.id == target_id && t.kind == RunTargetKind::Compose)
+    }
+
+    /// The `Inherit ports and run options from target` checkbox
+    /// (ConfigForm.tsx:1203): checked means no override; unchecking seeds one
+    /// from the target's ports and run options so the ports line has
+    /// something to edit (the :1222-1239 inputs ride a later slice).
+    fn inherit_compose_field(&mut self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        let theme = self.theme.clone();
+        let spacing = crate::theme::IslandsTheme::SPACING;
+        let typography = crate::theme::IslandsTheme::TYPOGRAPHY;
+        let tx = i18n::text_catalogs(cx);
+        let checked = self.selected_config().map(|c| c.extras.compose_override.is_none()).unwrap_or(true);
+        div()
+            .id("edit-dialog-inherit-compose")
+            .flex()
+            .items_center()
+            .gap(px(spacing.one))
+            .h(px(28.0))
+            .role(Role::Button)
+            .tab_index(0)
+            .on_click(cx.listener(|this, _e: &ClickEvent, _window, cx| {
+                this.toggle_inherit_compose(cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("edit-dialog-inherit-compose-check")
+                    .size(px(14.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if checked { theme.accent() } else { theme.palette.border })
+                    .when(checked, |b| b.bg(theme.accent())),
+            )
+            .child(
+                Label::new(tx.tx("Inherit ports and run options from target", &[]))
+                    .font_family(typography.font_ui)
+                    .text_size(px(typography.fs_small))
+                    .text_color(theme.ink_secondary()),
+            )
+    }
+
+    /// Flips the selected config's Compose override pair (`toggleInherit`,
+    /// ConfigForm.tsx:1203-1213): on (checked) drops it, off seeds it from the
+    /// target's current ports and run options.
+    fn toggle_inherit_compose(&mut self, cx: &App) {
+        let Some(at) = self.selected_config().map(|c| self.configs.iter().position(|x| x.id == c.id)).flatten() else {
+            return;
+        };
+        let Some(target) = self.compose_target_of_selected(cx) else { return };
+        let config = &mut self.configs[at];
+        config.extras.compose_override = match config.extras.compose_override.take() {
+            Some(_) => None,
+            None => {
+                Some(ide_run::ComposeOverride { ports: target.ports.clone(), run_options: target.run_options.clone() })
+            }
+        };
     }
 
     /// The Java `Build` select (`BUILD_POLICY_OPTIONS`, ConfigForm.tsx
