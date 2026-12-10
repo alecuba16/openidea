@@ -36,7 +36,9 @@ use crate::actions;
 use crate::diff::DiffSource;
 use crate::tabbable;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::input::{Input, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Enter, Input, InputEvent, MoveDown, MoveEnd, MoveHome, MovePageDown, MovePageUp, MoveUp, Textarea, TextareaState,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
@@ -57,7 +59,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use commit::{Check, CommitPlan, CommitResult, CommitSettings};
+use commit::{Check, CommitPlan, CommitResult, CommitSettings, TrailerAuthorSuggestion, TrailerQuery};
 
 use crate::workbench::statusbar::{BranchState, collect_branch};
 
@@ -625,6 +627,18 @@ pub struct VcsToolWindow {
     /// True after the user pressed Commit through errors once (Commit Anyway).
     committed_anyway: bool,
     _amend_load: Option<Task<()>>,
+    /// The trailer completion over the message box (CommitTrailerCompletion
+    /// .tsx): the active query (trailerAuthorQuery's context plus the
+    /// message it was computed on), or None when closed. The matched
+    /// message guards against a stale query after the text moved on.
+    trailer_query: Option<(TrailerQuery, String)>,
+    /// The authors the completion suggests (fetchLogUsers over
+    /// vcs_log_users): the history's `Name <email>` list.
+    trailer_authors: Vec<String>,
+    /// The completion list's highlighted row (the List's activeIndex).
+    trailer_selected: usize,
+    /// The authors fetch while the popup is open, kept so it is not dropped.
+    _trailer_load: Option<Task<()>>,
     /// The history rows of committed messages (messageHistory, commitStore.ts
     /// :272-280, localStorage in the reference): most recent first, capped at
     /// the reference's 20. In-memory this round like the reference's session
@@ -684,6 +698,23 @@ impl VcsToolWindow {
         cx.subscribe(&message, |_this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
+            }
+        })
+        .detach();
+        // The trailer completion's onChange/onSelectionChange pair
+        // (CommitTrailerCompletion.tsx:125-139): every edit re-derives the
+        // query at the caret. The kit has no selection-only event, so the
+        // shared Change subscription covers both.
+        cx.subscribe(&message, |this, _, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let text = this.message.read(cx).value().to_string();
+            let caret = this.message.read(cx).cursor();
+            this.trailer_query = commit::trailer_author_query(&text, caret).map(|q| (q, text));
+            this.trailer_selected = 0;
+            if this.trailer_query.is_some() {
+                this.load_trailer_authors(cx);
             }
         })
         .detach();
@@ -750,6 +781,10 @@ impl VcsToolWindow {
             checks_result: None,
             committed_anyway: false,
             _amend_load: None,
+            trailer_query: None,
+            trailer_authors: Vec::new(),
+            trailer_selected: 0,
+            _trailer_load: None,
             message_history: Vec::new(),
             history_open: false,
             history_watch: None,
@@ -1828,6 +1863,108 @@ impl VcsToolWindow {
         cx.notify();
     }
 
+    /// The trailer completion's suggestions for the open query
+    /// (matchTrailerAuthors over the loaded authors, CommitTrailerCompletion
+    /// .tsx:113-123): filtered and ranked, hidden when the typed text is one
+    /// author written out in full (the reference's `complete` guard).
+    fn trailer_suggestions(&self, cx: &App) -> Vec<TrailerAuthorSuggestion> {
+        let Some((query, message)) = &self.trailer_query else { return Vec::new() };
+        if self.message.read(cx).value().as_ref() != message.as_str() {
+            return Vec::new();
+        }
+        let suggestions = commit::match_trailer_authors(&self.trailer_authors, &query.query);
+        let typed = query.query.trim();
+        let complete = suggestions.len() == 1 && suggestions[0].author == typed;
+        if complete { Vec::new() } else { suggestions }
+    }
+
+    /// loadAuthors (CommitTrailerCompletion.tsx:95-104): the cached list
+    /// first, then one vcs_log_users fetch per open (fetchLogUsers).
+    fn load_trailer_authors(&mut self, cx: &mut Context<Self>) {
+        if self._trailer_load.is_some() {
+            return;
+        }
+        let host = ipc::host(cx);
+        self._trailer_load = Some(cx.spawn(async move |this, cx| {
+            let users = crate::history::ops::log_users(&host).await.unwrap_or_default();
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                this.trailer_authors = users;
+                this._trailer_load = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// accept (CommitTrailerCompletion.tsx:141-154): `" Name <email>"`
+    /// replaces the rest of the trailer line, the caret lands after it.
+    fn accept_trailer(&mut self, author: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((query, message)) = self.trailer_query.clone() else { return };
+        let (next, caret) = commit::apply_trailer_author(&message, &query, author);
+        let line = next[..caret].matches('\n').count() as u32;
+        let column = next[..caret].rfind('\n').map(|at| next[at + 1..caret].chars().count()).unwrap_or(caret) as u32;
+        self.message.update(cx, |state, cx| {
+            state.replace_all(next, window, cx);
+            state.set_cursor_position(gpui_kit::component::input::Position::new(line, column), window, cx);
+        });
+        self.trailer_query = None;
+        cx.notify();
+    }
+
+    /// The trailer list's navigation (listNavigate with wrap and the
+    /// reference's 8-row page, CommitTrailerCompletion.tsx:173-193): moves
+    /// the highlighted row while the popup is open, else the key
+    /// propagates to the box unchanged.
+    fn trailer_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let len = self.trailer_suggestions(cx).len();
+        if len == 0 {
+            cx.propagate();
+            return;
+        }
+        let active = self.trailer_selected.min(len - 1);
+        const MAX_ROWS: usize = 8;
+        let next = match key {
+            "down" => {
+                if active + 1 >= len {
+                    0
+                } else {
+                    active + 1
+                }
+            }
+            "up" => {
+                if active == 0 {
+                    len - 1
+                } else {
+                    active - 1
+                }
+            }
+            "pagedown" => (active + MAX_ROWS).min(len - 1),
+            "pageup" => active.saturating_sub(MAX_ROWS),
+            "home" => 0,
+            "end" => len - 1,
+            _ => {
+                cx.propagate();
+                return;
+            }
+        };
+        self.trailer_selected = next;
+        cx.notify();
+    }
+
+    /// Enter/Tab on the open popup (CommitTrailerCompletion.tsx:195-200):
+    /// the highlighted author goes into the trailer; a closed popup lets
+    /// the box keep the key (Enter starts the next line).
+    fn trailer_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trailer_query.is_none() {
+            cx.propagate();
+            return;
+        }
+        if let Some(s) = self.trailer_suggestions(cx).get(self.trailer_selected).cloned() {
+            self.accept_trailer(&s.author, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     /// The paths a row action applies to: the reference's selected rows
     /// reduced to the honest minimum - the panel's single activated row -
     /// filtered by side (staged rows for Unstage, unstaged ones for Stage).
@@ -2212,6 +2349,33 @@ impl VcsToolWindow {
             }
             cx.notify();
             return;
+        }
+        // The trailer completion's ctrl+space opener and Escape
+        // (CommitTrailerCompletion.tsx:156-169, 201-206): ctrl+space re-opens
+        // the list at the caret, Escape closes an open popup before the box
+        // sees the key.
+        if self.trailer_query.is_some() && event.keystroke.key == "escape" {
+            self.trailer_query = None;
+            self.trailer_selected = 0;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.alt
+            && event.keystroke.key == "space"
+        {
+            let text = self.message.read(cx).value().to_string();
+            let caret = self.message.read(cx).cursor();
+            if let Some(q) = commit::trailer_author_query(&text, caret) {
+                self.trailer_query = Some((q, text));
+                self.trailer_selected = 0;
+                self.load_trailer_authors(cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
         }
         if event.keystroke.key == "escape" {
             window.prevent_default();
@@ -2859,6 +3023,70 @@ impl VcsToolWindow {
                 )
             })
             .child(Textarea::new(&self.message).h(px(72.0)))
+            // The trailer author popup (CommitTrailerCompletion.tsx:215-257,
+            // CommitView.module.css .trailerPopup): min-width 240, at most 8
+            // rows of the 24px row height, the highlighted row accent-tinted
+            // with the matched characters stronger. Rendered in the footer's
+            // flow below the box like the history picker this round; the
+            // caret-anchored overlay rides the kit's positioner later.
+            .when(self.trailer_query.is_some(), |this| {
+                let suggestions = self.trailer_suggestions(cx);
+                if suggestions.is_empty() {
+                    return this;
+                }
+                let theme = self.theme.clone();
+                let spacing = IslandsTheme::SPACING;
+                let typography = IslandsTheme::TYPOGRAPHY;
+                let rows = suggestions.len().min(8);
+                this.child(
+                    div()
+                        .id("vcs-trailer-popup")
+                        .role(Role::ListBox)
+                        .aria_label(tx(cx, "Commit authors", &[]))
+                        .flex()
+                        .flex_col()
+                        .min_w(px(240.0))
+                        .max_h(px(rows as f32 * ROW_HEIGHT + 8.0))
+                        .overflow_y_scroll()
+                        .border_1()
+                        .border_color(theme.palette.border_popup)
+                        .rounded(px(IslandsTheme::RADIUS.popup))
+                        .py(px(spacing.one))
+                        .bg(theme.palette.bg_popup)
+                        .shadow(vec![gpui_kit::gpui::BoxShadow::new(
+                            px(0.),
+                            px(6.),
+                            theme.shadow_popup(),
+                        ).blur_radius(px(20.))])
+                        .children(suggestions.iter().enumerate().map(|(i, s)| {
+                            let selected = i == self.trailer_selected.min(suggestions.len() - 1);
+                            let author = s.author.clone();
+                            div()
+                                .id(SharedString::from(format!("vcs-trailer-row-{i}")))
+                                .role(Role::Button)
+                                .aria_label(author.clone())
+                                .flex()
+                                .items_center()
+                                .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                                .px(px(spacing.one))
+                                .h(px(ROW_HEIGHT))
+                                .when(selected, |s| s.bg(theme.accent().opacity(0.15)))
+                                .on_click({
+                                    let author = author.clone();
+                                    cx.listener(move |vcs, _: &ClickEvent, window, cx| {
+                                        vcs.trailer_selected = i;
+                                        vcs.accept_trailer(&author, window, cx);
+                                    })
+                                })
+                                .child(
+                                    Label::new(author.clone())
+                                        .font_family(typography.font_ui)
+                                        .text_size(px(typography.fs_tiny))
+                                        .text_color(if selected { theme.ink() } else { theme.ink_secondary() }),
+                                )
+                        })),
+                )
+            })
             // The included-changes legend (CommitView.tsx:1734-1748,
             // commitLegend.ts): one coloured chunk per kind, fs-small, the
             // reference's status row above the options.
@@ -3552,6 +3780,31 @@ impl Render for VcsToolWindow {
             .id("vcs-tool-window")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key))
+            // The trailer completion's onKeyDownFirst
+            // (CommitTrailerCompletion.tsx:156-210): while the popup is
+            // open, arrows, page keys, Home/End, Enter and Tab navigate or
+            // accept, Escape closes. Capture phase, so they win over the
+            // message box's own bindings before its bubble handlers run.
+            .capture_action::<MoveDown>(cx.listener(|this, _: &MoveDown, _, cx| this.trailer_key("down", cx)))
+            .capture_action::<MoveUp>(cx.listener(|this, _: &MoveUp, _, cx| this.trailer_key("up", cx)))
+            .capture_action::<MovePageDown>(
+                cx.listener(|this, _: &MovePageDown, _, cx| this.trailer_key("pagedown", cx)),
+            )
+            .capture_action::<MovePageUp>(cx.listener(|this, _: &MovePageUp, _, cx| this.trailer_key("pageup", cx)))
+            .capture_action::<MoveHome>(cx.listener(|this, _: &MoveHome, _, cx| this.trailer_key("home", cx)))
+            .capture_action::<MoveEnd>(cx.listener(|this, _: &MoveEnd, _, cx| this.trailer_key("end", cx)))
+            .capture_action::<Enter>(cx.listener(|this, action: &Enter, window, cx| {
+                if action.secondary {
+                    cx.propagate();
+                } else {
+                    this.trailer_accept(window, cx);
+                }
+            }))
+            // Tab inserts an inline indent in the box (IndentInline); while
+            // the popup is open it accepts instead, like the TS's Tab branch.
+            .capture_action::<gpui_kit::component::input::IndentInline>(cx.listener(
+                |this, _: &gpui_kit::component::input::IndentInline, window, cx| this.trailer_accept(window, cx),
+            ))
             .size_full()
             .flex()
             .flex_col()

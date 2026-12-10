@@ -705,6 +705,133 @@ pub async fn primary_repo(host: &Arc<ide_host::Host>) -> Option<PathBuf> {
     .unwrap_or(None)
 }
 
+/// The trailer completion context (commitTrailers.ts TrailerQuery):
+/// the caret sits after a supported trailer key at the start of the
+/// current line. Offsets are character counts, like the kit's positions
+/// are for these ASCII keys and addresses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrailerQuery {
+    /// Offset right after the `:` where `" Name <email>"` is inserted.
+    pub replace_from: usize,
+    /// End of the current line (exclusive of `\n`).
+    pub replace_to: usize,
+    /// Text typed after the trailer prefix and optional spaces, to the caret.
+    pub query: String,
+}
+
+/// The trailer keys TRAILER_PREFIX_RE matches (commitTrailers.ts:1): each
+/// case-insensitively, a colon and optional spaces after it.
+const TRAILER_PREFIXES: [&str; 5] = ["co-authored-by:", "signed-off-by:", "reviewed-by:", "acked-by:", "tested-by:"];
+
+/// trailerAuthorQuery (commitTrailers.ts:24): the completion context when
+/// the caret sits after a supported trailer key at the start of the current
+/// line, else None.
+pub fn trailer_author_query(text: &str, caret: usize) -> Option<TrailerQuery> {
+    let units: Vec<char> = text.chars().collect();
+    let safe_caret = caret.min(units.len());
+    let line_start = units[..safe_caret].iter().rposition(|&c| c == '\n').map_or(0, |at| at + 1);
+    let line_end = units[safe_caret..].iter().position(|&c| c == '\n').map_or(units.len(), |at| safe_caret + at);
+    let before: String = units[line_start..safe_caret].iter().collect();
+    let lower = before.to_lowercase();
+    for key in TRAILER_PREFIXES {
+        let Some(after) = lower.strip_prefix(key) else { continue };
+        let prefix_len = key.len() + after.len() - after.trim_start().len();
+        return Some(TrailerQuery {
+            replace_from: line_start + key.len(),
+            replace_to: line_end,
+            query: before.chars().skip(prefix_len).collect(),
+        });
+    }
+    None
+}
+
+/// applyTrailerAuthor (commitTrailers.ts:51): inserts `" author"` right
+/// after the trailer's colon, replacing the rest of that line. Offsets in
+/// character counts, like the query they come from.
+pub fn apply_trailer_author(text: &str, target: &TrailerQuery, author: &str) -> (String, usize) {
+    let units: Vec<char> = text.chars().collect();
+    let from = target.replace_from.min(units.len());
+    let to = target.replace_to.max(from).min(units.len());
+    let insert: Vec<char> = format!(" {author}").chars().collect();
+    let next: String = units[..from].iter().chain(insert.iter()).chain(units[to..].iter()).collect();
+    let caret = from + insert.len();
+    (next, caret)
+}
+
+/// One ranked suggestion (TrailerAuthorSuggestion): the author and the
+/// matched character indices for the highlight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrailerAuthorSuggestion {
+    pub author: String,
+    pub matched: Vec<usize>,
+}
+
+/// wordMatch (match.ts:33): substring, else word/camel-hump starts, no
+/// subsequence fallback. Char indices, like the shell's fuzzy_match.
+fn word_match(text: &str, query: &str) -> Option<Vec<usize>> {
+    if query.is_empty() {
+        return Some(Vec::new());
+    }
+    let t = text.to_lowercase();
+    let q = query.to_lowercase();
+    if let Some(at) = t.find(&q) {
+        let start = t[..at].chars().count();
+        return Some((0..q.chars().count()).map(|i| start + i).collect());
+    }
+    let mut out: Vec<usize> = Vec::new();
+    let wanted: Vec<char> = q.chars().collect();
+    let mut last: Option<char> = None;
+    for (ci, c) in text.chars().enumerate() {
+        let lower = c.to_lowercase().next().unwrap_or(c);
+        let idx = out.len();
+        let adjacent = out.last() == Some(&(ci.saturating_sub(1)));
+        let word_start = last.is_none_or(|p| [' ', '_', '-', '.', '/', '\\', ':'].contains(&p))
+            || (c.is_uppercase() && !last.unwrap_or(' ').is_uppercase());
+        if lower == wanted[idx] && (idx == 0 && (ci == 0 || word_start) || idx > 0 && (adjacent || word_start)) {
+            out.push(ci);
+            if out.len() == wanted.len() {
+                return Some(out);
+            }
+        }
+        last = Some(c);
+    }
+    None
+}
+
+/// matchTrailerAuthors (commitTrailers.ts:61): deduplicates and sorts the
+/// history's authors, filters and ranks them for the query. A query typed
+/// out in full keeps its single exact match (the caller hides the list).
+pub fn match_trailer_authors(authors: &[String], query: &str) -> Vec<TrailerAuthorSuggestion> {
+    let q = query.trim();
+    let mut unique: Vec<&str> = authors.iter().map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if q.is_empty() {
+        return unique
+            .into_iter()
+            .map(|a| TrailerAuthorSuggestion { author: a.to_string(), matched: Vec::new() })
+            .collect();
+    }
+    let mut ranked: Vec<(TrailerAuthorSuggestion, u8)> = Vec::new();
+    for author in unique {
+        let Some(matched) = word_match(author, q) else { continue };
+        let lower_author = author.to_lowercase();
+        let lower_query = q.to_lowercase();
+        let rank = if lower_author.starts_with(&lower_query) {
+            0
+        } else if lower_author.contains(&lower_query) {
+            1
+        } else if matched.first() == Some(&0) {
+            2
+        } else {
+            3
+        };
+        ranked.push((TrailerAuthorSuggestion { author: author.to_string(), matched }, rank));
+    }
+    ranked.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.author.cmp(&b.0.author)));
+    ranked.into_iter().map(|(s, _)| s).collect()
+}
+
 /// Runs the commit on the host runtime like the other VCS ops: `vcs_commit`
 /// with the plan folded into the options (selectionOf, commitSelection.ts),
 /// the primary repository's root as the repo (the port opens one project),
@@ -1128,5 +1255,61 @@ mod tests {
     #[test]
     fn post_commit_tests_key_matches_the_reference() {
         assert_eq!(POST_COMMIT_TESTS_NOTIFICATION_KEY, "vcs.postCommitTests");
+    }
+
+    #[test]
+    fn trailer_query_matches_after_supported_keys() {
+        // commitTrailers.ts: the five keys, case-insensitive, spaces after
+        // the colon fold into nothing, other lines give no query.
+        let text = "Subject\n\nCo-Authored-By: al";
+        let q = trailer_author_query(text, text.len()).unwrap();
+        assert_eq!(q.replace_from, "Subject\n\nCo-Authored-By:".len());
+        assert_eq!(q.replace_to, text.len());
+        assert_eq!(q.query, "al");
+        assert!(trailer_author_query("x Co-Authored-By: al", 17).is_none());
+        assert!(trailer_author_query("Note: al", 8).is_none());
+        let spaced = "Signed-off-by:   al";
+        let q = trailer_author_query(spaced, spaced.len()).unwrap();
+        assert_eq!(q.query, "al");
+    }
+
+    #[test]
+    fn apply_trailer_author_replaces_the_rest_of_the_line() {
+        let text = "Subject\n\nCo-Authored-By: partial";
+        let q = trailer_author_query(text, text.len()).unwrap();
+        let (next, caret) = apply_trailer_author(text, &q, "Al <al@example.com>");
+        assert_eq!(next, "Subject\n\nCo-Authored-By: Al <al@example.com>");
+        assert_eq!(caret, next.len());
+    }
+
+    #[test]
+    fn trailer_authors_dedupe_rank_and_hide_the_full_match() {
+        let authors = vec![
+            "Bob <b@x>".to_string(),
+            " Alice <a@x> ".to_string(),
+            "Alice <a@x>".to_string(),
+            "Ada Lovelace".to_string(),
+            String::new(),
+        ];
+        // Empty query: the sorted deduped list, no highlight.
+        let all = match_trailer_authors(&authors, "");
+        assert_eq!(
+            all.iter().map(|s| s.author.as_str()).collect::<Vec<_>>(),
+            ["Ada Lovelace", "Alice <a@x>", "Bob <b@x>"]
+        );
+        assert!(all.iter().all(|s| s.matched.is_empty()));
+        // Prefix beats substring, both ahead of word-start humps.
+        let ranked = match_trailer_authors(&authors, "ali");
+        assert_eq!(ranked[0].author, "Alice <a@x>");
+        assert_eq!(ranked[0].matched, vec![0, 1, 2]);
+        // Hump initials match word starts (Ada's L); email separators like
+        // `<` and `@` are not word starts, matching match.ts isWordStart.
+        let hump = match_trailer_authors(&authors, "al");
+        assert_eq!(hump[0].author, "Alice <a@x>");
+        assert_eq!(hump[1].author, "Ada Lovelace");
+        assert_eq!(hump[1].matched, vec![0, 4]);
+        assert!(match_trailer_authors(&authors, "bx").is_empty());
+        // No match: nothing to show.
+        assert!(match_trailer_authors(&authors, "zz").is_empty());
     }
 }
