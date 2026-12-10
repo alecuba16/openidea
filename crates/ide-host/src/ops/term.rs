@@ -3,6 +3,7 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
 use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
+use std::sync::Arc;
 
 mod images;
 
@@ -46,10 +47,9 @@ pub async fn term_spawn(
         .ok()
         .filter(|p| p.is_trusted())
         .and_then(|p| ide_sdk::apply::terminal_activation(&p.root, &p.settings.effective(), &shell));
-    let key = host.owner_window(window).to_owned();
     let info = host.terminals.spawn(
         options,
-        key,
+        (host.owner_window(window).to_owned(), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
@@ -128,7 +128,7 @@ pub async fn spawn_ssh(
         size,
         Box::new(SshTerminal(input)),
         output,
-        host.owner_window(window).to_owned(),
+        (host.owner_window(window).to_owned(), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| on_output(chunk)),
     )
@@ -173,10 +173,31 @@ pub fn term_kill(host: &Host, id: TerminalId) -> IdeResult<()> {
     host.terminals.kill(id)
 }
 
+/// This window stops showing terminal `id` because it leaves the project: the terminal ends
+/// unless the project stays open in another window, which can still show it. The window may
+/// already show another project (or none) when it says so. (TS 3b9a8ee5f ide-host/src/ops/term.rs;
+/// one project per window here, so a shared project never holds it and release ends the PTY.)
+#[command(trust = always)]
+pub fn term_release(host: &Host, window: &str, id: TerminalId) -> IdeResult<()> {
+    let owner = host.owner_window(window);
+    let shared = host.terminals.key_of(id).is_some_and(|key| {
+        host.projects().iter().any(|p| {
+            _ = key;
+            host.project(owner).is_ok_and(|open| Arc::ptr_eq(p, &open)) && host.windows().iter().any(|w| w != owner)
+        })
+    });
+    if shared {
+        host.terminals.drop_viewer_of(id, owner);
+        Ok(())
+    } else {
+        host.terminals.kill(id)
+    }
+}
+
 /// Live terminal sessions of this window, for reattaching after a reconnect.
 #[command(trust = always)]
 pub async fn term_list(host: &Host, window: &str) -> Vec<TerminalSessionInfo> {
-    host.terminals.list_key(host.owner_window(window))
+    host.terminals.list_key(host.owner_window(window), host.owner_window(window))
 }
 
 /// Reattaches to an existing terminal session `id`, returning its buffered output
@@ -193,6 +214,7 @@ pub async fn term_attach(
     let key = host.owner_window(window);
     host.terminals.reattach(
         id,
+        key,
         key,
         cols,
         rows,
@@ -251,6 +273,7 @@ ide_command::domain!(
     term_is_busy,
     term_kill,
     term_list,
+    term_release,
     term_resize,
     term_spawn,
     term_store_image,
