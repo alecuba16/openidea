@@ -1279,6 +1279,7 @@
   "Evaluate in the debug console": "Evaluate in the debug console",
   "Threads & Variables": "Threads & Variables",
   "Loading the conversation timed out. Try again.": "Loading the conversation timed out. Try again.",
+  "Loading agents timed out. Try again.": "Loading agents timed out. Try again.",
   "Couldn't load the conversation: {0}": "Couldn't load the conversation: {0}",
   "Astro Language Server": "Astro Language Server",
   "Astro Language Server needs Node.js. Install it or select its executable in Settings › Languages & Frameworks › JavaScript Runtime.": "Astro Language Server needs Node.js. Install it or select its executable in Settings › Languages & Frameworks › JavaScript Runtime.",
