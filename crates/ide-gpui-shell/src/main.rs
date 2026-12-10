@@ -283,6 +283,9 @@ struct Shell {
     /// VCS fallback menu).
     run_more_menu: Option<Entity<gpui_kit::component::menu::PopupMenu>>,
     run_more_menu_at: gpui_kit::Point<gpui_kit::Pixels>,
+    /// The in-flight Source Link fetch (openFrame state.ts:1411 cancels
+    /// the previous one before a new frame's fetch starts).
+    debug_source_fetch: Option<ide_core::RequestId>,
     /// StripeMore's popup (ToolWindows.tsx:460-505): the tool windows
     /// without a stripe button, one row each, click runs the same
     /// `toolwindow.<id>` action the window's shortcut would.
@@ -27998,10 +28001,57 @@ impl Shell {
             // dispatch; the selected frame is the drain's target).
             A::DebugJumpToSource => {
                 let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
-                let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
-                let Some(location) = frame.location() else { return };
+                let (source_url, location) = {
+                    let Some(frame) = debug.read(cx).paused_session().and_then(|s| s.selected_frame()) else { return };
+                    let Some(location) = frame.location() else { return };
+                    (frame.source_url.clone(), location)
+                };
                 self.show_bottom_window(BottomWindow::Debug, window, cx);
-                self.open_editor_at(location.path, location.line, 0, window, cx);
+                // openFrame (state.ts:1411-1413): every jump cancels a fetch
+                // still running, before the local-path early return.
+                if let Some(previous) = self.debug_source_fetch.take() {
+                    ipc::host(cx).cancel_request(previous);
+                }
+                // Source Link (openFrame state.ts:1401): the cache file the frame's
+                // URL names is downloaded first when missing.
+                let Some(url) = source_url.filter(|_| !location.path.exists()) else {
+                    self.open_editor_at(location.path, location.line, 0, window, cx);
+                    return;
+                };
+                let host = ipc::host(cx);
+                let request = ide_core::RequestId::next();
+                self.debug_source_fetch = Some(request);
+                let window_name = debugger::breakpoints::MAIN_WINDOW.to_owned();
+                let line = location.line;
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = ide_host::ops::debug::debug_fetch_source(&host, &window_name, request, url).await;
+                    // openFrame (state.ts:1436): a superseded fetch drops its
+                    // late completion, whatever it carries.
+                    if this
+                        .update_in(cx, |shell, _, _| shell.debug_source_fetch.is_some_and(|r| r == request))
+                        .unwrap_or(false)
+                    {
+                        this.update_in(cx, move |shell, window, cx| {
+                            shell.debug_source_fetch = None;
+                            match result {
+                                Ok(fetched) => shell.open_editor_at(fetched, line, 0, window, cx),
+                                // openFrame (state.ts:1429) shows why the source did not open;
+                                // cancelled fetches stay silent (a newer frame owns the open).
+                                Err(e) if e.kind != ide_core::error::ErrorKind::Cancelled => {
+                                    ide_gpui_shell::notifications::notify(
+                                        NotificationLevel::Error,
+                                        &e.to_string(),
+                                        None,
+                                    );
+                                    cx.notify();
+                                }
+                                Err(_) => {}
+                            }
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
             }
             // debug.reloadChangedClasses (actions.ts:836): HotSwap on the
             // live session, debug_redefine_classes (ops/debug.rs:896).
@@ -32841,6 +32891,7 @@ fn main() {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_source_fetch: None,
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,
@@ -34008,6 +34059,7 @@ mod tests {
             statusbar_more_hidden: Vec::new(),
             run_more_menu: None,
             run_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            debug_source_fetch: None,
             stripe_more_menu: None,
             markdown_pane: None,
             notebook_pane: None,

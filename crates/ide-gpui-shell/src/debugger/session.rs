@@ -116,6 +116,9 @@ pub struct FrameRow {
     /// The frame's program counter (DAP `instructionPointerReference`),
     /// the Disassembly view's read anchor (`debug_disassemble`).
     pub instruction_pointer: Option<String>,
+    /// `path` is a cache file downloaded from this Source Link URL first
+    /// (`debug_fetch_source`, state.ts:1428).
+    pub source_url: Option<String>,
 }
 
 /// A frame's source position to open, the `revealFrame` argument shape
@@ -148,6 +151,7 @@ pub fn frame_row(frame: &StackFrame) -> FrameRow {
         column: frame.column,
         subtle: frame.presentation_hint.as_deref() == Some("subtle"),
         instruction_pointer: frame.instruction_pointer_reference.clone(),
+        source_url: frame.source_url.clone(),
     }
 }
 
@@ -945,6 +949,7 @@ mod tests {
             column: 4,
             presentation_hint: Some("subtle".into()),
             instruction_pointer_reference: None,
+            source_url: None,
         };
         let row = frame_row(&frame);
         assert_eq!(row.line, 25, "0-based, the IPC rule");
@@ -1067,6 +1072,7 @@ mod tests {
             column: 0,
             subtle: false,
             instruction_pointer: None,
+            source_url: None,
         }
     }
 
