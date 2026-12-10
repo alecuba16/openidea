@@ -1810,3 +1810,82 @@ async fn url_repository_root_resolves_the_repos_url() {
     let root = svn::svn_url_repository_root(&host, "main", ide_core::RequestId::next(), trunk).await.unwrap();
     assert_eq!(root, fx.url);
 }
+
+/// svn_checkout runs host-side (clone.rs run_clone_task): closing the dialog
+/// with vcs_clone_background keeps it going, reports progress through
+/// IdeEvent::Task and finishes with IdeEvent::CloneFinished (svn.rs:1901).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkout_continues_in_background_after_closing_dialog_and_project_window() {
+    let Some(fx) = fixture() else { return };
+    let events = Arc::new(parking_lot::Mutex::new(Vec::<ide_core::IdeEvent>::new()));
+    let sink_events = events.clone();
+    let sink: ide_core::SharedSink = Arc::new(move |e: ide_core::IdeEvent| sink_events.lock().push(e));
+    let mut cfg = common::host_config(&fx.base);
+    cfg.sink_for = Box::new(move |_| sink.clone());
+    let host = Arc::new(ide_host::Host::new(cfg).with_subversion(false));
+    let root = fx.checkout("open");
+    let real = which("svn").unwrap();
+    let started = fx.base.join("checkout-started");
+    let release = fx.base.join("checkout-release");
+    let svn = script(
+        &fx.base,
+        "gated-checkout-svn",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *checkout*) touch '{}'; while [ ! -f '{}' ]; do sleep 0.02; done;; esac\nexec '{}' \"$@\"\n",
+            started.display(),
+            release.display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    host.open_project("main", &root).unwrap();
+
+    let co_dir = fx.base.join("bg-co");
+    let request = ide_core::RequestId::next();
+    let checkout = tokio::spawn({
+        let host = host.clone();
+        let url = format!("{}/trunk", fx.url);
+        let dest = co_dir.clone();
+        async move {
+            svn::svn_checkout(
+                &host,
+                "main",
+                request,
+                url,
+                dest,
+                ide_host::ops::Channel::new(|_: String| {}),
+                None,
+                None,
+                None,
+            )
+            .await
+        }
+    });
+
+    until("svn checkout started", || started.exists()).await;
+    until("active checkout task", || !host.active_tasks().is_empty()).await;
+    assert_eq!(host.active_tasks()[0].title, "Checking out");
+    ide_host::ops::vcs::commands::vcs_clone_background(&host, request);
+    checkout.await.unwrap().unwrap();
+    host.close_project("main");
+    std::fs::write(&release, "").unwrap();
+
+    until("background clone finished", || {
+        events.lock().iter().any(|e| {
+            matches!(
+                e,
+                ide_core::IdeEvent::CloneFinished { request: r, cancelled: false, error: None, .. } if *r == request
+            )
+        })
+    })
+    .await;
+    assert!(co_dir.join(".svn").exists());
+    assert!(host.active_tasks().is_empty());
+}

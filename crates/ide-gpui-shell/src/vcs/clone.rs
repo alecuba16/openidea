@@ -227,6 +227,18 @@ impl CloneOverlay {
         cx.notify();
     }
 
+    /// Run in Background (clone.tsx:415 moveToBackground): the clone keeps
+    /// running host-side; the overlay closes without cancelling it.
+    pub fn move_to_background(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.request.take() {
+            self._drain = None;
+            self.view = CloneView::Form;
+            ide_host::ops::vcs::vcs_clone_background(&self.host, request);
+        }
+        cx.emit(CloneEvent::Closed);
+        cx.notify();
+    }
+
     /// `vcs.createRepository` (Get from VCS › Create): the OS folder
     /// picker, then `vcs_init` on it.
     pub fn create_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,7 +285,11 @@ impl CloneOverlay {
         match event.keystroke.key.as_ref() {
             "escape" => {
                 cx.stop_propagation();
-                self.cancel(cx);
+                if self.request.is_some() {
+                    self.move_to_background(cx);
+                } else {
+                    self.cancel(cx);
+                }
             }
             "enter" => {
                 cx.stop_propagation();
@@ -323,6 +339,16 @@ impl CloneOverlay {
 
     pub fn uitest_cancel(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
+    }
+
+    pub fn uitest_background(&mut self, cx: &mut Context<Self>) {
+        self.move_to_background(cx);
+    }
+
+    /// Whether the running clone runs host-side only (moved to the
+    /// background; the row no longer shows and Esc closes).
+    pub fn uitest_is_backgrounded(&self) -> bool {
+        self.request.is_none() && self.view == CloneView::Running
     }
 }
 
@@ -484,6 +510,30 @@ impl Render for CloneOverlay {
                                         .flex_none()
                                         .justify_end()
                                         .gap(px(spacing.one))
+                                        .when(running, |footer| {
+                                            footer.child(
+                                                div()
+                                                    .id("clone-background")
+                                                    .role(Role::Button)
+                                                    .tab_index(0)
+                                                    .aria_label(tx.tx("Run in Background", &[]))
+                                                    .h(px(ROW_HEIGHT))
+                                                    .flex()
+                                                    .items_center()
+                                                    .px(px(spacing.one))
+                                                    .rounded(px(IslandsTheme::RADIUS.small))
+                                                    .hover(|s| s.bg(theme.palette.bg_stripe_hover))
+                                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                                        this.move_to_background(cx);
+                                                    }))
+                                                    .child(
+                                                        Label::new(tx.tx("Run in Background", &[]))
+                                                            .font_family(typography.font_ui)
+                                                            .text_size(px(typography.fs_small))
+                                                            .text_color(theme.ink_secondary()),
+                                                    ),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id("clone-submit")
