@@ -13714,5 +13714,6 @@
   "Members at once": "同时运行的成员数",
   "Check Agents": "检查 Agent",
   "No agent found": "没有找到 Agent",
-  "Coordinator's or Agent's Default": "跟随协调者或 Agent 的默认值"
+  "Coordinator's or Agent's Default": "跟随协调者或 Agent 的默认值",
+  "Show Color Picker": "显示颜色选择器"
 }

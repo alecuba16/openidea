@@ -1332,6 +1332,28 @@ impl ProjectTree {
         cx.notify();
     }
 
+    /// tree.scrollToCenter (toolwindows/actions.ts:282, Tree.tsx
+    /// centerSelection): put the selected row in the middle of the
+    /// viewport. A row above the fold scrolls down so selection and
+    /// viewport centers meet; a short list clamps at the top, like the
+    /// TS centerIfPossible branch.
+    pub fn scroll_selection_to_center(&mut self, cx: &mut Context<Self>) {
+        let rows = self.model.visible_rows();
+        let Some(path) = self.selected.clone() else { return };
+        let Some(index) = self.model.index_of(&rows, &path) else { return };
+        let viewport = self.scroll_handle.bounds();
+        if viewport.size.height <= px(0.) {
+            return;
+        }
+        let half_row = px(ROW_HEIGHT) / 2.;
+        let row_top = viewport.origin.y + px(ROW_HEIGHT * index as f32);
+        let target = row_top - viewport.size.height / 2. + half_row;
+        let top = viewport.origin.y;
+        self.scroll_handle
+            .set_offset(gpui_kit::gpui::point(px(0.), target.min(top).max(top - self.scroll_handle.max_offset().y)));
+        cx.notify();
+    }
+
     /// The copied text of one copy-path kind (actions.ts copyPaths):
     /// "absolute", "relative" (from content root), "name".
     pub fn copy_paths_text(&self, kind: &str, path: &Path) -> Option<String> {
