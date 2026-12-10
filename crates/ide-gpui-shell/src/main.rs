@@ -4203,6 +4203,18 @@ impl Shell {
                     bookmarks.update(cx, |_, cx| cx.notify());
                 }
             }
+            // The exception breakpoint intention's accepted row: the
+            // provider already wrote the class entry into the shared store,
+            // so the shell answers exactly like the breakpoints dialog's
+            // class rows (exceptionBreakpointIntention.ts's run →
+            // scheduleSync, exceptionClasses.ts:81-93).
+            EditorPaneEvent::ExceptionClassChanged => {
+                shell.sync_debug_classes(window, cx);
+                let debug = if let ShellState::Ready { debug, .. } = &shell.state { Some(debug.clone()) } else { None };
+                if let Some(debug) = debug {
+                    shell.refresh_breakpoints_dialog(&debug, window, cx);
+                }
+            }
             // npmGutter.ts's marker click: the pane resolved the script, the
             // shell starts the run through the same path Run Anything uses
             // (run_temporary), or the debug pane's start when the click

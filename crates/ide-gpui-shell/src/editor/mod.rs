@@ -11,6 +11,7 @@ pub mod dependency_versions;
 pub mod diagnostics_render;
 pub mod doc_history;
 pub mod documentation_window;
+pub mod exception_breakpoint;
 pub mod find_strip;
 pub mod folding;
 pub mod goto_definition;
@@ -713,6 +714,11 @@ pub enum EditorPaneEvent {
     /// the shared list; the shell refreshes its surfaces off the same
     /// store, the event only carries the notify.
     BookmarksChanged,
+    /// The exception breakpoint intention's accepted row
+    /// (exceptionBreakpointIntention.ts's run): the pane's provider wrote
+    /// the class entry; the shell runs the class sync and refreshes the
+    /// breakpoints dialog, the same answer the dialog's class rows get.
+    ExceptionClassChanged,
     /// The blame popup's Annotate at Revision… row (blame.ts's contextmenu
     /// entry, annotateFileRevision): the shell opens the file revision
     /// chooser in Annotate mode over this pane's file.
@@ -1612,6 +1618,27 @@ impl EditorPane {
                 });
                 if read_only {
                     editor.update(cx, |state, cx| state.set_readonly(true, cx));
+                }
+                // exceptionBreakpointIntention.ts: IDEA's
+                // Create/Enable/Disable exception breakpoint row joins the
+                // same menu. Java only (the TS gates the language at the
+                // extension, :66), and only for synced docs (an unsynced
+                // file has no server to name the class). Registered after
+                // the entity exists because the accepted row announces
+                // itself through the pane's event channel.
+                if sync.is_some() && doc.language.as_str() == "java" {
+                    let pane = cx.entity();
+                    editor.update(cx, |state, _| {
+                        state.lsp_mut().code_action_providers.push(
+                            exception_breakpoint::HostExceptionBreakpointProvider::new(
+                                self.host.clone(),
+                                self.runtime.clone(),
+                                doc.id,
+                                self.breakpoints.clone(),
+                                pane,
+                            ),
+                        );
+                    });
                 }
                 // Gutter marks, diagnostics.ts gutter decorations: the kit
                 // asks the provider for the visible rows every frame; the pane
