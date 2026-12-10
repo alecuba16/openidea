@@ -149,6 +149,7 @@
   "Comparisons against a revision are not available in this build yet": "Comparisons against a revision are not available in this build yet",
   "Configure Subversion Branches": "Configure Subversion Branches",
   "Could not open Git log": "Could not open Git log",
+  "Could not open tool window": "Could not open tool window",
   "Current": "Current",
   "Delete Branch": "Delete Branch",
   "Diff Settings": "Diff Settings",

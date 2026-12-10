@@ -8362,6 +8362,7 @@
   "Selected paths": "已选路径",
   "Open Git Log": "打开 Git 日志",
   "Could not open Git log": "无法打开 Git 日志",
+  "Could not open tool window": "无法打开工具窗口",
   "Search repository files": "搜索仓库文件",
   "Repository files": "仓库文件",
   "Open Revision in Editor": "在编辑器中打开修订版本",

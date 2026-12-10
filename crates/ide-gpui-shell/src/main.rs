@@ -746,6 +746,14 @@ struct Shell {
     /// The Jupyter Variables tool window shell (z6-36), built on first
     /// show.
     jupyter_window: Option<Entity<ide_gpui_shell::jupyter::JupyterVariablesPane>>,
+    /// View modes per tool window id (store.ts viewModes): the detached
+    /// ones keep their own OS window below. Defaults are implicit
+    /// (`viewModes[id] ?? "dockPinned"`).
+    tool_window_view_modes: std::collections::HashMap<String, ide_gpui_shell::detached::ToolWindowViewMode>,
+    /// One detached host per tool window id (DetachedToolWindow.tsx's
+    /// surface, one per `mode` prop instance): the pane entity is
+    /// borrowed, re-docking keeps its state.
+    detached_tool_windows: std::collections::HashMap<String, Entity<ide_gpui_shell::detached::DetachedToolWindow>>,
     /// The closed-tabs ring behind editor.reopenClosedTab (tabs.rs
     /// ClosedTabs, tabs.ts:50 MAX_CLOSED).
     closed_tabs: ide_gpui_shell::tabs::ClosedTabs,
@@ -3943,6 +3951,223 @@ impl Shell {
             _ => self.show_bottom_window(window_id, window, cx),
         }
         cx.notify();
+    }
+
+    /// store.ts's `viewModeOf` read (`viewModes[id] ?? "dockPinned"`).
+    fn tool_window_view_mode(&self, id: &str) -> ide_gpui_shell::detached::ToolWindowViewMode {
+        self.tool_window_view_modes.get(id).copied().unwrap_or_default()
+    }
+
+    /// setToolWindowViewMode (store.ts:263-278): remembers the mode and
+    /// moves the window between the dock and its own OS window. The
+    /// docked modes release the detached host (the window closes, the
+    /// pane stays the shell's entity); the detached modes spawn it when
+    /// absent. The TS opens an HTML child window and falls back to the
+    /// dock with the "Could not open tool window" warning when it cannot
+    /// (DetachedToolWindow.tsx:91-98); the same failure path runs here
+    /// when the OS window cannot open.
+    fn set_tool_window_view_mode(
+        &mut self,
+        id: &str,
+        mode: ide_gpui_shell::detached::ToolWindowViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tool_window_view_mode(id) == mode {
+            return;
+        }
+        if mode == ide_gpui_shell::detached::ToolWindowViewMode::DockPinned {
+            // store.ts:267 dockPinned deletes the entry (the default
+            // again).
+            self.tool_window_view_modes.remove(id);
+        } else {
+            self.tool_window_view_modes.insert(id.to_string(), mode);
+        }
+        let detached_now = mode.is_detached();
+        let had_window = self.detached_tool_windows.contains_key(id);
+        if detached_now && !had_window {
+            // store.ts:275 `visible[slot] = null`: the dock slot empties
+            // while the pane lives in its own window.
+            let window_id = Self::bottom_window_of_id(id);
+            if self.bottom_window.is_some_and(|active| Some(active) == window_id) {
+                self.bottom_window = None;
+            }
+            self.open_detached_tool_window(id, mode, window, cx);
+        } else if !detached_now && had_window {
+            // The re-dock: the dock shows the pane again (the pane was
+            // only borrowed) and the OS window's host is dropped.
+            self.detached_tool_windows.remove(id);
+        }
+        cx.notify();
+    }
+
+    /// The bottom window a tool window id names, when it is a real
+    /// single-pane window (composite surfaces like Git stay docked; the
+    /// reference lists the same ids in `slotOf`, store.ts:73-76).
+    fn bottom_window_of_id(id: &str) -> Option<BottomWindow> {
+        match id {
+            "find" => Some(BottomWindow::Find),
+            "run" => Some(BottomWindow::Run),
+            "problems" => Some(BottomWindow::Problems),
+            "todo" => Some(BottomWindow::Todo),
+            "terminal" => Some(BottomWindow::Terminal),
+            "pythonConsole" => Some(BottomWindow::PythonConsole),
+            "pythonPackages" => Some(BottomWindow::PythonPackages),
+            "unitTests" => Some(BottomWindow::UnitTests),
+            "databaseOutput" => Some(BottomWindow::DatabaseOutput),
+            _ => None,
+        }
+    }
+
+    /// The tool window id of the dock's visible window (the inverse of
+    /// `bottom_window_of_id`, the id `viewModeTarget` resolves when the
+    /// action runs without an arg).
+    fn bottom_window_id_of(&self, window_id: BottomWindow) -> String {
+        match window_id {
+            BottomWindow::Find => "find",
+            BottomWindow::Run => "run",
+            BottomWindow::Problems => "problems",
+            BottomWindow::Todo => "todo",
+            BottomWindow::Terminal => "terminal",
+            BottomWindow::PythonConsole => "pythonConsole",
+            BottomWindow::PythonPackages => "pythonPackages",
+            BottomWindow::UnitTests => "unitTests",
+            BottomWindow::DatabaseOutput => "databaseOutput",
+            _ => "",
+        }
+        .to_string()
+    }
+
+    /// The stripe label of a tool window id (the TS contribution title,
+    /// the detached window's own document title).
+    fn tool_window_title(id: &str) -> &'static str {
+        match id {
+            "find" => "Find",
+            "run" => "Run",
+            "problems" => "Problems",
+            "todo" => "TODO",
+            "terminal" => "Terminal",
+            "pythonConsole" => "Python Console",
+            "pythonPackages" => "Python Packages",
+            "unitTests" => "Unit Tests",
+            "databaseOutput" => "Database Output",
+            _ => "Tool Window",
+        }
+    }
+
+    /// DetachedToolWindow.tsx's effect: spawn the OS window hosting the
+    /// borrowed pane. The `failed` path (ts:91-98) re-docks and warns
+    /// with the catalog key; the TS timeout arm (10s without the child
+    /// root) cannot happen here, gpui's open_window is synchronous.
+    fn open_detached_tool_window(
+        &mut self,
+        id: &str,
+        mode: ide_gpui_shell::detached::ToolWindowViewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(window_id) = Self::bottom_window_of_id(id) else {
+            // A window the dock cannot show single-pane (or an unknown
+            // id): the same failure path as the TS's blocked popup.
+            self.tool_window_view_modes.remove(id);
+            let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Warning,
+                &tx.tx(ide_gpui_shell::detached::COULD_NOT_OPEN, &[]),
+                None,
+            );
+            return;
+        };
+        // The pane must exist before it is borrowed (ensure_bottom_pane's
+        // first-show rule); a detached spawn of a never-shown window
+        // shows it first, like the TS mode switch on a stripe id.
+        self.ensure_bottom_pane(window_id, window, cx);
+        let Some(pane) = self.bottom_pane_entity(window_id) else {
+            self.tool_window_view_modes.remove(id);
+            let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+            ide_gpui_shell::notifications::notify(
+                ide_gpui_shell::notifications::NotificationLevel::Warning,
+                &tx.tx(ide_gpui_shell::detached::COULD_NOT_OPEN, &[]),
+                None,
+            );
+            return;
+        };
+        let title = Self::tool_window_title(id);
+        // The TS window label (`toolwindow-<owner>-<serial>`); float and
+        // window share one host per id (the second mode switch while
+        // detached just keeps the existing window, store.ts:263's
+        // same-mode return above).
+        let _ = mode;
+        let result = gpui_kit::open_window(
+            ide_gpui_shell::detached::DetachedToolWindow::window_options(title),
+            cx,
+            |window, cx| {
+                let host: Entity<ide_gpui_shell::detached::DetachedToolWindow> =
+                    cx.new(|cx| ide_gpui_shell::detached::DetachedToolWindow::new(title, pane, cx));
+                // WINDOW_DESTROYED (ts:114-120): the OS close button is
+                // the hide the TS runs there. The should-close hook
+                // fires before the window goes away, so the host still
+                // emits; the event lands on the shell through the action
+                // queue (the detached window holds no Shell context).
+                let closing = host.downgrade();
+                let closed_id = id.to_string();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    let _ = closing.update(cx, |host, cx| {
+                        cx.emit(ide_gpui_shell::detached::DetachedToolWindowEvent::Closed(closed_id.clone()));
+                    });
+                    true
+                });
+                cx.subscribe(&host, |_, event: &ide_gpui_shell::detached::DetachedToolWindowEvent, _| match event {
+                    ide_gpui_shell::detached::DetachedToolWindowEvent::Closed(id) => {
+                        ide_gpui_shell::actions::push(ide_gpui_shell::actions::ShellAction::SetToolWindowViewMode {
+                            mode: ide_gpui_shell::detached::ToolWindowViewMode::DockPinned,
+                            id: id.clone(),
+                        });
+                    }
+                })
+                .detach();
+                host
+            },
+        );
+        match result {
+            Ok((_handle, host)) => {
+                self.detached_tool_windows.insert(id.to_string(), host);
+            }
+            Err(_) => {
+                // DetachedToolWindow.tsx:91-98 failed().
+                self.tool_window_view_modes.remove(id);
+                let tx = ide_gpui::platform::i18n::text_catalogs(cx);
+                ide_gpui_shell::notifications::notify(
+                    ide_gpui_shell::notifications::NotificationLevel::Warning,
+                    &tx.tx(ide_gpui_shell::detached::COULD_NOT_OPEN, &[]),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// The pane view a detached window borrows (one per bottom window
+    /// id; composite surfaces return None and stay docked). AnyView
+    /// erases the pane type, the shell keeps every entity.
+    fn bottom_pane_entity(&self, window_id: BottomWindow) -> Option<gpui_kit::AnyView> {
+        let ShellState::Ready { find, run, problems, todo, terminal, python_console, python_packages, .. } =
+            &self.state
+        else {
+            return None;
+        };
+        let pane: gpui_kit::AnyView = match window_id {
+            BottomWindow::Find => find.clone().into(),
+            BottomWindow::Run => run.clone().into(),
+            BottomWindow::Problems => problems.clone().into(),
+            BottomWindow::Todo => todo.clone().into(),
+            BottomWindow::Terminal => terminal.clone().into(),
+            BottomWindow::PythonConsole => python_console.clone().into(),
+            BottomWindow::PythonPackages => python_packages.clone().into(),
+            BottomWindow::UnitTests => self.unit_tests_window.as_ref()?.clone().into(),
+            BottomWindow::DatabaseOutput => self.database_output_window.as_ref()?.clone().into(),
+            _ => return None,
+        };
+        Some(pane)
     }
 
     /// The Database Output pane's client set: the console paths with
@@ -26561,6 +26786,21 @@ impl Shell {
             A::ActivateProject => self.activate_left_window(LeftWindow::Project, window, cx),
             A::ActivateFind => self.activate_bottom_window(BottomWindow::Find, window, cx),
             A::ActivateRun => self.activate_bottom_window(BottomWindow::Run, window, cx),
+            // toolwindow.viewMode.<mode> (actions.ts:337-356): the arg
+            // names the window (viewModeTarget, actions.ts:218-221);
+            // the queue's ids come from the shell's own surfaces, an
+            // empty id falls back to the focused bottom window
+            // (s.focused ?? s.lastActive).
+            A::SetToolWindowViewMode { mode, id } => {
+                let id = if id.is_empty() {
+                    self.bottom_window.map(|w| self.bottom_window_id_of(w)).unwrap_or_default()
+                } else {
+                    id
+                };
+                if !id.is_empty() {
+                    self.set_tool_window_view_mode(&id, mode, window, cx);
+                }
+            }
             A::ActivateServices => self.activate_bottom_window(BottomWindow::Services, window, cx),
             A::ActivatePorts => self.activate_bottom_window(BottomWindow::Ports, window, cx),
             A::ActivateGithubIssues => self.activate_left_window(LeftWindow::GithubIssues, window, cx),
@@ -31938,68 +32178,79 @@ impl Render for Shell {
                 // (visible[slot] = id, store.ts:573-598), None while hidden.
                 // A new show replaces the previous window's island, and the
                 // dock's height is DEFAULT_SIZES.bottom for every window.
-                let bottom_island = self.bottom_window.map(|window_id| {
-                    let pane: AnyElement = match window_id {
-                        BottomWindow::Find => find.clone().into_any_element(),
-                        BottomWindow::Run => run.clone().into_any_element(),
-                        BottomWindow::Services => services.clone().into_any_element(),
-                        BottomWindow::Ports => ports.clone().into_any_element(),
-                        BottomWindow::GraphQL => graphql.clone().into_any_element(),
-                        BottomWindow::HttpClient => http.clone().into_any_element(),
-                        BottomWindow::Terminal => terminal.clone().into_any_element(),
-                        BottomWindow::Problems => problems.clone().into_any_element(),
-                        BottomWindow::Todo => todo.clone().into_any_element(),
-                        BottomWindow::PythonConsole => python_console.clone().into_any_element(),
-                        BottomWindow::PythonPackages => python_packages.clone().into_any_element(),
-                        BottomWindow::GithubActions => match &self.github_actions_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::Logcat => match &self.logcat_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::NuGet => match &self.nuget_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::UnitTests => match &self.unit_tests_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::Coverage => match &self.coverage_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::Profiler => match &self.profiler_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::JupyterVariables => match &self.jupyter_window {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::Build => build.clone().into_any_element(),
-                        BottomWindow::Inspection => inspection.clone().into_any_element(),
-                        BottomWindow::Duplicates => duplicates.clone().into_any_element(),
-                        BottomWindow::Usages => shell_usages_element(self, cx),
-                        BottomWindow::DatabaseOutput => match self.database_output_window.as_ref() {
-                            Some(pane) => pane.clone().into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        BottomWindow::Git => self.git_window_element(vcs.clone(), history.clone(), compare.clone(), cx),
-                        BottomWindow::Debug => debug.clone().into_any_element(),
-                    };
-                    let maximized_bottom = self.maximized_dock == Some(DockKind::Bottom(window_id));
-                    let island = self.island_docked(None, DockKind::Bottom(window_id), cx);
-                    if maximized_bottom {
-                        // D1: a maximized bottom window drops the fixed
-                        // height and takes the editor column's flex space.
-                        island.flex_1().child(pane)
-                    } else {
-                        island.flex_none().h(px(BOTTOM_HEIGHT)).child(pane)
-                    }
-                });
+                let bottom_island = self
+                    .bottom_window
+                    .filter(|window_id| {
+                        // A detached mode hides the dock's copy (store.ts:275
+                        // `visible[slot] = null`): the pane lives in its own
+                        // window; the dock keeps no second copy.
+                        let id = self.bottom_window_id_of(*window_id);
+                        id.is_empty() || !self.tool_window_view_mode(&id).is_detached()
+                    })
+                    .map(|window_id| {
+                        let pane: AnyElement = match window_id {
+                            BottomWindow::Find => find.clone().into_any_element(),
+                            BottomWindow::Run => run.clone().into_any_element(),
+                            BottomWindow::Services => services.clone().into_any_element(),
+                            BottomWindow::Ports => ports.clone().into_any_element(),
+                            BottomWindow::GraphQL => graphql.clone().into_any_element(),
+                            BottomWindow::HttpClient => http.clone().into_any_element(),
+                            BottomWindow::Terminal => terminal.clone().into_any_element(),
+                            BottomWindow::Problems => problems.clone().into_any_element(),
+                            BottomWindow::Todo => todo.clone().into_any_element(),
+                            BottomWindow::PythonConsole => python_console.clone().into_any_element(),
+                            BottomWindow::PythonPackages => python_packages.clone().into_any_element(),
+                            BottomWindow::GithubActions => match &self.github_actions_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::Logcat => match &self.logcat_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::NuGet => match &self.nuget_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::UnitTests => match &self.unit_tests_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::Coverage => match &self.coverage_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::Profiler => match &self.profiler_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::JupyterVariables => match &self.jupyter_window {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::Build => build.clone().into_any_element(),
+                            BottomWindow::Inspection => inspection.clone().into_any_element(),
+                            BottomWindow::Duplicates => duplicates.clone().into_any_element(),
+                            BottomWindow::Usages => shell_usages_element(self, cx),
+                            BottomWindow::DatabaseOutput => match self.database_output_window.as_ref() {
+                                Some(pane) => pane.clone().into_any_element(),
+                                None => div().into_any_element(),
+                            },
+                            BottomWindow::Git => {
+                                self.git_window_element(vcs.clone(), history.clone(), compare.clone(), cx)
+                            }
+                            BottomWindow::Debug => debug.clone().into_any_element(),
+                        };
+                        let maximized_bottom = self.maximized_dock == Some(DockKind::Bottom(window_id));
+                        let island = self.island_docked(None, DockKind::Bottom(window_id), cx);
+                        if maximized_bottom {
+                            // D1: a maximized bottom window drops the fixed
+                            // height and takes the editor column's flex space.
+                            island.flex_1().child(pane)
+                        } else {
+                            island.flex_none().h(px(BOTTOM_HEIGHT)).child(pane)
+                        }
+                    });
                 // D1: a maximized bottom window takes the editor column's
                 // space, so the row grows flex_1 while maximized and the
                 // editor row keeps its own flex (the two share the column).
@@ -33862,6 +34113,8 @@ fn main() {
                         coverage_exit_wake: None,
                         profiler_window: None,
                         jupyter_window: None,
+                        tool_window_view_modes: std::collections::HashMap::new(),
+                        detached_tool_windows: std::collections::HashMap::new(),
                         closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
                         database_results: BTreeMap::new(),
                         database_grid: None,
@@ -35035,6 +35288,8 @@ mod tests {
             coverage_exit_wake: None,
             profiler_window: None,
             jupyter_window: None,
+            tool_window_view_modes: std::collections::HashMap::new(),
+            detached_tool_windows: std::collections::HashMap::new(),
             closed_tabs: ide_gpui_shell::tabs::ClosedTabs::default(),
             database_results: BTreeMap::new(),
             database_grid: None,

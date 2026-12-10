@@ -283,6 +283,12 @@ pub enum ShellAction {
     ActivateProject,
     ActivateFind,
     ActivateRun,
+    /// toolwindow.viewMode.<mode> (ToolWindows.tsx:159 VIEW_MODES,
+    /// actions.ts:337): one id per mode, the arg is the tool window id.
+    SetToolWindowViewMode {
+        mode: crate::detached::ToolWindowViewMode,
+        id: String,
+    },
     /// toolwindow.services (contributions.ts SERVICES_WINDOW): the
     /// Services tool window, the run provider's tree over the run
     /// configurations (run/services.tsx).
@@ -1833,6 +1839,20 @@ fn install_toolwindows(cx: &App) {
     register(cx, spec("toolwindow.project", "Project", None, None, ShellAction::ActivateProject));
     register(cx, spec("toolwindow.find", "Find", None, None, ShellAction::ActivateFind));
     register(cx, spec("toolwindow.run", "Run", None, None, ShellAction::ActivateRun));
+    // toolwindow.viewMode.<mode> (actions.ts:330-355): the View Mode
+    // submenu's five actions, run with the tool window id as the arg.
+    for mode in crate::detached::VIEW_MODES {
+        register(
+            cx,
+            spec(
+                &format!("toolwindow.viewMode.{}", mode.action_suffix()),
+                mode.label(),
+                None,
+                None,
+                ShellAction::SetToolWindowViewMode { mode, id: String::new() },
+            ),
+        );
+    }
     register(
         cx,
         spec(
