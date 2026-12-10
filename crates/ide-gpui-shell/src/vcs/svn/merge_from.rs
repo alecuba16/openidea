@@ -388,10 +388,11 @@ impl MergeFromDialog {
     }
 
     /// mergeAndCommit (svnMergeFrom.tsx:484-559): the local-changes
-    /// check first, then `svn_merge` and the notice. The working-copy
-    /// intersection needs `svnSourceRevisions`, which the port's host
-    /// lacks, so a selected merge offers Continue against all local
-    /// changes of the repository (svnMergeFrom.tsx:502 with
+    /// check first, then `svn_merge` and the notice. The intersection
+    /// would come from `svn_source_revisions` (svnMergeFrom.tsx:502);
+    /// wiring it here changes what Continue offers, so this lane only
+    /// adds the op: a selected merge still offers Continue against all
+    /// local changes of the repository (svnMergeFrom.tsx:502 with
     /// mergedPaths null); the merge itself is untouched.
     fn merge_and_commit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
