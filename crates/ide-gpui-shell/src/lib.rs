@@ -10,6 +10,7 @@ pub mod coverage;
 pub mod database;
 pub mod debugger;
 pub mod deployment;
+pub mod detached;
 pub mod diff;
 pub mod dotnet_ef;
 pub mod editor;
