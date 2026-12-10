@@ -172,10 +172,71 @@ impl LineDecorationProvider for BreakpointLineDecorations {
 }
 
 /// One bookmark as a kit line decoration (bookmarks/gutter.ts's marker,
-/// non-mnemonic arm): the bookmark glyph in the gutter's icon column, no
-/// row band. The accent token matches the reference's --accent bookmark.
+/// BookmarkMarker.toDOM :29-44): the bookmark glyph in the gutter's icon
+/// column for a plain bookmark, the mnemonic's digit/letter glyph for a
+/// mnemonic one. The accent token matches the reference's --accent bookmark;
+/// the mnemonic glyph's asset is minted in main.rs
+/// (BookmarkMnemonicAssets), the border/box chrome of the TS chip rides the
+/// accent tint like the plain icon (the gutter column paints one tint).
 pub fn bookmark_line_decoration(theme: &IslandsTheme, mark: &crate::bookmarks::Bookmark) -> LineDecoration {
-    LineDecoration::new(mark.line as usize).with_gutter_icon("icons/bookmark.svg", theme.palette.accent)
+    match &mark.mnemonic {
+        // gutter.ts:31-35: the mnemonic char in place of the icon.
+        Some(mnemonic) => LineDecoration::new(mark.line as usize)
+            .with_gutter_icon(bookmark_mnemonic_icon_path(mnemonic), theme.palette.accent),
+        None => LineDecoration::new(mark.line as usize).with_gutter_icon("icons/bookmark.svg", theme.palette.accent),
+    }
+}
+
+/// The asset path of `mnemonic`'s glyph (BookmarkMnemonicAssets serves it):
+/// one per character of store.ts MNEMONICS.
+pub fn bookmark_mnemonic_icon_path(mnemonic: &str) -> String {
+    format!("icons/bookmark-mnemonic/{mnemonic}.svg")
+}
+
+/// The gutter's mnemonic glyphs (gutter.ts:29-35, the
+/// .cm-openidea-bookmarkMnemonic chip :216-229): the kit's gutter column
+/// paints alpha-masked SVGs tinted one color (gpui-base element.rs's
+/// paint_svg), so the chip's chrome collapses to the glyph itself, the
+/// accent tint carrying both TS's border and text. Wraps the app's icon
+/// source; unknown paths fall through to it.
+pub struct BookmarkMnemonicAssets<S> {
+    inner: S,
+}
+
+impl<S: gpui_kit::gpui::AssetSource> BookmarkMnemonicAssets<S> {
+    pub fn new(inner: S) -> Self {
+        Self { inner }
+    }
+
+    /// The chip's SVG: the mnemonic character as the mask (gutter.ts:32's
+    /// textContent, 9px bold UI font :216-229, here 16px scaled down by the
+    /// column's icon size).
+    fn glyph(mnemonic: char) -> Option<Vec<u8>> {
+        let escaped: String = mnemonic.to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\">\
+<text x=\"8\" y=\"12.5\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" font-weight=\"600\" fill=\"#000\">{escaped}</text></svg>"
+        )
+        .into_bytes()
+        .into()
+    }
+}
+
+impl<S: gpui_kit::gpui::AssetSource> gpui_kit::gpui::AssetSource for BookmarkMnemonicAssets<S> {
+    fn load(&self, path: &str) -> gpui_kit::gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(name) = path.strip_prefix("icons/bookmark-mnemonic/")
+            && let Some(stem) = name.strip_suffix(".svg")
+            && let Some(mnemonic) = stem.chars().next()
+            && crate::bookmarks::is_mnemonic(stem)
+        {
+            return Ok(Self::glyph(mnemonic).map(std::borrow::Cow::Owned));
+        }
+        self.inner.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::gpui::Result<Vec<gpui_kit::gpui::SharedString>> {
+        self.inner.list(path)
+    }
 }
 
 /// The bookmark provider: same shape as the breakpoint one, over the
@@ -825,6 +886,49 @@ mod tests {
         assert_eq!(decoration.row(), 4, "IPC 0-based line is the row");
         assert!(decoration.background().is_none(), "no row band");
         assert_eq!(decoration.gutter_icon().map(|(icon, _)| icon.to_string()), Some("icons/bookmark.svg".into()));
+    }
+
+    #[test]
+    fn a_mnemonic_mark_paints_its_glyph_a_plain_one_the_icon() {
+        use crate::bookmarks::Bookmark;
+        let theme = IslandsTheme::light();
+        let mark = Bookmark {
+            path: std::path::PathBuf::from("a.rs"),
+            line: 2,
+            text: "let y".into(),
+            list: crate::bookmarks::DEFAULT_LIST_ID.into(),
+            mnemonic: Some("7".into()),
+        };
+        let decoration = bookmark_line_decoration(&theme, &mark);
+        assert_eq!(
+            decoration.gutter_icon().map(|(icon, _)| icon.to_string()),
+            Some("icons/bookmark-mnemonic/7.svg".into()),
+            "gutter.ts:29-35: the mnemonic char in place of the icon"
+        );
+    }
+
+    #[test]
+    fn mnemonic_assets_serve_the_glyph_and_fall_through() {
+        use gpui_kit::gpui::AssetSource as _;
+        struct Empty;
+        impl gpui_kit::gpui::AssetSource for Empty {
+            fn load(&self, _path: &str) -> gpui_kit::gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+                Ok(None)
+            }
+            fn list(&self, _path: &str) -> gpui_kit::gpui::Result<Vec<gpui_kit::gpui::SharedString>> {
+                Ok(vec![])
+            }
+        }
+        let assets = super::BookmarkMnemonicAssets::new(Empty);
+        for path in ["icons/bookmark-mnemonic/Q.svg", "icons/bookmark-mnemonic/3.svg"] {
+            let bytes = assets.load(path).expect("asset").expect("glyph served");
+            let svg = String::from_utf8(bytes.into_owned()).expect("utf8");
+            let stem = path.trim_start_matches("icons/bookmark-mnemonic/").trim_end_matches(".svg");
+            assert!(svg.contains(stem), "the glyph carries the mnemonic char");
+            assert!(svg.contains("font-weight=\"600\""), "the TS chip's bold weight");
+        }
+        assert!(assets.load("icons/bookmark.svg").expect("asset").is_none(), "unknown paths fall through");
+        assert!(assets.load("icons/bookmark-mnemonic/!.svg").expect("asset").is_none(), "non-mnemonics rejected");
     }
 
     #[test]
