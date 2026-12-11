@@ -1,6 +1,6 @@
 import type { Branch, BranchInfo, LogQuery } from "@/bindings";
 import { isMacHost } from "@/platform/keymap";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsLog = vi.hoisted(() =>
@@ -527,6 +527,61 @@ describe("Git Log branches pane with several repositories", () => {
       ["/p/a", ["/p/a/src"]],
       ["/p/b", ["/p/b/test"]],
     ]);
+  });
+
+  it("filters repositories by search in the Paths popup and toggles matched rows from the search field", async () => {
+    useVcs.setState({
+      roots: ["/p/openidea", "/p/openidea-slack", "/p/openidea-perf"],
+      repo: "/p/openidea",
+    });
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const menu = await screen.findByRole("menu");
+    const search = screen.getByRole("textbox", { name: "Search repositories" });
+    expect(document.activeElement).toBe(search);
+
+    // Every repository row shows its colour swatch.
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" }).querySelector("[data-repo-color]"),
+    ).not.toBeNull();
+
+    // Select None + search picks multiple repositories without closing the popup.
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Select None" }));
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: "slack" } });
+    expect(within(menu).queryByRole("menuitemcheckbox", { name: "openidea" })).toBeNull();
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-slack"]);
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "openidea-slack" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: "perf" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-slack", "/p/openidea-perf"]);
+
+    // Modifier+Enter narrows to the highlighted match alone.
+    fireEvent.keyDown(search, { key: "Enter", ...cmd() });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/openidea-perf"]);
+
+    fireEvent.change(search, { target: { value: "zzz" } });
+    expect(within(menu).getByText("No matching repositories")).toBeInTheDocument();
+  });
+
+  it("omits repository search in the Paths menu for a single-repository project", async () => {
+    useVcs.setState({ roots: ["/p"], repo: "/p" });
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("textbox", { name: "Search repositories" })).toBeNull();
   });
 
   it("queries only the selected branch in each repository when several are selected", async () => {
