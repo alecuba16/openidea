@@ -215,6 +215,36 @@ export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: 
   return Math.max(0, Math.min(line + shift, to.lines - 1));
 }
 
+const WORD = /[\p{L}\p{N}_$]+/gu;
+const LINES = ideaDiffConfig("none", "lines");
+const WORD_WINDOW = 25;
+
+/**
+ * Where `offset` of a pane's text is in the working copy `working`: the same column on the mapped
+ * line when that line is unchanged, else the nearest whole-word occurrence of the identifier under
+ * `offset` close to it; null when the word is gone.
+ */
+export function mapToWorkingCopy(pane: Text, working: string, offset: number): { line: number; col: number } | null {
+  const to = Text.of(working.split(/\r?\n/));
+  const at = pane.lineAt(offset);
+  const col = offset - at.from;
+  const line = mapLine(Chunk.build(pane, to, LINES), at.number - 1, pane, to);
+  if (to.line(line + 1).text === at.text) return { line, col };
+  // A Kotlin template `$name` matches `${name}`.
+  const bare = (w: string) => w.replace(/^\$+/, "");
+  const word = [...at.text.matchAll(WORD)].find((m) => m.index <= col && col <= m.index + m[0].length)?.[0];
+  if (!word || !bare(word)) return null;
+  let best: { line: number; col: number } | null = null;
+  let bestCost = Infinity;
+  for (let n = Math.max(0, line - WORD_WINDOW); n <= Math.min(to.lines - 1, line + WORD_WINDOW); n++) {
+    for (const m of to.line(n + 1).text.matchAll(WORD)) {
+      const cost = Math.abs(n - line) * 1e6 + Math.abs(m.index - col);
+      if (bare(m[0]) === bare(word) && cost < bestCost) [best, bestCost] = [{ line: n, col: m.index }, cost];
+    }
+  }
+  return best;
+}
+
 /** `chunks` seen from the right side (B ↔ A swapped), for `mapLine` from right to left. */
 const swapped = (chunks: readonly Chunk[]) =>
   chunks.map((c) => ({ fromA: c.fromB, toA: c.toB, fromB: c.fromA, toB: c.toA }) as unknown as Chunk);

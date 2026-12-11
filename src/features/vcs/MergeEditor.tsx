@@ -3,7 +3,6 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Transaction, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import { unifiedMergeView } from "@codemirror/merge";
 import type { MergeSides } from "@/bindings";
 import { embeddedEditorExtensions } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
@@ -15,7 +14,6 @@ import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
-import { ideaDiffConfig } from "./diffOptions";
 import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { bindDividerWheel } from "./diffScroll";
@@ -27,9 +25,11 @@ import {
   mergeChanged,
   mergeStripe,
   mergeTheme,
+  mergeWords,
   resultControls,
   resultMarks,
   sideControls,
+  sideMarks,
   syncSide,
   type MergeControls,
 } from "./mergeGutters";
@@ -97,9 +97,6 @@ const writeAutoApply = (on: boolean) => {
   }
 };
 
-// Each side against the base is compared line by line, as in the diff viewer. The default diff
-// gives up on long files and marks the whole file as one changed block.
-const SIDE_DIFF = ideaDiffConfig("none", "words");
 /** A file without a language; one value, so finding none again doesn't rebuild the panes. */
 const NO_LANGUAGE: Extension = [];
 
@@ -183,6 +180,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     if (!state || lang === null || !oursRef.current || !resultRef.current || !theirsRef.current) return;
     // Like IntelliJ, the result starts as the base, with every change waiting to be decided.
     const start = startMerge(state.ours, state.base ?? "", state.theirs);
+    // Each side against the base, line by line and then by words, as in the diff viewer.
+    const words = state.base === null ? null : mergeWords(state.base, state.ours, state.theirs);
     const change = (index: number, action: MergeAction) => {
       setFocusedMergeEditor(actionHost);
       void executeAction("merge.change", { indexes: [index], action });
@@ -199,9 +198,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       EditorView.updateListener.of((u) => {
         if (u.selectionSet) refreshMergeActions(actionHost);
       }),
-      state.base !== null
-        ? unifiedMergeView({ original: state.base, mergeControls: false, gutter: true, diffConfig: SIDE_DIFF })
-        : [],
+      sideMarks(which, words),
       sideControls(which, controls),
       mergeStripe(which),
       mergeTheme,
@@ -219,7 +216,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         mergeHistory,
         embeddedEditorExtensions(path),
         lang,
-        resultMarks,
+        resultMarks(words),
         mergeStripe("result"),
         resultControls(controls),
         mergeTheme,
