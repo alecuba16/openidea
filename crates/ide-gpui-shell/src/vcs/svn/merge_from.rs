@@ -722,17 +722,20 @@ impl MergeFromDialog {
         let variants: [(&str, &str, bool); 3] = [
             (
                 "Merge All",
-                "All not merged revisions will be merged.\nSubversion will find not merged revisions using svn:mergeinfo property recorded in local copy.",
+                r"All not merged revisions will be merged.
+Subversion will find not merged revisions using svn:mergeinfo property recorded in local copy.",
                 true,
             ),
             (
                 "Quick Manual Select",
-                "Shows all revisions from target branch, merged and not merged.\nFor manual selection. Very quick.",
+                r"Shows all revisions from target branch, merged and not merged.
+For manual selection. Very quick.",
                 false,
             ),
             (
                 "Select With Pre-Filter",
-                "Finds where one of involved branches was copied from another.\nLoads only not yet merged revisions for selection. Can take long time for execution.",
+                r"Finds where one of involved branches was copied from another.
+Loads only not yet merged revisions for selection. Can take long time for execution.",
                 false,
             ),
         ];
@@ -759,7 +762,7 @@ impl MergeFromDialog {
                         },
                     ))
                     .child(
-                        Label::new(SharedString::from(explanation.to_string()))
+                        Label::new(SharedString::from(i18n_catalog(cx, explanation)))
                             .text_size(px(IslandsTheme::TYPOGRAPHY.fs_small))
                             .text_color(theme.ink_secondary()),
                     ),
@@ -939,9 +942,11 @@ impl MergeFromDialog {
         let theme = self.theme.clone();
         let merge_all = self.merge_all;
         let message = if merge_all {
-            "There are local changes that can potentially intersect with merge changes.\nDo you want to continue?"
+            r"There are local changes that can potentially intersect with merge changes.
+Do you want to continue?"
         } else {
-            "There are local changes that will intersect with merge changes.\nDo you want to continue?"
+            r"There are local changes that will intersect with merge changes.
+Do you want to continue?"
         };
         let mut body = div()
             .id("merge-from-local-changes")
