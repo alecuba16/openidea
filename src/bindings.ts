@@ -2107,6 +2107,8 @@ export const commands = {
 	/**  The interpreter checked, which installs go to. */
 	python: IpcPath,
 	unsatisfied: UnsatisfiedRequirement[],
+	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
+	options: string[],
 } | null, IdeError>(__TAURI_INVOKE("python_requirements", { doc, request })),
 	/**  Flask and FastAPI sources for the request-path index of Search Everywhere. */
 	pythonRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("python_route_sources")),
@@ -16628,6 +16630,8 @@ export type PythonRequirements = {
 	/**  The interpreter checked, which installs go to. */
 	python: IpcPath,
 	unsatisfied: UnsatisfiedRequirement[],
+	/**  Lines every install from this manifest starts with (its indexes, constraints, hash mode). */
+	options: string[],
 };
 
 export type PythonSettings = {
@@ -20129,6 +20133,8 @@ export type UnsatisfiedRequirement = {
 	dependency: ManifestDependency,
 	/**  The installed version that misses the specifier; `None` when not installed. */
 	installed: string | null,
+	/**  The requirements-file line that installs it; `None` when the IDE can't install it faithfully. */
+	install: string | null,
 };
 
 export type UpdateCheck = {
