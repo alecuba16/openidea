@@ -2437,6 +2437,7 @@
   "Re-requested review from {name}": "Re-requested review from {name}",
   "{name} left comments": "{name} left comments",
   "Open": "Open",
+  "Open {file}": "Open {file}",
   "Open File Request": "Open File Request",
   "An external request from {source} wants to open:": "An external request from {source} wants to open:",
   "Allow opening files from this source?": "Allow opening files from this source?",
