@@ -3044,3 +3044,5 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
 }
+
+export * from "./contributions/tasks";
