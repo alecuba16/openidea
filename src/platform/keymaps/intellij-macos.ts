@@ -282,6 +282,8 @@ export const intellijMacos: Record<string, string[]> = {
   "window.previous": ["Meta+Alt+Shift+`"],
   "file.reloadFromDisk": ["Meta+Alt+Y"],
   // Before the project view's ⇧⌘C (Copy Absolute Path), which wins there.
+  "editor.copyPathWithLineNumber": [],
+  "editor.copyAbsolutePathWithLineNumber": [],
   "editor.copyPath": [],
   "editor.copyPathReference": ["Meta+Shift+C"],
 
@@ -453,6 +455,8 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.increaseFontSizeAll": ["Ctrl+Shift+."],
   "editor.decreaseFontSizeAll": ["Ctrl+Shift+,"],
   // Diff viewer (after Debug: F7 / ⇧F7 / F4 / ⌘↓ there win while a diff is focused)
+  "editor.resetFontSize": [],
+  "editor.resetFontSizeAll": [],
   "diff.nextDifference": ["F7"],
   "diff.prevDifference": ["Shift+F7"],
   "diff.jumpToSource": ["F4", "Meta+Down"],
