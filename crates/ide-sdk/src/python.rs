@@ -905,6 +905,26 @@ pub fn unsatisfied_requirements(
     Ok(result)
 }
 
+/// Installs the lines of a requirements file (`-r`): global options such as `--index-url`
+/// or `-c constraints.txt` (paths absolute) and requirement lines with their `--hash`es.
+pub fn install_requirements(
+    python: &Path,
+    lines: &[String],
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    if lines.iter().any(|l| l.contains('\n')) {
+        return Err(IdeError::invalid("one requirement or option per line"));
+    }
+    let installer = installer(python)?;
+    let dir = neutral_dir().ok_or_else(|| IdeError::internal("no temporary directory"))?;
+    let file = dir.path().join("requirements.txt");
+    std::fs::write(&file, lines.join("\n") + "\n")?;
+    let file = file.to_string_lossy().into_owned();
+    let (program, args) = pip_command(python, &installer, &["install", "-r", &file]);
+    stream(&program, &args, Some(dir.path()), &pip_env(python), cancel, on_line).map(|_| ())
+}
+
 pub fn uninstall_package(
     python: &Path,
     name: &str,

@@ -15,26 +15,26 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { call, commands, nextRequestId, onIdeEvent, type PythonRequirements, type RequestId } from "@/platform/ipc";
+import { call, commands, isCancelled, nextRequestId, onIdeEvent, type PythonRequirements } from "@/platform/ipc";
 import { PYTHON_REQUIREMENTS_INSPECTION, PYTHON_REQUIREMENTS_PRODUCER } from "@/platform/inspections";
 import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
-import { upsertTask } from "@/workbench/tasks";
+import { queueTask, upsertTask } from "@/workbench/tasks";
 import { checkEnabled, manifestCheck, type ManifestCheck } from "./manifestCheck";
 
 interface State {
   /** By file: its last check, when something was unsatisfied. */
   byPath: Map<string, PythonRequirements>;
-  /** Interpreters an install is running for. */
-  installing: Set<string>;
+  /** Installs running or queued, by interpreter. */
+  installing: Map<string, number>;
   /** Banner dismissed until the project is reopened. */
   ignored: boolean;
   /** Bumped when an install ends: open manifests check again. */
   installs: number;
 }
 
-const initial = (): State => ({ byPath: new Map(), installing: new Set(), ignored: false, installs: 0 });
+const initial = (): State => ({ byPath: new Map(), installing: new Map(), ignored: false, installs: 0 });
 export const useRequirements = create<State>(initial);
 
 export const isPythonManifest = (path: string) => /(?:^|\/)(?:requirements[^/]*\.txt|pyproject\.toml)$/.test(path);
@@ -49,54 +49,51 @@ function setResult(path: string, result: PythonRequirements | null) {
   });
 }
 
-function setInstalling(python: string, on: boolean) {
+function countInstall(python: string, delta: 1 | -1) {
   useRequirements.setState((s) => {
-    const installing = new Set(s.installing);
-    if (on) installing.add(python);
+    const installing = new Map(s.installing);
+    const count = (installing.get(python) ?? 0) + delta;
+    if (count > 0) installing.set(python, count);
     else installing.delete(python);
-    return on ? { installing } : { installing, installs: s.installs + 1 };
+    return delta > 0 ? { installing } : { installing, installs: s.installs + 1 };
   });
 }
 
-/** Installs `requirements` one by one into `python`, as a background task; failures end in one notification. */
-export async function installRequirements(python: string, requirements: readonly string[]): Promise<void> {
-  if (!requirements.length || useRequirements.getState().installing.has(python)) return;
-  setInstalling(python, true);
-  const id = `python-requirements:${python}`;
+let installSeq = 0;
+
+/**
+ * Installs requirement `lines` into `python` with one `pip install -r`, as a background task queued
+ * behind other installs into that interpreter; a failure ends in a notification.
+ */
+export async function installRequirements(python: string, lines: readonly string[]): Promise<void> {
+  if (!lines.length) return;
+  const id = `python-requirements:${++installSeq}`;
   const title = tx("Installing package requirements");
-  let current: RequestId | null = null;
-  let cancelled = false;
-  const cancel = () => {
-    cancelled = true;
-    if (current !== null) void commands.cancelRequest(current);
-  };
-  const failures: string[] = [];
+  countInstall(python, 1);
   try {
-    for (const [i, requirement] of requirements.entries()) {
-      if (cancelled) break;
-      const progress = (message: string) =>
-        upsertTask({ id, title, message, fraction: i / requirements.length, done: false, cancel });
-      progress(requirement);
+    await queueTask(`python-requirements:${python}`, { id, title }, async () => {
+      const request = nextRequestId();
+      const cancel = () => void commands.cancelRequest(request);
+      const progress = (message: string) => upsertTask({ id, title, message, fraction: null, done: false, cancel });
+      progress(lines.join(", "));
       const channel = new Channel<string>();
       channel.onmessage = (line) => line.trim() && progress(line.trim());
-      current = nextRequestId();
       try {
-        // oxlint-disable-next-line no-await-in-loop -- installs are one at a time with a shared cancellable request and progress
-        await call(commands.sdkPythonPip(python, requirement, false, false, false, current, channel));
-      } catch (e) {
-        if (!cancelled) failures.push(`${requirement}: ${e instanceof Error ? e.message : String(e)}`);
+        await call(commands.sdkPythonInstallRequirements(python, [...lines], request, channel));
+      } finally {
+        upsertTask({ id, title, message: null, fraction: 1, done: true });
       }
-    }
-  } finally {
-    upsertTask({ id, title, message: null, fraction: 1, done: true });
-    setInstalling(python, false);
-  }
-  if (failures.length)
-    notifications().notify({
-      level: "error",
-      title: "Cannot install package requirements",
-      body: failures.join("\n"),
     });
+  } catch (e) {
+    if (!isCancelled(e))
+      notifications().notify({
+        level: "error",
+        title: "Cannot install package requirements",
+        body: e instanceof Error ? e.message : String(e),
+      });
+  } finally {
+    countInstall(python, -1);
+  }
 }
 
 const setFound = StateEffect.define<PythonRequirements | null>();
