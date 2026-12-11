@@ -511,6 +511,58 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+
+// jdtls never rebinds a file opened before the Maven import to the imported project: its
+// changes drop and its diagnostics go stale. ServiceReady reopens the open Java files.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, main) = h.open("Main.java", "class Main { String s = Helper.greet(); }");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let closed =
+        || s.notified("textDocument/didClose").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    let opened =
+        || s.notified("textDocument/didOpen").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    assert_eq!(closed(), 0);
+    assert_eq!(opened(), 1);
+    s.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    eventually(|| closed() == 1 && opened() == 2).await;
+    // The reopen carries the buffer's current text and version.
+    let reopen =
+        s.notified("textDocument/didOpen").iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&main)).unwrap().clone();
+    assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
+    h.mgr.shutdown_all().await;
+}
+
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
+    for name in ["jdtls", "java-analyzer"] {
+        let h = harness_for("java", "java", &[(name, incremental_caps())], &[]);
+        let pom = h.root.join("pom.xml");
+        std::fs::write(&pom, "<project/>").unwrap();
+        h.open("Main.java", "class Main {}");
+        h.wait_status(name, ServerStatus::Ready).await;
+        let s = h.launcher.state(name);
+
+        h.mgr.java_analyzer_reimport(std::slice::from_ref(&pom));
+        h.mgr.java_update_project_configs(std::slice::from_ref(&pom), None).await.unwrap();
+        let watched = || s.notified("workspace/didChangeWatchedFiles");
+        let updated = || s.notified("java/projectConfigurationsUpdate");
+        if name == "jdtls" {
+            eventually(|| updated().len() == 1).await;
+            assert_eq!(updated()[0]["identifiers"], json!([{ "uri": uri_of(&pom) }]));
+            assert!(watched().is_empty(), "{:?}", watched());
+        } else {
+            eventually(|| watched().len() == 1).await;
+            assert_eq!(watched()[0]["changes"], json!([{ "uri": uri_of(&pom), "type": 2 }]));
+            assert!(updated().is_empty(), "{:?}", updated());
+        }
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
     let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
