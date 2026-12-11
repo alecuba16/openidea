@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
-import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
+import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabRename, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
@@ -47,6 +47,7 @@ afterEach(() => {
   ctrl?.stop();
   ctrl = null;
   useTabs.setState(initialTabsState(), true);
+  useTabRename.setState({ target: null });
   useEditorStatus.setState({ status: null });
 });
 
@@ -561,6 +562,31 @@ describe("EditorController", () => {
     await ctrl.closeTab(pane().id, pane().tabs[1]!.id);
     await ctrl.openFile("/p/b.ts", { focus: false });
     expect(reopen()?.disabled).toBe(true);
+  });
+
+  it("offers Rename on a renamable tab and not on a file tab", async () => {
+    const dispose = registerEditorKind({
+      kind: "renamable",
+      component: () => null,
+      title: () => "Alpha",
+      rename: () => undefined,
+    });
+    try {
+      ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "" }));
+      ctrl.start();
+      await ctrl.openFile("/p/a.ts", { focus: false });
+      await ctrl.openInput({ kind: "renamable", key: "k" }, { focus: false });
+      const pane = () => useTabs.getState().panes[useTabs.getState().activePane]!;
+      const session = pane().tabs.find((t) => t.input.kind === "renamable")!;
+      const file = pane().tabs.find((t) => t.input.kind === "file")!;
+      expect(ctrl!.tabMenu(pane().id, file).some((i) => "label" in i && i.label === "Rename…")).toBe(false);
+      const item = ctrl!.tabMenu(pane().id, session).find((i) => "label" in i && i.label === "Rename…");
+      if (!item || !("run" in item) || !item.run) throw new Error("Rename is missing");
+      item.run();
+      expect(useTabRename.getState().target).toMatchObject({ paneId: pane().id, tabId: session.id });
+    } finally {
+      dispose();
+    }
   });
 
   it("offers the project view's File Color submenu through actions", async () => {
