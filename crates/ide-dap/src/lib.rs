@@ -310,6 +310,7 @@ pub struct ExceptionFilter {
     pub description: Option<String>,
     /// Enabled unless the user chose otherwise.
     pub default: bool,
+    /// The filter takes a condition (`filterOptions`).
     pub supports_condition: bool,
 }
 
@@ -384,8 +385,7 @@ pub struct DebugManager {
     states: Mutex<HashMap<PathBuf, Vec<BreakpointState>>>,
     /// Explicit exception filter choices (filter id → enabled); unset filters use the adapter default.
     exception_choices: Mutex<BTreeMap<String, bool>>,
-    /// Conditions of filters that take one (netcoredbg's types list,
-    /// exceptions.ts:215-225): keyed like the choices, blank/absent unset.
+    /// `adapter:filter` → the condition that filter is limited to.
     exception_conditions: Mutex<BTreeMap<String, String>>,
     exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
@@ -709,7 +709,7 @@ pub(crate) fn exception_filters_from(caps: &Value, adapter: &str) -> Vec<Excepti
                 .collect()
         })
         .unwrap_or_default();
-    if adapter == "netcoredbg" {
+    if adapter == dotnet_symbols::ADAPTER {
         describe_netcoredbg_filters(caps, &mut filters);
     }
     filters
@@ -735,9 +735,8 @@ pub(crate) fn enabled_filters(
         .collect()
 }
 
-/// The setExceptionBreakpoints arguments (`exception_arguments` in the TS
-/// repo's ide-dap): a filter with a non-blank condition and adapter support
-/// rides `filterOptions`, the rest stay in `filters`.
+/// `setExceptionBreakpoints` arguments: an enabled filter with a condition goes in `filterOptions`
+/// only, since netcoredbg lets a plain id in `filters` win over it.
 fn exception_arguments(
     filters: &[ExceptionFilter],
     enabled: Vec<String>,
