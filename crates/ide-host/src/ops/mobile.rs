@@ -194,10 +194,11 @@ impl Mobile {
             Some(listener) => listener.remove(id)?,
             None => DeviceStore::load(&self.devices_file).remove(id)?,
         };
-        if removed && self.listener.get().is_none() {
-            if let Some(sink) = self.sink.get() {
-                sink.emit(IdeEvent::MobileDevicesChanged);
-            }
+        if removed
+            && self.listener.get().is_none()
+            && let Some(sink) = self.sink.get()
+        {
+            sink.emit(IdeEvent::MobileDevicesChanged);
         }
         Ok(())
     }
