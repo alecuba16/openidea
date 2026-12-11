@@ -19,12 +19,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::{EditorState, InlayHintRow, Spacer, SpacerProvider};
+use gpui_kit::component::input::{InlayHintRow, Spacer, SpacerProvider};
 use gpui_kit::gpui::{App, Hsla};
 use ide_core::text::{OutlineItem, SymbolKind};
 use ide_lsp::types::{CodeLens, InlayHint};
-
-use crate::editor::EditorPane;
 
 /// codeLens.ts usagesLabel: 0 is "no usages", 1 is singular, n the plural
 /// with the count as the `{n}` param.

@@ -17,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, FocusHandle, Styled, div, px};
+use gpui_kit::{AnyElement, App, Entity, FocusHandle, Styled, div, px};
 use ide_gpui::platform::i18n::TextCatalogs;
 use std::collections::BTreeMap;
 use std::rc::Rc;

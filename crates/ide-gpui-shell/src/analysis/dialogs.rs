@@ -38,14 +38,14 @@ const AREA_HEIGHT: f32 = 90.0;
 const SYMBOL_CAP: usize = 60;
 
 /// scope.ts SCOPE_LABELS, the "Specify Scope" radio labels.
-pub const SCOPE_LABELS: [&'static str; 5] =
+pub const SCOPE_LABELS: [&str; 5] =
     ["Whole project", "Module or directory", "Current file", "Uncommitted files", "Custom scope"];
 
 /// dialogs.tsx KINDS, the kinds the generic scope group offers.
-pub const SCOPE_KINDS: [&'static str; 5] = ["project", "directory", "file", "changed", "custom"];
+pub const SCOPE_KINDS: [&str; 5] = ["project", "directory", "file", "changed", "custom"];
 
 /// cleanup.ts CLEANUP_SCOPES, the kinds Code Cleanup offers.
-pub const CLEANUP_SCOPE_KINDS: [&'static str; 4] = ["project", "directory", "file", "changed"];
+pub const CLEANUP_SCOPE_KINDS: [&str; 4] = ["project", "directory", "file", "changed"];
 
 /// The dialog's scope state, scope.ts ScopeChoice shape (kind + directory
 /// + custom name + the file `file` resolved to).
