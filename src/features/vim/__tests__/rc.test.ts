@@ -207,6 +207,9 @@ describe(":action ids", () => {
       "vcs.update",
       "vcs.copyBranchName",
       "navigate.selectInProjectView",
+      "project.copyFileName",
+      "project.copyRelativePath",
+      "project.copySourceRootPath",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);

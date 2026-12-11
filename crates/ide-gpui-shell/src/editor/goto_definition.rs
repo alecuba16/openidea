@@ -61,7 +61,7 @@ pub fn choose_targets(locations: Vec<Location>, current: &Path) -> Vec<GotoTarge
 /// `host.blocking`, which the GPUI executor threads cannot host).
 pub async fn goto_definition_at(host: &ide_host::Host, doc: DocId, line: u32, col: u32) -> IdeResult<Vec<Location>> {
     let pos = Pos::new(line, col);
-    ide_host::ops::lsp::lsp_goto(host, WindowRegistry::MAIN, doc, pos, GotoKind::Definition).await
+    ide_host::ops::lsp::lsp_goto(host, WindowRegistry::MAIN, doc, pos, GotoKind::Definition, Some(true)).await
 }
 
 /// What the chooser tells the workbench about; the shell closes the overlay
