@@ -5,7 +5,7 @@ import { act, renderHook } from "@testing-library/react";
 import type { PythonRequirements } from "@/bindings";
 
 const pythonRequirements = vi.fn();
-const sdkPythonPip = vi.fn();
+const sdkPythonInstallRequirements = vi.fn();
 const cancelRequest = vi.fn(async () => {});
 const notify = vi.fn();
 vi.mock("@tauri-apps/api/core", async (orig) => ({
@@ -19,7 +19,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, pythonRequirements, sdkPythonPip, cancelRequest },
+    commands: { ...actual.commands, pythonRequirements, sdkPythonInstallRequirements, cancelRequest },
   };
 });
 vi.mock("@/workbench/contributions", async (orig) => ({
@@ -48,7 +48,7 @@ const views: EditorView[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   pythonRequirements.mockResolvedValue({ status: "ok", data: result });
-  sdkPythonPip.mockResolvedValue({ status: "ok", data: null });
+  sdkPythonInstallRequirements.mockResolvedValue({ status: "ok", data: null });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
 });
@@ -106,9 +106,8 @@ describe("Python requirements", () => {
     pythonRequirements.mockResolvedValue({ status: "ok", data: { ...result, unsatisfied: [] } });
     await fixes[1]!.run();
     await vi.waitFor(() => expect(useRequirements.getState().installs).toBe(1));
-    expect(sdkPythonPip.mock.calls.map((c) => c.slice(0, 4))).toEqual([
-      ["/p/.venv/bin/python", "Django>=5", false, false],
-      ["/p/.venv/bin/python", "requests", false, false],
+    expect(sdkPythonInstallRequirements.mock.calls.map((c) => c.slice(0, 2))).toEqual([
+      ["/p/.venv/bin/python", ["Django>=5", "requests"]],
     ]);
     await settle();
     expect(pythonRequirements).toHaveBeenCalledTimes(2);
@@ -116,15 +115,18 @@ describe("Python requirements", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("reports failed installs in one notification", async () => {
-    sdkPythonPip.mockResolvedValue({ status: "error", error: { kind: "failed", message: "no matching distribution" } });
+  it("reports a failed install in a notification", async () => {
+    sdkPythonInstallRequirements.mockResolvedValue({
+      status: "error",
+      error: { kind: "failed", message: "no matching distribution" },
+    });
     const view = editor();
     await settle();
     await contributedIntentions(view)[0]!.run();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
     expect(notify.mock.calls[0]![0]).toMatchObject({
       level: "error",
-      body: expect.stringContaining("requests: no matching distribution"),
+      body: expect.stringContaining("no matching distribution"),
     });
   });
 
