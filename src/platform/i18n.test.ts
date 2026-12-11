@@ -350,6 +350,8 @@ describe("catalogs", () => {
     // Secure shell, the database data source's tunnel tab and the connection dialog.
     "SSH",
     "SSH/SSL",
+    // The sync protocol's name, kept as written in every locale.
+    "WebDAV",
     // Java frameworks and the agents' name, the run configuration types.
     "Entity Framework Core",
     "Hibernate",
