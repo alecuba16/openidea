@@ -12,6 +12,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: { ...(await original<typeof import("@/platform/ipc")>()).commands, ...ipc },
 }));
 const { serverCodeLenses } = await import("./serverCodeLens");
+const { useProject: project } = await import("@/platform/project");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const views: EditorView[] = [];
 afterEach(() => {
@@ -93,7 +94,7 @@ it("keeps mapped lenses across edits instead of clearing them (#2710)", async ()
   expect(after[0]!.title).toBe("Run test");
 });
 
-it("leaves reference counts to Code Vision's usages", async () => {
+it("leaves reference and implementation counts to Code Vision's Usages and Inheritors", async () => {
   vi.useFakeTimers();
   const lens = (line: number, title: string) => ({
     range: { start: { line, col: 0 }, end: { line, col: 1 } },
@@ -112,7 +113,13 @@ it("leaves reference counts to Code Vision's usages", async () => {
   });
   views.push(view);
   await vi.advanceTimersByTimeAsync(400);
+  // Implementation counts are Code Vision's Inheritors' while that hint is on (the default)…
+  expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual([]);
+  // …and the server's own once it is off.
+  project.setState({ settings: { editor: { inlay: { codeVision: true, codeVisionInheritors: false } } } as never });
+  await vi.advanceTimersByTimeAsync(400);
   expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations"]);
+  project.setState({ settings: null });
 });
 
 it("keeps the shown lenses while the server is busy answering empty or failing, until it settles", async () => {
