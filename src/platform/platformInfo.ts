@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { commands, isTauri, type WindowButtonLayout } from "@/platform/ipc";
 import { isWebMode } from "@/platform/webBridge";
 
@@ -17,7 +17,10 @@ interface PlatformInfo {
   windowButtons: WindowButtonLayout;
 }
 
-const DEFAULT_WINDOW_BUTTONS: WindowButtonLayout = { left: [], right: ["minimize", "maximize", "close"] };
+const DEFAULT_WINDOW_BUTTONS: WindowButtonLayout = {
+  left: [],
+  right: ["minimize", "maximize", "close"],
+};
 
 /** OS from the user agent (before the backend answers, or in a browser). "darwin" must not read as Windows. */
 export function guessOs(): "macos" | "windows" | "linux" | "web" {
@@ -29,7 +32,7 @@ export function guessOs(): "macos" | "windows" | "linux" | "web" {
   return "web";
 }
 
-export const usePlatform = create<PlatformInfo>(() => {
+function lazyDefaults(): PlatformInfo {
   const os = guessOs();
   const desktop = isTauri() && !isWebMode();
   return {
@@ -41,7 +44,25 @@ export const usePlatform = create<PlatformInfo>(() => {
     wayland: false,
     windowButtons: isWebMode() ? { left: [], right: [] } : DEFAULT_WINDOW_BUTTONS,
   };
-});
+}
+
+// The store is created on first use, not at import: `create` runs its initializer
+// eagerly, and `isTauri()` would call into `@/platform/ipc` from module scope,
+// dragging the ipc module into every consumer's import (and test collection).
+let platformStore: UseBoundStore<StoreApi<PlatformInfo>> | undefined;
+const storeOf = () => (platformStore ??= create<PlatformInfo>(lazyDefaults));
+
+export const usePlatform: UseBoundStore<StoreApi<PlatformInfo>> = Object.defineProperties(
+  function usePlatform(...args: Parameters<UseBoundStore<StoreApi<PlatformInfo>>>) {
+    return storeOf()(...args);
+  } as UseBoundStore<StoreApi<PlatformInfo>>,
+  {
+    getState: { get: () => storeOf().getState },
+    setState: { get: () => storeOf().setState },
+    subscribe: { get: () => storeOf().subscribe },
+    getInitialState: { get: () => storeOf().getInitialState },
+  },
+);
 
 export async function loadPlatformInfo() {
   if (!isTauri()) return;
