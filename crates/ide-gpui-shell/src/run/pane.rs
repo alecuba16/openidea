@@ -1328,7 +1328,7 @@ impl RunPane {
                 },
             },
             &theme,
-            &tx,
+            tx,
             cx,
         ))
     }
@@ -2077,7 +2077,7 @@ impl RunPane {
         } else {
             std::collections::BTreeMap::new()
         };
-        let palette = ide_gpui::platform::theme::theme(cx).palette.clone();
+        let palette = ide_gpui::platform::theme::theme(cx).palette;
         // A trace tab's console (StackTracePanel, stackTrace.tsx:194):
         // the pasted lines as the console view, no follow.
         if let Some(trace) = self.active_tab.and_then(|id| self.traces.iter().find(|t| t.id == id)) {

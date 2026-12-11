@@ -155,7 +155,7 @@ pub fn compose_services(text: &str) -> Vec<String> {
         let body = trimmed.trim_end();
         // A quoted key may hold a `:`; the quote pair wins
         // (runTargetsPaths.ts:39 alternation).
-        let quote = body.starts_with('"').then(|| '"').or_else(|| body.starts_with('\'').then(|| '\''));
+        let quote = body.starts_with('"').then_some('"').or_else(|| body.starts_with('\'').then_some('\''));
         let (key, after_colon) = if let Some(quote) = quote
             && let Some(close) = body[1..].find(quote)
         {
@@ -1593,10 +1593,11 @@ impl RunTargetsPage {
             let relative = match root.as_deref() {
                 Some(root) if !root.is_empty() => {
                     let root = root.trim_end_matches('/');
-                    value
-                        .starts_with(&format!("{root}/"))
-                        .then(|| value[root.len() + 1..].to_string())
-                        .unwrap_or(value.clone())
+                    if value.starts_with(&format!("{root}/")) {
+                        value[root.len() + 1..].to_string()
+                    } else {
+                        value.clone()
+                    }
                 }
                 _ => value.clone(),
             };

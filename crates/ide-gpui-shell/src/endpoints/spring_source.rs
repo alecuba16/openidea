@@ -512,8 +512,8 @@ impl<'a> Reader<'a> {
             let t = &self.toks[i];
             if t.kind == TokKind::P && open_of(&t.text).is_some() {
                 let close = self.match_[i].min(to.saturating_sub(1));
-                for k in i..=close {
-                    cur.push(self.toks[k].clone());
+                for t in self.toks.iter().take(close + 1).skip(i) {
+                    cur.push(t.clone());
                 }
                 i = close;
                 i += 1;
@@ -716,12 +716,12 @@ impl<'a> Reader<'a> {
                     // Java `extends Base`; Kotlin `: Base(…)` (a supertype
                     // called with arguments is the class).
                     let java_super = self.toks[j].kind == TokKind::Id && self.toks[j].text == "extends";
-                    if cls.superclass.is_none() && (java_super || self.is(j, ":") || self.is(j, ",")) {
-                        if let Some((name, end)) = self.type_name(j + 1, to) {
-                            if java_super || self.is(end, "(") {
-                                cls.superclass = Some(name);
-                            }
-                        }
+                    if cls.superclass.is_none()
+                        && (java_super || self.is(j, ":") || self.is(j, ","))
+                        && let Some((name, end)) = self.type_name(j + 1, to)
+                        && (java_super || self.is(end, "("))
+                    {
+                        cls.superclass = Some(name);
                     }
                     if self.is(j, "<") {
                         generics += 1;
@@ -734,11 +734,13 @@ impl<'a> Reader<'a> {
                     if opens {
                         in_supertypes = true;
                     }
-                    if in_supertypes && generics == 0 && (opens || self.is(j, ",")) {
-                        if let Some((name, _)) = self.type_name(j + 1, to) {
-                            let bare = name.split('<').next().unwrap_or(&name).to_string();
-                            cls.supertypes.push(bare);
-                        }
+                    if in_supertypes
+                        && generics == 0
+                        && (opens || self.is(j, ","))
+                        && let Some((name, _)) = self.type_name(j + 1, to)
+                    {
+                        let bare = name.split('<').next().unwrap_or(&name).to_string();
+                        cls.supertypes.push(bare);
                     }
                     if self.toks[j].kind == TokKind::P && open_of(&self.toks[j].text).is_some() {
                         j = self.match_[j];
@@ -823,8 +825,8 @@ impl<'a> Reader<'a> {
                     let tok = &self.toks[j];
                     if tok.kind == TokKind::P && open_of(&tok.text).is_some() {
                         let close = self.match_[j].min(to.saturating_sub(1));
-                        for k in j..=close {
-                            init.push(self.toks[k].clone());
+                        for t in self.toks.iter().take(close + 1).skip(j) {
+                            init.push(t.clone());
                         }
                         j = close;
                     } else {
@@ -885,14 +887,14 @@ pub(crate) fn parse_source(text: &str) -> SourceFile {
     let mut i = 0usize;
     // `package a.b;` / `import a.b.C;` (Kotlin: no semicolons; `import
     // a.b.C as D`).
-    loop {
-        let Some(t) = toks.get(i) else { break };
+    while let Some(t) = toks.get(i) {
         if t.kind != TokKind::Id || (t.text != "package" && t.text != "import") {
-            if r.is(i, "@") && toks.get(i + 1).is_some_and(|t| t.text == "file") {
-                if let Some((_, next)) = r.annotation(i) {
-                    i = next;
-                    continue;
-                }
+            if r.is(i, "@")
+                && toks.get(i + 1).is_some_and(|t| t.text == "file")
+                && let Some((_, next)) = r.annotation(i)
+            {
+                i = next;
+                continue;
             }
             break;
         }

@@ -53,10 +53,10 @@ impl DiscoveredRow {
         let mut path = vec![project.to_string()];
         path.extend(class_path(&self.class_name));
         path.push(self.method.clone());
-        if let Some(case) = &self.case {
-            if case != &self.method {
-                path.push(case.clone());
-            }
+        if let Some(case) = &self.case
+            && case != &self.method
+        {
+            path.push(case.clone());
         }
         path
     }

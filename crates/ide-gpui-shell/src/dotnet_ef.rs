@@ -86,15 +86,15 @@ fn project_frameworks(text: &str) -> Vec<String> {
     let mut rest = text;
     while let Some(start) = rest.find("<TargetFramework") {
         rest = &rest[start..];
-        if let Some(open_end) = rest.find('>') {
-            if let Some(close) = rest[open_end..].find("</") {
-                let value = rest[open_end + 1..open_end + close].trim();
-                if !value.is_empty() {
-                    out.push(value.to_owned());
-                }
-                rest = &rest[open_end + close..];
-                continue;
+        if let Some(open_end) = rest.find('>')
+            && let Some(close) = rest[open_end..].find("</")
+        {
+            let value = rest[open_end + 1..open_end + close].trim();
+            if !value.is_empty() {
+                out.push(value.to_owned());
             }
+            rest = &rest[open_end + close..];
+            continue;
         }
         break;
     }
@@ -112,12 +112,11 @@ fn project_references(text: &str) -> Vec<String> {
         let tag = &rest[..tag_end];
         if let Some(include) = tag.find("Include=") {
             let after = tag[include + "Include=".len()..].trim();
-            if let Some(quote) = after.chars().next() {
-                if let Some(value) = after[1..].split(quote).next() {
-                    if !value.is_empty() {
-                        out.push(value.to_owned());
-                    }
-                }
+            if let Some(quote) = after.chars().next()
+                && let Some(value) = after[1..].split(quote).next()
+                && !value.is_empty()
+            {
+                out.push(value.to_owned());
             }
         }
         rest = &rest[tag_end..];

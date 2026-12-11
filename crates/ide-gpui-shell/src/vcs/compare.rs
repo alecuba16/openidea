@@ -603,7 +603,7 @@ impl CompareWindow {
 
     /// The badge (useBadge: tabs.length), None at zero.
     pub fn badge(&self) -> Option<usize> {
-        (!self.tabs.is_empty()).then(|| self.tabs.len())
+        (!self.tabs.is_empty()).then_some(self.tabs.len())
     }
 
     /// The active pane's compared revision (the shell's diff opens use

@@ -554,6 +554,7 @@ struct Shell {
     /// (maximizeActiveView.ts:10-14 EditorMaximizeSession): the hidden
     /// slots a press stashed and whether any were, so the second press
     /// restores them (hidToolWindows + savedSplits, :14).
+    #[allow(clippy::type_complexity)]
     view_maximize_session: Option<((Option<BottomWindow>, Option<RightWindow>, LeftWindow, bool), bool)>,
     /// The debugger lane's shell-side state: the breakpoint store the
     /// debug.* drain arms and the editor gutter read (debugger/mod.rs).
@@ -2048,7 +2049,7 @@ impl Shell {
             }
             ide_gpui_shell::bookmarks::window::BookmarksEvent::MoveBookmark { path, line, to } => {
                 if let Ok(mut list) = shell.bookmarks.lock() {
-                    ide_gpui_shell::bookmarks::move_bookmarks(&mut list, &[(path.clone(), *line)], &to);
+                    ide_gpui_shell::bookmarks::move_bookmarks(&mut list, &[(path.clone(), *line)], to);
                 }
                 shell.notify_bookmarks_window(cx);
             }
@@ -2361,16 +2362,16 @@ impl Shell {
         // The Coverage run's collect (executor.ts finished): run.coverage's
         // spawned task parks on this Notify until the pane reports the
         // coverage run's exit (stopped runs never collect).
-        cx.subscribe_in(&run, window, |shell, _, event: &ide_gpui_shell::run::pane::RunPaneEvent, _window, cx| {
-            if let ide_gpui_shell::run::pane::RunPaneEvent::Exited { code, .. } = event {
-                if let Some(wake) = shell.coverage_exit_wake.clone() {
-                    let code = *code;
-                    if let Ok(mut slot) = shell.coverage_exit_code.lock() {
-                        if slot.is_none() {
-                            *slot = Some(code);
-                            wake.notify_one();
-                        }
-                    }
+        cx.subscribe_in(&run, window, |shell, _, event: &ide_gpui_shell::run::pane::RunPaneEvent, _window, _cx| {
+            if let ide_gpui_shell::run::pane::RunPaneEvent::Exited { code, .. } = event
+                && let Some(wake) = shell.coverage_exit_wake.clone()
+            {
+                let code = *code;
+                if let Ok(mut slot) = shell.coverage_exit_code.lock()
+                    && slot.is_none()
+                {
+                    *slot = Some(code);
+                    wake.notify_one();
                 }
             }
         })
@@ -2773,7 +2774,7 @@ impl Shell {
                 if shell.delete_confirm_dialog.is_some() {
                     return;
                 }
-                let dialog = cx.new(|cx| DeleteConfirmDialog::new(cx, &path, *is_dir));
+                let dialog = cx.new(|cx| DeleteConfirmDialog::new(cx, path, *is_dir));
                 let delete_path = path.clone();
                 cx.subscribe_in(&dialog, window, {
                     let path = delete_path.clone();
@@ -4147,7 +4148,7 @@ impl Shell {
                 let closing = host.downgrade();
                 let closed_id = id.to_string();
                 window.on_window_should_close(cx, move |_window, cx| {
-                    let _ = closing.update(cx, |host, cx| {
+                    let _ = closing.update(cx, |_host, cx| {
                         cx.emit(ide_gpui_shell::detached::DetachedToolWindowEvent::Closed(closed_id.clone()));
                     });
                     true
@@ -4596,11 +4597,7 @@ impl Shell {
                 Some(pane) => pane.read(cx).focus_handle(),
                 None => return,
             },
-            (RightWindow::Endpoints, _) => return,
-            (RightWindow::Plots, _) => return,
-            (RightWindow::Hierarchy, _) => return,
-            (RightWindow::Documentation, _) => return,
-            (RightWindow::Agents, _) => return,
+            _ => return,
         };
         let focused = focus.contains_focused(window, cx);
         match (self.right_window, focused) {
@@ -4725,7 +4722,7 @@ impl Shell {
                         // runEditorAction.ts shows the failure at the line; the
                         // shell has no editor hint seam, the notification is
                         // the honest surface (declared gap).
-                        cx.update(|_window, cx| {
+                        let _ = cx.update(|_window, _cx| {
                             ide_gpui_shell::notifications::notify(NotificationLevel::Error, &title, Some(e.message));
                         });
                     }
@@ -6089,6 +6086,7 @@ impl Shell {
     /// progress (upsertTask as the task event the status bar folds) and
     /// the summary note at the end. Cancelling from the Background Tasks
     /// popup stops the loop (cancel_task over the cancel handle).
+    #[allow(clippy::too_many_arguments)]
     fn start_cleanup_run(
         &mut self,
         task_key: &str,
@@ -6110,7 +6108,7 @@ impl Shell {
         let cancel_flag = run.cancel.clone();
         let task = run.task_id();
         let cancel_handle =
-            ide_core::task::on_cancel(task, { move || cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed) });
+            ide_core::task::on_cancel(task, move || cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed));
         let is_cleanup = task_key == "code.cleanup";
         let title = title.to_string();
         let runtime = host.runtime.clone();
@@ -6174,6 +6172,7 @@ impl Shell {
     /// applyStructuralReplace: resolve the scope, stream the matches, show
     /// them in the Find Usages window (a replace builds and applies a
     /// workspace edit instead).
+    #[allow(clippy::too_many_arguments)]
     fn run_structural(
         &mut self,
         replace: bool,
@@ -6639,7 +6638,7 @@ impl Shell {
                     || lower.ends_with(".vbproj")
                     || lower.ends_with(".sln")
                     || lower.ends_with(".slnx"))
-                .then(|| path)
+                .then_some(path)
             } else {
                 None
             }
@@ -7309,7 +7308,7 @@ impl Shell {
         let host = ide_gpui::platform::ipc::host(cx);
         let runtime = host.runtime.clone();
         let cwd = input.project.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| input.project.clone());
-        let query = dotnet_ef::ef_query_args(&input);
+        let _query = dotnet_ef::ef_query_args(&input);
         let query_input = input.clone();
         let keep_input = input.clone();
         let contexts = runtime.spawn_blocking(move || {
@@ -7411,9 +7410,9 @@ impl Shell {
 
     /// The command's own tail: Update's migration pick (ef.ts:233-253),
     /// Remove's confirm (ef.ts:255-263), then the Build window run.
-    fn dotnet_ef_tail(&mut self, mut input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
+    fn dotnet_ef_tail(&mut self, input: dotnet_ef::EfInput, window: &mut Window, cx: &mut Context<Self>) {
         use ide_gpui_shell::overlays::prompt::PromptSpec;
-        let t = i18n::text_catalogs(cx);
+        let _t = i18n::text_catalogs(cx);
         if input.command == "update" {
             let host = ide_gpui::platform::ipc::host(cx);
             let runtime = host.runtime.clone();
@@ -7734,10 +7733,9 @@ impl Shell {
         let subscription = stream.subscribe(std::sync::Arc::new(move |value: &serde_json::Value| {
             if value.get("type").and_then(serde_json::Value::as_str) == Some("line")
                 && let Some(text) = value.get("text").and_then(serde_json::Value::as_str)
+                && let Ok(mut queue) = sink.lock()
             {
-                if let Ok(mut queue) = sink.lock() {
-                    queue.push(text.to_string());
-                }
+                queue.push(text.to_string());
             }
         }));
         let channel = stream.ops_channel::<ide_tools::InstallEvent>();
@@ -8413,9 +8411,7 @@ impl Shell {
             let host = host.clone();
             let changed = runtime
                 .spawn_blocking(move || {
-                    let Some(info) = ide_host::ops::project::project_current(&host, WindowRegistry::MAIN) else {
-                        return None;
-                    };
+                    let info = ide_host::ops::project::project_current(&host, WindowRegistry::MAIN)?;
                     if info.workspace.is_some() {
                         return None;
                     }
@@ -8423,7 +8419,7 @@ impl Shell {
                     // store.ts:340-349 unlinkedPom keeps the pom
                     // project-relative inside the open root; a pom outside
                     // it never links.
-                    let Some(rel) = path.strip_prefix(root).ok() else { return None };
+                    let rel = path.strip_prefix(root).ok()?;
                     let pom = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
                     let settings = ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN);
                     let maven = settings.languages.java.maven.clone();
@@ -12933,14 +12929,14 @@ impl Shell {
             .map(|_| settings.project_structure)
         });
         cx.spawn(async move |this, cx| {
-            if let Some(this) = this.upgrade() {
-                if let Ok(next) = result.await.map_err(|_| ()).and_then(|r| r.map_err(|_| ())) {
-                    this.update(cx, |shell: &mut Shell, cx| {
-                        if let ShellState::Ready { tree, .. } = &shell.state {
-                            tree.update(cx, |tree, cx| tree.set_project_structure(next, cx));
-                        }
-                    });
-                }
+            if let Some(this) = this.upgrade()
+                && let Ok(next) = result.await.map_err(|_| ()).and_then(|r| r.map_err(|_| ()))
+            {
+                this.update(cx, |shell: &mut Shell, cx| {
+                    if let ShellState::Ready { tree, .. } = &shell.state {
+                        tree.update(cx, |tree, cx| tree.set_project_structure(next, cx));
+                    }
+                });
             }
         })
         .detach();
@@ -15150,7 +15146,7 @@ impl Shell {
             return;
         }
         let host = ide_gpui::platform::ipc::host(cx);
-        cx.spawn_in(window, async move |this, cx| {
+        std::mem::drop(cx.spawn_in(window, async move |this, cx| {
             let repo = ide_host::ops::vcs::vcs_roots(&host, WindowRegistry::MAIN).await.ok().and_then(|roots| {
                 roots
                     .into_iter()
@@ -15163,7 +15159,7 @@ impl Shell {
                 }
                 let host = ide_gpui::platform::ipc::host(cx);
                 let overlay = cx.new(|cx| ide_gpui_shell::vcs::svn::merge_from::MergeFromDialog::start(repo, host, cx));
-                cx.subscribe_in(
+                let _ = cx.subscribe_in(
                     &overlay,
                     window,
                     |shell, _, event: &ide_gpui_shell::vcs::svn::merge_from::MergeFromEvent, window, cx| {
@@ -15249,7 +15245,7 @@ impl Shell {
                 shell.merge_from_overlay = Some(overlay);
                 cx.notify();
             });
-        });
+        }));
     }
 
     /// The commit panel's checked rows as strings - svn's focusedPaths
@@ -16339,7 +16335,7 @@ impl Shell {
             let joined = runtime
                 .spawn(async move {
                     let ids: Vec<String> = host.list(None).plugins.into_iter().map(|p| p.id).collect();
-                    ids.iter().map(|id| host.reload(id).map(|_| ())).collect::<Result<(), _>>()
+                    ids.iter().try_for_each(|id| host.reload(id).map(|_| ()))
                 })
                 .await;
             let _ = this.update(cx, |shell: &mut Shell, cx| {
@@ -16689,7 +16685,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let run = (if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None });
+        let run = if let ShellState::Ready { run, .. } = &self.state { Some(run.clone()) } else { None };
         let Some(run) = run else { return };
         let settings = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN);
         let instances = live.len() as u32;
@@ -16703,7 +16699,7 @@ impl Shell {
         self.open_prompt(
             spec,
             move |shell, result, window, cx| {
-                let run = (if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return });
+                let run = if let ShellState::Ready { run, .. } = &shell.state { run.clone() } else { return };
                 // dialogs.tsx:44-51: the checkbox persists the choice,
                 // the answer itself says stop-and-rerun.
                 if result.checked {
@@ -17579,7 +17575,7 @@ impl Shell {
             Ok(ide_host::ops::heap::HeapCaptureResult::Unavailable { reason }) => {
                 ide_gpui_shell::notifications::notify(
                     NotificationLevel::Warning,
-                    &Self::heap_refusal_text(&tx, &reason),
+                    &Self::heap_refusal_text(tx, &reason),
                     None,
                 );
             }
@@ -17936,7 +17932,7 @@ impl Shell {
     /// project.reveal + openInEditor tail (windows.ts:248-249) is the
     /// project tree's own reveal, a declared gap here. Success is silent
     /// (TS's attachProject notifies nothing on success).
-    fn attach_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach_folder(&mut self, path: String, _window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.state, ShellState::Ready { .. }) {
             return;
         }
@@ -18058,11 +18054,9 @@ impl Shell {
             let jdk = jdk.clone();
             let changed = runtime
                 .spawn_blocking(move || {
-                    let Some(info) = ide_host::ops::project::project_current(&inner, WindowRegistry::MAIN) else {
-                        return None;
-                    };
+                    let info = ide_host::ops::project::project_current(&inner, WindowRegistry::MAIN)?;
                     let root = info.root.0.clone();
-                    let Some(rel) = dir_path.strip_prefix(&root).ok() else { return None };
+                    let rel = dir_path.strip_prefix(&root).ok()?;
                     let key = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
                     // fsReadDir (NewModule.tsx:46) over the new folder;
                     // the vfs read matches the no-project arm (fs.rs:207).
@@ -19338,11 +19332,8 @@ impl Shell {
                     let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
                         shell._file_revision_details_load = None;
                         let Some(overlay) = shell.file_revision_chooser.clone() else { return };
-                        match details {
-                            Ok(details) => {
-                                overlay.update(cx, |chooser, cx| chooser.set_details(commit, details.message, cx))
-                            }
-                            Err(_) => {}
+                        if let Ok(details) = details {
+                            overlay.update(cx, |chooser, cx| chooser.set_details(commit, details.message, cx))
                         }
                     });
                 });
@@ -19780,22 +19771,22 @@ impl Shell {
             }
             debugger::pane::DebugPaneEvent::CancelHeapCapture { request } => {
                 let host = ipc::host(cx);
-                host.cancel_request(request.clone());
+                host.cancel_request(*request);
             }
             // debug.memory.showReferrers (actions.ts:982): the pane loads
             // the row's referrers.
             debugger::pane::DebugPaneEvent::ShowReferrers { key, reference } => {
-                pane.update(cx, |pane, cx| pane.show_referrers(key.clone(), reference.clone(), window, cx));
+                pane.update(cx, |pane, cx| pane.show_referrers(key.clone(), *reference, window, cx));
             }
             // The tree rows' loads (instancesState.ts's loadNode).
             debugger::pane::DebugPaneEvent::LoadNodeFields { reference } => {
                 pane.update(cx, |pane, cx| {
-                    pane.load_node_public(reference.clone(), debugger::memory::NodeKind::Fields, window, cx)
+                    pane.load_node_public(*reference, debugger::memory::NodeKind::Fields, window, cx)
                 });
             }
             debugger::pane::DebugPaneEvent::LoadNodeReferrers { reference } => {
                 pane.update(cx, |pane, cx| {
-                    pane.load_node_public(reference.clone(), debugger::memory::NodeKind::Referrers, window, cx)
+                    pane.load_node_public(*reference, debugger::memory::NodeKind::Referrers, window, cx)
                 });
             }
         }
@@ -19903,7 +19894,7 @@ impl Shell {
             while let Some(msg) = rx.recv().await {
                 match msg {
                     CaptureMsg::Progress(progress) => {
-                        let _ = pane.update(cx, |pane, cx| pane.fold_heap_progress(progress, cx));
+                        pane.update(cx, |pane, cx| pane.fold_heap_progress(progress, cx));
                     }
                     CaptureMsg::Done(result) => {
                         let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
@@ -19928,16 +19919,16 @@ impl Shell {
     ) {
         match &result {
             Ok(ide_host::ops::heap::HeapCaptureResult::Ready { .. }) => {
-                let _ = pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
+                pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
             }
             Ok(ide_host::ops::heap::HeapCaptureResult::Cancelled) => {
-                let _ = pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
+                pane.update(cx, |pane, cx| pane.fold_heap_finished(cx));
             }
             Ok(ide_host::ops::heap::HeapCaptureResult::Unavailable { reason }) => {
-                let _ = pane.update(cx, |pane, cx| pane.fold_heap_refusal(reason.clone(), cx));
+                pane.update(cx, |pane, cx| pane.fold_heap_refusal(reason.clone(), cx));
             }
             Err(e) => {
-                let _ = pane.update(cx, |pane, cx| pane.fold_heap_error(e.to_string(), cx));
+                pane.update(cx, |pane, cx| pane.fold_heap_error(e.to_string(), cx));
             }
         }
         self.fold_heap_capture(result, cx);
@@ -21792,13 +21783,13 @@ impl Shell {
                 // up; nav changes and preview-side scrolls pause it in
                 // the TS, the port's reveal is idempotent so the caret
                 // line alone drives it.
-                if self.markdown_layout == MarkdownLayout::Split || self.markdown_layout == MarkdownLayout::Preview {
-                    if let Some(pane) = self.ready_editor() {
-                        let caret_line = pane.read(cx).cursor_position(cx).line as usize;
-                        if let Some(preview) = &self.markdown_pane {
-                            let preview = preview.clone();
-                            preview.update(cx, |preview, cx| preview.follow_source_line(caret_line, cx));
-                        }
+                if (self.markdown_layout == MarkdownLayout::Split || self.markdown_layout == MarkdownLayout::Preview)
+                    && let Some(pane) = self.ready_editor()
+                {
+                    let caret_line = pane.read(cx).cursor_position(cx).line as usize;
+                    if let Some(preview) = &self.markdown_pane {
+                        let preview = preview.clone();
+                        preview.update(cx, |preview, cx| preview.follow_source_line(caret_line, cx));
                     }
                 }
             }
@@ -21926,7 +21917,7 @@ impl Shell {
     /// "unknown setting"), so the fallback stays session-scoped like the
     /// markdown one (markdown_layout_fallback, same gap), and the write
     /// lands with a client-side store slice.
-
+    ///
     /// extractImages (extractImages.ts) natively: scan the active
     /// markdown doc, notify when nothing embedded is there, else find
     /// the first free `<stem>-images` folder beside the file
@@ -21959,7 +21950,6 @@ impl Shell {
             return;
         }
         let count = images.len();
-        let invalid = invalid;
         let pane_for_writes = pane.clone();
         let path_for_probe = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -21971,7 +21961,7 @@ impl Shell {
             let probe = runtime.spawn(async move {
                 for i in 1.. {
                     let name = if i == 1 { format!("{probe_stem}-images") } else { format!("{probe_stem}-images-{i}") };
-                    let Some(candidate) = probe_path.parent().map(|p| p.join(&name)) else { return None };
+                    let candidate = probe_path.parent().map(|p| p.join(&name))?;
                     match ide_host::ops::fs::fs_entry_kind(&probe_host, candidate.clone()).await {
                         Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => return Some((candidate, name)),
                         Err(_) => return None,
@@ -26450,10 +26440,10 @@ fn local_for_remote(mappings: &[ide_remote::mapping::ResolvedMapping], remote: &
         } else {
             continue;
         };
-        if let Some((len, _)) = &best {
-            if *len >= m.deployment.len() {
-                continue;
-            }
+        if let Some((len, _)) = &best
+            && *len >= m.deployment.len()
+        {
+            continue;
         }
         let rest = remote[within.len()..].trim_start_matches('/');
         if rest.split('/').any(|part| part == "." || part == "..") {
@@ -29833,13 +29823,13 @@ impl Shell {
                 };
                 if let Some(number) = number {
                     self.open_kind_tab(TabKind::PrTimeline { number }, window, cx);
-                    if let ShellState::Ready { timelines, .. } = &self.state {
-                        if let Some(editor) = timelines.get(&number).cloned() {
-                            editor.update(cx, |editor, cx| {
-                                let body = editor.composer_body(cx);
-                                editor.submit_review(ReviewEvent::Comment, &body, cx)
-                            });
-                        }
+                    if let ShellState::Ready { timelines, .. } = &self.state
+                        && let Some(editor) = timelines.get(&number).cloned()
+                    {
+                        editor.update(cx, |editor, cx| {
+                            let body = editor.composer_body(cx);
+                            editor.submit_review(ReviewEvent::Comment, &body, cx)
+                        });
                     }
                 }
             }
@@ -31188,8 +31178,8 @@ impl Shell {
     /// split group (editor_maximize_in_split's toggle); a second press
     /// restores the session (:89-92, hideAllToolWindows's stashed restore
     /// + toggleMaximize's clear). Left keeps Project (the tree is the
-    /// dock's spine, hide_dock) and structure hides with the docks; the
-    /// snapshot keeps the exact pre-hide slots (:73-74).
+    ///   dock's spine, hide_dock) and structure hides with the docks; the
+    ///   snapshot keeps the exact pre-hide slots (:73-74).
     fn toggle_maximize_active_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dock) = self.focused_dock(window, cx) {
             self.maximized_dock = if self.maximized_dock == Some(dock) { None } else { Some(dock) };

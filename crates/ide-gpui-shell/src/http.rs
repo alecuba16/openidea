@@ -9,7 +9,7 @@
 use crate::console_find::{self as consolefind, ConsoleFind, FindBarHandlers, FindBarSnapshot, FindRow, FindToggle};
 use crate::notifications;
 use crate::theme::IslandsTheme;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::gpui::{App, Focusable as _};
 use gpui_kit::prelude::*;
@@ -955,7 +955,7 @@ impl HttpClientPane {
                 },
             },
             &theme,
-            &tx,
+            tx,
             cx,
         ))
     }
@@ -1180,7 +1180,7 @@ impl HttpClientPane {
                 let active = self.find.active_index(found.matches.len());
                 let rows = self.find_rows(&text);
                 let marks_by_line = consolefind::marks_by_row(&found.matches, active, &rows);
-                let palette = ide_gpui::platform::theme::theme(cx).palette.clone();
+                let palette = ide_gpui::platform::theme::theme(cx).palette;
                 div()
                     .id("http-body")
                     .flex_1()

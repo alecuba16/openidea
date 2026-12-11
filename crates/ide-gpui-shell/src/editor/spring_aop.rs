@@ -9,7 +9,7 @@
 
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
 use ide_core::IdeEvent;
-use ide_gpui::platform::i18n::{self, TextCatalogs};
+use ide_gpui::platform::i18n::TextCatalogs;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_lsp::types::{SpringAopAdviceKind, SpringAopMarker};
 pub use ide_lsp::types::{SpringAopDirection, SpringAopTarget};

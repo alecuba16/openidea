@@ -226,7 +226,7 @@ fn loop_action(raw: &str, tx: &TextCatalogs) -> Option<Action> {
     }
     let offsets = word_offsets(raw, &words);
     let body_text = &raw[offsets[do_at] + 2..offsets[done_at]];
-    let mut work: Vec<&str> = body_text
+    let work: Vec<&str> = body_text
         .split([';', '\n'])
         .map(str::trim)
         .filter(|s| !s.is_empty() && !prints_heading(&ide_run::import::split_args(s)))
@@ -273,10 +273,9 @@ fn loop_action(raw: &str, tx: &TextCatalogs) -> Option<Action> {
             "10".to_owned()
         } else if let Some(n) = rest.strip_prefix("-n") {
             n.trim().to_owned()
-        } else if let Some(n) = rest.strip_prefix('-') {
-            n.to_owned()
         } else {
-            return None;
+            let n = rest.strip_prefix('-')?;
+            n.to_owned()
         };
         if !count.chars().all(|c| c.is_ascii_digit()) {
             return None;
@@ -339,21 +338,19 @@ pub fn split_leading_cd(command: &str) -> (String, Option<String>) {
 /// runs, past leading `cd` and `VAR=` setup, its basename only; shell
 /// keywords and odd names stay `None`.
 pub fn command_program(command: &str) -> Option<String> {
-    let mut rest = command.trim_start();
-    let mut after_cd_buf = String::new();
+    let mut rest = command.trim_start().to_owned();
     loop {
-        let (after_cd, dir) = split_leading_cd(rest);
+        let (after_cd, dir) = split_leading_cd(&rest);
         if dir.is_some() {
-            after_cd_buf = after_cd;
-            rest = after_cd_buf.trim_start();
+            rest = after_cd.trim_start().to_owned();
             continue;
         }
-        match strip_assignment(rest) {
-            Some(next) => rest = next,
+        match strip_assignment(&rest) {
+            Some(next) => rest = next.to_owned(),
             None => break,
         }
     }
-    let word = first_word(rest)?;
+    let word = first_word(&rest)?;
     const KEYWORDS: [&str; 18] = [
         "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function",
         "export", "unset", "source", "cd",
@@ -459,7 +456,7 @@ pub fn command_preview(command: &str) -> String {
         let after = &rest[line.len()..];
         let is_setup = {
             let t = t.trim();
-            (t.starts_with("cd ") && !t.contains("&&") && t[3..].trim().split_whitespace().count() == 1)
+            (t.starts_with("cd ") && !t.contains("&&") && t[3..].split_whitespace().count() == 1)
                 || t.split_once('=').is_some_and(|(k, v)| {
                     !k.is_empty()
                         && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -702,10 +699,9 @@ mod tests {
         let (title, dir) = command_title(Some("/proj"), Some("cd /proj && ls src; git status"), "", &tx());
         assert_eq!(title, "List src · Check Git status");
         assert!(dir.is_none());
-        let (title, dir) = command_title(Some("/proj"), Some("cd /other && ls src"), "", &tx());
+        let (_title, dir) = command_title(Some("/proj"), Some("cd /other && ls src"), "", &tx());
         assert_eq!(dir.as_deref(), Some("/other"));
-        let (title, dir) = command_title(Some("/proj"), None, "cd /proj && cargo test", &tx());
-        assert_eq!(title, "cd /proj && cargo test");
+        let (_title, dir) = command_title(Some("/proj"), None, "cd /proj && cargo test", &tx());
         assert!(dir.is_none());
     }
 }

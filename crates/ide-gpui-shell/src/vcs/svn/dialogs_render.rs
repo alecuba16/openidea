@@ -569,7 +569,7 @@ impl SvnOverlay {
                     .when(selected_root.is_none(), |s| s.opacity(0.4))
                     .hover(|s| s.bg(theme.palette.bg_stripe_hover))
                     .child(Label::new(SharedString::from("−")))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                         let Some(url) = this.browser_selected.clone().and_then(|(u, is_root)| is_root.then_some(u))
                         else {
                             return;
@@ -878,7 +878,7 @@ impl SvnOverlay {
                                 .justify_center()
                                 .rounded(px(IslandsTheme::RADIUS.small))
                                 .hover(|s| s.bg(theme.palette.bg_stripe_hover))
-                                .context_menu(move |menu, _window, cx| {
+                                .context_menu(move |menu, _window, _cx| {
                                     let items = {
                                         let mut s = typed.clone();
                                         s.sort();

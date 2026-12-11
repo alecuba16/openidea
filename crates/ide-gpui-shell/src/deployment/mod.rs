@@ -245,7 +245,7 @@ impl RemoteHostPane {
 
     /// [`Self::row`] plus the entry menu (RemoteHostView.tsx menuFor):
     /// upload, download and Sync with Local rows over the entry.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn row_with_menu(
         &self,
         server: &str,
@@ -523,7 +523,7 @@ impl Render for RemoteHostPane {
                                     .text_size(px(typography.fs_small)),
                             ),
                     )
-                    .when_some(sync_path.map(|(server, path)| (server, path)), |el, (server, path)| {
+                    .when_some(sync_path, |el, (server, path)| {
                         el.child(
                             div()
                                 .id("remote-host-sync-local")

@@ -265,7 +265,7 @@ mod tests {
             user: String::new(),
             ..Default::default()
         };
-        let items = session_items(&[c.clone()]);
+        let items = session_items(std::slice::from_ref(&c));
         assert_eq!(items[0].detail, "example.com");
         // Same name and label: the detail stays empty (the TS `undefined`).
         let c = ide_core::remote_settings::SshConfiguration { name: "example.com".into(), ..c };

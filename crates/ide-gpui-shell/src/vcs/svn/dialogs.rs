@@ -932,11 +932,11 @@ impl SvnOverlay {
         let url_for_root = self.checkout_url.clone();
         self._load = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
-                let _ = this.update(cx, |this: &mut Self, cx| cx.emit(SvnEvent::Closed));
+                let _ = this.update(cx, |_this: &mut Self, cx| cx.emit(SvnEvent::Closed));
                 return;
             };
             let Some(dir) = paths.into_iter().next() else {
-                let _ = this.update(cx, |this: &mut Self, cx| cx.emit(SvnEvent::Closed));
+                let _ = this.update(cx, |_this: &mut Self, cx| cx.emit(SvnEvent::Closed));
                 return;
             };
             // relativePathOf (svnCheckout.tsx:823-828)
@@ -1047,10 +1047,10 @@ impl SvnOverlay {
                 plan.url,
                 path_to_buf(plan.dest),
                 ide_host::ops::Channel::new(move |line| {
-                    if let Ok(mut log) = sink.lock() {
-                        if log.len() < 500 {
-                            log.push(line);
-                        }
+                    if let Ok(mut log) = sink.lock()
+                        && log.len() < 500
+                    {
+                        log.push(line);
                     }
                 }),
                 plan.revision,

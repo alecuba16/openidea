@@ -1623,7 +1623,7 @@ impl SessionStream {
                         task_cwd.as_deref(),
                         command_text.or(Some(title)),
                         title,
-                        &tx,
+                        tx,
                     );
                     (title, dir)
                 } else {
@@ -2143,11 +2143,11 @@ impl SessionStream {
                 .child(Button::new("stream-swarm-link-button").label(label).small().on_click({
                     move |_: &ClickEvent, window, cx| {
                         let keys = keys.clone();
-                        window.spawn(cx, async move |cx| {
+                        std::mem::drop(window.spawn(cx, async move |cx| {
                             let _ = cx.update(|_, cx| {
-                                ide_gpui::platform::actions::execute_action(cx, "agents.openSwarm", &*keys)
+                                ide_gpui::platform::actions::execute_action(cx, "agents.openSwarm", &keys)
                             });
-                        });
+                        }));
                     }
                 }))
                 .into_any_element(),
@@ -2806,7 +2806,7 @@ impl SessionStream {
         let label = if matches!(task.status, ide_agent::AgentStatus::Starting) {
             tx.tx("Starting the agent…", &[])
         } else {
-            working_label(turn, &tx)
+            working_label(turn, tx)
         };
         // Elapsed since the turn's user message (WorkingRow.tsx:79).
         let elapsed = user_at.and_then(|i| match &entries[i] {
@@ -2878,10 +2878,10 @@ impl SessionStream {
             .map(|(bounds, _)| gpui_kit::Point { x: bounds.origin.x, y: bounds.origin.y + bounds.size.height })
             .unwrap_or(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
         self.completion_at = anchor;
-        let commands = self.available_commands(&tx);
+        let commands = self.available_commands(tx);
         let sources = context_sources();
         let weak = std::rc::Rc::new(cx.entity().downgrade());
-        let rows = self.completion_menu_rows(&at, &commands, &sources, &tx, &weak);
+        let rows = self.completion_menu_rows(&at, &commands, &sources, tx, &weak);
         if rows.is_empty() {
             self.close_completion(cx);
             return;
@@ -3277,8 +3277,7 @@ impl SessionStream {
     /// the host runtime; the returned task folds into the store.
     fn write_task_mcp_overrides(&mut self, task: &str, overrides: BTreeMap<String, bool>, cx: &mut Context<Self>) {
         self.write_task_overrides(task, cx, move |host, task| {
-            ide_host::ops::agent::agent_set_mcp_overrides(host, WindowRegistry::MAIN, task, overrides)
-                .map(|task| Box::new(task))
+            ide_host::ops::agent::agent_set_mcp_overrides(host, WindowRegistry::MAIN, task, overrides).map(Box::new)
         });
     }
 
@@ -3290,16 +3289,14 @@ impl SessionStream {
         cx: &mut Context<Self>,
     ) {
         self.write_task_overrides(task, cx, move |host, task| {
-            ide_host::ops::agent::agent_set_skill_overrides(host, WindowRegistry::MAIN, task, overrides)
-                .map(|task| Box::new(task))
+            ide_host::ops::agent::agent_set_skill_overrides(host, WindowRegistry::MAIN, task, overrides).map(Box::new)
         });
     }
 
     /// `agent_set_memory_overrides`.
     fn write_task_memory_overrides(&mut self, task: &str, overrides: AgentMemoryOverrides, cx: &mut Context<Self>) {
         self.write_task_overrides(task, cx, move |host, task| {
-            ide_host::ops::agent::agent_set_memory_overrides(host, WindowRegistry::MAIN, task, overrides)
-                .map(|task| Box::new(task))
+            ide_host::ops::agent::agent_set_memory_overrides(host, WindowRegistry::MAIN, task, overrides).map(Box::new)
         });
     }
 
@@ -3407,21 +3404,15 @@ fn working_label(turn: &[AgentEntry], tx: &ide_gpui::platform::i18n::TextCatalog
     match last {
         AgentEntry::Thought { .. } => tx.tx("Thinking…", &[]),
         AgentEntry::Agent { .. } => tx.tx("Writing…", &[]),
-        AgentEntry::Subagent { status, .. }
-            if matches!(
-                status,
-                ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput
-            ) =>
-        {
-            tx.tx("Running a subagent…", &[])
-        }
-        AgentEntry::Tool { kind, status, command, .. }
-            if matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running) =>
-        {
-            if kind == "execute" {
-                if let Some(program) = command.as_deref().and_then(super::shell_summary::command_program) {
-                    return tx.tx("Running {program}…", &[("program", &program)]);
-                }
+        AgentEntry::Subagent {
+            status: ide_agent::AgentSubagentStatus::Running | ide_agent::AgentSubagentStatus::NeedsInput,
+            ..
+        } => tx.tx("Running a subagent…", &[]),
+        AgentEntry::Tool { kind, status: AgentToolStatus::Pending | AgentToolStatus::Running, command, .. } => {
+            if kind == "execute"
+                && let Some(program) = command.as_deref().and_then(super::shell_summary::command_program)
+            {
+                return tx.tx("Running {program}…", &[("program", &program)]);
             }
             match kind.as_str() {
                 "read" => tx.tx("Reading…", &[]),

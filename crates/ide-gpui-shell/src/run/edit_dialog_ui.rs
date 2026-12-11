@@ -1638,7 +1638,7 @@ impl EditConfigsDialog {
     /// ConfigForm.tsx:1203-1213): on (checked) drops it, off seeds it from the
     /// target's current ports and run options.
     fn toggle_inherit_compose(&mut self, cx: &App) {
-        let Some(at) = self.selected_config().map(|c| self.configs.iter().position(|x| x.id == c.id)).flatten() else {
+        let Some(at) = self.selected_config().and_then(|c| self.configs.iter().position(|x| x.id == c.id)) else {
             return;
         };
         let Some(target) = self.compose_target_of_selected(cx) else { return };
@@ -1828,7 +1828,7 @@ impl EditConfigsDialog {
     /// Flips one of the Modify options' flags on the selected config
     /// (`toggleOption`, ConfigForm.tsx:417-428).
     fn toggle_run_extra(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(at) = self.selected_config().map(|c| self.configs.iter().position(|x| x.id == c.id)).flatten() {
+        if let Some(at) = self.selected_config().and_then(|c| self.configs.iter().position(|x| x.id == c.id)) {
             let config = &mut self.configs[at];
             match key {
                 "allow_parallel" => config.allow_parallel = !config.allow_parallel,

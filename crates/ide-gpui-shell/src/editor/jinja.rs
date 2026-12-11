@@ -230,10 +230,10 @@ fn is_call(before: &str) -> bool {
                 continue;
             }
             rest = rest[first_len..].trim_start();
-            if let Some(after_comma) = rest.strip_prefix(',') {
-                if tail(after_comma.trim_start()) {
-                    return true;
-                }
+            if let Some(after_comma) = rest.strip_prefix(',')
+                && tail(after_comma.trim_start())
+            {
+                return true;
             }
         }
     }
@@ -274,7 +274,7 @@ pub fn template_name_at(language: &str, text: &str, offset: usize) -> Option<(St
             }
         };
         let rest = &line[i + 1..];
-        let Some(close) = rest.find(|c: char| c == quote || c == '\n') else {
+        let Some(close) = rest.find([quote, '\n']) else {
             i += 1;
             continue;
         };

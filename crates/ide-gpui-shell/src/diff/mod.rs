@@ -505,6 +505,7 @@ pub fn unified_view_lines(rows: &[DiffRow], collapse: bool, expanded: Option<usi
 /// Myers over the two lines' character sequences, the pairwise rule the
 /// reference's word comparison draws pieces with. Returns (before ranges,
 /// after ranges), in order, empty when the texts match.
+#[allow(clippy::type_complexity)]
 pub fn word_pieces(before: &str, after: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let diff = similar::TextDiff::configure().algorithm(similar::Algorithm::Myers).diff_chars(before, after);
     let mut before_ranges = Vec::new();
@@ -1121,10 +1122,10 @@ impl DiffView {
             match line {
                 UnifiedLine::Row(r) if *r >= row => return i,
                 UnifiedLine::Fold { .. } if i + 1 < lines.len() => {
-                    if let UnifiedLine::Row(r) = &lines[i + 1] {
-                        if *r > row {
-                            return i;
-                        }
+                    if let UnifiedLine::Row(r) = &lines[i + 1]
+                        && *r > row
+                    {
+                        return i;
                     }
                 }
                 _ => {}

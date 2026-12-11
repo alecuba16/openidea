@@ -364,8 +364,7 @@ fn chars_byte_at(text: &str, at: usize) -> usize {
 fn closing(code: &str, open: usize) -> usize {
     let bytes = code.as_bytes();
     let mut depth = 0i32;
-    for i in open..bytes.len() {
-        let c = bytes[i];
+    for (i, &c) in bytes.iter().enumerate().skip(open) {
         if c == b'(' || c == b'[' || c == b'{' {
             depth += 1;
         } else if c == b')' || c == b']' || c == b'}' {
@@ -401,7 +400,7 @@ fn args(code: &str, open: usize, close: usize) -> (Vec<Span>, HashMap<String, Sp
         let slice = &code[a..b];
         if let Some(name) = arg_name(slice) {
             // The value starts after `name:` / `Name =`.
-            let mut v = a + slice.find(&name).unwrap_or(0) + name.len();
+            let mut v = a + slice.find(name).unwrap_or(0) + name.len();
             while v < b && is_space(bytes[v] as char) {
                 v += 1;
             }
@@ -414,8 +413,7 @@ fn args(code: &str, open: usize, close: usize) -> (Vec<Span>, HashMap<String, Sp
             positional.push((a, b));
         }
     };
-    for i in open + 1..close {
-        let c = bytes[i];
+    for (i, &c) in bytes.iter().enumerate().take(close).skip(open + 1) {
         if c == b'(' || c == b'[' || c == b'{' {
             depth += 1;
         } else if c == b')' || c == b']' || c == b'}' {
@@ -556,8 +554,7 @@ fn attribute_call_offset(code: &str, a: usize, b: usize) -> Option<usize> {
 fn declaration_prefix(code: &str, at: usize, file: usize) -> (Vec<Attribute>, HashSet<String>) {
     let mut modifiers = HashSet::new();
     let mut i = at;
-    loop {
-        let Some(before) = word_before(code, i) else { break };
+    while let Some(before) = word_before(code, i) {
         if !is_modifier(&before.0) {
             break;
         }
@@ -652,7 +649,7 @@ fn methods_of(code: &str, body: Span, file: usize) -> Vec<Method> {
             return;
         }
         let Some(m) = head_name(head) else { return };
-        let words: Vec<&str> = head[..m.1].trim().split_whitespace().filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = head[..m.1].split_whitespace().filter(|w| !w.is_empty()).collect();
         let mut modifiers = HashSet::new();
         for w in &words {
             if is_modifier(w) {
@@ -668,8 +665,7 @@ fn methods_of(code: &str, body: Span, file: usize) -> Vec<Method> {
         let head_start = head.len() - head.trim_start().len();
         methods.push(Method { name: m.0, modifiers, generic: m.2, attributes, offset: end + head_start, file });
     };
-    for i in body.0 + 1..body.1.min(bytes.len()) {
-        let c = bytes[i];
+    for (i, &c) in bytes.iter().enumerate().take(body.1.min(bytes.len())).skip(body.0 + 1) {
         if c == b'{' || c == b'(' || c == b'[' {
             depth += 1;
         } else if c == b'}' || c == b')' || c == b']' {
@@ -796,13 +792,11 @@ fn find_word(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The innermost class whose body holds `offset` (enclosing, routes.ts:430).
-fn enclosing<'a>(classes: &'a [ClassDecl], offset: usize) -> Option<&'a ClassDecl> {
+fn enclosing(classes: &[ClassDecl], offset: usize) -> Option<&ClassDecl> {
     let mut best: Option<&ClassDecl> = None;
     for c in classes {
-        if c.body.0 < offset && offset < c.body.1 {
-            if best.is_none_or(|b| c.body.0 > b.body.0) {
-                best = Some(c);
-            }
+        if c.body.0 < offset && offset < c.body.1 && best.is_none_or(|b| c.body.0 > b.body.0) {
+            best = Some(c);
         }
     }
     best
@@ -964,22 +958,22 @@ impl<'a> AspnetProject<'a> {
             let scope = scope_of(&scopes, &file.rel);
             for decl in file.classes.iter() {
                 let key = format!("{scope}\0{}", decl.name);
-                if decl.modifiers.contains("partial") {
-                    if let Some(at) = partials.get(&key).copied() {
-                        let merged = &mut declared[at].1;
-                        for m in &decl.modifiers {
-                            merged.modifiers.insert(m.clone());
-                        }
-                        merged.attributes.extend(decl.attributes.iter().cloned());
-                        merged.methods.extend(decl.methods.iter().cloned());
-                        if merged.base.is_none() {
-                            merged.base = decl.base.clone();
-                        }
-                        merged.generic |= decl.generic;
-                        continue;
+                if decl.modifiers.contains("partial")
+                    && let Some(at) = partials.get(&key).copied()
+                {
+                    let merged = &mut declared[at].1;
+                    for m in &decl.modifiers {
+                        merged.modifiers.insert(m.clone());
                     }
+                    merged.attributes.extend(decl.attributes.iter().cloned());
+                    merged.methods.extend(decl.methods.iter().cloned());
+                    if merged.base.is_none() {
+                        merged.base = decl.base.clone();
+                    }
+                    merged.generic |= decl.generic;
+                    continue;
                 }
-                let mut copy = decl.clone();
+                let copy = decl.clone();
                 if decl.modifiers.contains("partial") {
                     partials.insert(key, declared.len());
                 }
@@ -1002,8 +996,7 @@ impl<'a> AspnetProject<'a> {
         let mut from = a;
         let mut nest = 0i32;
         let bytes = file.code.as_bytes();
-        for i in a..b {
-            let c = bytes[i];
+        for (i, &c) in bytes.iter().enumerate().take(b).skip(a) {
             if c == b'(' || c == b'[' {
                 nest += 1;
             } else if c == b')' || c == b']' {
@@ -1029,9 +1022,9 @@ impl<'a> AspnetProject<'a> {
                 out += literal.value.as_deref().unwrap_or_default();
                 continue;
             }
-            let Some((cls, name)) = qualified_name(&file.code[x..y]) else { return None };
+            let (cls, name) = qualified_name(&file.code[x..y])?;
             let found = self.constant(file_index, x, cls.as_deref(), &name);
-            let Some((f, value)) = found else { return None };
+            let (f, value) = found?;
             let value = self.value(f, value, depth + 1)?;
             out += &value;
         }
@@ -1047,14 +1040,14 @@ impl<'a> AspnetProject<'a> {
             .map(str::to_string)
             .or_else(|| enclosing(&file.classes, at).map(|c| c.name.clone()))
             .unwrap_or_default();
-        for offset in 0..self.files.len() {
-            if let Some(c) = self.files[offset].constants.iter().find(|k| k.name == name && k.cls == own) {
+        for (offset, file) in self.files.iter().enumerate() {
+            if let Some(c) = file.constants.iter().find(|k| k.name == name && k.cls == own) {
                 return Some((offset, c.value));
             }
         }
         // Any class: the project's own constant.
-        for offset in 0..self.files.len() {
-            if let Some(c) = self.files[offset].constants.iter().find(|k| k.name == name) {
+        for (offset, file) in self.files.iter().enumerate() {
+            if let Some(c) = file.constants.iter().find(|k| k.name == name) {
                 return Some((offset, c.value));
             }
         }
@@ -1241,10 +1234,11 @@ fn verb_of(name: &str) -> Option<&'static str> {
 fn verbs_in(file: &AspnetFile, span: Span) -> Vec<String> {
     let mut out = Vec::new();
     for (at, lit) in &file.strings {
-        if *at >= span.0 && lit.end <= span.1 {
-            if let Some(v) = &lit.value {
-                out.push(v.to_uppercase());
-            }
+        if *at >= span.0
+            && lit.end <= span.1
+            && let Some(v) = &lit.value
+        {
+            out.push(v.to_uppercase());
         }
     }
     let slice = &file.code[span.0..span.1];
@@ -1286,10 +1280,10 @@ fn anonymous_values(file: &AspnetFile, span: Span) -> HashMap<String, String> {
                 while k < bytes.len() && is_space(bytes[k] as char) {
                     k += 1;
                 }
-                if let Some(lit) = file.strings.get(&(span.0 + k)) {
-                    if let Some(v) = &lit.value {
-                        out.insert(slice[i..start].to_lowercase(), v.clone());
-                    }
+                if let Some(lit) = file.strings.get(&(span.0 + k))
+                    && let Some(v) = &lit.value
+                {
+                    out.insert(slice[i..start].to_lowercase(), v.clone());
                 }
             }
         }
@@ -1340,13 +1334,10 @@ fn conventional_routes(project: &AspnetProject) -> Vec<Conventional> {
                 let defaults_arg =
                     named.get("defaults").cloned().or_else(|| positional.get(if area { 3 } else { 2 }).copied());
                 let defaults = defaults_arg.map(|s| anonymous_values(file, s)).unwrap_or_default();
-                if pattern.is_some() && (!area || area_name.is_some()) {
-                    out.push(Conventional {
-                        pattern: pattern.unwrap(),
-                        area: area_name,
-                        scope: scope.clone(),
-                        defaults,
-                    });
+                if let Some(pattern) = pattern
+                    && (!area || area_name.is_some())
+                {
+                    out.push(Conventional { pattern, area: area_name, scope: scope.clone(), defaults });
                 }
             }
         }
@@ -1742,10 +1733,10 @@ fn receiver_start(code: &str, dot: usize) -> Option<usize> {
         while start > 0 && is_word(bytes[start as usize - 1] as char) {
             start -= 1;
         }
-        if start as isize > k {
+        if start > k {
             return None;
         }
-        let mut before = start as isize - 1;
+        let mut before = start - 1;
         while before >= 0 && is_space(bytes[before as usize] as char) {
             before -= 1;
         }
@@ -1777,7 +1768,7 @@ fn chain(code: &str, span: Span) -> Option<(String, Vec<(String, usize)>)> {
         if bytes[i] != b'.' {
             return None;
         }
-        let Some(after) = step_call(code, i, span.1) else { return None };
+        let after = step_call(code, i, span.1)?;
         if let Some((name, open)) = after {
             calls.push((name, open));
             i = closing(code, open) + 1;
@@ -1850,23 +1841,23 @@ fn prefixes_of(
     let file = &project.files[file_index];
     let parsed = chain(&file.code, span);
     let mut prefixes: Vec<Option<String>> = vec![None];
-    if let Some((root, calls)) = parsed {
-        if depth <= 8 {
-            prefixes = root_prefixes(project, file_index, &root, before, depth, memo);
-            for (name, open) in calls {
-                if name != "MapGroup" {
-                    continue;
-                }
-                let (positional, _) = args(&file.code, open, closing(&file.code, open));
-                let value = positional.first().and_then(|s| project.value(file_index, *s, 0));
-                prefixes = prefixes
-                    .into_iter()
-                    .map(|p| match (p, &value) {
-                        (Some(p), Some(v)) => Some(join(&p, v)),
-                        _ => None,
-                    })
-                    .collect();
+    if let Some((root, calls)) = parsed
+        && depth <= 8
+    {
+        prefixes = root_prefixes(project, file_index, &root, before, depth, memo);
+        for (name, open) in calls {
+            if name != "MapGroup" {
+                continue;
             }
+            let (positional, _) = args(&file.code, open, closing(&file.code, open));
+            let value = positional.first().and_then(|s| project.value(file_index, *s, 0));
+            prefixes = prefixes
+                .into_iter()
+                .map(|p| match (p, &value) {
+                    (Some(p), Some(v)) => Some(join(&p, v)),
+                    _ => None,
+                })
+                .collect();
         }
     }
     memo.insert(key, prefixes.clone());
@@ -2105,9 +2096,7 @@ fn minimal_api_routes(
                     url: normalize_template(&join(&prefix, &pattern)),
                     controller: group
                         .as_ref()
-                        .and_then(|(c, _)| {
-                            c.as_deref().and_then(|c| Some(c.rsplit('.').next().unwrap_or(c).to_string()))
-                        })
+                        .and_then(|(c, _)| c.as_deref().map(|c| c.rsplit('.').next().unwrap_or(c).to_string()))
                         .or_else(|| enclosing(&file.classes, open).map(|c| c.name.clone()))
                         .unwrap_or_else(|| "Program".to_string()),
                     handler: group.as_ref().map(|(_, n)| n.clone()).unwrap_or_default(),
@@ -2146,9 +2135,7 @@ fn minimal_api_routes(
                     url: normalize_template(&join(&prefix, &pattern)),
                     controller: group
                         .as_ref()
-                        .and_then(|(c, _)| {
-                            c.as_deref().and_then(|c| Some(c.rsplit('.').next().unwrap_or(c).to_string()))
-                        })
+                        .and_then(|(c, _)| c.as_deref().map(|c| c.rsplit('.').next().unwrap_or(c).to_string()))
                         .or_else(|| enclosing(&file.classes, open).map(|c| c.name.clone()))
                         .unwrap_or_else(|| "Program".to_string()),
                     handler: group.as_ref().map(|(_, n)| n.clone()).unwrap_or_default(),
@@ -2220,9 +2207,9 @@ pub(crate) fn aspnet_routes(files: &[AspnetFile]) -> Vec<AspnetRoute> {
     let mut memo = HashMap::new();
     let project = AspnetProject::new(files);
     let mut out = controller_routes(&project);
-    for file_index in 0..files.len() {
+    for (file_index, file) in files.iter().enumerate() {
         out.extend(minimal_api_routes(&project, file_index, &mut memo));
-        out.extend(page_routes(&files[file_index]));
+        out.extend(page_routes(file));
     }
     out
 }

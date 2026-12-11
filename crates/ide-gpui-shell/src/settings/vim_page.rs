@@ -371,7 +371,7 @@ fn parse_let_value(rest: &str) -> Option<String> {
         while let Some(c) = chars.next() {
             if c == '\\' {
                 match chars.next() {
-                    Some(next) if next == '\\' => out.push('\\'),
+                    Some('\\') => out.push('\\'),
                     Some('<') => out.push_str("\\<"),
                     Some(next) => out.push(next),
                     None => {}
@@ -471,9 +471,9 @@ fn normalize_vim_keys(keys: &str, rhs: bool) -> String {
             .is_some()
         {
             let (p, tail) = name.split_at(1);
-            if tail.starts_with('-') {
+            if let Some(stripped) = tail.strip_prefix('-') {
                 mods.push_str(p);
-                name = &tail[1..];
+                name = stripped;
             } else {
                 break;
             }
@@ -793,11 +793,11 @@ impl VimSettingsPage {
         for (index, select) in page.handler_selects.clone().iter().enumerate() {
             let stroke = strokes[index].clone();
             cx.subscribe_in(select, window, move |page, _, event: &SelectEvent<Vec<String>>, window, cx| {
-                if let SelectEvent::Confirm(Some(text)) = event {
-                    if let Some(handler) = Handler::parse(&text) {
-                        page.set_handler(&stroke, handler, cx);
-                        page.rebuild_rows(window, cx);
-                    }
+                if let SelectEvent::Confirm(Some(text)) = event
+                    && let Some(handler) = Handler::parse(text)
+                {
+                    page.set_handler(&stroke, handler, cx);
+                    page.rebuild_rows(window, cx);
                 }
             })
             .detach();
@@ -889,11 +889,11 @@ impl VimSettingsPage {
         for (index, select) in self.handler_selects.clone().iter().enumerate() {
             let stroke = strokes[index].clone();
             cx.subscribe_in(select, window, move |page, _, event: &SelectEvent<Vec<String>>, window, cx| {
-                if let SelectEvent::Confirm(Some(text)) = event {
-                    if let Some(handler) = Handler::parse(&text) {
-                        page.set_handler(&stroke, handler, cx);
-                        page.rebuild_rows(window, cx);
-                    }
+                if let SelectEvent::Confirm(Some(text)) = event
+                    && let Some(handler) = Handler::parse(text)
+                {
+                    page.set_handler(&stroke, handler, cx);
+                    page.rebuild_rows(window, cx);
                 }
             })
             .detach();
@@ -952,7 +952,7 @@ impl Render for VimSettingsPage {
             .flex()
             .flex_col()
             .gap(px(spacing.half))
-            .child(section_header("vim-rc-header", "Vim rc file", &theme, &tx))
+            .child(section_header("vim-rc-header", "Vim rc file", &theme, tx))
             .child(
                 div()
                     .id("vim-rc-config-row")
@@ -1017,7 +1017,7 @@ impl Render for VimSettingsPage {
             .flex()
             .flex_col()
             .gap(px(spacing.half))
-            .child(section_header("vim-conflicts-header", "Shortcut conflicts", &theme, &tx))
+            .child(section_header("vim-conflicts-header", "Shortcut conflicts", &theme, tx))
             .child(hint("Keys Vim also handles. With Vim as the handler the key goes to the editor while Vim mode is on and an editor has focus; with IDE, an enabled IDE action runs first."))
             .child(hint("Ctrl+V pastes in Insert mode and starts a Visual block in Normal and Visual modes. Ctrl+C copies the selection in Visual mode and otherwise leaves the current mode."));
 

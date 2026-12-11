@@ -249,8 +249,7 @@ pub fn marks_by_row(
         let mut line = m.line;
         let mut start = m.start;
         let mut end = m.end;
-        loop {
-            let Some(row) = rows.get(line) else { break };
+        while let Some(row) = rows.get(line) {
             let len = row.text.chars().count();
             if end > len && row.continues {
                 by_row.entry(line).or_default().push(RowMark { start, end: len, current });
@@ -336,6 +335,7 @@ pub struct FindBarSnapshot {
 
 /// The bar's write side, one Rc closure per action (the header_button
 /// pattern: consumers wrap their weak entity updates).
+#[allow(clippy::type_complexity)]
 pub struct FindBarHandlers {
     pub on_toggle: Rc<dyn Fn(FindToggle, &mut App)>,
     pub on_step: Rc<dyn Fn(i32, &mut App)>,
@@ -373,6 +373,7 @@ fn counter_text(
 /// (ConsoleFindBar.tsx:41-69's keydown arms that apply with no DOM
 /// focus introspection; Alt+C / Alt+W / Alt+X and F3 stay a gap, the
 /// kit input owns its own keystrokes).
+#[allow(clippy::too_many_arguments)]
 pub fn render_find_bar(
     id: &'static str,
     label: &'static str,

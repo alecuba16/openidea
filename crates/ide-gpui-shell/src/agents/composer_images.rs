@@ -124,12 +124,12 @@ mod tests {
 
     #[test]
     fn image_src_is_the_data_url() {
-        assert_eq!(image_src(&png_image()).starts_with("data:image/png;base64,"), true);
+        assert!(image_src(&png_image()).starts_with("data:image/png;base64,"));
     }
 
     #[test]
     fn image_bytes_decodes_base64() {
-        assert_eq!(image_bytes(&png_image()).starts_with(&[0x89, b'P', b'N', b'G']), true);
+        assert!(image_bytes(&png_image()).starts_with(&[0x89, b'P', b'N', b'G']));
     }
 
     #[test]

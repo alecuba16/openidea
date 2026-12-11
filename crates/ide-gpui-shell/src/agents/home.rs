@@ -974,10 +974,10 @@ impl HomePane {
             .map(|(bounds, _)| gpui_kit::Point { x: bounds.origin.x, y: bounds.origin.y + bounds.size.height })
             .unwrap_or(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
         self.completion_at = anchor;
-        let commands = self.available_commands(&tx);
+        let commands = self.available_commands(tx);
         let sources = context_sources();
         let weak = std::rc::Rc::new(cx.entity().downgrade());
-        let rows = self.completion_menu_rows(&at, &commands, &sources, &tx, &weak);
+        let rows = self.completion_menu_rows(&at, &commands, &sources, tx, &weak);
         if rows.is_empty() {
             self.close_completion(cx);
             return;
@@ -1338,7 +1338,7 @@ impl HomePane {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let tx = i18n::text_catalogs(cx);
-        let name = self.model_name(&tx).unwrap_or_else(|| tx.tx("Default", &[]));
+        let name = self.model_name(tx).unwrap_or_else(|| tx.tx("Default", &[]));
         div()
             .id("home-model")
             .role(Role::Button)
@@ -1615,7 +1615,7 @@ impl HomePane {
         // SelectListbox, ModelSettings :703; a click cycles the value).
         let settings: Vec<ide_agent::AgentConfigOption> =
             self.model.config_options().into_iter().filter(|o| o.id != option.id && !o.values.is_empty()).collect();
-        if let Some(summary) = self.settings_summary(&settings, &tx) {
+        if let Some(summary) = self.settings_summary(&settings, tx) {
             rows.push(PopupMenuItem::separator());
             rows.push(PopupMenuItem::label(tx.tx("Model settings: {summary}", &[("summary", &summary)])));
             for setting in &settings {

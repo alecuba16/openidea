@@ -327,7 +327,7 @@ pub fn match_commands(commands: &[AgentCommand], query: &str) -> Vec<AgentComman
                 i += 1;
             }
         }
-        (!q.is_empty() && i >= q.len()).then_some(2).unwrap_or(-1)
+        if !q.is_empty() && i >= q.len() { 2 } else { -1 }
     };
     let mut ranked: Vec<(usize, i8, &AgentCommand)> = commands
         .iter()

@@ -740,7 +740,7 @@ impl RegistryPage {
                 }
             };
         if let Some(result) = &self.cli.result
-            && let Some((offer, label)) = offer_button(result, &tx)
+            && let Some((offer, label)) = offer_button(result, tx)
             && busy.is_none()
         {
             actions =

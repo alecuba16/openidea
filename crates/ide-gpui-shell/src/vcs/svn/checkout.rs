@@ -168,7 +168,7 @@ pub fn valid_repository_url(url: &str) -> bool {
         && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
     // The TS rejects a bare scheme (`svn://`, `svn:///`): after `://` only
     // optional extra separators may remain.
-    scheme_ok && !rest.is_empty() && rest.trim_matches('/').len() > 0 && !rest.chars().any(|c| c.is_whitespace())
+    scheme_ok && !rest.is_empty() && !rest.trim_matches('/').is_empty() && !rest.chars().any(|c| c.is_whitespace())
 }
 
 /// The checkout the options dialog submits (SvnCheckoutPlan,

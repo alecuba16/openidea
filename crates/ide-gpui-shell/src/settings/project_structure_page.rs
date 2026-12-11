@@ -11,8 +11,8 @@ use gpui_kit::gpui::SharedString;
 use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Window, div, px,
+    ClickEvent, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use ide_core::settings::{FacetConfig, Settings};
 use ide_gpui::platform::i18n;
@@ -162,6 +162,7 @@ pub enum ProjectStructurePageEvent {
 
 pub struct ProjectStructurePage {
     theme: crate::theme::IslandsTheme,
+    #[allow(dead_code)]
     host: std::sync::Arc<ide_host::Host>,
     settings: Settings,
     /// The module list: "." plus the modules map's keys

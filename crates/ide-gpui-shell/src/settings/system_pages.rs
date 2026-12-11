@@ -1506,6 +1506,7 @@ pub struct TodoSettingsPage {
 
 /// The pattern colours, TodoSettingsPage.tsx COLORS: the label stays the
 /// catalog colour name, the value is the var(--*) storage form.
+#[allow(dead_code)]
 const TODO_COLORS: [(&str, &str); 6] = [
     ("Blue", "var(--info)"),
     ("Red", "var(--danger)"),
@@ -2043,15 +2044,11 @@ pub fn group_by_language(tools: Vec<ide_tools::ToolInfo>) -> Vec<LanguageEntry> 
                 list.iter().find(|t| t.can_install).copied().or_else(|| list.first().copied()).cloned()
             };
             let mut missing: Vec<ide_tools::ToolInfo> = Vec::new();
-            if no_server {
-                if let Some(t) = first_to_install(&primary.iter().collect::<Vec<_>>()) {
-                    missing.push(t.clone());
-                }
+            if no_server && let Some(t) = first_to_install(&primary.iter().collect::<Vec<_>>()) {
+                missing.push(t.clone());
             }
-            if no_debugger {
-                if let Some(t) = first_to_install(&debuggers) {
-                    missing.push(t.clone());
-                }
+            if no_debugger && let Some(t) = first_to_install(&debuggers) {
+                missing.push(t.clone());
             }
             let ready = missing.is_empty();
             // state.ts stateOf: neither is ready, only one of the two is partial.
@@ -2086,15 +2083,15 @@ pub fn filter_languages(langs: Vec<LanguageEntry>, query: &str, needs_setup: boo
         if name.contains(&q) {
             return 2;
         }
-        l.tools
-            .iter()
-            .any(|t| {
-                [t.name.as_str(), t.display_name.as_str(), t.command.as_str()]
-                    .iter()
-                    .any(|s| s.to_ascii_lowercase().contains(&q))
-            })
-            .then_some(3)
-            .unwrap_or(-1)
+        if l.tools.iter().any(|t| {
+            [t.name.as_str(), t.display_name.as_str(), t.command.as_str()]
+                .iter()
+                .any(|s| s.to_ascii_lowercase().contains(&q))
+        }) {
+            3
+        } else {
+            -1
+        }
     };
     let mut ranked: Vec<(i32, LanguageEntry)> = langs.into_iter().map(|l| (rank(&l), l)).collect();
     ranked.retain(|(r, l)| *r >= 0 && (!needs_setup || !l.missing.is_empty()));
@@ -2366,6 +2363,7 @@ impl InstallLogQueue {
 
 /// The selected tool's settings fields (ServerSettings' Field rows), rebuilt
 /// on every selection or commit.
+#[derive(Default)]
 struct ToolFields {
     executable: Option<Entity<InputState>>,
     vue_version: Option<Entity<InputState>>,
@@ -2374,20 +2372,6 @@ struct ToolFields {
     initialization_options: Option<Entity<InputState>>,
     workspace_settings: Option<Entity<InputState>>,
     root_markers: Option<Entity<InputState>>,
-}
-
-impl Default for ToolFields {
-    fn default() -> Self {
-        Self {
-            executable: None,
-            vue_version: None,
-            args: None,
-            env: None,
-            initialization_options: None,
-            workspace_settings: None,
-            root_markers: None,
-        }
-    }
 }
 
 /// Settings › Languages & Frameworks › Language Servers
@@ -2569,7 +2553,7 @@ impl LanguageServersPage {
     fn current_tool(&self) -> Option<&ide_tools::ToolInfo> {
         let entry = self.current_entry()?;
         let selected = self.selected_tool.as_ref().and_then(|name| entry.tools.iter().find(|t| &t.name == name));
-        Some(selected.or_else(|| entry.tools.first())?)
+        selected.or_else(|| entry.tools.first())
     }
 
     fn commit(&mut self, key: String, value: serde_json::Value, cx: &mut Context<Self>) {
@@ -2862,7 +2846,7 @@ fn pretty_json(text: &str) -> String {
 
 impl Render for LanguageServersPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = filter_languages(self.entries.clone(), &self.query.read(cx).value().to_string(), self.needs_setup);
+        let shown = filter_languages(self.entries.clone(), self.query.read(cx).value().as_ref(), self.needs_setup);
         // Keep a valid selection over the filtered view.
         let selected = shown
             .iter()
@@ -3085,7 +3069,7 @@ impl Render for LanguageServersPage {
 
         // The right side: the language's tools (LanguageDetails).
         if let Some(entry) = &selected {
-            body = body.child(self.language_details(entry.clone(), &tx, window, cx));
+            body = body.child(self.language_details(entry.clone(), tx, window, cx));
         } else {
             body = body.child(
                 div().id("language-servers-empty").flex_1().flex().items_center().justify_center().child(
@@ -3105,7 +3089,7 @@ impl Render for LanguageServersPage {
         // The New Language Server dialog (NewServerDialog), inline like the
         // TODO filter dialog.
         if let Some(dialog) = self.dialog.clone() {
-            page = page.child(self.new_server_dialog(dialog, &tx, window, cx));
+            page = page.child(self.new_server_dialog(dialog, tx, window, cx));
         }
         page.track_focus(&self.focus_handle)
     }
@@ -4229,6 +4213,7 @@ fn section_toggle(
 
 /// "Label: [input]" with an optional hint under it (Row + Field). Enter in
 /// the field commits it through `on_enter` (the TS page's field set).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn field_row(
     id: &'static str,
     label: &'static str,
@@ -4641,6 +4626,7 @@ pub struct WebServerPage {
     /// The URL row's read-only input state, created on first render while
     /// the server runs.
     url_input: Option<Entity<InputState>>,
+    #[allow(dead_code)]
     focus_handle: FocusHandle,
 }
 

@@ -420,10 +420,10 @@ impl DirectoryCompareOverlay {
         self.operating = false;
         // The selected row may have vanished in the re-run; the reference
         // re-points at the same path when it survives (:404).
-        if let Some(path) = self.selected.clone() {
-            if !self.entries.iter().any(|e| e.path == path) {
-                self.selected = None;
-            }
+        if let Some(path) = self.selected.clone()
+            && !self.entries.iter().any(|e| e.path == path)
+        {
+            self.selected = None;
         }
         cx.notify();
     }
@@ -674,13 +674,13 @@ impl DirectoryCompareOverlay {
             if let gpui_kit::component::select::SelectEvent::Confirm(Some(label)) = event {
                 // The confirmed option is the mode's TS label
                 // (COMPARE_MODES, DirectoryCompare.tsx:59-63).
-                if let Some((next, _)) = COMPARE_MODES.iter().find(|(_, l)| l == label) {
-                    if *next != this.mode {
-                        this.mode = *next;
-                        this.operating = true;
-                        cx.emit(DirectoryCompareEvent::Rerun { mode: *next });
-                        cx.notify();
-                    }
+                if let Some((next, _)) = COMPARE_MODES.iter().find(|(_, l)| l == label)
+                    && *next != this.mode
+                {
+                    this.mode = *next;
+                    this.operating = true;
+                    cx.emit(DirectoryCompareEvent::Rerun { mode: *next });
+                    cx.notify();
                 }
             }
         })
