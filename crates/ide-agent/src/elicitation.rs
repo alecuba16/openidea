@@ -227,6 +227,9 @@ pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> O
                 options,
             }
         })
+        .collect();
+    Some(questions)
+}
 
 /// One question of a question-tool form, from its choice field.
 fn question_of(choice: &AgentFormField, properties: Option<&Value>, questions: usize, message: &str) -> AgentQuestion {
