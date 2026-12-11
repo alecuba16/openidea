@@ -19,7 +19,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { parseGridPaste, toCsv, toOneRow, toTsv, type Cell } from "./model";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
@@ -42,6 +42,7 @@ import type { DbDriver } from "@/platform/ipc";
 export interface GridColumn {
   name: string;
   type: string;
+  comment?: string | null;
   primaryKey?: boolean;
   foreignKey?: boolean;
   /** Whether the column accepts SQL NULL (`undefined`: unknown — the editor assumes it does). */
@@ -630,8 +631,8 @@ export function Grid(props: GridProps) {
     const text = e.clipboardData.getData("text/plain");
     if (!text) return;
     e.preventDefault();
-    const rows = parseDelimited(text, "\t");
-    const { top, left } = norm(sel);
+    const { top, left, right: selectionRight } = norm(sel);
+    const rows = parseGridPaste(text, selectionRight - left + 1);
     let bottom = top;
     let right = left;
     rows.forEach((cells, dr) =>
@@ -790,7 +791,11 @@ export function Grid(props: GridProps) {
                 key={ci}
                 role="columnheader"
                 className={clsx(styles.headerCell, onSort && styles.sortable)}
-                title={`${c.name}: ${c.type}${onSort ? "\nClick to sort, ⇧-click to add to the sort" : ""}`}
+                title={
+                  `${c.name}: ${c.type}` +
+                  (c.comment?.trim() ? `\n${c.comment}` : "") +
+                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "")
+                }
                 onClick={(e) => onSort?.(c.name, e.shiftKey)}
               >
                 <Icon
