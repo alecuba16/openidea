@@ -7674,5 +7674,6 @@
   "Worktrees": "Worktrees",
   "New Worktree…": "New Worktree…",
   "Open Folder…": "Open Folder…",
-  "Choose a folder for the task": "Choose a folder for the task"
+  "Choose a folder for the task": "Choose a folder for the task",
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads."
 }
