@@ -113,7 +113,7 @@ function headingPrefix(blocks: readonly MarkdownBlock[], index: number, before: 
     return null;
 
   // A numbered heading may free a suffix used to disambiguate another heading.
-  if (/\d+$/.test(oldSlug)) return null;
+  if (/-\d+$/.test(oldSlug)) return null;
   const collides = (id: string, slug: string) =>
     id === slug || (id.startsWith(slug + "-") && /^\d+$/.test(id.slice(slug.length + 1)));
   for (let i = 0; i < blocks.length; i++) {
