@@ -3732,6 +3732,8 @@
   "Extract Type Alias is not supported for {name}": "Extract Type Alias is not supported for {name}",
   "Selected block should represent a type": "Selected block should represent a type",
   "Selected block should represent an object type": "Selected block should represent an object type",
+  "Selected block should represent an expression": "Selected block should represent an expression",
+  "Selected block should represent a set of statements or an expression": "Selected block should represent a set of statements or an expression",
   "Caret should be on a symbol": "Caret should be on a symbol",
   "Caret should be positioned at the name of the function or method to be refactored": "Caret should be positioned at the name of the function or method to be refactored",
   "Caret should be inside an expression": "Caret should be inside an expression",

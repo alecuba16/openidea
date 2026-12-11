@@ -10094,6 +10094,8 @@
   "Extract Type Alias is not supported for {name}": "{name} 不支持提取类型别名",
   "Selected block should represent a type": "所选代码块应为一个类型",
   "Selected block should represent an object type": "所选代码块应为一个对象类型",
+  "Selected block should represent an expression": "所选代码块应为一个表达式",
+  "Selected block should represent a set of statements or an expression": "所选代码块应为一组语句或一个表达式",
   "Caret should be on a symbol": "光标应位于符号上",
   "Caret should be positioned at the name of the function or method to be refactored": "光标应位于要重构的函数或方法的名称上",
   "Caret should be inside an expression": "光标应位于表达式内",
