@@ -8,6 +8,7 @@
 import {
   Suspense,
   use,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -785,6 +786,13 @@ function MarkdownPreview({
     typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
   const linkRequest = useRef(0);
   const blocks = useRef<ReturnType<typeof blocksOf>>([]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
@@ -1564,7 +1572,13 @@ function MarkdownPreview({
   };
 
   return (
-    <div className={styles.previewStack}>
+    <div
+      className={styles.previewStack}
+      onFocus={() => setShortcutFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+      }}
+    >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
       <div className={styles.previewPane}>
         <div
