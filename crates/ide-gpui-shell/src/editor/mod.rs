@@ -6799,6 +6799,7 @@ impl EditorPane {
                         doc_id,
                         ide_core::text::Pos::new(cursor.line, cursor.character),
                         kind,
+                        Some(true),
                     )
                     .await
                 })
@@ -6887,6 +6888,7 @@ impl EditorPane {
                         doc_id,
                         ide_core::text::Pos::new(cursor.line, cursor.character),
                         kind,
+                        Some(true),
                     )
                     .await
                 })
