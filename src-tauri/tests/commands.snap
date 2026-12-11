@@ -659,7 +659,7 @@ plugin_run_git_command                       trusted            project_host bin
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
-plugin_secrets                               trusted            desktop      bindings async
+plugin_secrets                               outside_restricted desktop      bindings async
 plugin_select_tests                          trusted            project_host bindings async
 plugin_service_detail                        trusted            project_host bindings async
 plugin_service_log                           trusted            project_host bindings async
@@ -667,7 +667,7 @@ plugin_set_active_file                       always             project_host bin
 plugin_set_capability                        outside_restricted desktop      bindings async
 plugin_set_enabled                           outside_restricted desktop      bindings async
 plugin_set_market_url                        always             desktop      bindings sync
-plugin_set_secret                            trusted            desktop      bindings async
+plugin_set_secret                            outside_restricted desktop      bindings async
 plugin_set_theme                             always             desktop      bindings sync
 plugin_set_theme_frame                       always             desktop      bindings sync
 plugin_set_ui_locale                         always             project_host bindings async
@@ -695,7 +695,7 @@ profiler_prepare                             trusted            desktop      bin
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync
 project_roots                                always             project_host bindings spawn
-project_trust_add_location                   always             project_host bindings sync
+project_trust_add_location                   always             project_host bindings async
 project_trust_list                           always             project_host bindings sync
 project_trust_remove_location                always             project_host bindings async
 project_trust_set                            always             project_host bindings async
@@ -1132,10 +1132,10 @@ window_take_launch                           always             desktop      bin
 window_take_settings_init                    always             desktop      bindings sync
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
-workspace_attach                             always             desktop      bindings async
-workspace_create                             always             desktop      bindings async
-workspace_discover_projects                  always             desktop      bindings async
-workspace_update                             always             desktop      bindings async
+workspace_attach                             always             project_host bindings async
+workspace_create                             always             project_host bindings async
+workspace_discover_projects                  always             project_host bindings async
+workspace_update                             always             project_host bindings async
 wsl_distros                                  always             desktop      bindings async
 wsl_resolve                                  always             desktop      bindings sync
 xcode_app_icon                               always             desktop      bindings async
