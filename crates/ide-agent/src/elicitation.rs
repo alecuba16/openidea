@@ -231,35 +231,6 @@ pub(crate) fn questions_of(form: &AgentForm, params: &Value, message: &str) -> O
     Some(questions)
 }
 
-/// One question of a question-tool form, from its choice field.
-fn question_of(choice: &AgentFormField, properties: Option<&Value>, questions: usize, message: &str) -> AgentQuestion {
-    let (title, description) = (choice.title.trim(), choice.description.trim());
-    let (header, question) = if questions == 1 && !message.is_empty() {
-        (if title == message || title == choice.name { "" } else { title }, message)
-    } else if description.is_empty() {
-        ("", title)
-    } else {
-        (if title == choice.name { "" } else { title }, description)
-    };
-    let schema = properties.and_then(|p| p.get(&choice.name));
-    let options = choice
-        .options
-        .iter()
-        .map(|option| AgentQuestionOption {
-            label: option.label.clone(),
-            description: option.description.clone(),
-            preview: schema.and_then(|s| option_preview(s, &option.value)),
-        })
-        .collect();
-    AgentQuestion {
-        answer_key: Some(choice.name.clone()),
-        header: header.to_owned(),
-        question: question.to_owned(),
-        multi_select: choice.kind == AgentFormFieldKind::Choices,
-        options,
-    }
-}
-
 /// The preview claude-agent-acp forwards beside an option (`_meta["_claude/askUserQuestionOption"]`).
 fn option_preview(schema: &Value, value: &str) -> Option<String> {
     let listed = schema.get("oneOf").or_else(|| schema.get("anyOf")).or_else(|| schema.pointer("/items/anyOf"));
