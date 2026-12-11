@@ -434,6 +434,37 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         Ok(crate::ops::web::serves_page(&url).await)
     });
 
+    // The project-host workspace commands, plus recording the project in this shell's recents.
+    let s = shell.clone();
+    dispatcher.replace("workspace_update", TrustClass::Always, move |c| {
+        let s = s.clone();
+        async move {
+            let name: String = c.arg("name")?;
+            let projects: Vec<PathBuf> = c.arg("projects")?;
+            let (host, window) = (c.host.clone(), c.window.clone());
+            let info =
+                c.host.blocking(move || crate::ops::project::save_workspace(&host, &window, &name, projects)).await?;
+            if let Ok(project) = c.host.project(&c.window) {
+                s.record_project(&project);
+            }
+            Ok(info)
+        }
+    });
+
+    let s = shell.clone();
+    dispatcher.replace("workspace_attach", TrustClass::Always, move |c| {
+        let s = s.clone();
+        async move {
+            let path: PathBuf = c.arg("path")?;
+            let (host, window) = (c.host.clone(), c.window.clone());
+            let root = c.host.blocking(move || crate::ops::project::attach_workspace(&host, &window, &path)).await?;
+            if let Ok(project) = c.host.project(&c.window) {
+                s.record_project(&project);
+            }
+            Ok(root)
+        }
+    });
+
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
         let text: String = c.arg("text")?;
         Ok(ide_http::parse::requests(&text))
