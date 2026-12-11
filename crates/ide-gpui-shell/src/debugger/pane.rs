@@ -650,7 +650,7 @@ impl DebugPane {
             find_input,
             find_button_focus: cx.focus_handle(),
             marks_by_row: std::collections::BTreeMap::new(),
-            marks_palette: ide_gpui::platform::theme::theme(cx).palette.clone(),
+            marks_palette: ide_gpui::platform::theme::theme(cx).palette,
         }
     }
 
@@ -1741,7 +1741,7 @@ impl DebugPane {
                 },
             },
             &theme,
-            &tx,
+            tx,
             cx,
         ))
     }
@@ -2854,7 +2854,7 @@ impl DebugPane {
                 entry.snapshot.is_some() && super::memory::is_outdated(entry, session_stops),
                 match &entry.result {
                     Some(super::memory::MemoryAnswer::Unavailable { reason, can_count_when_paused }) => {
-                        Some((reason.clone(), *can_count_when_paused))
+                        Some((*reason, *can_count_when_paused))
                     }
                     _ => None,
                 },
@@ -4378,7 +4378,7 @@ impl Render for DebugPane {
                 .into_iter()
                 .map(|(row, marks)| (rows.get(row).map(|r| r.id).unwrap_or(0), marks))
                 .collect();
-            self.marks_palette = ide_gpui::platform::theme::theme(cx).palette.clone();
+            self.marks_palette = ide_gpui::platform::theme::theme(cx).palette;
         } else {
             self.marks_by_row.clear();
         }

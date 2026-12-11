@@ -1674,8 +1674,8 @@ impl ProjectTree {
                 menu
             }
         });
-        let menu = menu
-            .item(PopupMenuItem::new(tx("Undo Move / Rename")).on_click(run_id("project.undoMove")))
+
+        menu.item(PopupMenuItem::new(tx("Undo Move / Rename")).on_click(run_id("project.undoMove")))
             .separator()
             // contextMenu.ts :531-533: the clipboard rows ride registered actions
             // (project.cut/copy/paste), which carry the port's honest state.
@@ -1722,7 +1722,6 @@ impl ProjectTree {
             .item(PopupMenuItem::new(delete).on_click({
                 let weak = weak_menu.clone();
                 let path = path.clone();
-                let is_dir = is_dir;
                 move |_, _, cx| {
                     weak.update(cx, |tree, cx| tree.begin_delete(path.clone(), is_dir, cx)).ok();
                 }
@@ -1961,7 +1960,6 @@ impl ProjectTree {
             .submenu_with_icon(None, tx("File Color"), _window, cx, {
                 let weak = weak_menu.clone();
                 let path = row.path.clone();
-                let is_dir = is_dir;
                 let labels = std::rc::Rc::new({
                     let tx = i18n::text_catalogs(cx);
                     crate::settings::scopes_page::FILE_COLOR_NAMES
@@ -2009,8 +2007,7 @@ impl ProjectTree {
                             .ok();
                     }))
                 }
-            });
-        menu
+            })
     }
 
     /// contextMenu.ts's full row order over one `Row`, the menu labels the
@@ -2018,6 +2015,7 @@ impl ProjectTree {
     /// in Folder, Refactor, Reformat, Open In, Local History, Reload, copy
     /// family, build rows, deployment, File Color. Pure: the labels and the
     /// order only, no window, for the menu-order tests.
+    #[allow(dead_code)]
     fn menu_labels() -> Vec<&'static str> {
         vec![
             "New",
@@ -3196,9 +3194,10 @@ mod tests {
     /// Some(false) (Excluded) otherwise.
     #[test]
     fn file_exclusion_state_marks_and_hides() {
-        let mut ps = ide_core::settings::ProjectStructureSettings::default();
-        ps.excluded = vec!["build/out.log".into(), "vendor".into()];
-        let ps = Some(ps);
+        let ps = Some(ide_core::settings::ProjectStructureSettings {
+            excluded: vec!["build/out.log".into(), "vendor".into()],
+            ..Default::default()
+        });
         assert_eq!(file_exclusion_state_of(ps.as_ref(), "build/out.log"), Some(true));
         assert_eq!(file_exclusion_state_of(ps.as_ref(), "src/main.rs"), Some(false));
         // rootFor's kind excluded hides the menu (markFileMenu null).

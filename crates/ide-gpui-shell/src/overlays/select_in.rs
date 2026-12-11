@@ -113,7 +113,7 @@ impl SelectInPopup {
         let theme = ide_gpui::platform::theme::theme(cx).clone();
         // VIEW_MODES rows (actions.ts:141-149): the caller filters the
         // engine panes by availability (`mode !== "unity" || unity`).
-        rows.extend(Self::mode_rows(modes, mode_shows, &path, &tx));
+        rows.extend(Self::mode_rows(modes, mode_shows, &path, tx));
         // No menuGroupItems("selectIn") contributions: no port
         // contribution surface. No Navigation Bar row: the port's
         // navigate.navigationBar is the breadcrumbs popup (NavBarPopup),

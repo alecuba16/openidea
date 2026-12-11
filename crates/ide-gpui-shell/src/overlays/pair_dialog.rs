@@ -107,16 +107,13 @@ impl PairDialog {
         .detach();
         // useDevices' onIdeEvent("mobileDevicesChanged", load).
         let load_mobile = mobile.clone();
-        let events = cx
-            .global::<ipc::EventBus>()
-            .subscribe(
-                WindowRegistry::MAIN,
-                "mobileDevicesChanged",
-                Arc::new(move |_: &ide_core::IdeEvent| {
-                    let _ = load_mobile;
-                }),
-            )
-            .into();
+        let events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "mobileDevicesChanged",
+            Arc::new(move |_: &ide_core::IdeEvent| {
+                let _ = load_mobile;
+            }),
+        );
         let devices = mobile.devices();
         Self {
             theme,

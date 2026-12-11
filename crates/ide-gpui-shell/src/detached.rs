@@ -82,7 +82,7 @@ impl DetachedToolWindow {
 impl EventEmitter<DetachedToolWindowEvent> for DetachedToolWindow {}
 
 impl Render for DetachedToolWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let typography = IslandsTheme::TYPOGRAPHY;
         let spacing = IslandsTheme::SPACING;

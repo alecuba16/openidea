@@ -1100,7 +1100,7 @@ impl SwarmModel {
     /// The "Couldn't load Swarm" branch (SwarmPanel.tsx:80): a failed
     /// fetch with nothing in the store.
     fn error_if_absent(&self, id: &str, store: &super::swarm::SwarmStore) -> Option<String> {
-        (store.swarms.get(id).is_none() && store.posts.get(id).is_none()).then(|| "Couldn’t load Swarm".to_owned())
+        (!store.swarms.contains_key(id) && !store.posts.contains_key(id)).then(|| "Couldn’t load Swarm".to_owned())
     }
 }
 
@@ -1129,18 +1129,7 @@ impl Render for SwarmPane {
                         .text_color(theme.danger()),
                 )
                 .into_any_element()
-        } else if !self.model.loaded {
-            div()
-                .id("swarm-loading")
-                .p(px(spacing.two))
-                .child(
-                    Label::new(tx.tx("Loading…", &[]))
-                        .font_family(typography.font_ui)
-                        .text_size(px(typography.fs_ui))
-                        .text_color(theme.ink_muted()),
-                )
-                .into_any_element()
-        } else if self.model.swarm.is_none() {
+        } else if !self.model.loaded || self.model.swarm.is_none() {
             div()
                 .id("swarm-loading")
                 .p(px(spacing.two))
@@ -1152,7 +1141,7 @@ impl Render for SwarmPane {
                 )
                 .into_any_element()
         } else {
-            let summary = self.summary_text(cx, &tx);
+            let summary = self.summary_text(cx, tx);
             let workers = self
                 .model
                 .swarm

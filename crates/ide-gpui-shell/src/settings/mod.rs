@@ -611,7 +611,7 @@ impl SettingsWindow {
                 loop {
                     notify.notified().await;
                     if let Some(handle) = weak.upgrade() {
-                        let _ = handle.update(cx, |_, cx: &mut Context<system_pages::WebServerPage>| {
+                        handle.update(cx, |_, cx: &mut Context<system_pages::WebServerPage>| {
                             cx.emit(system_pages::SystemPageEvent::WebServerLoad)
                         });
                     }
@@ -717,7 +717,7 @@ impl SettingsWindow {
             None
         };
         self.trust_page = if self.page == PageId::ProjectTrust {
-            let page = cx.new(|cx| trust_page::TrustPage::new(cx));
+            let page = cx.new(trust_page::TrustPage::new);
             cx.subscribe_in(&page, window, |this, _, event: &trust_page::TrustPageEvent, window, cx| {
                 this.commit_trust_page(event, window, cx);
             })
@@ -733,7 +733,7 @@ impl SettingsWindow {
             let page_for_load = page.clone();
             cx.spawn_in(window, async move |_, cx| {
                 let decisions = result.await.map_err(|e| e.to_string()).and_then(|d| d.map_err(|e| e.to_string()));
-                let _ = page_for_load.update(cx, |page, cx| page.refreshed(decisions, cx));
+                page_for_load.update(cx, |page, cx| page.refreshed(decisions, cx));
             })
             .detach();
             Some(page)

@@ -541,18 +541,18 @@ impl AnalysisDialog {
                             ),
                     );
                 }
-                if *kind == "custom" {
-                    if let Some(select) = &self.custom_select {
-                        group = group.child(
-                            div()
-                                .id("analysis-scope-custom-row")
-                                .flex()
-                                .items_center()
-                                .gap(px(spacing.half))
-                                .pl(px(spacing.two))
-                                .child(Select::new(select).h(px(FIELD_HEIGHT))),
-                        );
-                    }
+                if *kind == "custom"
+                    && let Some(select) = &self.custom_select
+                {
+                    group = group.child(
+                        div()
+                            .id("analysis-scope-custom-row")
+                            .flex()
+                            .items_center()
+                            .gap(px(spacing.half))
+                            .pl(px(spacing.two))
+                            .child(Select::new(select).h(px(FIELD_HEIGHT))),
+                    );
                 }
             }
         }
@@ -807,7 +807,7 @@ impl Render for AnalysisDialog {
                             .font_family(typography.font_ui)
                             .text_size(px(typography.fs_small))
                             .text_color(theme.danger())
-                            .id(SharedString::from(format!("analysis-template-error-{}", pattern.len().to_string()))),
+                            .id(SharedString::from(format!("analysis-template-error-{}", pattern.len()))),
                     );
                 }
                 if *replace {
@@ -937,6 +937,7 @@ fn hint(text: &str, theme: &IslandsTheme, tx: &i18n::TextCatalogs) -> gpui_kit::
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn button(
     id: &'static str,
     label: String,
@@ -978,9 +979,7 @@ fn button(
 pub fn match_locations(files: &[StructuralFile]) -> Vec<ide_core::Location> {
     files
         .iter()
-        .flat_map(|f| {
-            f.matches.iter().map(|m| ide_core::Location { path: f.path.clone(), range: m.range.clone(), uri: None })
-        })
+        .flat_map(|f| f.matches.iter().map(|m| ide_core::Location { path: f.path.clone(), range: m.range, uri: None }))
         .collect()
 }
 
@@ -997,7 +996,7 @@ pub fn build_replace_edit(
             .iter()
             .enumerate()
             .filter(|(i, m)| m.replacement.is_some() && !excluded.contains(&match_key(f, *i)))
-            .map(|(_, m)| ide_core::text::TextEdit { range: m.range.clone(), new_text: m.replacement.clone().unwrap() })
+            .map(|(_, m)| ide_core::text::TextEdit { range: m.range, new_text: m.replacement.clone().unwrap() })
             .collect();
         if !edits.is_empty() {
             edit.files.push(ide_core::text::FileEdit::Edit { path: f.path.clone(), edits, version: None });

@@ -135,6 +135,7 @@ fn literal(t: Option<&Tok>) -> Option<String> {
 /// The strings of an annotation argument expression (feign.ts strings):
 /// `{a, b}`, `[a, b]`, `arrayOf(a, b)` arrays, or a single literal. None
 /// when the expression is anything else.
+#[allow(clippy::type_complexity)]
 fn strings(expr: Option<&[Tok]>) -> Option<(Vec<String>, Vec<(usize, usize)>)> {
     let Some(expr) = expr else { return Some((vec![String::new()], Vec::new())) };
     if expr.is_empty() {
@@ -218,6 +219,7 @@ fn mapping<'a>(annotations: &'a [Annotation], file: &SourceFile) -> Option<&'a A
 }
 
 /// The paths of a mapping annotation (feign.ts paths).
+#[allow(clippy::type_complexity)]
 fn paths(a: Option<&Annotation>) -> Option<(Vec<String>, Vec<(usize, usize)>)> {
     let Some(a) = a else { return Some((vec![String::new()], Vec::new())) };
     let value = strings(a.arg("value").map(|v| v.as_slice()))?;
@@ -229,6 +231,7 @@ fn paths(a: Option<&Annotation>) -> Option<(Vec<String>, Vec<(usize, usize)>)> {
 }
 
 /// The HTTP methods of a mapping annotation (feign.ts methods).
+#[allow(clippy::if_same_then_else)]
 fn methods(a: Option<&Annotation>, file: &SourceFile) -> Option<Vec<String>> {
     let Some(a) = a else { return Some(vec!["*".to_string()]) };
     if let Some(shortcut) = shortcut_of(&a.name) {
@@ -253,11 +256,10 @@ fn methods(a: Option<&Annotation>, file: &SourceFile) -> Option<Vec<String>> {
         if !is_verb(verb) {
             return None;
         }
-        if name == format!("{WEB}.RequestMethod.{verb}") {
-            names.push(verb.to_string());
-        } else if name == format!("RequestMethod.{verb}")
-            && (file.imports.iter().any(|i| i.as_str() == format!("{WEB}.RequestMethod"))
-                || file.imports.iter().any(|i| i.as_str() == format!("{WEB}.*")))
+        if name == format!("{WEB}.RequestMethod.{verb}")
+            || (name == format!("RequestMethod.{verb}")
+                && (file.imports.iter().any(|i| i.as_str() == format!("{WEB}.RequestMethod"))
+                    || file.imports.iter().any(|i| i.as_str() == format!("{WEB}.*"))))
         {
             names.push(verb.to_string());
         } else if name == verb
@@ -460,10 +462,10 @@ fn after_type_args(toks: &[Tok], at: usize) -> Option<usize> {
         return Some(at);
     }
     let mut depth = 0i32;
-    for i in at..(at + 32).min(toks.len()) {
-        if toks[i].text == "<" {
+    for (i, t) in toks.iter().enumerate().take((at + 32).min(toks.len())).skip(at) {
+        if t.text == "<" {
             depth += 1;
-        } else if toks[i].text == ">" {
+        } else if t.text == ">" {
             depth -= 1;
             if depth == 0 {
                 return Some(i + 1);

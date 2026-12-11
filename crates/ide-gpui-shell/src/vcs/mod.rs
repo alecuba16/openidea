@@ -1875,11 +1875,11 @@ impl VcsToolWindow {
     fn trailer_row_labels(author: &str, matched: &[usize], matched_color: Hsla, base_color: Hsla) -> Vec<Label> {
         let mut runs: Vec<(String, bool)> = Vec::new();
         let push = |text: String, is_matched: bool, runs: &mut Vec<(String, bool)>| {
-            if let Some(last) = runs.last_mut() {
-                if last.1 == is_matched {
-                    last.0.push_str(&text);
-                    return;
-                }
+            if let Some(last) = runs.last_mut()
+                && last.1 == is_matched
+            {
+                last.0.push_str(&text);
+                return;
             }
             runs.push((text, is_matched));
         };
@@ -3071,7 +3071,7 @@ impl VcsToolWindow {
                 }
                 let theme = self.theme.clone();
                 let spacing = IslandsTheme::SPACING;
-                let typography = IslandsTheme::TYPOGRAPHY;
+                let _typography = IslandsTheme::TYPOGRAPHY;
                 let rows = suggestions.len().min(8);
                 this.child(
                     div()

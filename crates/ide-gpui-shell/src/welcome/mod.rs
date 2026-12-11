@@ -1617,7 +1617,7 @@ impl WelcomePane {
             let recent = ide_workspace::RecentProjects::load(&config_dir);
             match recent.set_groups(groups) {
                 Ok(groups) => {
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         weak.update(cx, |pane, cx| {
                             pane.groups = groups;
                             cx.notify();
@@ -1637,10 +1637,10 @@ impl WelcomePane {
         for g in &mut groups {
             g.paths.retain(|p| *p != path);
         }
-        if let Some(name) = &group {
-            if let Some(g) = groups.iter_mut().find(|g| &g.name == name) {
-                g.paths.push(path.into());
-            }
+        if let Some(name) = &group
+            && let Some(g) = groups.iter_mut().find(|g| &g.name == name)
+        {
+            g.paths.push(path.into());
         }
         self.commit_groups(groups, cx);
     }
@@ -2098,8 +2098,7 @@ impl WelcomePane {
         let remove_group_label = tx.tx("Remove Group", &[]);
         let groups = self.groups.clone();
         let row_path: PathBuf = m.project.path.clone().into();
-        let current_group_name =
-            groups.iter().find(|g| g.paths.iter().any(|p| *p == m.project.path)).map(|g| g.name.clone());
+        let current_group_name = groups.iter().find(|g| g.paths.contains(&m.project.path)).map(|g| g.name.clone());
         let other_groups: Vec<String> =
             groups.iter().filter(|g| Some(&g.name) != current_group_name.as_ref()).map(|g| g.name.clone()).collect();
         let remove_from_group_label =

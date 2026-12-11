@@ -56,6 +56,7 @@ pub struct TypeField {
     pub visible_fn: Option<VisibilityFn>,
     /// The value an Output control paints from the current params
     /// (`value:` on `control: "output"` fields, debugger/remote.ts).
+    #[allow(clippy::type_complexity)]
     pub value_fn: Option<fn(&BTreeMap<String, String>) -> String>,
     /// An extra visibility guard: the field also needs this param key
     /// non-empty (shell's interpreter options, types.ts:73 `!!p.interpreter`).

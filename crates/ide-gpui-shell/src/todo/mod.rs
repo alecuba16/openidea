@@ -951,7 +951,7 @@ impl TodoToolWindow {
     /// chevron, the file name, the item count on the right.
     fn group_header(
         &self,
-        path: &PathBuf,
+        #[allow(clippy::ptr_arg)] path: &PathBuf,
         count: usize,
         collapsed: bool,
         cx: &Context<Self>,
@@ -973,7 +973,7 @@ impl TodoToolWindow {
             .bg(theme.palette.bg_stripe)
             .hover(|s| s.bg(theme.palette.bg_stripe_hover))
             .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| {
-                pane.toggle_group(path.clone(), cx);
+                pane.toggle_group(path.to_path_buf(), cx);
             }))
             .child(
                 Icon::default()

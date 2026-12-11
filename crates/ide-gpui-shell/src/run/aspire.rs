@@ -48,12 +48,16 @@ impl AspireWatch {
         // Enough to hold a URL split between two chunks (aspireDashboard.ts:22).
         let keep = self.tail.len().saturating_sub(TAIL);
         self.tail.drain(..keep);
-        if url.is_none() {
-            return None;
-        }
+        url.as_ref()?;
         self.offered = true;
         self.tail.clear();
         url
+    }
+}
+
+impl Default for AspireWatch {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

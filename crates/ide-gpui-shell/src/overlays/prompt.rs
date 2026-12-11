@@ -113,7 +113,7 @@ impl PromptSpec {
         spec.label = Some(message.into());
         spec.ok_label = "Connect".into();
         spec.secret = true;
-        spec.initial_checked = save.then(|| vec!["Save".to_string()]).unwrap_or_default();
+        spec.initial_checked = if save { vec!["Save".to_string()] } else { Default::default() };
         spec.checkbox_label = Some("Save".into());
         spec
     }
@@ -250,7 +250,7 @@ impl PromptDialog {
             spec.initial_checked.iter().filter(|v| spec.options.contains(v)).cloned().collect::<BTreeSet<_>>();
         // The single checkbox (Save / Do not ask again) prefill
         // (SecretDialog's `initialSave`, dialogs.tsx:73).
-        let checkbox_checked = spec.options.is_empty() && spec.initial_checked.first().is_some();
+        let checkbox_checked = spec.options.is_empty() && !spec.initial_checked.is_empty();
         cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&area, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();

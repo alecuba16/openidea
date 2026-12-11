@@ -246,7 +246,7 @@ fn preserved_body_line(line: &str) -> bool {
     let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
     if digits > 0 {
         let after = &trimmed[digits..];
-        if (after.starts_with(". ") || after.starts_with(") ")) {
+        if after.starts_with(". ") || after.starts_with(") ") {
             return true;
         }
     }

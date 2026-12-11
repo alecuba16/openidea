@@ -17,13 +17,13 @@ use gpui_kit::gpui::accesskit::Role;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, InteractiveElement, ParentElement, Render,
-    Stateful, Styled, Window, div, px,
+    Styled, Window, div, px,
 };
 use ide_gpui::platform::i18n;
 
 use super::templates_builtins::{
-    BUILTIN_LIVE_TEMPLATES, FileCustomizations, FileTemplate, LiveCustomizations, LiveTemplate, NameStyle,
-    POSTFIX_GROUPS, POSTFIX_TEMPLATES, PostfixSettings, TemplateFragment,
+    FileCustomizations, FileTemplate, LiveCustomizations, LiveTemplate, NameStyle, POSTFIX_GROUPS, PostfixSettings,
+    TemplateFragment,
 };
 
 const FIELD_HEIGHT: f32 = 28.0;
@@ -107,6 +107,7 @@ pub struct PostfixPage {
     group: &'static str,
     /// The selected template id per group (PostfixPage selections).
     selections: std::collections::BTreeMap<&'static str, String>,
+    #[allow(dead_code)]
     focus_handle: FocusHandle,
 }
 
@@ -377,6 +378,7 @@ pub struct LiveTemplatesPage {
     /// The editor's inputs, rebuilt when the selection changes
     /// (TemplateEditor key={selected.id} remounts).
     editor: Option<LiveEditorInputs>,
+    #[allow(dead_code)]
     focus_handle: FocusHandle,
 }
 
@@ -516,13 +518,12 @@ impl Render for LiveTemplatesPage {
         // key={selected.id}): done before the catalog borrow below takes
         // `cx` for the rest of the render.
         let editor_matches = self.editor.as_ref().is_some_and(|e| Some(&e.template_id) == self.selected.as_ref());
-        if !editor_matches {
-            if let Some(id) = self.selected.clone() {
-                if let Some(t) = self.templates(cx).iter().find(|t| t.id == id) {
-                    let t = t.clone();
-                    self.rebuild_editor(&t, window, cx);
-                }
-            }
+        if !editor_matches
+            && let Some(id) = self.selected.clone()
+            && let Some(t) = self.templates(cx).iter().find(|t| t.id == id)
+        {
+            let t = t.clone();
+            self.rebuild_editor(&t, window, cx);
         }
         let tx = i18n::text_catalogs(cx);
         let theme = self.theme.clone();
@@ -825,6 +826,7 @@ pub struct FileTemplatesPage {
     include_editor: Option<IncludeEditorInputs>,
     /// The selected code template's body editor (CodeTab's textarea).
     code_editor: Option<CodeEditorInputs>,
+    #[allow(dead_code)]
     focus_handle: FocusHandle,
 }
 
@@ -1034,31 +1036,28 @@ impl Render for FileTemplatesPage {
         let editor_matches = self.editor.as_ref().is_some_and(|e| {
             Some(&e.template_id) == self.selected_template.as_ref() && e.kind_index == self.kind_index
         });
-        if !editor_matches {
-            if let Some(id) = self.selected_template.clone() {
-                if let Some(t) = self.templates().iter().find(|t| t.id == id) {
-                    let t = t.clone();
-                    let kind_index = self.kind_index;
-                    self.rebuild_editor(&t, kind_index, window, cx);
-                }
-            }
+        if !editor_matches
+            && let Some(id) = self.selected_template.clone()
+            && let Some(t) = self.templates().iter().find(|t| t.id == id)
+        {
+            let t = t.clone();
+            let kind_index = self.kind_index;
+            self.rebuild_editor(&t, kind_index, window, cx);
         }
         let include_matches =
             self.include_editor.as_ref().is_some_and(|e| Some(&e.name) == self.selected_include.as_ref());
-        if !include_matches {
-            if let Some(name) = self.selected_include.clone() {
-                if let Some(f) = self.includes().iter().find(|f| f.name == name) {
-                    self.rebuild_include_editor(&f.name, f.body.clone(), window, cx);
-                }
-            }
+        if !include_matches
+            && let Some(name) = self.selected_include.clone()
+            && let Some(f) = self.includes().iter().find(|f| f.name == name)
+        {
+            self.rebuild_include_editor(&f.name, f.body.clone(), window, cx);
         }
         let code_matches = self.code_editor.as_ref().is_some_and(|e| Some(&e.name) == self.selected_code.as_ref());
-        if !code_matches {
-            if let Some(name) = self.selected_code.clone() {
-                if let Some(f) = self.code().iter().find(|f| f.name == name) {
-                    self.rebuild_code_editor(&f.name, f.body.clone(), window, cx);
-                }
-            }
+        if !code_matches
+            && let Some(name) = self.selected_code.clone()
+            && let Some(f) = self.code().iter().find(|f| f.name == name)
+        {
+            self.rebuild_code_editor(&f.name, f.body.clone(), window, cx);
         }
         let tx = i18n::text_catalogs(cx);
         let theme = self.theme.clone();

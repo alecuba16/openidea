@@ -53,7 +53,7 @@ pub fn known_text_file(host: &Host) -> impl Fn(&str) -> bool + '_ {
     move |path: &str| {
         let name = name_of(path);
         let ext = ext_of(path);
-        ext.is_empty() || extensions.contains(&ext) || names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+        ext.is_empty() || extensions.contains(&ext) || names.iter().any(|n| n.eq_ignore_ascii_case(name))
     }
 }
 
@@ -277,21 +277,21 @@ pub async fn cleanup_file(
             }
         }};
     }
-    if fix_all {
-        if let Ok(edits) = source_action_edits(host, &file, &text, "source.fixAll").await {
-            applied |= apply!(edits);
-        }
+    if fix_all && let Ok(edits) = source_action_edits(host, &file, &text, "source.fixAll").await {
+        applied |= apply!(edits);
     }
-    if optimize_imports {
-        if let Ok(edits) = source_action_edits(host, &file, &text, "source.organizeImports").await {
-            applied |= apply!(edits);
-        }
+    if optimize_imports && let Ok(edits) = source_action_edits(host, &file, &text, "source.organizeImports").await {
+        applied |= apply!(edits);
     }
     let mut outcome_no_formatter = false;
     if reformat {
         match format_edits(host, &file, &text).await {
             Ok(Some(edits)) => {
-                applied |= apply!(edits);
+                let changes = edits_to_changes(&text, edits);
+                if !changes.is_empty() {
+                    doc_edit(host, WindowRegistry::MAIN, doc.id, version, ChangeSet { changes }).await?;
+                    applied = true;
+                }
             }
             Ok(None) => outcome_no_formatter = true,
             Err(_) => outcome_no_formatter = true,
@@ -476,6 +476,12 @@ impl CleanupRun {
             on_file(summary.done);
         }
         summary
+    }
+}
+
+impl Default for CleanupRun {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

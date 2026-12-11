@@ -107,9 +107,11 @@ pub fn assign_mnemonic(list: &[Bookmark], path: &Path, line: u32, text: &str, mn
         .iter()
         .filter(|b| !here(b))
         .map(|b| {
-            (Some(b.mnemonic.as_deref()) == Some(mnemonic) && mnemonic.is_some())
-                .then(|| without_mnemonic(b))
-                .unwrap_or_else(|| b.clone())
+            if Some(b.mnemonic.as_deref()) == Some(mnemonic) && mnemonic.is_some() {
+                without_mnemonic(b)
+            } else {
+                b.clone()
+            }
         })
         .collect();
     if let Some(mnemonic) = mnemonic {
@@ -233,11 +235,11 @@ mod tests {
     /// mnemonic drops to none.
     #[test]
     fn old_data_without_mnemonic_loads_as_none() {
-        assert_eq!(is_mnemonic("3"), true);
-        assert_eq!(is_mnemonic("Q"), true);
-        assert_eq!(is_mnemonic(""), false);
-        assert_eq!(is_mnemonic("ab"), false);
-        assert_eq!(is_mnemonic("!"), false);
+        assert!(is_mnemonic("3"));
+        assert!(is_mnemonic("Q"));
+        assert!(!is_mnemonic(""));
+        assert!(!is_mnemonic("ab"));
+        assert!(!is_mnemonic("!"));
         let old = bm("a.rs", 1);
         assert_eq!(old.mnemonic, None, "the pre-mnemonic shape stays a plain bookmark");
     }

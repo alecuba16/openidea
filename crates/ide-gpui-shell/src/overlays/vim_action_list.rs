@@ -78,7 +78,7 @@ pub fn vim_action_entries(
     for (id, keys) in bindings {
         let list = by_id.entry(id.as_str()).or_default();
         for key in keys {
-            if !list.iter().any(|k| *k == key.as_str()) {
+            if !list.contains(&key.as_str()) {
                 list.push(key.as_str());
             }
         }
@@ -129,6 +129,7 @@ pub struct VimActionListDialog {
     /// (`IDEA_IDS_BY_ACTION`, ActionList.tsx:33-42).
     idea_ids_by_action: BTreeMap<String, Vec<String>>,
     bindings: Vec<(String, Vec<String>)>,
+    #[allow(dead_code)]
     initial_query: String,
     filter_input: Entity<InputState>,
     scroll_handle: ScrollHandle,
@@ -253,7 +254,7 @@ impl Render for VimActionListDialog {
         let title_label = tx.tx("Vim Action List", &[]).to_string();
         let empty_label = tx.tx("No matching actions", &[]).to_string();
         let hint_label = tx.tx("Press Enter to copy action ID", &[]).to_string();
-        let placeholder = tx.tx("Filter by action ID, IDEA ID, name, or shortcut", &[]).to_string();
+        let _placeholder = tx.tx("Filter by action ID, IDEA ID, name, or shortcut", &[]).to_string();
 
         let filter = self.filter_input.read(cx).value().to_string();
         let entries = self.entries_from(&filter);
@@ -336,7 +337,7 @@ impl Render for VimActionListDialog {
             } else {
                 format!("{} · {}", entry.title, entry.category)
             };
-            let mut row = div()
+            let row = div()
                 .id(SharedString::from(format!("vim-action-row-{}", entry.id)))
                 .flex()
                 .flex_col()
@@ -678,7 +679,7 @@ mod tests {
             hidden: false,
             keymap: true,
         }];
-        let idea = |id: &str| (id == "file.settings").then(|| vec!["ShowSettings".to_string()]).unwrap_or_default();
+        let idea = |id: &str| if id == "file.settings" { vec!["ShowSettings".to_string()] } else { Default::default() };
         let entries = vim_action_entries(&rows, &idea, &[], "showsettings");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].idea_ids, vec!["ShowSettings"]);

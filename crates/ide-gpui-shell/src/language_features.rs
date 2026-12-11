@@ -27,12 +27,12 @@
 //! - cucumber (index.ts:159): the `.feature` navigation provider, the
 //!   undefined-steps check (`cucumber.undefinedSteps`, setFileDiagnostics
 //!   + CUCUMBER_UNDEFINED_STEP_PRODUCER, index.ts:122) and the
-//!   `cucumber.createStepDefinition` quick fix (index.ts:106) need a
-//!   contributed navigation / diagnostics / intention seam; the
-//!   port's goto path and diagnostics pipeline are host-owned single
-//!   paths. The host has only the sources (`cucumber_sources`,
-//!   ide-host ops/bdd.rs:82); nothing of steps.ts / stepIndex.ts
-//!   exists host-side.
+//!     `cucumber.createStepDefinition` quick fix (index.ts:106) need a
+//!     contributed navigation / diagnostics / intention seam; the
+//!     port's goto path and diagnostics pipeline are host-owned single
+//!     paths. The host has only the sources (`cucumber_sources`,
+//!     ide-host ops/bdd.rs:82); nothing of steps.ts / stepIndex.ts
+//!     exists host-side.
 //! - django: `django.urlNames` / `django.lookups` completion extras
 //!   (completion is the kit's LSP-driven provider, no contributor
 //!   seam, editor/completion.rs:314), the `django.stubs` editor

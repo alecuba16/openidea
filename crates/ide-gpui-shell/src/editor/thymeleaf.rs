@@ -23,7 +23,7 @@ use ide_core::{Diagnostic, Pos, Range, Severity};
 
 /// A byte span of the document (references.ts from/to pairs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
+pub struct Span {
     start: usize,
     end: usize,
 }
@@ -160,20 +160,19 @@ fn regions(text: &str) -> Vec<Region> {
         // TS ATTRIBUTE's `\b`: `xdata-th-` never counts, so the char before
         // the prefix must not be a `\w` char (byte walk, tag or space before).
         let bounded = i == 0 || !is_word(text[..i].chars().next_back().unwrap());
-        if bounded {
-            if let Some((name, quote, value_start)) = find_attr(&text[i..]) {
-                if let Some(close) = text[i + value_start..].find(quote) {
-                    out.push(Region {
-                        text: text[i + value_start..i + value_start + close].to_string(),
-                        // `from` is the value's start, not the opening quote:
-                        // reference spans inside are offsets into `text` itself.
-                        from: i + value_start,
-                        fragment: FRAGMENT_ATTRIBUTES.contains(&name.as_str()),
-                    });
-                    i = i + value_start + close + 1;
-                    continue;
-                }
-            }
+        if bounded
+            && let Some((name, quote, value_start)) = find_attr(&text[i..])
+            && let Some(close) = text[i + value_start..].find(quote)
+        {
+            out.push(Region {
+                text: text[i + value_start..i + value_start + close].to_string(),
+                // `from` is the value's start, not the opening quote:
+                // reference spans inside are offsets into `text` itself.
+                from: i + value_start,
+                fragment: FRAGMENT_ATTRIBUTES.contains(&name.as_str()),
+            });
+            i = i + value_start + close + 1;
+            continue;
         }
         i += 1;
     }
@@ -452,6 +451,7 @@ pub fn unresolved_references(
 
 /// The unresolved references as diagnostics (index.ts:111-124): warning
 /// severity, the TS messages, source "Thymeleaf".
+#[allow(clippy::type_complexity)]
 pub fn diagnostics(
     text: &str,
     refs: &[ThymeleafReference],

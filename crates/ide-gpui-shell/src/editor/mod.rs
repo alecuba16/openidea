@@ -2073,7 +2073,7 @@ impl EditorPane {
     /// edits already on their way), so the pane asks straight away and
     /// drops answers whose text or caret moved (insertStub's stale checks).
     fn maybe_doc_comment_stub(&mut self, batch: &EditBatch, window: &mut Window, cx: &mut Context<Self>) {
-        let PaneState::Ready { doc, editor } = &self.state else { return };
+        let PaneState::Ready { doc, editor: _ } = &self.state else { return };
         if doc.read_only || doc.language.as_str() != "csharp" {
             return;
         }
@@ -2107,7 +2107,7 @@ impl EditorPane {
         let doc_id = doc.id;
         let pos = ide_core::Pos::new(
             resulting[..caret_byte].bytes().filter(|b| *b == b'\n').count() as u32,
-            (caret_utf16 - utf16_len(&resulting[..line_start(&resulting, caret_byte)]) as u32) as u32,
+            caret_utf16 - utf16_len(&resulting[..line_start(&resulting, caret_byte)]) as u32,
         );
         let expected_text = resulting;
         self._doc_stub = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2817,7 +2817,7 @@ impl EditorPane {
                 .await
                 .ok()
                 .and_then(|result| result.ok());
-            let _ = this.update(cx, |pane: &mut EditorPane, cx| {
+            let _ = this.update(cx, |_pane: &mut EditorPane, cx| {
                 // A None answer (no capable server) and a failure both clear
                 // (lspMarkerGutter's show([])); a stale answer drops against
                 // the current text, the edit hook re-asked already.
@@ -3103,7 +3103,7 @@ impl EditorPane {
         let host = self.host.clone();
         let runtime = self.runtime.clone();
         let doc_id = doc.id;
-        let editor = editor.clone();
+        let _editor = editor.clone();
         let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
         self._lens_fetch = Some(cx.spawn(async move |this, cx| {
             let inner = host.clone();
@@ -3615,6 +3615,7 @@ impl EditorPane {
         let staging = data.hunk.staging.is_some();
         // IconButton shape (the find strip / merge toolbar's Button recipe):
         // a boxed click keeps the helper a plain closure.
+        #[allow(clippy::type_complexity)]
         let icon_button =
             |id: &'static str,
              icon: gpui_kit::assets::IconName,
@@ -3627,7 +3628,7 @@ impl EditorPane {
                     .tooltip(label)
                     .xsmall()
                     .compact()
-                    .custom(icon_variant.clone())
+                    .custom(icon_variant)
                     .disabled(disabled)
                     .on_click(cx.listener(move |pane: &mut EditorPane, _, window, cx| on_click(pane, window, cx)))
             };
@@ -6911,7 +6912,7 @@ impl EditorPane {
                     let _ = this.update_in(cx, move |pane, _window, cx| {
                         let Ok(texts) = texts else { return };
                         let mut quick = Vec::new();
-                        for (target, text) in targets.iter().zip(texts.into_iter()) {
+                        for (target, text) in targets.iter().zip(texts) {
                             let Some(text) = text else { continue };
                             let lines: Vec<&str> = text.split('\n').collect();
                             let (first, last) =
@@ -7064,7 +7065,7 @@ impl EditorPane {
         let _ = window;
         self._generate_task = Some(cx.spawn(async move |this, cx| {
             let outcome = async {
-                let outcome = runtime
+                runtime
                     .spawn(async move {
                         ide_host::ops::lsp::lsp_apply_code_action(&host, WindowRegistry::MAIN, doc, action).await
                     })
@@ -7073,7 +7074,6 @@ impl EditorPane {
                 // The edit landed host-side; the kit buffer catches up through
                 // the snapshot refresh, the same out-of-band apply the kit
                 // menu's accept runs.
-                let _ = outcome;
                 let snapshot = runtime
                     .spawn(async move { ide_host::ops::doc::doc_snapshot(&host_2, WindowRegistry::MAIN, doc).await })
                     .await

@@ -313,7 +313,7 @@ impl SwarmPage {
     fn render_machine_row(
         &self,
         machine: &SwarmMachineInfo,
-        installed: &[&AgentProvider],
+        _installed: &[&AgentProvider],
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = &self.theme;
@@ -562,11 +562,10 @@ impl SwarmPage {
         let shown = if value.is_empty() {
             tx.tx("Coordinator's or Agent's Default", &[])
         } else {
-            let name = models
+            models
                 .and_then(|o| o.values.iter().find(|v| v.value == value))
                 .map(|v| v.name.clone())
-                .unwrap_or_else(|| value.clone());
-            name
+                .unwrap_or_else(|| value.clone())
         };
         div()
             .id(gpui_kit::gpui::SharedString::from(format!("swarm-member-model-{}", provider_id)))

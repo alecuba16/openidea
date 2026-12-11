@@ -70,16 +70,7 @@ impl GraphState {
         members: &[&'a SwarmMember],
         graph: &super::swarm::MentionGraph,
     ) -> Vec<&'a SwarmMember> {
-        members
-            .iter()
-            .copied()
-            .filter(|m| {
-                if self.hide_inactive && !graph.active.contains(&m.name) {
-                    return false;
-                }
-                true
-            })
-            .collect()
+        members.iter().copied().filter(|m| !(self.hide_inactive && !graph.active.contains(&m.name))).collect()
     }
 }
 
@@ -274,7 +265,7 @@ impl SwarmPane {
             });
 
         let canvas: AnyElement = if self.graph.hive {
-            self.render_graph_hive(&swarm, index, &tx, cx)
+            self.render_graph_hive(&swarm, index, tx, cx)
         } else {
             div()
                 .id("swarm-graph-mentions")

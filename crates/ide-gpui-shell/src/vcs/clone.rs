@@ -736,7 +736,7 @@ impl Render for CloneOverlay {
                                     // The https retry hint (clone.tsx:714-723):
                                     // the SSH key may belong to another account,
                                     // Clone with HTTPS re-runs on the https twin.
-                                    .when_some(https_retry, |body, https| {
+                                    .when_some(https_retry, |body, _https| {
                                         body.child(
                                             div()
                                                 .id("clone-https-retry")

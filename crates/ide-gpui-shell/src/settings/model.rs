@@ -1972,9 +1972,9 @@ pub fn language_region_rows() -> Vec<SettingsRow> {
 
 /// The System Settings › Date Formats page rows (behavior.tsx:1257-1272
 /// + DateFormatRows 840-885): the four `general.dateFormat` fields the
-/// Behavior page previously left out. The TS rows disable the pattern and
-/// 24-hour rows while the override is off and show a live preview; this
-/// row kit has no inter-row gating or preview (gap), the rows always edit.
+///   Behavior page previously left out. The TS rows disable the pattern and
+///   24-hour rows while the override is off and show a live preview; this
+///   row kit has no inter-row gating or preview (gap), the rows always edit.
 pub fn date_formats_rows() -> Vec<SettingsRow> {
     vec![
         SettingsRow {
@@ -6016,7 +6016,7 @@ mod tests {
         assert_eq!(language[0].scope, SettingsScope::Global);
         let dates = active_page_rows(PageId::DateFormats);
         assert_eq!(
-            dates.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
+            dates.iter().map(|r| r.key).collect::<Vec<_>>(),
             vec![
                 "general.dateFormat.overrideSystem",
                 "general.dateFormat.pattern",

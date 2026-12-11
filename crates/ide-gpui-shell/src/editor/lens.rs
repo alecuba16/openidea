@@ -150,7 +150,7 @@ fn declaration_prefix(item: &OutlineItem, text: &str) -> String {
 }
 
 /// `text`'s `line`-th line (`lineText` in lineMarkers.ts).
-fn line_text<'a>(text: &'a str, line: usize) -> Option<&'a str> {
+fn line_text(text: &str, line: usize) -> Option<&str> {
     text.lines().nth(line)
 }
 
@@ -470,7 +470,7 @@ mod tests {
         );
         let candidates = inheritor_candidates(&[iface], text, false);
         // Abstract as an interface member, not from the annotation argument.
-        assert_eq!(candidates[1].abstract_method, true);
+        assert!(candidates[1].abstract_method);
         // The same method of a plain class would not read abstract.
         let klass = outlined(
             SymbolKind::Class,
@@ -484,7 +484,7 @@ mod tests {
             )],
         );
         let candidates = inheritor_candidates(&[klass], text, false);
-        assert_eq!(candidates[1].abstract_method, false);
+        assert!(!candidates[1].abstract_method);
     }
 
     #[test]
