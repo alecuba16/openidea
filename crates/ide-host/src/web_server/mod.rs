@@ -134,10 +134,6 @@ pub struct MenubarInfo {
 }
 
 impl MenubarHandle {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Reports the bound address and UI URL; `None` until the server has started.
     pub fn info(&self) -> Option<MenubarInfo> {
         self.inner.info.lock().clone()

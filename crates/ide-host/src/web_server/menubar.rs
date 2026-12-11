@@ -35,7 +35,7 @@ pub fn run(config: WebServerConfig, base: PathBuf) -> i32 {
         eprintln!("menu bar item unavailable: run openidea-server from an app bundle to get one; serving without it");
         return run_inline(config, base, None);
     }
-    let handle = MenubarHandle::new();
+    let handle = MenubarHandle::default();
     let server_handle = handle.clone();
     std::thread::spawn(move || {
         let code = run_inline(config, base, Some(server_handle));
