@@ -17,6 +17,7 @@ import { useListedTasks } from "./storeState";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { mirrorTasks, useCrossTasksSubscription } from "./crossTasks";
 import { jumpToTask } from "./taskSwitcher/jump";
+import { useWindowGroup } from "@/platform/windowGroups";
 import styles from "./Agents.module.css";
 import autoStyles from "./Automations.module.css";
 
@@ -27,6 +28,7 @@ export function AgentsStatus() {
   const tasks = useListedTasks();
   const unread = useAgents((s) => s.unread);
   const host = useAutomations((s) => s.snapshot.host);
+  const tabs = useWindowGroup((s) => s.tabs);
   const schedulerBtnRef = useRef<HTMLButtonElement>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
   // The cross-project mirror is only live while the item counts it (scope=all, shown).
@@ -72,7 +74,7 @@ export function AgentsStatus() {
                   task: target,
                   local: tasks.has(target.id),
                   remote: !tasks.has(target.id),
-                  windowLabel: null,
+                  windowLabel: target.cwd ? (tabs.find((t) => t.root === target.cwd)?.label ?? null) : null,
                   unread: unread.has(target.id) || !!target.unread,
                 })
               : toolWindowService().show(TOOL_WINDOW, true)
