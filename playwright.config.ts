@@ -38,6 +38,7 @@ export default defineConfig({
     {
       name: "webkit",
       testMatch: [
+        "backgroundImage.spec.ts",
         "paneHighlightDrag.spec.ts",
         "customEditorTabSplit.spec.ts",
         "selectionDomDuringDrag.spec.ts",
