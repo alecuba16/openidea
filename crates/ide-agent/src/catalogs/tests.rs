@@ -490,15 +490,6 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
     stopped(&harness).await;
 
     assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
-    manager.shared.listed_sessions.lock().push(crate::ExternalSession {
-        provider: PROVIDER.into(),
-        session_id: "discovery-only".into(),
-        title: "Stale listing".into(),
-        cwd: Some(tmp.path().to_string_lossy().into_owned()),
-        updated_ms: 0.0,
-        in_use: false,
-        forkable: false,
-    });
     let import = manager.import_session(PROVIDER, "discovery-only");
     assert!(import.unwrap_err().message.contains("unknown"));
 

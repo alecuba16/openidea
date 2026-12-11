@@ -541,11 +541,11 @@ impl AgentCatalogs {
         }
         state.generation += 1;
         let generation = state.generation;
+        let claimed = state.claimed_sessions.contains(&key);
         let entry = state.entries.get_mut(&key).expect("catalog entry");
         let empty = CatalogData::default();
         let catalog = entry.catalog.as_ref().unwrap_or(&empty);
         let fresh = entry.successful.is_some_and(|at| acp || now.duration_since(at) < FRESH_FOR);
-        let claimed = state.claimed_sessions.contains(&key);
         let target = model
             .filter(|model| {
                 (catalog.lists(model) && !catalog.thought_levels.contains_key(*model))
