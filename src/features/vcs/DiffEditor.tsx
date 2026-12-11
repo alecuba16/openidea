@@ -67,9 +67,9 @@ import {
   documentTooltips,
   firstLineOf,
   languageFor,
-  unifiedLeftDiff,
   viewerBase,
 } from "./cm";
+import { unifiedChunkRows } from "./chunkRows";
 import { collapsedDiffLines } from "./collapsedDiffLines";
 import {
   applyChunk,
@@ -78,8 +78,8 @@ import {
   exposeHunkButtons,
   hoverRevert,
   hunkButtons,
-  onHunkButtonClick,
   revertUnifiedChunk,
+  unifiedRevertGutter,
 } from "./diffControls";
 import {
   HIGHLIGHT_OPTIONS,
@@ -1068,7 +1068,13 @@ function TwoPaneDiff({
         });
     } else {
       const main = unifiedOnLeft ? "a" : "b";
-      const view = new EditorView({
+      const revert = canRevert
+        ? (chunk: Chunk) => {
+            if (indexSide) applyIndexChange(chunk, "a");
+            else revertUnifiedChunk(view, chunk);
+          }
+        : undefined;
+      const view: EditorView = new EditorView({
         doc: unifiedOnLeft ? textA : textB,
         parent: host,
         extensions: [
@@ -1085,36 +1091,18 @@ function TwoPaneDiff({
           findWatch(main),
           keepEdits(main),
           inclusion,
+          canRevert && !includable && revert ? unifiedRevertGutter(revert) : [],
           includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
-          unifiedOnLeft ? unifiedLeftDiff(highlightChanges) : [],
+          unifiedChunkRows(unifiedOnLeft, highlightChanges),
           single ? [] : unifiedLineNumbers(unifiedOnLeft),
           unifiedMergeView({
             original: unifiedOnLeft ? textB : textA,
             highlightChanges,
-            gutter: !unifiedOnLeft,
-            syntaxHighlightDeletions: true,
-            mergeControls: canRevert
-              ? (type) => {
-                  const btn = document.createElement("button");
-                  btn.type = "button";
-                  if (type === "accept") {
-                    btn.hidden = true;
-                    return btn;
-                  }
-                  btn.textContent = "Revert";
-                  btn.title = "Revert this change";
-                  onHunkButtonClick(btn, () => {
-                    const pos = view.posAtDOM(btn);
-                    if (!indexSide) revertUnifiedChunk(view, pos);
-                    else {
-                      const chunk = getChunks(view.state)?.chunks.find((c) => c.fromB === pos);
-                      if (chunk) applyIndexChange(chunk, "a");
-                    }
-                  });
-                  return btn;
-                }
-              : false,
+            // `unifiedChunkRows` draws the other side's rows and the change gutter.
+            gutter: false,
+            syntaxHighlightDeletions: false,
+            mergeControls: false,
             collapseUnchanged,
             diffConfig,
           }),
@@ -1145,7 +1133,7 @@ function TwoPaneDiff({
     // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
     const root = rootRef.current;
     if (indexSide) views.applyIndexChange = applyIndexChange;
-    if (indexButton) {
+    if (indexButton || includable || (viewMode === "unified" && canRevert)) {
       if (views.a) exposeHunkButtons(views.a);
       exposeHunkButtons(views.b);
     }
@@ -1541,7 +1529,7 @@ function TwoPaneDiff({
       return;
     }
     if (views.merge) applyChunk(views.merge, cur.index, "a");
-    else revertUnifiedChunk(views.b, cur.chunk.fromB);
+    else revertUnifiedChunk(views.b, cur.chunk);
   };
 
   const stageChunk = async () => {
@@ -1866,7 +1854,8 @@ function TwoPaneDiff({
         ? selected
         : [{ first: line, last: line }];
       const lines =
-        unified ?? (target?.closest(".cm-deletedChunk") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
+        unified ??
+        (target?.closest(".cm-diffChunkRows-deleted") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
       const arg = lines && commitLineTarget({ path, view: local, selection: lines });
       if (arg) {
         inclusion.push(
