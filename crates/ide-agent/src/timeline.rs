@@ -185,6 +185,7 @@ impl Timeline {
                         steered: true,
                         recovery: None,
                         retry_attempt: None,
+                        turn_tokens: None,
                         turn_summary: None,
                     }),
                 };

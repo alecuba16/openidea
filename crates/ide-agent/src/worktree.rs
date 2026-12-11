@@ -39,6 +39,11 @@ struct WorktreeOwnership {
     task_id: String,
     worktree_root: PathBuf,
     repo_root: PathBuf,
+    /// The project the task was created in: the manager's task store is keyed by it, which
+    /// differs from `repo_root` when the project is a subfolder of the repository. Markers
+    /// written before the field existed have none and fall back to the repo root.
+    #[serde(default)]
+    project_root: Option<PathBuf>,
 }
 
 /// Returns the canonical root of the Git repository containing `project_root`, if any.
@@ -306,6 +311,7 @@ pub(crate) fn create_for_task_with_options(
         task_id: opts.task_id.to_owned(),
         worktree_root: canon_wt.clone(),
         repo_root: canon_repo,
+        project_root: Some(canon_proj),
     };
     if let Err(e) = serde_json::to_vec_pretty(&marker)
         .map_err(|e| IdeError::internal(e.to_string()))
@@ -344,6 +350,9 @@ pub struct OwnedWorktree {
     pub task_id: String,
     pub worktree_root: PathBuf,
     pub repo_root: PathBuf,
+    /// The project the task was created in (`repo_root` for markers predating the field):
+    /// the manager's task store is keyed by the project, not the repository.
+    pub project_root: PathBuf,
     pub branch: Option<String>,
 }
 
@@ -361,16 +370,10 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
     // A linked worktree's own git dir differs from the shared common dir. Both must canonicalize:
     // two failed canonicalizations would compare equal and let a broken repository pass as a
     // plain one (or worse, mask a later marker check), so a failure is an error, not `None`.
-    let (git_canon, common_canon) =
-        match (dunce::canonicalize(&git_dir), dunce::canonicalize(&common_dir)) {
-            (Ok(g), Ok(c)) => (g, c),
-            _ => {
-                return Err(IdeError::internal(format!(
-                    "cannot canonicalize the git metadata of {}",
-                    path.display()
-                )))
-            }
-        };
+    let (git_canon, common_canon) = match (dunce::canonicalize(&git_dir), dunce::canonicalize(&common_dir)) {
+        (Ok(g), Ok(c)) => (g, c),
+        _ => return Err(IdeError::internal(format!("cannot canonicalize the git metadata of {}", path.display()))),
+    };
     if git_canon == common_canon {
         return Ok(None);
     }
@@ -379,20 +382,44 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
     if marker.owner != OWNERSHIP_TAG {
         return Ok(None);
     }
-    let owner_root = common_canon.parent().map(Path::to_path_buf);
-    let worktree_root = dunce::canonicalize(repo.root()).ok();
-    if owner_root.as_deref() != Some(marker.repo_root.as_path())
-        || worktree_root.as_deref() != Some(marker.worktree_root.as_path())
-    {
+    // Membership is validated through Git metadata, not the common directory's parent: a
+    // repository created from a linked worktree (its git dir lives in `.git/worktrees/…`)
+    // or with `--separate-git-dir` does not have the main checkout as that parent.
+    let Ok(Some(owner_repo)) = Repo::discover(&marker.repo_root) else { return Ok(None) };
+    let Ok([owner_git, owner_common]) = owner_repo.metadata_dirs() else { return Ok(None) };
+    let member_of = |dir: &Path| {
+        let canon = dunce::canonicalize(dir).ok()?;
+        (canon == common_canon).then_some(())
+    };
+    if member_of(&owner_git).is_none() && member_of(&owner_common).is_none() {
         return Ok(None);
     }
+    let worktree_root = dunce::canonicalize(repo.root()).ok();
+    if worktree_root.as_deref() != Some(marker.worktree_root.as_path()) {
+        return Ok(None);
+    }
+    let project_root = match marker.project_root {
+        // A stored project root must lie inside the recorded repository; a forged one
+        // naming an unrelated directory must not redirect the task store.
+        Some(p) if repo_member(&p, &marker.repo_root) => p,
+        _ => marker.repo_root.clone(),
+    };
     let branch = repo.head().ok().and_then(|(b, _)| b);
     Ok(Some(OwnedWorktree {
         task_id: marker.task_id,
         worktree_root: marker.worktree_root,
         repo_root: marker.repo_root,
+        project_root,
         branch,
     }))
+}
+
+/// Whether `path` is the repository root `repo_root` or inside it (both canonicalized).
+fn repo_member(path: &Path, repo_root: &Path) -> bool {
+    match (dunce::canonicalize(path), dunce::canonicalize(repo_root)) {
+        (Ok(p), Ok(r)) => p == r || p.starts_with(&r),
+        _ => false,
+    }
 }
 
 /// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
@@ -2421,9 +2448,14 @@ pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> I
     }
 }
 
-/// Added and removed lines from `old` to `new`; none for binary content.
+/// Added and removed lines from `old` to `new`; none for binary content. Files above
+/// [`MAX_SUMMARY_BYTES`] skip the count: an unbounded diff of a huge generated file would
+/// delay the turn's completion for numbers nobody asked for.
 pub(crate) fn line_stats(old: Option<&[u8]>, new: Option<&[u8]>) -> (u32, u32) {
     if [old, new].iter().flatten().any(|b| b.contains(&0)) {
+        return (0, 0);
+    }
+    if [old, new].iter().flatten().map(|b| b.len()).sum::<usize>() > MAX_SUMMARY_BYTES {
         return (0, 0);
     }
     let text = |b: Option<&[u8]>| b.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
@@ -2492,6 +2524,9 @@ pub(crate) fn turn_previews(
     Ok(collect(&at.base, &|rel| at_turn_start(&at, rel, start, dir)))
 }
 
+/// A changed file larger than this is listed without line counts in the turn summary.
+const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,
@@ -2520,20 +2555,36 @@ pub(crate) fn compare_turn(
         let path = base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let Some(now) = on_disk(&path, rel) else { continue };
-        let (kind, (added, removed)) = match then(rel) {
-            Ok(then) if then == now => continue,
-            Ok(then) => {
-                let kind = match (&then, &now) {
-                    (None, _) => ChangeKind::Added,
-                    (_, None) => ChangeKind::Deleted,
-                    _ => ChangeKind::Modified,
-                };
-                let (old, new) = (then.as_ref(), now.as_ref());
-                (kind, line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice())))
+        // The start snapshot is only read for files a summary can afford to diff.
+        let then = if now.as_ref().is_some_and(|e| e.bytes.len() > MAX_SUMMARY_BYTES) {
+            None
+        } else {
+            match then(rel) {
+                Ok(t) => t,
+                Err(_) => {
+                    out.push(AgentChange {
+                        rel_path: rel.clone(),
+                        kind: ChangeKind::Modified,
+                        added: 0,
+                        removed: 0,
+                        old_path: None,
+                        repo: None,
+                        path: IpcPath(path),
+                    });
+                    continue;
+                }
             }
-            // Its start wasn't saved: listed, without counts.
-            Err(_) => (ChangeKind::Modified, (0, 0)),
         };
+        if then == now {
+            continue;
+        }
+        let kind = match (&then, &now) {
+            (None, _) => ChangeKind::Added,
+            (_, None) => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        let (old, new) = (then.as_ref(), now.as_ref());
+        let (added, removed) = line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice()));
         out.push(AgentChange {
             rel_path: rel.clone(),
             kind,
