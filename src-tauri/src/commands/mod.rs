@@ -46,6 +46,7 @@ use app::{
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
+use workspace::{workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(
@@ -212,7 +213,6 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop window;
         desktop window_drag;
         desktop window_group;
-        desktop workspace;
         desktop wsl;
         host;
         // Its raw response isn't a JSON type: `lib.rs` registers it outside the bindings.
@@ -259,6 +259,16 @@ mod tests {
     fn restricted_mode_allows_clipboard_reads() {
         for name in ["clipboard_text", "clipboard_image", "clipboard_file_list"] {
             assert_eq!(super::trust_of(name), Some(super::TrustClass::Always), "{name}");
+        }
+    }
+
+    /// A plugin's settings page shows whether its secrets are stored in a window with no
+    /// project too (the welcome and clone windows). Reading the flag and storing a value
+    /// touch no project, so they are allowed there and still gated once a project is open.
+    #[test]
+    fn plugin_secrets_are_reachable_without_a_project() {
+        for name in ["plugin_secrets", "plugin_set_secret"] {
+            assert_eq!(super::trust_of(name), Some(super::TrustClass::OutsideRestricted), "{name}");
         }
     }
 

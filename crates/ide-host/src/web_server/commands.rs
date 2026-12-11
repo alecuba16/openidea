@@ -11,7 +11,7 @@ use crate::menu;
 use crate::ops::project::ProjectInfo;
 use crate::rpc::Dispatcher;
 use ide_core::settings::Settings;
-use ide_core::{IdeError, IpcPath, RequestId};
+use ide_core::{IdeError, IpcPath};
 use ide_language::LanguageInfo;
 use ide_workspace::{RecentProject, RecentProjectGroup, RecentProjects};
 use parking_lot::Mutex;
@@ -432,57 +432,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     dispatcher.add("web_serves_page", TrustClass::Trusted, |c| async move {
         let url: String = c.arg("url")?;
         Ok(crate::ops::web::serves_page(&url).await)
-    });
-
-    dispatcher.add("workspace_discover_projects", TrustClass::Always, |c| async move {
-        let request: RequestId = c.arg("request")?;
-        let folders: Vec<PathBuf> = c.arg("folders")?;
-        let cancel = c.host.begin_request(request);
-        let result = c.host.blocking(move || ide_workspace::project_discovery::discover(folders, &cancel)).await;
-        c.host.end_request(request);
-        result
-    });
-
-    dispatcher.add("workspace_create", TrustClass::Always, |c| async move {
-        let path: PathBuf = c.arg("path")?;
-        let name: String = c.arg("name")?;
-        let projects: Vec<PathBuf> = c.arg("projects")?;
-        c.host
-            .blocking(move || {
-                ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
-                Ok(IpcPath::from(dunce::canonicalize(path)?))
-            })
-            .await
-    });
-
-    let s = shell.clone();
-    dispatcher.add("workspace_update", TrustClass::Always, move |c| {
-        let s = s.clone();
-        async move {
-            let name: String = c.arg("name")?;
-            let projects: Vec<PathBuf> = c.arg("projects")?;
-            let (host, window) = (c.host.clone(), c.window.clone());
-            let info =
-                c.host.blocking(move || crate::ops::project::save_workspace(&host, &window, &name, projects)).await?;
-            if let Ok(project) = c.host.project(&c.window) {
-                s.record_project(&project);
-            }
-            Ok(info)
-        }
-    });
-
-    let s = shell.clone();
-    dispatcher.add("workspace_attach", TrustClass::Always, move |c| {
-        let s = s.clone();
-        async move {
-            let path: PathBuf = c.arg("path")?;
-            let (host, window) = (c.host.clone(), c.window.clone());
-            let root = c.host.blocking(move || crate::ops::project::attach_workspace(&host, &window, &path)).await?;
-            if let Ok(project) = c.host.project(&c.window) {
-                s.record_project(&project);
-            }
-            Ok(root)
-        }
     });
 
     dispatcher.add("http_requests", TrustClass::Trusted, |c| async move {
