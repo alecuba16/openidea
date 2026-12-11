@@ -7175,6 +7175,7 @@ dependencies = [
  "lsp-types",
  "parking_lot 0.12.5",
  "percent-encoding",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "specta",
@@ -7449,6 +7450,7 @@ version = "0.1.57"
 dependencies = [
  "dunce",
  "encoding_rs",
+ "globset",
  "ide-core",
  "ide-vcs",
  "parking_lot 0.12.5",
