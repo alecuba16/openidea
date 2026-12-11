@@ -201,9 +201,7 @@ fn incoming_revisions(entries: Vec<xml::LogEntry>, repo_path: &str, local_root: 
     let prefix = repo_path.trim_end_matches('/').to_owned();
     let local = |path: &str| -> Option<PathBuf> {
         let rest = if prefix.is_empty() { Some(path) } else { path.strip_prefix(&prefix) };
-        let Some(rest) = rest else {
-            return None;
-        };
+        let rest = rest?;
         if !(rest.is_empty() || rest.starts_with('/')) {
             return None;
         }

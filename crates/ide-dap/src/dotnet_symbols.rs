@@ -249,12 +249,9 @@ pub(crate) fn annotate(s: &Session, raw: &[Value], frames: &mut [StackFrame]) {
             };
             map_document(&*docs?, doc)
         });
-        match url.as_deref().and_then(|u| Some((u, source_cache_path(&cache, u)?))) {
-            Some((url, path)) => {
-                frame.source_url = Some(url.to_owned());
-                frame.path = Some(path.into());
-            }
-            None => {}
+        if let Some((url, path)) = url.as_deref().and_then(|u| Some((u, source_cache_path(&cache, u)?))) {
+            frame.source_url = Some(url.to_owned());
+            frame.path = Some(path.into());
         }
     }
 }
