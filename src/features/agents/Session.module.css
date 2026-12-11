@@ -462,7 +462,8 @@
   .shownElsewhere {
     display: none;
   }
-  .processBody {
+  .processBody,
+  .planBody {
     padding-left: var(--space-2);
   }
   .processBody > .thoughtEntry ~ .toolEntry {
@@ -1059,18 +1060,64 @@
   color: var(--fg-secondary);
 }
 
-.plan {
-  display: grid;
-  gap: var(--space-0-5);
+.planSummaryLabel {
+  flex: none;
+  font-size: var(--agent-fs-small, var(--fs-small));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.planTitle {
-  font-weight: 600;
-  color: var(--fg-strong);
+.planSummarySep {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.planSummaryCurrent {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-subtle);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.planBody {
+  margin: var(--space-1) 0 var(--space-1) var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+}
+.planList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 .planItem {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.planStepIcon {
+  flex: none;
+  /* Align the 12px icon with the first line of the plan item. */
+  margin-top: calc((1.45em - 12px) / 2);
+  color: var(--fg-muted);
+  --icon-color: currentColor;
+}
+.planStepActive {
+  color: var(--accent);
+}
+.planStepDone {
+  color: var(--fg-muted);
+}
+.planStepText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planCurrent {
+  color: var(--fg);
 }
 .planDone {
   color: var(--fg-muted);
@@ -2159,6 +2206,15 @@
 .trayAsk {
   min-width: 0;
 }
+.processSteps {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .trayStrip {
   display: flex;
   flex-wrap: wrap;
@@ -2192,8 +2248,8 @@
   padding: 2px var(--space-2) 4px calc(var(--space-2) * 2);
   font-size: var(--fs-small);
 }
-.planCurrent {
-  color: var(--fg);
+.trayPlan .planItem {
+  font-size: inherit;
 }
 
 /* Work in progress: a light sweeps across its label. The conversation's one spinner is the

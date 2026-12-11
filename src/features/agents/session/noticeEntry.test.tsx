@@ -15,6 +15,7 @@ const base = {
     isolation: "local" as const,
     status: "ready" as const,
   } satisfies RowTask,
+  index: 0,
   turn: 0,
   turnCount: 1,
   reply: undefined,

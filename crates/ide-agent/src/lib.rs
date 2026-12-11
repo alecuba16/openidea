@@ -11,6 +11,7 @@ mod acp;
 mod async_questions;
 pub mod automation;
 mod catalogs;
+mod checkpoint_retention;
 mod cli_update;
 mod config;
 mod conversation;
@@ -334,6 +335,7 @@ struct CopilotBinaryKey {
 }
 
 struct Shared {
+    _checkpoint_store: Option<checkpoint_retention::StoreLease>,
     paths: AgentPaths,
     runtime: tokio::runtime::Handle,
     connector: Connector,
@@ -614,11 +616,14 @@ impl Shared {
     }
 
     fn persist_known(&self, cache: &HashMap<String, Known>) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(cache)
-            && let Err(e) = write_file(&self.paths.models_file, &bytes)
-        {
+        if let Err(e) = self.write_known(cache) {
             tracing::warn!("saving agent settings: {e}");
         }
+    }
+
+    fn write_known(&self, cache: &HashMap<String, Known>) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(cache).map_err(|e| e.to_string())?;
+        write_file(&self.paths.models_file, &bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -983,6 +988,42 @@ impl TaskState {
     }
 }
 
+impl AgentTask {
+    fn normalize_after_restart(&mut self, externally_live: bool) {
+        // The agent process did not survive the restart unless another live worker owns it.
+        if !externally_live {
+            if matches!(self.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+                let was_waiting_for_input = self.status == AgentStatus::NeedsInput;
+                let approval_mode = config::approval_fingerprint(&self.config);
+                self.status = AgentStatus::Ready;
+                self.error = None;
+                self.unread = true;
+                self.interrupted = Some(Box::new(AgentInterrupted {
+                    reason: InterruptionReason::UnexpectedExit,
+                    at_ms: self.updated_ms,
+                    was_waiting_for_input,
+                    approval_mode,
+                    auto_resume_once: false,
+                }));
+            }
+            self.retry = None;
+            self.background.clear();
+        }
+        // Archived tasks' next sessions report their own commands.
+        if self.status == AgentStatus::Archived {
+            self.commands = Vec::new();
+        }
+    }
+
+    fn turn_checkpoint_expired(&self, turn: usize) -> bool {
+        self.expired_checkpoints.as_ref().is_some_and(|expired| turn < expired.turns as usize)
+    }
+
+    fn baseline_checkpoint_expired(&self) -> bool {
+        self.expired_checkpoints.as_ref().is_some_and(|expired| expired.baseline)
+    }
+}
+
 struct DiscoveringModel<'a> {
     state: &'a Mutex<TaskState>,
     generation: u64,
@@ -1194,9 +1235,46 @@ impl AgentManager {
         connector: Connector,
         externally_live: &HashSet<String>,
     ) -> Self {
+        // Project open runs on a blocking worker. Sweep before sharing the task registry.
+        let mut checkpoint_store = checkpoint_retention::StoreLease::open(&paths.store_dir)
+            .map_err(|error| tracing::warn!("opening agent checkpoint store: {error}"))
+            .ok();
+        let mut saved = Vec::new();
+        let mut all_readable = true;
+        for entry in std::fs::read_dir(&paths.store_dir).into_iter().flatten() {
+            let Ok(entry) = entry else {
+                all_readable = false;
+                continue;
+            };
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            // Only the task header: its conversation is read on first use.
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_head(&bytes)) {
+                Ok((mut file, entries)) => {
+                    file.task.normalize_after_restart(externally_live.contains(&file.task.id));
+                    saved.push(checkpoint_retention::SavedTask { path, file, entries });
+                }
+                Err(error) => {
+                    all_readable = false;
+                    tracing::warn!("skipping agent task {}: {error}", path.display());
+                }
+            }
+        }
+        if let Some(lease) = &mut checkpoint_store
+            && lease.can_sweep()
+        {
+            checkpoint_retention::sweep(&paths.store_dir, &mut saved, all_readable, externally_live, now_ms());
+            if let Err(error) = lease.finish_sweep() {
+                tracing::warn!("finishing agent checkpoint sweep: {error}");
+                checkpoint_store = None;
+            }
+        }
         let known = paths.catalogs.store(&paths.models_file);
         let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
+            _checkpoint_store: checkpoint_store,
             paths,
             runtime,
             connector,
@@ -1236,49 +1314,9 @@ impl AgentManager {
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
-        for file in std::fs::read_dir(&shared.paths.store_dir).into_iter().flatten().flatten() {
-            let path = file.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            // Only the task's own fields: its conversation is read when something needs it.
-            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_head(&b)) {
-                Ok((mut f, entries)) => {
-                    let is_remote_live = externally_live.contains(&f.task.id);
-                    // The agent process did not survive the restart unless another live worker owns it.
-                    if !is_remote_live
-                        && matches!(
-                            f.task.status,
-                            AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting
-                        )
-                    {
-                        let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
-                        let approval_mode = config::approval_fingerprint(&f.task.config);
-                        f.task.status = AgentStatus::Ready;
-                        f.task.error = None;
-                        f.task.unread = true;
-                        f.task.interrupted = Some(Box::new(AgentInterrupted {
-                            reason: InterruptionReason::UnexpectedExit,
-                            at_ms: f.task.updated_ms,
-                            was_waiting_for_input,
-                            approval_mode,
-                            auto_resume_once: false,
-                        }));
-                    }
-                    if !is_remote_live {
-                        f.task.retry = None;
-                        f.task.background.clear();
-                    }
-                    // What an archived task's agent offered is only a cache, and a long list
-                    // repeated in every archived task: its next session reports its own.
-                    if f.task.status == AgentStatus::Archived {
-                        f.task.commands = Vec::new();
-                    }
-                    let task = Task::restore_saved(f, entries, path, shared.clone());
-                    tasks.insert(task.id.clone(), task);
-                }
-                Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
-            }
+        for checkpoint_retention::SavedTask { path, file, entries } in saved {
+            let task = Task::restore_saved(file, entries, path, shared.clone());
+            tasks.insert(task.id.clone(), task);
         }
         let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
         Self { shared, tasks: RwLock::new(tasks), swarms }
@@ -1702,13 +1740,19 @@ impl AgentManager {
             out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
         }
         let known = self.imported_session_ids();
-        out.retain(|s| !known.contains(&s.session_id));
+        out.retain(|s| {
+            !known.contains(&s.session_id)
+                && !AgentCatalogs::is_reserved_session(&self.shared, &s.provider, &s.session_id)
+        });
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         out
     }
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
+        if AgentCatalogs::is_reserved_session(&self.shared, provider, session_id) {
+            return Err(IdeError::not_found(format!("unknown {provider} session {session_id}")));
+        }
         if !RECORDED_SESSION_AGENTS.contains(&provider) {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
         }
@@ -1727,6 +1771,7 @@ impl AgentManager {
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task = AgentTask {
+            expired_checkpoints: None,
             project_root: Some(IpcPath(root)),
             id,
             title: found.title,
@@ -1827,6 +1872,7 @@ impl AgentManager {
         // The host names the fork's session id for claude; codex and Copilot assign their own.
         let target = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
         let task = AgentTask {
+            expired_checkpoints: None,
             project_root: Some(IpcPath(root)),
             id,
             title: found.title,
@@ -2039,6 +2085,7 @@ impl AgentManager {
             }
         };
         let task = AgentTask {
+            expired_checkpoints: None,
             project_root,
             id,
             title,
@@ -2537,6 +2584,7 @@ impl AgentManager {
             }
             let now = now_ms();
             let task = AgentTask {
+                expired_checkpoints: None,
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 status: AgentStatus::Ready,
                 error: None,
@@ -2842,7 +2890,7 @@ impl AgentManager {
                 let (prompt, recovery, truncated) = if unsent_initial {
                     let popped = s.history.conversation.main.entries.pop();
                     s.history.conversation.truncate(0);
-                    s.history.turns.clear();
+                    Self::finish_rewind(&mut s, 0, Vec::new());
                     match popped {
                         Some(AgentEntry::User { text, images, .. }) => {
                             (AgentPrompt { text, files: Vec::new(), images }, None, true)
@@ -3711,6 +3759,11 @@ impl AgentManager {
         let (cwd, start, before, saved, touched, dropped_changed) = {
             let s = task.state.lock();
             let start = s.history.turns.get(turn).cloned().flatten();
+            if s.task.turn_checkpoint_expired(turn)
+                || (turn == 0 && start.is_none() && s.task.baseline_checkpoint_expired())
+            {
+                return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
+            }
             let dropped = s.history.turns.get(turn..).unwrap_or(&[]);
             let dropped_changed = (dropped.len() == total_turns - turn
                 && dropped.iter().all(|t| t.as_ref().is_some_and(|t| t.changed.is_some())))
@@ -3778,6 +3831,9 @@ impl AgentManager {
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
         s.history.turns.truncate(turn);
+        if let Some(expired) = &mut s.task.expired_checkpoints {
+            expired.turns = expired.turns.min(turn as u32);
+        }
         if !restamped.is_empty() {
             let mut before = (*s.before).clone();
             before.extend(restamped);
@@ -3808,6 +3864,9 @@ impl AgentManager {
         }
         if view == AgentChangesView::LastTurn {
             return self.rollback_turn(&task, rel_paths).await;
+        }
+        if task.state.lock().task.baseline_checkpoint_expired() {
+            return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
         }
         let at = task.base();
         let (before, saved, touched) = {
@@ -3864,32 +3923,35 @@ impl AgentManager {
     /// Puts the last turn's changed files among `rel_paths` (all with `None`) back as they
     /// were when it started.
     async fn rollback_turn(&self, task: &Task, rel_paths: Option<Vec<String>>) -> IdeResult<()> {
-        let (cwd, turn, dir) = task.last_turn();
-        let Some(turn) = turn else { return Ok(()) };
-        let (before, saved) = {
+        let (cwd, turn, before, saved) = {
             let s = task.state.lock();
-            (s.before.clone(), s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)))
+            if s.task.expired_checkpoints.is_some()
+                && turn_starts(&s.history.conversation.main.entries)
+                    .len()
+                    .checked_sub(1)
+                    .is_some_and(|index| s.task.turn_checkpoint_expired(index))
+            {
+                return Err(IdeError::unavailable(checkpoint_retention::EXPIRED));
+            }
+            let Some(turn) = s.history.turns.last().cloned().flatten() else { return Ok(()) };
+            (
+                s.task.cwd.0.clone(),
+                turn,
+                s.before.clone(),
+                s.saved.as_ref().map(|name| self.shared.paths.store_dir.join(name)),
+            )
         };
+        let dir = task.turn_dir();
         let restamped = vcs(&self.shared, move || {
-            let changed = match &turn.changed {
+            let mut changed = match &turn.changed {
                 Some(changed) => changed.clone(),
                 None => worktree::changed_in_turn(&cwd, &turn)?.1,
             };
-            let mut restamped = Vec::new();
-            for change in worktree::turn_changes(&cwd, &turn, &dir, &changed)?
-                .iter()
-                .filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)))
-            {
-                worktree::restore_turn(&cwd, &turn, &dir, change)?;
-                // Back to the user's own edits from before the task: not a change of the task.
-                if let Some(Some(_)) = before.get(&change.rel_path)
-                    && let Some(copy) = saved.as_deref().and_then(|d| worktree::saved_copy(d, &change.rel_path))
-                    && std::fs::read(&change.path.0).is_ok_and(|now| now == copy)
-                {
-                    restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
-                }
+            if let Some(rel_paths) = rel_paths {
+                changed.retain(|rel| rel_paths.contains(rel));
             }
-            Ok(restamped)
+            let planned = worktree::rewind(&cwd, &turn, &dir, &changed)?;
+            worktree::put_back(planned, &before, saved.as_deref())
         })
         .await?;
         if !restamped.is_empty() {
@@ -6036,6 +6098,11 @@ impl Task {
         .await
         .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
         .map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?;
+        let discovery_spec = (spec.driver == provider::Driver::Acp
+            && saved.is_none()
+            && open_for == OpenFor::Message
+            && !self.state.lock().ephemeral)
+            .then(|| spec.clone());
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
         }
@@ -6255,6 +6322,38 @@ impl Task {
                 }
             }
         }
+        let mut adopted_discovery = None;
+        // A matching discovery session has never seen a prompt; resume it with the same
+        // project MCP and workspace parameters a new task would have sent.
+        if session.is_none()
+            && init.session("resume")
+            && let Some(discovery_spec) = discovery_spec.as_ref()
+        {
+            let fingerprint = {
+                let spec = discovery_spec.clone();
+                let root = self.shared.paths.project_root.clone();
+                tokio::task::spawn_blocking(move || AgentCatalogs::launch_fingerprint(&spec, &root))
+                    .await
+                    .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
+            };
+            if let Some(reserved) =
+                self.shared.paths.catalogs.claim_session(&self.shared, discovery_spec, Path::new(&cwd_s), &fingerprint)
+            {
+                let mut params = opening_params.clone();
+                params["sessionId"] = json!(&reserved.id);
+                match self.request_with_auth(&peer, &init, &mut tried_auth, "session/resume", params).await {
+                    Ok(reply) => {
+                        let id = reply.get("sessionId").and_then(Value::as_str).unwrap_or(&reserved.id).to_owned();
+                        adopted_discovery = Some(reserved);
+                        session = Some((id, reply));
+                    }
+                    Err(e) if acp::discover::session_gone(&e) => {
+                        reserved.consume().map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?;
+                    }
+                    Err(e) => return Err(SessionOpenError { message: self.describe(e), allow_acp_fallback: false }),
+                }
+            }
+        }
         let resumed = session.is_some();
         let (session_id, result) = match session {
             Some(s) => s,
@@ -6311,6 +6410,13 @@ impl Task {
             let s = self.state.lock();
             let options = if known { reported } else { s.task.config.clone() };
             let mut wanted = s.wanted.clone();
+            // A catalog probe may have switched the reserved session to inspect another
+            // model. Starting a task without a choice still uses the reported default.
+            if let Some(model) = adopted_discovery.as_ref().and_then(|session| session.default_model.as_ref())
+                && !wanted.iter().any(|choice| choice.id == model.id)
+            {
+                wanted.push(model.clone());
+            }
             if let Some(pending) = pending_model {
                 pending.apply(&mut wanted, &s.task.config);
             }
@@ -6474,6 +6580,9 @@ impl Task {
                 }
                 let TaskState { task, wanted, .. } = &mut *s;
                 pending.apply(wanted, &task.config);
+            }
+            if let Some(discovery) = adopted_discovery.take() {
+                discovery.consume().map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?;
             }
             s.task.model = model_of(&options).or(s.task.model.take());
             s.task.config = options;
