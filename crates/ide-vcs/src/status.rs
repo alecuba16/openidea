@@ -160,6 +160,7 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
             staged: None,
             unstaged: Some(ChangeKind::Ignored),
             renamed_from: None,
+            dir: rel.ends_with('/'),
         })
         .collect())
 }
@@ -168,7 +169,8 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
 ///
 /// A watcher batch touches a few files, and the full status walks the whole tree; git's own
 /// pathspec filtering keeps that batch proportional to what changed. An empty list is the
-/// full status, so a caller that lost the paths still gets a correct answer.
+/// full status, so a caller that lost the paths still gets a correct answer. Scoped reads
+/// leave the index untouched.
 pub(crate) fn status_paths(r: &Repo, paths: &[String]) -> IdeResult<Vec<FileStatus>> {
     r.check_valid()?;
     // Pathspecs always take `/`, and a path that *is* the repository root names everything: both
@@ -213,6 +215,7 @@ fn collect(
                 staged: e.staged,
                 unstaged: e.unstaged,
                 renamed_from: e.renamed_from,
+                dir: false,
             }
         })
         .collect()
@@ -296,6 +299,11 @@ fn on_network(r: &Repo) -> bool {
 }
 
 fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
+    gix_entries(r, ignored, &[])
+}
+
+/// Index↔working tree and tree↔index changes, limited to `patterns` (all paths when empty).
+fn gix_entries(r: &Repo, ignored: &IgnoredNames, patterns: &[String]) -> IdeResult<Entries> {
     let mut repo = r.gix()?;
     if on_network(r) {
         use gix::config::tree::{Core, Key};
@@ -316,7 +324,7 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
     // snapshot to overwrite it. A change between the stamp and the read only skips
     // one stat refresh, which is safe.
     let index_path = repo.index_path();
-    let opened = crate::index_writes::stamp(&index_path);
+    let writeback_stamp = patterns.is_empty().then(|| crate::index_writes::stamp(&index_path));
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(gx)?
@@ -389,9 +397,12 @@ fn gix_status(r: &Repo, ignored: &IgnoredNames) -> IdeResult<Entries> {
             }
         }
     }
+    // A scoped scan cannot detect same-size edits outside its pathspec whose mtimes match the
+    // index's clock tick. Rewriting the index now would make those entries look clean.
     // Gitoxide's index writer omits resolve-undo data. Keep those saved conflicts.
     // Serialize write-back and identity capture with watcher queries.
-    if let Some(mut outcome) = iter.into_outcome()
+    if let Some(opened) = writeback_stamp
+        && let Some(mut outcome) = iter.into_outcome()
         && outcome.has_changes()
         && outcome.worktree_index.resolve_undo().is_none()
     {

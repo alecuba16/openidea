@@ -146,7 +146,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               className={styles.split}
               storageKey="openidea.vcs.commitDialogOptionsSplit"
             >
-              <SplitPanel id="changes" defaultSize="64%" minSize="35%">
+              <SplitPanel id="changes" defaultSize="64%" minSize="35%" className={styles.changesPanel}>
                 <div className={styles.changes}>
                   <ChangelistChooser />
                   <div className={styles.tree}>
