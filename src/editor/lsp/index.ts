@@ -10,21 +10,21 @@ import { serverCodeLenses } from "./serverCodeLens";
  */
 import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
-import { registerEditorContribution, type EditorDocContext } from "@/editor/api";
+import { registerEditorContribution, type EditorDocContext, type WorkingCopyResolver } from "@/editor/api";
 import {
   registerEditorBanner,
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
 } from "@/workbench/contributions";
-import { lspDoc } from "./lsp";
+import { lspDoc, workingCopyTarget } from "./lsp";
 import { hintExtension } from "./hint";
 import { completionExtension } from "./completion";
 import { inplaceRenameExtension } from "./inplaceRename";
 import { diagnosticsExtension, installDiagnosticsEvents } from "./diagnostics";
 import { hoverExtension } from "./hover";
 import { parameterTabKeys, signatureExtension } from "./signature";
-import { navigationExtension } from "./navigation";
+import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
 import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
@@ -124,6 +124,11 @@ export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
+/** A pane showing a past revision: ⌘/Ctrl-click and the navigation actions continue in the working copy. */
+export function revisionLspExtensions(target: WorkingCopyResolver): Extension[] {
+  return [workingCopyTarget.of(target), workingCopyNavigation()];
+}
+
 export function activate(): () => void {
   const disposers = [
     installDiagnosticsEvents(),
@@ -135,6 +140,7 @@ export function activate(): () => void {
       extensions: lspExtensions,
       cellExtensions: cellLspExtensions,
       diffExtensions: diffLspExtensions,
+      revisionExtensions: revisionLspExtensions,
     }),
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
