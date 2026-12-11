@@ -37,8 +37,11 @@ pub struct Project {
     /// Stops the background unwatched-document sync loop; cancelled with `closed`.
     unwatched_sync: CancellationToken,
     pub root: PathBuf,
-    /// Window-scoped event sink, for commands that emit project events.
+    /// The project's event sink: every window it is open in ([`Self::views`]), recording
+    /// diagnostics once.
     pub sink: SharedSink,
+    /// The windows the project is open in.
+    pub views: Arc<crate::ProjectViews>,
     /// The app's language definitions with this project's File Types applied.
     pub languages: Arc<LanguageRegistry>,
     pub settings: Arc<SettingsStore>,
@@ -179,6 +182,23 @@ fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_ro
 }
 
 impl Host {
+    /// The project of folder `root` when a window has it open (not LightEdit, not the MCP
+    /// server's background project, which a window takes over instead).
+    fn open_elsewhere(&self, root: &Path) -> Option<Arc<Project>> {
+        self.projects
+            .read()
+            .iter()
+            .find(|(w, p)| p.root == root && !p.light && !crate::mcp::BackgroundProjects::is_key(w))
+            .map(|(_, p)| p.clone())
+    }
+
+    /// The windows of a project `window` opens, and its sink.
+    fn project_sink(&self, window: &str) -> (Arc<crate::ProjectViews>, SharedSink) {
+        let views = Arc::new(crate::ProjectViews::new(window, (self.window_sink_for)(window)));
+        let sink = crate::diagnostics_store::recording(self.diagnostics.clone(), views.clone());
+        (views, sink)
+    }
+
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
         let started = std::time::Instant::now();
         let mut lap = started;
@@ -211,12 +231,39 @@ impl Host {
             }
             return Ok(current);
         }
+        let background = crate::mcp::BackgroundProjects::is_key(window);
+        // One open of a folder at a time, whichever windows ask: the second joins the first.
+        let opening_root = (!background).then(|| self.opening(&format!("root:{}", root.display())));
+        let _opening_root = opening_root.as_ref().map(|lock| lock.lock());
+        // A project whose last window is leaving meanwhile takes no new one: this opens anew.
+        if !background
+            && let Some(shared) = self.open_elsewhere(&root)
+            && {
+                self.close_project_detached(window);
+                shared.views.attach(window, (self.window_sink_for)(window))
+            }
+        {
+            self.insert_project(window, shared.clone());
+            for (key, text, dirty) in &carried {
+                let _ = shared.documents.restore_untitled_buffer(key, text, *dirty);
+            }
+            let status = shared.index.status();
+            if status.indexing {
+                (self.window_sink_for)(window).emit(IdeEvent::IndexState {
+                    indexing: true,
+                    files: status.files,
+                    symbols: status.symbols,
+                });
+            }
+            tracing::info!(window, root = %root.display(), windows = ?shared.views.windows(), "joined an open project");
+            return Ok(shared);
+        }
         // A window takes the root over from the MCP server's background project, whose
         // shutdown the wait below sits out; none opens until this open is over.
-        let _claim = (!crate::mcp::BackgroundProjects::is_key(window)).then(|| self.mcp_background.claim(self, &root));
+        let _claim = (!background).then(|| self.mcp_background.claim(self, &root));
         self.close_project_detached(window);
         self.wait_detached_closes_for(&root);
-        let sink: SharedSink = (self.sink_for)(window);
+        let (views, sink) = self.project_sink(window);
         // Before anything the project starts: its children get the project's environment.
         let trusted = Arc::new(AtomicBool::new(self.trust.window_trusted(&root)?));
         let post_start =
@@ -1018,6 +1065,7 @@ impl Host {
             ),
             root,
             sink,
+            views,
             languages,
             settings,
             documents,
@@ -1407,7 +1455,7 @@ impl Host {
         if let Some(dir) = watch_dir {
             self.wait_detached_closes_for(dir);
         }
-        let sink: SharedSink = (self.sink_for)(window);
+        let (views, sink) = self.project_sink(window);
         let settings = Arc::new(SettingsStore::load(&self.config_dir, None));
         let effective = settings.effective();
         let languages = Arc::new(self.languages.fork());
@@ -1457,6 +1505,7 @@ impl Host {
                 flutter_tool(&dir, &settings, "flutter"),
             ),
             sink,
+            views,
             languages,
             settings,
             documents,
@@ -2287,29 +2336,43 @@ impl Project {
     /// excluded roots, the ignored names and the "Exclude files" patterns (files,
     /// and everything under such folders).
     pub fn search_excludes(&self) -> Vec<String> {
-        let mut folders = self.roots().excluded_globs();
-        folders.extend(nested_member_globs(&self.root, &self.member_excludes.read()));
-        self.search_masks(&folders)
+        self.search_excludes_in(&self.root)
     }
 
     /// [`Self::search_excludes`] for paths below `dir` (the project folder or a content root),
     /// relative to it: an attached project's own excluded folders apply there, not this project's.
     pub fn search_excludes_in(&self, dir: &Path) -> Vec<String> {
-        let own = self.member_excludes.read().get(dir).cloned();
-        match own {
-            Some(own) => self.search_masks(&own),
-            None => self.search_excludes(),
-        }
+        self.search_excludes_for(dir, &ide_search::SearchScope::Project)
     }
 
-    fn search_masks(&self, folders: &[String]) -> Vec<String> {
-        // An excluded path and everything below it: a file can be excluded too (Mark File as ›
-        // Excluded), as the index excludes it.
-        let mut out: Vec<String> = folders
-            .iter()
-            .map(|d| d.trim_start_matches('/'))
-            .flat_map(|d| [format!("{d}/**"), format!("/{d}")])
-            .collect();
+    pub(crate) fn search_excludes_for(&self, dir: &Path, scope: &ide_search::SearchScope) -> Vec<String> {
+        let own = self.member_excludes.read().get(dir).cloned();
+        let mut out = if let Some(own) = own {
+            scope.project_path_masks(dir, &own)
+        } else {
+            let mut scope = scope;
+            if let ide_search::SearchScope::Directory { path } = scope {
+                let selected = self.root.join(path);
+                let members = self.member_excludes.read();
+                if let Some(owner) =
+                    members.keys().filter(|r| selected.starts_with(r)).max_by_key(|r| r.components().count())
+                {
+                    if !owner.starts_with(&self.root) {
+                        // The external member contributes its own masks, not main-project paths
+                        // which happen to begin with the member's display name.
+                        return Vec::new();
+                    }
+                    // A nested member may be covered by the main walk, but a selected link
+                    // still cannot use the exception to leave that member.
+                    if !dunce::canonicalize(&selected).is_ok_and(|target| target.starts_with(owner)) {
+                        scope = &ide_search::SearchScope::Project;
+                    }
+                }
+            }
+            let mut folders = self.roots().excluded_globs();
+            folders.extend(nested_member_globs(&self.root, &self.member_excludes.read()));
+            scope.project_path_masks(&self.root, &folders)
+        };
         let settings = self.settings.effective();
         let names =
             settings.files.ignored_names.iter().cloned().chain(settings.project_structure.exclude_file_patterns());
@@ -2531,7 +2594,7 @@ fn ignored_changes(batch: &ide_vfs::FsBatch) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 fn record_external_changes(history: &LocalHistory, changed: &[PathBuf], removed: &[PathBuf]) {
     for path in changed.iter().take(HISTORY_BATCH_LIMIT) {
-        if let Err(e) = history.record_file(path, "External change", false) {
+        if let Err(e) = history.record_external(path) {
             tracing::debug!("local history: {e}");
         }
     }
