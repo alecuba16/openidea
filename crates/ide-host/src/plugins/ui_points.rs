@@ -110,13 +110,14 @@ pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
+pub const WEB_TABS: &str = "webTabs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
 /// Entries of the Clone Repository dialog's source list, each a web page.
 pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 7] =
-    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
+pub const WEB_POINTS: [&str; 8] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS, RUN_CONFIG_TYPES, CLONE_SOURCES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -1481,6 +1482,82 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     Ok(out)
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebTabDecl {
+    id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_dark: Option<String>,
+    web: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frames: Vec<String>,
+    #[serde(default = "default_true")]
+    keep_alive: bool,
+    #[serde(default = "default_true")]
+    restorable: bool,
+}
+
+/// Asset id of a web tab's SVG icon (`dark`: its dark-theme variant).
+pub fn web_tab_icon_asset(id: &str, dark: bool) -> String {
+    format!("webTabIcon/{id}/{}", if dark { "dark" } else { "light" })
+}
+
+/// `[[contributes.webTabs]]` (API 1.23): a reusable package web page opened as keyed
+/// editor tabs via `views.open-web-tab`. Supports keep-alive, session restore, split
+/// placement, focus control, per-tab messaging, and trailing status badges.
+pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let mut d: WebTabDecl = decode(WEB_TABS, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{WEB_TABS}"), 23)?;
+    validate_item_id(&d.id, "web tab id")?;
+    let what = format!("web tab {:?}", d.id);
+    if pkg
+        .manifest
+        .declarations(WEB_TABS)
+        .iter()
+        .filter(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id))
+        .nth(1)
+        .is_some()
+    {
+        return Err(format!("{what}: duplicate web tab id"));
+    }
+    // `CLONE_SOURCES` keys are namespaced as `cloneSources/<id>` and cannot collide.
+    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES] {
+        if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
+            return Err(format!("{what}: {point} already declares the same id"));
+        }
+    }
+    title(WEB_TABS, &d.title)?;
+    let mut files = super::web::web_files(pkg, &d.web, &what)?;
+    d.frames = frame_origins(pkg, &d.frames, true, &what)?;
+    let mut assets = Vec::new();
+    if let Some(icon) = &d.icon {
+        if icon.ends_with(".svg") {
+            let path = PathBuf::from(icon);
+            let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+            files.push(path);
+            assets.push((web_tab_icon_asset(&d.id, false), svg));
+        } else if icon.trim().is_empty() || icon.len() > 128 || icon.chars().any(char::is_control) {
+            return Err(format!("{what}: `icon` is 1–128 bytes without controls"));
+        }
+    }
+    if let Some(dark) = &d.icon_dark {
+        if !d.icon.as_deref().is_some_and(|i| i.ends_with(".svg")) || !dark.ends_with(".svg") {
+            return Err(format!("{what}: `iconDark` requires an .svg `icon` and an .svg path"));
+        }
+        let path = PathBuf::from(dark);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        files.push(path);
+        assets.push((web_tab_icon_asset(&d.id, true), svg));
+    }
+    let mut out = UiDecl::new(d.id.clone(), d.title.clone(), json(&d)?);
+    out.files = files;
+    out.assets = assets;
+    Ok(out)
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -1537,7 +1614,7 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     }
     validate_item_id(&d.id, "run config type id")?;
     let what = format!("run config type {:?}", d.id);
-    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS] {
+    for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, WEB_TABS] {
         if pkg.manifest.declarations(point).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
             return Err(format!("{what}: {point} already declares the same id"));
         }
