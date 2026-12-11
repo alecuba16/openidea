@@ -1846,7 +1846,7 @@ impl SettingsWindow {
                     let outcome = {
                         let host = host.clone();
                         runtime
-                            .spawn_blocking(move || ide_host::ops::project::project_trust_add_location(&host, path))
+                            .spawn(async move { ide_host::ops::project::project_trust_add_location(&host, path).await })
                             .await
                     };
                     let _ = this.update_in(cx, move |this: &mut SettingsWindow, _window, cx| {
