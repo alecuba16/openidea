@@ -59,7 +59,12 @@ describe("agent chat settings", () => {
       panel: { scope: "all" },
     });
     const stored = validateSettings({
-      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
+      agents: {
+        showUsageLimits: false,
+        showCost: true,
+        showWorkTime: "no",
+        fitWindowWidth: true,
+      },
     }).agents;
     expect(stored).toMatchObject({
       showContextUsage: true,
@@ -70,15 +75,29 @@ describe("agent chat settings", () => {
     });
     expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
     const fonts = validateSettings({
-      agents: { chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16, codeFontSize: 999 },
+      agents: {
+        chatUseUiFont: false,
+        chatFontFamily: "Maple Mono NF CN",
+        chatFontSize: 16,
+        codeFontSize: 999,
+      },
     }).agents;
-    expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
+    expect(fonts).toMatchObject({
+      chatUseUiFont: false,
+      chatFontFamily: "Maple Mono NF CN",
+      chatFontSize: 16,
+    });
     expect(fonts.codeFontSize).toBe(72);
   });
 
   it("keeps the voice choices and drops invalid ones", () => {
     const stored = validateSettings({
-      agents: { dictationButton: false, readAloudVoice: "Kanya", readAloudSpeed: "faster", readRepliesAloud: true },
+      agents: {
+        dictationButton: false,
+        readAloudVoice: "Kanya",
+        readAloudSpeed: "faster",
+        readRepliesAloud: true,
+      },
     }).agents;
     expect(stored).toMatchObject({
       dictationButton: false,
@@ -87,9 +106,17 @@ describe("agent chat settings", () => {
       readRepliesAloud: true,
     });
     const invalid = validateSettings({
-      agents: { readAloudSpeed: "warp", readAloudVoice: 3, readRepliesAloud: "yes" },
+      agents: {
+        readAloudSpeed: "warp",
+        readAloudVoice: 3,
+        readRepliesAloud: "yes",
+      },
     }).agents;
-    expect(invalid).toMatchObject({ readAloudSpeed: "normal", readAloudVoice: "", readRepliesAloud: false });
+    expect(invalid).toMatchObject({
+      readAloudSpeed: "normal",
+      readAloudVoice: "",
+      readRepliesAloud: false,
+    });
   });
 
   it("keeps the default agent pin and validates the web server block", () => {
@@ -101,26 +128,55 @@ describe("agent chat settings", () => {
       username: "user",
       password: "user",
       token: "",
-      port: 8080,
+      port: 8787,
       host: "127.0.0.1",
     });
-    const stored = validateSettings({ webServer: { port: 9000, host: "0.0.0.0", token: "abc" } }).webServer;
-    expect(stored).toEqual({ username: "user", password: "user", token: "abc", port: 9000, host: "0.0.0.0" });
-    const invalid = validateSettings({ webServer: { port: "x", username: null } }).webServer;
-    expect(invalid).toEqual({ username: "user", password: "user", token: "", port: 8080, host: "127.0.0.1" });
+    const stored = validateSettings({
+      webServer: { port: 9000, host: "0.0.0.0", token: "abc" },
+    }).webServer;
+    expect(stored).toEqual({
+      username: "user",
+      password: "user",
+      token: "abc",
+      port: 9000,
+      host: "0.0.0.0",
+    });
+    const invalid = validateSettings({
+      webServer: { port: "x", username: null },
+    }).webServer;
+    expect(invalid).toEqual({
+      username: "user",
+      password: "user",
+      token: "",
+      port: 8787,
+      host: "127.0.0.1",
+    });
     expect(validateSettings({ webServer: { port: 99999 } }).webServer.port).toBe(65535);
   });
 
   it("defaults the status bar and placement settings, keeping only valid choices", () => {
-    expect(validateSettings({}).agents.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
-    expect(validateSettings({}).agents.placement).toEqual({ topMenu: "current", panel: "current" });
-    expect(validateSettings({}).agents.navigation).toEqual({ click: "window", followWorktree: true });
+    expect(validateSettings({}).agents.statusBar).toEqual({
+      show: true,
+      onlyWhenActive: false,
+      scope: "current",
+    });
+    expect(validateSettings({}).agents.placement).toEqual({
+      topMenu: "current",
+      panel: "current",
+    });
+    expect(validateSettings({}).agents.navigation).toEqual({
+      click: "window",
+      followWorktree: true,
+    });
     expect(validateSettings({}).agents.panel).toEqual({ scope: "all" });
     // Invalid enum values fall back to the defaults, never crash.
     const invalid = validateSettings({
       agents: { navigation: { click: "teleport" }, panel: { scope: "galaxy" } },
     } as never).agents;
-    expect(invalid.navigation).toEqual({ click: "window", followWorktree: true });
+    expect(invalid.navigation).toEqual({
+      click: "window",
+      followWorktree: true,
+    });
     expect(invalid.panel).toEqual({ scope: "all" });
     const stored = validateSettings({
       agents: {
@@ -128,12 +184,23 @@ describe("agent chat settings", () => {
         placement: { topMenu: "current", panel: "current" },
       },
     }).agents;
-    expect(stored.statusBar).toEqual({ show: false, onlyWhenActive: true, scope: "all" });
+    expect(stored.statusBar).toEqual({
+      show: false,
+      onlyWhenActive: true,
+      scope: "all",
+    });
     expect(stored.placement).toEqual({ topMenu: "current", panel: "current" });
     const bad = validateSettings({
-      agents: { statusBar: { show: "yes", scope: "world" }, placement: { topMenu: "middle", panel: "bottom" } },
+      agents: {
+        statusBar: { show: "yes", scope: "world" },
+        placement: { topMenu: "middle", panel: "bottom" },
+      },
     }).agents;
-    expect(bad.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
+    expect(bad.statusBar).toEqual({
+      show: true,
+      onlyWhenActive: false,
+      scope: "current",
+    });
     expect(bad.placement).toEqual({ topMenu: "current", panel: "current" });
   });
 
@@ -194,7 +261,11 @@ describe("swarm settings", () => {
           machines: {
             local: { parallel: 99 },
             legacy: { enabled: true, parallel: 3 },
-            b1: { parallel: 2, excludedAgents: ["gemini", 3], remoteRepoPath: " /srv/repos/app " },
+            b1: {
+              parallel: 2,
+              excludedAgents: ["gemini", 3],
+              remoteRepoPath: " /srv/repos/app ",
+            },
           },
           memberModels: { codex: " gpt-5 ", claude: "" },
           memberEfforts: { codex: " high ", claude: "" },
@@ -205,7 +276,12 @@ describe("swarm settings", () => {
       machines: {
         local: { enabled: true, parallel: 32 },
         legacy: { enabled: true, parallel: 3 },
-        b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"], remoteRepoPath: "/srv/repos/app" },
+        b1: {
+          enabled: false,
+          parallel: 2,
+          excludedAgents: ["gemini"],
+          remoteRepoPath: "/srv/repos/app",
+        },
       },
       memberModels: { codex: "gpt-5" },
       memberEfforts: { codex: "high" },
