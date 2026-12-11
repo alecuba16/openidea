@@ -35,6 +35,16 @@ export default defineConfig({
           "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
       },
     },
+    {
+      name: "webkit",
+      testMatch: [
+        "paneHighlightDrag.spec.ts",
+        "customEditorTabSplit.spec.ts",
+        "selectionDomDuringDrag.spec.ts",
+        "debugValueLayout.spec.ts",
+      ],
+      use: { ...devices["Desktop Safari"], viewport: { width: 1400, height: 900 } },
+    },
   ],
   webServer: {
     command: `pnpm exec vite --port ${PORT} --strictPort`,

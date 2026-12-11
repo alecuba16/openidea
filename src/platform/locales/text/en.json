@@ -1,4 +1,5 @@
 {
+  "Spring request mappings": "Spring request mappings",
   "Abbreviation": "Abbreviation",
   "Activated {n}×, {calls} calls, {errors} errors": "Activated {n}×, {calls} calls, {errors} errors",
   "Add Include": "Add Include",
@@ -660,6 +661,7 @@
   "Resize font preview": "Resize font preview",
   "Table actions": "Table actions",
   "Table pages": "Table pages",
+  "Resize language server panes": "Resize language server panes",
   "Resize file type panes": "Resize file type panes",
   "Resize file template panes": "Resize file template panes",
   "Problems actions": "Problems actions",
@@ -6743,6 +6745,8 @@
   "Show diagnostic source and code on hover": "Show diagnostic source and code on hover",
   "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.": "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.",
   "Collapse editor": "Collapse editor",
+  "Collapse {label}": "Collapse {label}",
+  "Expand {label}": "Expand {label}",
   "Expand editor": "Expand editor",
   "Steer ({altShortcut} to queue)": "Steer ({altShortcut} to queue)",
   "Send now ({altShortcut} to queue)": "Send now ({altShortcut} to queue)",

@@ -1748,6 +1748,7 @@ export function registerEditorActions(): () => void {
       category: "Find",
       icon: "replace",
       when: EDITOR_WHEN,
+      keyWhen: "!markdownPreviewShortcutFocus",
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
