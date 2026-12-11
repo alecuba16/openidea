@@ -23,6 +23,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentCommands: () => ok([]),
     agentHistory: () => ok([]),
     agentSchedules: () => ok([]),
+    recentProjects: () => ok([]),
     vcsBranchInfo: () => ok({ head: "main" }),
     vcsBranches: () => ok([]),
   },
@@ -76,7 +77,13 @@ describe("Agent editor focus forwarding (#8319)", () => {
     const { container } = render(
       <EditorShownProvider value={true}>
         <div data-editor-focus="" tabIndex={-1}>
-          <SessionEditor input={{ kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } }} />
+          <SessionEditor
+            input={{
+              kind: SESSION_KIND,
+              key: sessionKey(task.id),
+              data: { task: task.id },
+            }}
+          />
         </div>
       </EditorShownProvider>,
     );
@@ -99,7 +106,13 @@ describe("Agent editor focus forwarding (#8319)", () => {
     const { container } = render(
       <EditorShownProvider value={true}>
         <div data-editor-focus="" tabIndex={-1}>
-          <SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("task-1"), data: { task: "task-1" } }} />
+          <SessionEditor
+            input={{
+              kind: SESSION_KIND,
+              key: sessionKey("task-1"),
+              data: { task: "task-1" },
+            }}
+          />
         </div>
       </EditorShownProvider>,
     );

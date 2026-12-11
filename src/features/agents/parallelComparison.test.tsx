@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentBatchCreated,
   AgentConfigOption,
@@ -179,7 +179,14 @@ function makeBatchTask(
     commands: [],
     usage: null,
     queue: [],
-    stats: { tokens: { input: 12000 * (index + 1), cached: 0, output: 3000 * (index + 1) }, compressions: 0 },
+    stats: {
+      tokens: {
+        input: 12000 * (index + 1),
+        cached: 0,
+        output: 3000 * (index + 1),
+      },
+      compressions: 0,
+    },
     batch: { id: batchId, role: "attempt", index, count, label },
     applied: false,
     ...overrides,
@@ -201,8 +208,16 @@ describe("collectBatchTasks title fallback", () => {
     const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "" });
     const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "   " });
     const judge: AgentTask = {
-      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Add profile display name validation" }),
-      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", {
+        title: "Judge: Add profile display name validation",
+      }),
+      batch: {
+        id: batchId,
+        role: "judge",
+        index: 0,
+        count: 2,
+        label: "Claude",
+      },
     };
     expect(collectBatchTasks([a1, a2, judge], batchId).title).toBe("Add profile display name validation");
     expect(collectBatchTasks([a1, a2], batchId).title).toBe("");
@@ -210,11 +225,23 @@ describe("collectBatchTasks title fallback", () => {
 
   it("prefers the first non-blank attempt title in index order over the judge title", () => {
     const batchId = "b-named";
-    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", { title: "Second attempt" });
-    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", { title: "First attempt" });
+    const a2 = makeBatchTask("a2", batchId, 1, 2, "Codex", {
+      title: "Second attempt",
+    });
+    const a1 = makeBatchTask("a1", batchId, 0, 2, "Claude", {
+      title: "First attempt",
+    });
     const judge: AgentTask = {
-      ...makeBatchTask("j1", batchId, 0, 2, "Claude", { title: "Judge: Judge title" }),
-      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude" },
+      ...makeBatchTask("j1", batchId, 0, 2, "Claude", {
+        title: "Judge: Judge title",
+      }),
+      batch: {
+        id: batchId,
+        role: "judge",
+        index: 0,
+        count: 2,
+        label: "Claude",
+      },
     };
     expect(collectBatchTasks([a2, judge, a1], batchId).title).toBe("First attempt");
   });
@@ -250,7 +277,12 @@ describe("parallel model comparison", () => {
       loaded: true,
       providers: ipcMocks.providers,
     });
-    updateDraft({ provider: "claude", config: {}, isolation: "local", isolationChosen: false });
+    updateDraft({
+      provider: "claude",
+      config: {},
+      isolation: "local",
+      isolationChosen: false,
+    });
   });
 
   afterEach(() => {
@@ -334,7 +366,9 @@ describe("parallel model comparison", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /gpt-5\.4/i }));
     await waitFor(() => expect(useAgents.getState().draft.isolation).toBe("worktree"));
 
-    const dupButtons = screen.getAllByRole("button", { name: "Duplicate attempt" });
+    const dupButtons = screen.getAllByRole("button", {
+      name: "Duplicate attempt",
+    });
     fireEvent.click(dupButtons[1]!);
 
     fireEvent.click(screen.getByRole("button", { name: "Configure Judge" }));
@@ -376,7 +410,13 @@ describe("parallel model comparison", () => {
       ...makeBatchTask("j1", batchId, 0, 2, "Claude Code · sonnet-4.6"),
       title: "Judge: Add profile display name validation",
       isolation: "local",
-      batch: { id: batchId, role: "judge", index: 0, count: 2, label: "Claude Code · sonnet-4.6" },
+      batch: {
+        id: batchId,
+        role: "judge",
+        index: 0,
+        count: 2,
+        label: "Claude Code · sonnet-4.6",
+      },
     };
 
     const tasksMap = new Map<string, AgentTask>([
@@ -385,8 +425,30 @@ describe("parallel model comparison", () => {
       [judgeTask.id, judgeTask],
     ]);
     const entriesMap = new Map<string, AgentEntry[]>([
-      [t1.id, [{ type: "user", text: "Prompt", attachments: [], sentMs: 1000, doneMs: 11_000 }]],
-      [t2.id, [{ type: "user", text: "Prompt", attachments: [], sentMs: 1000, doneMs: 25_000 }]],
+      [
+        t1.id,
+        [
+          {
+            type: "user",
+            text: "Prompt",
+            attachments: [],
+            sentMs: 1000,
+            doneMs: 11_000,
+          },
+        ],
+      ],
+      [
+        t2.id,
+        [
+          {
+            type: "user",
+            text: "Prompt",
+            attachments: [],
+            sentMs: 1000,
+            doneMs: 25_000,
+          },
+        ],
+      ],
       [
         judgeTask.id,
         [
@@ -447,10 +509,22 @@ describe("parallel model comparison", () => {
       [t2.id, t2Changes],
     ]);
 
-    useAgents.setState({ tasks: tasksMap, entries: entriesMap, changes: changesMap });
+    useAgents.setState({
+      tasks: tasksMap,
+      entries: entriesMap,
+      changes: changesMap,
+    });
     expect(collectBatchTasks(tasksMap.values(), batchId).attempts).toHaveLength(2);
 
-    render(<ParallelComparisonEditor input={{ kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId } }} />);
+    render(
+      <ParallelComparisonEditor
+        input={{
+          kind: COMPARE_KIND,
+          key: compareKey(batchId),
+          data: { batchId },
+        }}
+      />,
+    );
 
     // Both attempt tiles render with Accepted on #1 and Recommended + Swap on #2.
     expect(screen.getByText("Claude Code · opus-4.6 · high")).toBeTruthy();
@@ -468,7 +542,9 @@ describe("parallel model comparison", () => {
 
     // Broadcast follow-up sends prompt to both attempts.
     act(() => {
-      updateComposer(compareKey(batchId), { text: "Add an overlong 51-char test too" });
+      updateComposer(compareKey(batchId), {
+        text: "Add an overlong 51-char test too",
+      });
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(ipcMocks.prompt).toHaveBeenCalledTimes(2));
@@ -537,7 +613,11 @@ describe("parallel model comparison", () => {
 
       const renameAction = taskActions.find((a) => a.id === "agents.renameComparison")!;
       expect(renameAction.enabled?.({ ctx: { ...getContext(), projectOpen: true } })).toBe(true);
-      expect(renameAction.enabled?.({ ctx: { ...getContext(), projectOpen: false } })).toBe(false);
+      expect(
+        renameAction.enabled?.({
+          ctx: { ...getContext(), projectOpen: false },
+        }),
+      ).toBe(false);
       expect(renameAction.enabled?.({ ctx: {}, arg: "batch-when" })).toBe(true);
     } finally {
       setFocusedSession(null);
@@ -551,7 +631,9 @@ describe("parallel model comparison", () => {
     const t1 = makeBatchTask("t1", batchId, 0, 2, "Claude Code · opus-4.6");
     const t2 = makeBatchTask("t2", batchId, 1, 2, "Codex · gpt-5.4");
     const plain: AgentTask = {
-      ...makeBatchTask("plain", "other", 0, 1, "plain", { title: "Standalone task" }),
+      ...makeBatchTask("plain", "other", 0, 1, "plain", {
+        title: "Standalone task",
+      }),
       batch: undefined,
     };
     useAgents.setState({
@@ -580,7 +662,12 @@ describe("parallel model comparison", () => {
         </>,
       );
 
-      const cmpRow = (await screen.findByText("Add profile display name validation")).closest('[role="treeitem"]')!;
+      // The "All projects" section lists the same tasks as the tree; scope to keep the query unique.
+      const cmpRow = (
+        await within(screen.getByRole("tree", { name: "Agent tasks" })).findByText(
+          "Add profile display name validation",
+        )
+      ).closest('[role="treeitem"]')!;
       fireEvent.mouseDown(cmpRow, { button: 2 });
       fireEvent.contextMenu(cmpRow);
 
@@ -600,7 +687,13 @@ describe("parallel model comparison", () => {
       vi.mocked(promptInput).mockResolvedValueOnce("Header renamed");
       render(
         <>
-          <ParallelComparisonEditor input={{ kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId } }} />
+          <ParallelComparisonEditor
+            input={{
+              kind: COMPARE_KIND,
+              key: compareKey(batchId),
+              data: { batchId },
+            }}
+          />
           <ContextMenuHost />
         </>,
       );
@@ -610,7 +703,11 @@ describe("parallel model comparison", () => {
       await waitFor(() => expect(ipcMocks.renameBatch).toHaveBeenCalledWith(batchId, "Header renamed"));
 
       // activeComparisonBatchId resolves when the active editor input is COMPARE_KIND.
-      ipcMocks.activeInput = { kind: COMPARE_KIND, key: compareKey(batchId), data: { batchId } };
+      ipcMocks.activeInput = {
+        kind: COMPARE_KIND,
+        key: compareKey(batchId),
+        data: { batchId },
+      };
       expect(activeComparisonBatchId()).toBe(batchId);
     } finally {
       dispose();

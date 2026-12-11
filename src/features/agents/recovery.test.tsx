@@ -32,13 +32,31 @@ const backend = vi.hoisted(() => ({
   openInput: vi.fn(),
   closeInput: vi.fn(),
   showToolWindow: vi.fn(),
-  resumeTask: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
-  resumeAll: vi.fn(async () => ({ status: "ok" as const, data: [] as string[] })),
-  dismissInterrupted: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
-  markRead: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
-  setRecoveryWindow: vi.fn(async (_task: string, _minutes: number | null) => ({ status: "ok" as const, data: null })),
+  resumeTask: vi.fn(async (_task: string) => ({
+    status: "ok" as const,
+    data: null,
+  })),
+  resumeAll: vi.fn(async () => ({
+    status: "ok" as const,
+    data: [] as string[],
+  })),
+  dismissInterrupted: vi.fn(async (_task: string) => ({
+    status: "ok" as const,
+    data: null,
+  })),
+  markRead: vi.fn(async (_task: string) => ({
+    status: "ok" as const,
+    data: null,
+  })),
+  setRecoveryWindow: vi.fn(async (_task: string, _minutes: number | null) => ({
+    status: "ok" as const,
+    data: null,
+  })),
   pokeNetwork: vi.fn(async () => ({ status: "ok" as const, data: null })),
-  cancel: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
+  cancel: vi.fn(async (_task: string) => ({
+    status: "ok" as const,
+    data: null,
+  })),
 }));
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -67,11 +85,17 @@ vi.mock("@/platform/ipc", async (original) => {
       },
       agentProviders: async () => ({ status: "ok", data: [] }),
       agentChanges: async () => ({ status: "ok", data: [] }),
-      agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
+      agentGroupedChanges: async () => ({
+        status: "ok",
+        data: { uncommitted: [], commits: [] },
+      }),
       agentEntries: async () => ({ status: "ok", data: backend.entries }),
       agentCommands: async () => ({ status: "ok", data: [] }),
       vcsRemotes: async () => ({ status: "ok", data: [] }),
-      agentReconcileInterrupted: async () => ({ status: "ok", data: backend.report }),
+      agentReconcileInterrupted: async () => ({
+        status: "ok",
+        data: backend.report,
+      }),
       agentResumeTask: (task: string) => backend.resumeTask(task),
       agentResumeAllInterrupted: () => backend.resumeAll(),
       agentDismissInterrupted: (task: string) => backend.dismissInterrupted(task),
@@ -125,7 +149,9 @@ beforeEach(() => {
   disconnect();
   resetRecoveryState();
   disableRemote();
-  useProject.setState({ project: { root: "/project", name: "project", trusted: true } } as never);
+  useProject.setState({
+    project: { root: "/project", name: "project", trusted: true },
+  } as never);
   backend.tasks = [];
   backend.entries = [];
   backend.report = {
@@ -230,7 +256,14 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
     backend.tasks = [
       makeTask("bg-1", {
         title: "Build watcher",
-        background: [{ id: "b1", kind: "local_bash", description: "sleep 900", startedMs: Date.now() }],
+        background: [
+          {
+            id: "b1",
+            kind: "local_bash",
+            description: "sleep 900",
+            startedMs: Date.now(),
+          },
+        ],
       }),
     ];
     await connect();
@@ -244,8 +277,10 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
         </>,
       );
 
-      expect(screen.getByText("Build watcher")).toBeInTheDocument();
-      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      // The "All projects" section lists the same task as the tree; scoping keeps the queries unique.
+      const tree = within(screen.getByRole("tree", { name: "Agent tasks" }));
+      expect(tree.getByText("Build watcher")).toBeInTheDocument();
+      expect(tree.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
     } finally {
@@ -311,7 +346,9 @@ describe("reopen balloons, remote daemon restart detection, and browser online w
     await connect();
     await vi.waitFor(() =>
       expect(backend.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Remote host restarted — 1 agent task was interrupted" }),
+        expect.objectContaining({
+          title: "Remote host restarted — 1 agent task was interrupted",
+        }),
       ),
     );
   });
@@ -329,7 +366,12 @@ describe("reopen balloons, remote daemon restart detection, and browser online w
     });
     expect(isWaitingForNetwork(waiting)).toBe(true);
     backend.tasks = [waiting];
-    backend.report = { instanceId: "inst-1", firstReconcile: false, autoResumed: [], interrupted: [] };
+    backend.report = {
+      instanceId: "inst-1",
+      firstReconcile: false,
+      autoResumed: [],
+      interrupted: [],
+    };
     await connect();
     const off = trackNetworkOnline();
     try {
@@ -416,7 +458,12 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     const task = makeTask("cursor-retry", {
       provider: "cursor",
       status: "running",
-      retry: { attempt: 2, maxRetries: 3, retryAtMs: Date.now() + 15_000, error: null },
+      retry: {
+        attempt: 2,
+        maxRetries: 3,
+        retryAtMs: Date.now() + 15_000,
+        error: null,
+      },
     });
     const view = render(<WorkingRow task={task} entries={[]} subagent={null} />);
     expect(screen.getByText(/retrying in .*s \(attempt 2\/3\)/)).toBeVisible();
