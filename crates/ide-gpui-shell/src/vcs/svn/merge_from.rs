@@ -1257,6 +1257,7 @@ mod tests {
             staged,
             unstaged,
             renamed_from: None,
+            dir: false,
         };
         let status = vec![
             file(Some(K::Modified), None, "/wc/a"),
