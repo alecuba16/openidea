@@ -32,6 +32,7 @@ export interface TabMenuHost {
   closeToLeft(paneId: string, tabId: string): Promise<boolean>;
   closeToRight(paneId: string, tabId: string): Promise<boolean>;
   closeReadOnly(paneId: string): Promise<boolean>;
+  requestTabRename(paneId: string, tabId: string): void;
   split(paneId: string, dir: "row" | "column"): void;
   moveTabToSplit(fromPaneId: string, tabId: string, targetPaneId: string, edge: SplitEdge): void;
   moveToOpposite(paneId: string, tabId: string): void;
@@ -307,6 +308,20 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
               { kind: "separator" },
               ...menuGroupItems("copyPath", { paths: [path] }),
             ],
+          },
+          { kind: "separator" },
+        ] as MenuItem[])
+      : []),
+    ...(useContributions.getState().editorKinds.get(tab.input.kind)?.rename
+      ? ([
+          {
+            label: "Rename…",
+            icon: "edit",
+            run: () => {
+              // Show the session without moving focus into it: the name field takes the keyboard.
+              host.activate(paneId, tab.id, false);
+              host.requestTabRename(paneId, tab.id);
+            },
           },
           { kind: "separator" },
         ] as MenuItem[])

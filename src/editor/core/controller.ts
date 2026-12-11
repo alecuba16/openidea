@@ -255,6 +255,15 @@ interface OpenRequest {
   pane: string;
 }
 
+/** A tab asked to rename itself in place. `nonce` restarts an edit that is already open. */
+export const useTabRename = create<{ target: { paneId: string; tabId: string; nonce: number } | null }>(() => ({
+  target: null,
+}));
+
+export function requestTabRename(paneId: string, tabId: string) {
+  useTabRename.setState((s) => ({ target: { paneId, tabId, nonce: (s.target?.nonce ?? 0) + 1 } }));
+}
+
 /** Tab title of an editor input: the file name, or what its editor kind calls it. */
 export function tabTitle(input: EditorInput, kinds: EditorKinds): string {
   if (input.kind === "file") return basename(input.path ?? input.key);
@@ -2498,6 +2507,7 @@ export class EditorController implements SlotHost {
         closeToLeft: (p, t) => this.closeToLeft(p, t),
         closeToRight: (p, t) => this.closeToRight(p, t),
         closeReadOnly: (p) => this.closeReadOnly(p),
+        requestTabRename: (p, t) => requestTabRename(p, t),
         split: (p, dir) => this.split(p, dir),
         moveTabToSplit: (fp, t, tp, edge) => this.moveTabToSplit(fp, t, tp, edge),
         moveToOpposite: (p, t) => this.moveToOpposite(p, t),
