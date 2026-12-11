@@ -4,6 +4,7 @@ import "./styles/global.css";
 import { installRepeatedDoubleClick } from "./platform/doubleClick";
 import { installErrorLogging, logError } from "./platform/errorLog";
 import { installImeKeyGuard } from "./platform/ime";
+import { installFormFactor } from "./platform/formFactor";
 import { installMiddleClickLinks } from "./platform/openUrl";
 import { call, commands, isTauri } from "./platform/ipc";
 import { installPageSwipeTracking } from "./platform/pageSwipe";
@@ -70,6 +71,7 @@ export async function installCommonWindowBoot(): Promise<void> {
     });
     if (os !== "macos") installFullscreenDragGuard(fullscreen);
   }
+  installFormFactor();
   installPointerFocus();
   installMiddleClickLinks();
   installImeKeyGuard();
