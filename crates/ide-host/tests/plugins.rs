@@ -1833,7 +1833,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 26, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 27, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -5018,19 +5018,23 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
-fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some((client, id, prompt)) = f.take_events().into_iter().find_map(|(client, event)| match event {
             PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
             _ => None,
         }) {
-            assert_eq!(client.as_deref(), Some("editor-window"));
+            assert_eq!(client.as_deref(), Some(window));
             return (id, prompt);
         }
-        assert!(Instant::now() < deadline, "code-action resolution never asked");
+        assert!(Instant::now() < deadline, "the plugin never asked");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+    prompt_in_window(f, "editor-window")
 }
 
 fn action_invocation() -> Invocation {
@@ -5039,15 +5043,18 @@ fn action_invocation() -> Invocation {
 
 #[test]
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
-    use ide_plugin::Prompt;
+    use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
     let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
-    assert_eq!(actions.len(), 10);
+    assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
-        ("pick", vec!["b"], "b"),
-        ("pick-many", vec!["a", "b"], "a,b"),
-        ("input", vec!["Service😀"], "Service😀"),
-        ("confirm", vec![], "confirmed"),
+        ("pick", Some(vec!["b"]), "b"),
+        ("pick-many", Some(vec!["a", "b"]), "a,b"),
+        ("input", Some(vec!["Service😀"]), "Service😀"),
+        ("confirm", Some(vec![]), "confirmed"),
+        ("message-info", Some(vec![]), "message closed"),
+        ("message-warning", None, "message closed"),
+        ("message-error", Some(vec![]), "message closed"),
     ] {
         let action = actions.iter().find(|(_, a)| a.data.as_deref() == Some(kind)).unwrap().1.clone();
         std::thread::scope(|scope| {
@@ -5057,11 +5064,14 @@ fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget(
                 "pick" => matches!(prompt, Prompt::QuickPick { multiple: false, .. }),
                 "pick-many" => matches!(prompt, Prompt::QuickPick { multiple: true, .. }),
                 "input" => matches!(prompt, Prompt::Input { multiline: false, .. }),
+                "message-info" => matches!(prompt, Prompt::Message { level: NotificationLevel::Info, .. }),
+                "message-warning" => matches!(prompt, Prompt::Message { level: NotificationLevel::Warning, .. }),
+                "message-error" => matches!(prompt, Prompt::Message { level: NotificationLevel::Error, .. }),
                 _ => matches!(prompt, Prompt::Confirm { .. }),
             });
             // More than the command budget; waiting for the user is excluded.
             std::thread::sleep(Duration::from_millis(650));
-            assert!(f.host.answer_prompt(&id, Some(answer.iter().map(|s| (*s).into()).collect())));
+            assert!(f.host.answer_prompt(&id, answer.map(|a| a.into_iter().map(str::to_owned).collect())));
             let resolved = running.join().unwrap().unwrap();
             assert_eq!(resolved.edits[0].1[0].new_text, expected);
         });

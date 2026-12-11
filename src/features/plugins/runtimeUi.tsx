@@ -64,7 +64,7 @@ import {
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
-import { confirm } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
@@ -74,7 +74,24 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, clearViewBadges, deliverViewMessage, replaceViewBadges, setViewBadge } from "./views/viewStore";
+import {
+  PLUGIN_WEB_TAB_EDITOR_KIND,
+  clearPendingWebTabMessages,
+  clearWebTabs,
+  deliverWebTabMessage,
+  patchWebTab,
+  upsertWebTab,
+  webTabInputData,
+  webTabInputKey,
+} from "./views/webTab";
+import {
+  bumpView,
+  clearPendingViewMessages,
+  clearViewBadges,
+  deliverViewMessage,
+  replaceViewBadges,
+  setViewBadge,
+} from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -629,6 +646,18 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "message": {
+      const result = await ask({
+        title: prompt.title,
+        body: prompt.message,
+        icon: prompt.level,
+        cancel: false,
+        buttons: [{ id: "ok", label: tx("OK"), primary: true }],
+        signal,
+        verbatim: true,
+      });
+      return result.button === "ok" ? [] : null;
+    }
     case "netPermission":
       // The host's own question: answered before this (`answerPrompt`).
       return null;
@@ -888,6 +917,29 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         } satisfies PluginLogEditorData,
       });
       return true;
+    case "openWebTab": {
+      upsertWebTab(e.pluginId, e.tab);
+      const edge =
+        e.tab.placement === "splitRight" ? "right" : e.tab.placement === "splitBottom" ? "bottom" : undefined;
+      void maybeEditorService()?.openInput(
+        {
+          kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+          key: webTabInputKey(e.pluginId, e.tab.tabId, e.tab.key),
+          data: webTabInputData(e.pluginId, e.tab),
+        },
+        { focus: e.tab.focus, edge },
+      );
+      return true;
+    }
+    case "updateWebTab":
+      patchWebTab(e.pluginId, e.tabId, e.key, e.patch);
+      return true;
+    case "closeWebTab":
+      void maybeEditorService()?.closeInput?.(webTabInputKey(e.pluginId, e.tabId, e.key));
+      return true;
+    case "webTabMessage":
+      deliverWebTabMessage(e.pluginId, e.tabId, e.key, e.message);
+      return true;
     case "openLocation":
       void maybeEditorService()?.openFile(e.path, { selection: { line: e.line, col: e.column }, focus: true });
       return true;
@@ -970,6 +1022,9 @@ function refreshOnProjectChange(): () => void {
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
+    clearWebTabs();
+    clearPendingWebTabMessages();
+    clearPendingViewMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();
