@@ -39,7 +39,7 @@ import { openTaskChanges } from "./ChangesTab";
 import { setChangesOptions } from "../changesOptions";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
-import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
+import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 const NO_IMAGES: AgentImage[] = [];
 
@@ -114,6 +114,7 @@ function AgentMessage({
 }
 
 interface EntryProps {
+  index: number;
   task: RowTask;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
@@ -132,6 +133,7 @@ interface EntryProps {
 }
 
 function EntryView({
+  index,
   task,
   entry,
   turn,
@@ -172,26 +174,7 @@ function EntryView({
     case "tool":
       return <ToolEntry task={task} entry={entry} />;
     case "plan":
-      return (
-        <div className={styles.plan}>
-          <div className={styles.planTitle}>
-            <T>Plan</T>
-          </div>
-          {entry.items.map((item, i) => (
-            <div
-              // oxlint-disable-next-line react/no-array-index-key -- plan items can repeat; position is the identity
-              key={i}
-              className={clsx(styles.planItem, item.status === "completed" && styles.planDone)}
-            >
-              <Icon
-                name={item.status === "completed" ? "check" : item.status === "in_progress" ? "run" : "minus"}
-                size={12}
-              />
-              {item.content}
-            </div>
-          ))}
-        </div>
-      );
+      return <PlanEntry items={entry.items} foldId={`plan:${index}`} />;
     case "subagent":
       return (
         <SubagentCard

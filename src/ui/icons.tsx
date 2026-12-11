@@ -327,6 +327,8 @@ const ICONS = {
   "agent-sigit": "openidea/agents/sigit",
   "agent-stakpak": "openidea/agents/stakpak",
   "agent-vtcode": "openidea/agents/vtcode",
+  "step-pending": "openidea/agents/stepPending",
+  "step-active": "openidea/agents/stepActive",
   "toolwindow-maven": "toolwindows/maven",
   "toolwindow-gradle": "toolwindows/gradle",
   "toolwindow-build": "toolwindows/build",
