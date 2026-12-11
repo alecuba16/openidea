@@ -14,6 +14,8 @@ import {
   commands,
   isTauri,
   isCancelled,
+  nextRequestId,
+  type RequestId,
   type DebugCapabilities,
   type DebugEvent,
   type DebugSessionId,
@@ -27,6 +29,7 @@ import {
   type Variable,
 } from "@/platform/ipc";
 import { confirmTerminate } from "@/workbench/confirmTerminate";
+import { openCodeLocation } from "@/editor/api";
 import {
   maybeEditorService,
   notifications,
@@ -101,6 +104,8 @@ export interface DebugSession {
   frames: StackFrame[];
   /** Why the selected thread's frames could not be loaded (Threads & Variables offers a retry). */
   framesError?: string | null;
+  /** Why the selected frame's downloaded (Source Link) source could not be opened. */
+  sourceError?: { frame: number; message: string } | null;
   selectedFrame: number | null;
   /** Breakpoint hits in this session. */
   hits: number;
@@ -363,14 +368,21 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
   if (event.kind === "started" && event.parent != null) {
     const parent = st.sessions[event.parent];
     if (!parent) return null;
-    const child = adoptSession(id, { name: event.name, adapter: event.adapter, parent: event.parent });
+    const child = adoptSession(id, {
+      name: event.name,
+      adapter: event.adapter,
+      parent: event.parent,
+    });
     // A process attached again after its restart takes the finished one's place (one tab, its output kept).
     if (reconnects(rootOf(parent).runConfig))
       for (const s of Object.values(st.sessions)) {
         if (s.parent !== event.parent || isLive(s)) continue;
         flushConsoleOutput();
         useDebug.setState((cur) => ({
-          console: { ...cur.console, [id]: [...(cur.console[s.id] ?? []), ...(cur.console[id] ?? [])] },
+          console: {
+            ...cur.console,
+            [id]: [...(cur.console[s.id] ?? []), ...(cur.console[id] ?? [])],
+          },
         }));
         removeSession(s.id);
       }
@@ -385,7 +397,10 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
   const at = event.kind === "started" ? pendingConfigs.findIndex((c) => c.name === event.name) : -1;
   const rc = at >= 0 ? pendingConfigs.splice(at, 1)[0]!.runConfig : undefined;
   const waiting = listensAgain(rc) ? { runConfig: rc, status: "starting" as const } : {};
-  const slot = { ...waiting, ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}) };
+  const slot = {
+    ...waiting,
+    ...(replaced ? { tabOrder: replaced.tabOrder, pinned: replaced.pinned } : {}),
+  };
   const s =
     event.kind === "started"
       ? adoptSession(id, { name: event.name, adapter: event.adapter, ...slot })
@@ -395,7 +410,10 @@ function ownSession(id: DebugSessionId, event: DebugEvent): DebugSession | null 
     const previous = replaced.session;
     if (waiting.runConfig && previous != null)
       useDebug.setState((cur) => ({
-        console: { ...cur.console, [id]: [...(cur.console[previous] ?? []), ...(cur.console[id] ?? [])] },
+        console: {
+          ...cur.console,
+          [id]: [...(cur.console[previous] ?? []), ...(cur.console[id] ?? [])],
+        },
       }));
     takeReplacement(replaced);
     useDebug.setState({ active: id });
@@ -424,7 +442,11 @@ function settleStart(id: DebugSessionId | null, discard = false) {
         delete console[s];
         ansiStreams.delete(s);
       }
-      return { sessions, console, active: st.active != null && sessions[st.active] ? st.active : null };
+      return {
+        sessions,
+        console,
+        active: st.active != null && sessions[st.active] ? st.active : null,
+      };
     });
     publishContext();
     return;
@@ -652,7 +674,12 @@ export function appendConsole(session: DebugSessionId, category: string, raw: st
     return {
       console: { ...s.console, [session]: next },
       ...(trimmed
-        ? { consoleDropped: { ...s.consoleDropped, [session]: (s.consoleDropped[session] ?? 0) + trimmed } }
+        ? {
+            consoleDropped: {
+              ...s.consoleDropped,
+              [session]: (s.consoleDropped[session] ?? 0) + trimmed,
+            },
+          }
         : {}),
     };
   });
@@ -681,7 +708,10 @@ export function appendConsoleQueued(session: DebugSessionId, category: string, r
     outputFlushHandle =
       wait > 16
         ? { raf: 0, timeout: window.setTimeout(flushConsoleOutput, wait) }
-        : { raf: requestAnimationFrame(flushConsoleOutput), timeout: window.setTimeout(flushConsoleOutput, 100) };
+        : {
+            raf: requestAnimationFrame(flushConsoleOutput),
+            timeout: window.setTimeout(flushConsoleOutput, 100),
+          };
   }
 }
 
@@ -818,7 +848,10 @@ function debugServerPage(id: DebugSessionId, output: string) {
   const s = useDebug.getState().sessions[id];
   const root = s && rootOf(s);
   if (!root || !isLive(root) || !isNodeLaunch(root.launch)) return;
-  const known = serverPages.get(root.id) ?? { asked: new Set<string>(), page: undefined };
+  const known = serverPages.get(root.id) ?? {
+    asked: new Set<string>(),
+    page: undefined,
+  };
   if (known.page !== undefined) return;
   for (const url of loopbackUrls(output)) {
     if (known.asked.has(url) || known.asked.size >= SERVER_URLS_ASKED) continue;
@@ -1004,7 +1037,11 @@ export async function startSession(
   } = {},
 ): Promise<DebugSessionId | null> {
   if (!isTauri()) {
-    notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
+    notifications().notify({
+      group: "run",
+      level: "warning",
+      title: "Debugging needs the desktop app",
+    });
     return null;
   }
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
@@ -1032,7 +1069,10 @@ export async function startSession(
       const at = pendingConfigs.indexOf(pending);
       if (at >= 0) pendingConfigs.splice(at, 1);
     });
-    console.info("Debug adapter started", { name: launch.name, ms: performance.now() - adapterStarted });
+    console.info("Debug adapter started", {
+      name: launch.name,
+      ms: performance.now() - adapterStarted,
+    });
     owned.add(id);
     if (afterDetach && !options.preparation) replaced = replaceFinished(launch.name, options.runConfig?.id);
     if (options.preparation?.signal.aborted) {
@@ -1090,7 +1130,10 @@ export async function startSession(
     settleStart(null, afterDetach);
     if (afterDetach) {
       // The JVM that announced the port ended as its previous debugger detached.
-      console.info("Debugger not attached: the JVM is gone", { name: launch.name, error: e });
+      console.info("Debugger not attached: the JVM is gone", {
+        name: launch.name,
+        error: e,
+      });
       const { sessions, active } = useDebug.getState();
       if (active == null && previousActive != null && sessions[previousActive])
         useDebug.setState({ active: previousActive });
@@ -1324,7 +1367,13 @@ function markTerminated(id: DebugSessionId) {
   forgetImports(id);
   const page = serverPages.get(id)?.page;
   if (serverPages.delete(id) && page != null) void stopSession(page);
-  patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
+  patch(id, {
+    status: "terminated",
+    endedAt: Date.now(),
+    frames: [],
+    selectedFrame: null,
+    stoppedThread: null,
+  });
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
     // A finished child hands selection back to its live parent. A stopped root
@@ -1368,15 +1417,59 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   updateExecutionPoint();
   const s = useDebug.getState().sessions[id];
   const frame = s?.frames.find((f) => f.id === frameId);
-  if (reveal && useDebug.getState().active === id && frame?.path) {
-    void maybeEditorService()?.openFile(frame.path, {
-      selection: { line: frame.line, col: frame.column },
-      // Stepping keeps the code still while the execution line is on screen; another frame is centred.
-      scroll: frame === topFrame(s?.frames ?? []) ? "visible" : "center",
-      focus: false,
-    });
-  }
+  if (reveal && useDebug.getState().active === id && frame)
+    // Stepping keeps the code still while the execution line is on screen; another frame is centred.
+    void openFrameSource(id, frame, false, frame === topFrame(s?.frames ?? []) ? "visible" : "center");
   void loadLocals(id, frameId);
+}
+
+let sourceFetch: RequestId | null = null;
+
+/**
+ * Opens a frame's source at its line. A Source Link file (`sourceUrl`) is downloaded first and
+ * opens read-only like library sources; a newer frame cancels a download still running. A frame
+ * without source (`missingSource`) opens nothing: Frames says why.
+ */
+async function openFrameSource(
+  id: DebugSessionId,
+  frame: StackFrame,
+  focus: boolean,
+  scroll: "center" | "visible" = "center",
+) {
+  if (sourceFetch != null) void commands.cancelRequest(sourceFetch).catch(() => {});
+  sourceFetch = null;
+  if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
+  if (!frame.path || frame.missingSource) return;
+  const selection = { line: frame.line, col: frame.column };
+  if (!frame.sourceUrl) {
+    await maybeEditorService()?.openFile(frame.path, {
+      selection,
+      scroll,
+      focus,
+    });
+    return;
+  }
+  const request = nextRequestId();
+  sourceFetch = request;
+  let path: string;
+  try {
+    path = await call(commands.debugFetchSource(request, frame.sourceUrl));
+  } catch (e) {
+    if (sourceFetch !== request) return;
+    sourceFetch = null;
+    if (!isCancelled(e))
+      patch(id, {
+        sourceError: {
+          frame: frame.id,
+          message: e instanceof Error ? e.message : String(e),
+        },
+      });
+    return;
+  }
+  // Another frame was opened meanwhile.
+  if (sourceFetch !== request) return;
+  sourceFetch = null;
+  await openCodeLocation(path, selection, { focus, scroll });
 }
 
 /**
@@ -1438,8 +1531,11 @@ export interface FrameLocals {
   locals: Variable[];
 }
 
-let frameLocalsMemo: { key: string; frames: readonly StackFrame[] | undefined; value: Promise<FrameLocals> } | null =
-  null;
+let frameLocalsMemo: {
+  key: string;
+  frames: readonly StackFrame[] | undefined;
+  value: Promise<FrameLocals>;
+} | null = null;
 
 /**
  * Scopes and first-scope variables of `frameId` at the current stop. Inline values and the Variables view
@@ -1488,7 +1584,11 @@ export async function showExecutionPoint(id: DebugSessionId) {
   const s = useDebug.getState().sessions[id];
   if (!s || s.status !== "paused" || s.stoppedThread == null) return;
   if (s.selectedThread !== s.stoppedThread) {
-    patch(id, { selectedThread: s.stoppedThread, frames: [], selectedFrame: null });
+    patch(id, {
+      selectedThread: s.stoppedThread,
+      frames: [],
+      selectedFrame: null,
+    });
     updateExecutionPoint();
     await loadFrames(id, s.stoppedThread, false);
   }
@@ -1501,12 +1601,8 @@ export async function showExecutionPoint(id: DebugSessionId) {
 
 /** Opens a frame's source at its line (Jump to Source, F4). */
 export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "center" | "visible" = "center") {
-  if (!frame.path) return;
-  await maybeEditorService()?.openFile(frame.path, {
-    selection: { line: frame.line, col: frame.column },
-    scroll,
-    focus,
-  });
+  const id = useDebug.getState().active;
+  if (id != null) await openFrameSource(id, frame, focus, scroll);
 }
 
 export function updateExecutionPoint() {
@@ -1520,7 +1616,13 @@ export function updateExecutionPoint() {
   const top = s.frames.find((f) => f.path && f.presentationHint !== "label")?.id === frame.id;
   const cur = useExecutionPoint.getState();
   if (cur.path === frame.path && cur.line === frame.line && cur.top === top) return;
-  useExecutionPoint.setState({ path: frame.path, line: frame.line, top, values: {}, variables: {} });
+  useExecutionPoint.setState({
+    path: frame.path,
+    line: frame.line,
+    top,
+    values: {},
+    variables: {},
+  });
 }
 
 /** Invalidate suspended data before sending a command that resumes execution. */
@@ -1528,7 +1630,12 @@ export async function resumeExecution(id: DebugSessionId, request: () => Promise
   const before = useDebug.getState().sessions[id];
   if (!before || before.status !== "paused") return;
   const frames: StackFrame[] = [];
-  patch(id, { status: "running", frames, selectedFrame: null, stoppedThread: null });
+  patch(id, {
+    status: "running",
+    frames,
+    selectedFrame: null,
+    stoppedThread: null,
+  });
   updateExecutionPoint();
   try {
     await request();
@@ -1559,7 +1666,9 @@ export function addWatch(expression: string) {
 }
 
 export function removeWatch(expression: string) {
-  useDebug.setState((s) => ({ watches: s.watches.filter((w) => w !== expression) }));
+  useDebug.setState((s) => ({
+    watches: s.watches.filter((w) => w !== expression),
+  }));
   persistWatches();
 }
 
@@ -1666,7 +1775,12 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
   if (!s) return;
   switch (event.kind) {
     case "started": {
-      if (!s.launch) patch(id, { name: event.name, adapter: event.adapter, parent: event.parent });
+      if (!s.launch)
+        patch(id, {
+          name: event.name,
+          adapter: event.adapter,
+          parent: event.parent,
+        });
       if (event.parent != null) selectBrowserPage(event.parent);
       break;
     }
@@ -1680,7 +1794,11 @@ export function handleDebugEvent(id: DebugSessionId, event: DebugEvent) {
       const isBp = event.reason === "breakpoint" || event.reason === "function breakpoint";
       const alone = (s.suspendedThreads ?? []).filter((t) => t.id !== event.threadId);
       if (!event.allThreadsStopped)
-        alone.push({ id: event.threadId, reason: event.reason, description: event.description });
+        alone.push({
+          id: event.threadId,
+          reason: event.reason,
+          description: event.description,
+        });
       patch(id, {
         status: "paused",
         suspendedThreads: event.allThreadsStopped ? [] : alone,
@@ -1827,8 +1945,21 @@ export function resetSessions() {
   announcedServers.clear();
   serverPages.clear();
   pendingDropped.clear();
-  useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });
-  useExecutionPoint.setState({ path: null, line: 0, top: true, values: {}, variables: {} });
+  useDebug.setState({
+    sessions: {},
+    active: null,
+    console: {},
+    consoleDropped: {},
+    stopSeq: 0,
+    variablesEpoch: 0,
+  });
+  useExecutionPoint.setState({
+    path: null,
+    line: 0,
+    top: true,
+    values: {},
+    variables: {},
+  });
   publishContext();
 }
 

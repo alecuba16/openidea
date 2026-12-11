@@ -18680,6 +18680,13 @@ export type StackFrame_Deserialize = {
 	instructionPointerReference?: string | null,
 	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
 	sourceUrl?: string | null,
+	/**
+	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 */
+	missingSource?: string | null,
+	/**  The module (DLL file name) of a frame missing its symbols. */
+	module?: string | null,
 };
 
 export type StackFrame_Serialize = {
@@ -18694,6 +18701,13 @@ export type StackFrame_Serialize = {
 	instructionPointerReference?: string | null,
 	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
 	sourceUrl?: string | null,
+	/**
+	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
+	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
+	 */
+	missingSource?: string | null,
+	/**  The module (DLL file name) of a frame missing its symbols. */
+	module?: string | null,
 };
 
 export type StagedText = {
