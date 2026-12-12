@@ -238,15 +238,7 @@ fn main() {
         init_tracing();
         let base = parsed.home_override.unwrap_or(base);
         init_process_env(&base);
-        let worker_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8);
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(worker_threads)
-            .max_blocking_threads(32)
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
-        let code = runtime.block_on(web_server::run(parsed.config, base));
-        std::process::exit(code);
+        std::process::exit(run_web(parsed.config, base));
     }
 
     let mode = match args.as_slice() {
@@ -272,6 +264,25 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let code = runtime.block_on(run(base, mode));
     std::process::exit(code);
+}
+
+/// Runs `--web`: on macOS the menu bar status item owns the main thread's AppKit event
+/// loop while the server runs on a helper thread; elsewhere the server runs inline.
+#[cfg(target_os = "macos")]
+fn run_web(config: WebServerConfig, base: PathBuf) -> i32 {
+    web_server::menubar::run(config, base)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_web(config: WebServerConfig, base: PathBuf) -> i32 {
+    let worker_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 8);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .max_blocking_threads(32)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(web_server::run(config, base, None))
 }
 
 fn init_tracing() {
