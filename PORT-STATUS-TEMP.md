@@ -145,6 +145,20 @@ Gate results on the merged tip `a78b9400a`:
 - **Boot smoke GREEN on a78b9400a**: release build exit 0, then
   `timeout 10 openidea_rust` in an empty dir -> `EXIT=124`, empty log.
   Evidence: ~/.jcode/scratch/w45/bootsmoke-a78b9400a.log.
+- Rust battery at f063b64dd (code identical to a78b9400a):
+  `cargo fmt --all --check` 0, `cargo clippy --workspace --all-targets
+  -- -D warnings` 0, bindings `export_bindings` idempotent (two runs,
+  tree clean both).
+- `cargo nextest run --workspace` = 11093 run, 11085 passed, 8 failed,
+  293 skipped. All 8 are timing-sensitive tests proven to pass in
+  isolation (iso-xcode, iso-svn, iso-copilot, iso-sdk logs). The same
+  carousel exists at the base commit 1e8408159: 11087 run, 11077
+  passed, 10 failed, of which 7 are different tests and 4 shared. Which
+  eight fail depends on machine load, not on the tree. Evidence:
+  g-nextest2.log vs base-full.log.
+- `CI=1` must NOT be used for this gate: it makes the svn suite demand
+  `svnserve` and the dotnet suites demand `dotnet`, none installed
+  here, producing 239 spurious failures (g-nextest.log).
 
 ## Why gates missed both boot defects (Gate24 additions, standing lessons)
 
