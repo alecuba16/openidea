@@ -28,7 +28,7 @@ import { currentRoots } from "@/platform/projectRoots";
 import { currentUsageFileSet, filterUsageAccess } from "./UsageAccessFilter";
 import { syntaxUsages } from "./syntaxUsages";
 
-const ALL_ACCESS = { read: true, write: true };
+const ALL_ACCESS = { read: true, write: true, imports: true };
 
 export interface Usage {
   kind?: ReferenceKind;
