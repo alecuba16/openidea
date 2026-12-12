@@ -160,6 +160,17 @@ Gate results on the merged tip `a78b9400a`:
   `svnserve` and the dotnet suites demand `dotnet`, none installed
   here, producing 239 spurious failures (g-nextest.log).
 
+## Wave-35 closed: gate green, pushed, cleaned (2026-12-12 23:53 UTC)
+
+Origin/gpui tip = `a65d328a3`; 27 commits pushed (boot repair +
+wave-35 + gate fixes + status). Gate24 green with the two new steps.
+All seven lane worktrees and their branches removed; the reference
+binaries stay in `target/release`.
+
+Composition: 6 lanes (8 payload commits + 5 coordinator merges), 3
+follow-up fixes (activity strip CSS, swarm selector, gate status),
+2 wave-34 carry-overs (body-includes test, turnRail CSS).
+
 ## Why gates missed both boot defects (Gate24 additions, standing lessons)
 
 - No gate step launches the app. All steps are static (fmt, clippy,
@@ -175,20 +186,16 @@ Gate results on the merged tip `a78b9400a`:
 
 ## Next steps (in order)
 
-1. db tree rows lane: compile proof -> merge.
-2. Release rebuild + boot smoke on the merged tip (ambient fix touched
-   boot-adjacent VCS and notebook paths, so this must be re-proven, not
-   assumed from 1e8408159).
-3. Gate24 full battery once on the merged tree, including the two new
-   steps (pnpm build, boot smoke).
-4. Gate-green push of 1e8408159 + wave-35 to origin/gpui.
-5. census20/triage20 for wave-36: inputs in
-   ~/.jcode/scratch/w45/census20-inputs.md (private_temp now landed;
-   remaining PORTABLE items: CSV table search aad1588d5, grid font size
-   5129c45c0, JetBrains data-source import 122ddb349, editor-scheme
-   grid colours 7cbd61965, output-log selector f7975431c;
-   NEEDS-DECISION: csv.worker.ts large-file parsing, port-only
-   openidea-* temp users, DataView Aggregates surface).
+1. Wave-36 from the census20 inputs: CSV table search (aad1588d5 +
+   1db5da346/f25ea998b), grid at the editor's font size (5129c45c0),
+   JetBrains data-source import (122ddb349), editor-scheme grid
+   colours (7cbd61965), output-log selector (f7975431c).
+2. Needs a decision first: `csv.worker.ts` large-file parsing,
+   DataView Aggregates surface, port-only `openidea-*` temp users.
+3. Standing gate lesson from this wave: `CI=1` cannot be used for
+   nextest here (it demands svnserve/dotnet), and the workspace suite
+   has a load-dependent flake carousel that must be adjudicated by
+   isolation, not counted.
 
 ## Standing rules reminders
 
