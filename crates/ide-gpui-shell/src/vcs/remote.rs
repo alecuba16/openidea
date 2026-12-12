@@ -591,9 +591,15 @@ impl RemoteOverlay {
             }
         }));
         let host = self.host.clone();
+        let runtime = host.runtime.clone();
         self._op = Some(cx.spawn(async move |this, cx| {
-            let result =
-                ide_host::ops::vcs::vcs_remote(&host, WindowRegistry::MAIN, None, request_id, op, channel, None).await;
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::vcs::vcs_remote(&host, WindowRegistry::MAIN, None, request_id, op, channel, None)
+                        .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = this.update(cx, |this: &mut Self, cx| {
                 this.request = None;
                 let tail = this.queue.take();

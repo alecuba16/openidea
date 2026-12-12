@@ -705,19 +705,25 @@ impl BranchPopupOverlay {
             return;
         }
         let host = self.host.clone();
+        let runtime = host.runtime.clone();
         let _update_task = cx.spawn_in(window, async move |this, cx| {
             let request = ide_gpui::platform::ipc::next_request_id();
             let channel = ide_host::ops::Channel::new(|_line: String| {});
-            let result = ide_host::ops::vcs::vcs_update_branches(
-                &host,
-                ide_gpui::platform::window::WindowRegistry::MAIN,
-                None,
-                request,
-                targets,
-                channel,
-                None,
-            )
-            .await;
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::vcs::vcs_update_branches(
+                        &host,
+                        ide_gpui::platform::window::WindowRegistry::MAIN,
+                        None,
+                        request,
+                        targets,
+                        channel,
+                        None,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = this.update_in(cx, |_this: &mut Self, _window, cx| {
                 match result {
                     Ok(updates) => {
