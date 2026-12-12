@@ -198,7 +198,7 @@ fn package_name(file: &Path) -> Option<String> {
 }
 
 /// A stable directory per source file, so a rebuild reuses classes of unchanged files.
-fn compile_dir(file: &Path) -> PathBuf {
+fn compile_dir(file: &Path) -> std::io::Result<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut hasher);
     let stem: String = file
@@ -208,7 +208,7 @@ fn compile_dir(file: &Path) -> PathBuf {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
         .collect();
-    std::env::temp_dir().join("openidea-run").join(format!("java-{stem}-{:x}", hasher.finish()))
+    Ok(ide_core::private_temp::dir("run")?.join(format!("java-{stem}-{:x}", hasher.finish())))
 }
 
 fn javac_args(out: &Path, libraries: &[PathBuf], source_path: &[PathBuf], encoding: &str, file: &Path) -> Vec<String> {
@@ -328,7 +328,7 @@ pub(super) async fn prepare(
     }
     let sources = module.as_ref().map(|m| m.sources.as_slice()).unwrap_or_default();
     let libraries = module.as_ref().map(|m| m.libraries.as_slice()).unwrap_or_default();
-    let out = compile_dir(&file);
+    let out = compile_dir(&file).map_err(|e| IdeError::internal(format!("Cannot create the output folder ({e})")))?;
     std::fs::create_dir_all(&out).map_err(|e| IdeError::internal(format!("Cannot create {} ({e})", out.display())))?;
     // Sources outside the file's own file are compiled on demand (`-implicit`), so a
     // reference to another class of the project ends up in the same output directory.
