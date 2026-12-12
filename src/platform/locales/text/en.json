@@ -9265,5 +9265,7 @@
   "The conversation history could not be loaded for the next agent.": "The conversation history could not be loaded for the next agent.",
   "{above} more above": "{above} more above",
   "{below} more below": "{below} more below",
-  "Open at line {hunkLine}": "Open at line {hunkLine}"
+  "Open at line {hunkLine}": "Open at line {hunkLine}",
+  "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when \"Remember for this host\" or \"Save passphrase\" was checked.": "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with. Saved after a successful fetch / pull / push when \"Remember for this host\" or \"Save passphrase\" was checked.",
+  "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically.": "Credentials the IDE answers git's HTTPS prompts and SSH key passphrase prompts with, stored in the app's own secret file (not git's credential.helper). A rejected credential is forgotten automatically."
 }
