@@ -1548,6 +1548,9 @@
   padding: var(--space-1-5) var(--space-3) var(--space-3);
 }
 
+.activityStrip + .background {
+  margin-block-start: calc(-1 * var(--space-1));
+}
 .background {
   display: flex;
   flex-direction: column;
