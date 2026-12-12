@@ -13812,5 +13812,8 @@
   "Running openidea-plugin new": "正在运行 openidea-plugin new",
   "OpenIDEA Plugin": "OpenIDEA 插件",
   "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
+  "Go to Related Rows": "转到相关行",
+  "Referenced Rows": "被引用的行",
+  "Referencing Rows": "引用此行的行",
   "Icon theme": "图标主题"
 }
