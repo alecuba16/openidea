@@ -90,6 +90,9 @@ mod shared_project;
 mod spell_dictionary;
 mod ssh_terminal;
 mod svn;
+// Runs the machine's commands with `sh`.
+#[cfg(unix)]
+mod swarm_machines;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;

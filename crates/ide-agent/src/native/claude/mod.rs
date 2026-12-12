@@ -69,6 +69,27 @@ pub(crate) fn connect(
     Ok(super::serve(shim, client))
 }
 
+/// [`connect`] to `claude` on another machine, started in `cwd` there by `start`.
+pub(crate) fn connect_remote(
+    spec: &ProviderSpec,
+    cwd: &str,
+    client: Arc<dyn Handler>,
+    on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    start: cli::StartRemote,
+) -> std::io::Result<Peer> {
+    let config = Config {
+        program: spec.executable().to_owned(),
+        args: spec.args.clone(),
+        env: spec.env.clone(),
+        // Its transcripts are on that machine.
+        config_dir: None,
+        pending_dir: ide_core::private_temp::dir("claude")?,
+        cwd: PathBuf::from(cwd),
+    };
+    let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
+    Ok(super::serve(shim, client))
+}
+
 /// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
 /// and each model's effort option by model value (`None`: none).
 pub(crate) struct Discovered {
@@ -312,13 +333,15 @@ impl Shim {
     }
 
     fn pending_path(&self, id: &str) -> PathBuf {
-        self.config.pending_dir.join(format!("{id}.json"))
+        let name: String =
+            id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.config.pending_dir.join(format!("{name}.json"))
     }
 
     fn save_pending(&self, id: &str, start: Option<&Start>) {
         let path = self.pending_path(id);
         let result = match start {
-            Some(s) => std::fs::create_dir_all(&self.config.pending_dir)
+            Some(s) => create_private_dir(&self.config.pending_dir)
                 .and_then(|()| std::fs::write(&path, serde_json::to_vec(&start_json(s)).unwrap_or_default())),
             None => std::fs::remove_file(&path).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
@@ -1713,4 +1736,12 @@ fn mcp_config(params: &Value) -> Option<String> {
         out.insert(name.to_owned(), entry);
     }
     (!out.is_empty()).then(|| json!({ "mcpServers": out }).to_string())
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }

@@ -1,11 +1,8 @@
 //! Private board endpoint, started on the first member session of a project.
 //! Its bearer credentials belong to live agent peers and never enter IDE MCP discovery.
-//!
-//! Ported from TS crates/ide-agent/src/swarm_mcp.rs. Local-only first cut: the remote branch of
-//! `open_swarm_mcp` (SSH port forwarding through `machines::forward_swarm`) is kept but never
-//! taken, because member tasks have no remote (`TaskRemote` does not exist in the port yet).
 
-use crate::{AgentManager, McpNonceOwner, McpSessionNonceGuard, Task};
+use crate::machines::SwarmForward;
+use crate::{AgentManager, McpNonceOwner, McpSessionNonceGuard, Task, TaskRemote};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_jsonrpc::Peer;
 use ide_mcp::{McpServer, SessionTools, Tool, ToolCallError};
@@ -102,15 +99,23 @@ impl SessionTools for Board {
 
 pub(super) struct SwarmSession {
     _credential: Arc<McpSessionNonceGuard>,
-    /// Holds the private board endpoint open; the member's MCP config points at it.
-    #[allow(dead_code)]
+    forward: Option<SwarmForward>,
     server: Arc<McpServer>,
+}
+
+impl Drop for SwarmSession {
+    fn drop(&mut self) {
+        if let Some(forward) = &self.forward {
+            self.server.remove_forwarded_port(forward.port);
+        }
+    }
 }
 
 impl Task {
     pub(super) async fn open_swarm_mcp(
         &self,
         peer: &Peer,
+        remote: Option<&TaskRemote>,
         init: &crate::acp::Negotiated,
         driver: crate::provider::Driver,
     ) -> IdeResult<(Value, SwarmSession)> {
@@ -120,7 +125,23 @@ impl Task {
             .map_err(|e| IdeError::internal(e.to_string()))?;
         // Native Codex supports streamable HTTP in its thread configuration.
         let http = init.mcp("http") || driver == crate::provider::Driver::Codex;
-        let port = server.port();
+        let forward = if let Some(remote) = remote {
+            if !http {
+                return Err(IdeError::unavailable("This agent needs HTTP MCP support to join a Swarm over SSH"));
+            }
+            let machines = self
+                .shared
+                .machines
+                .read()
+                .clone()
+                .ok_or_else(|| IdeError::unavailable("SSH machines are unavailable"))?;
+            let forward = machines.forward_swarm(&remote.machine, server.port()).await?;
+            server.accept_forwarded_port(forward.port);
+            Some(forward)
+        } else {
+            None
+        };
+        let port = forward.as_ref().map_or(server.port(), |f| f.port);
         let entry = if http {
             json!({
                 "type": "http", "name": NAME, "url": format!("http://127.0.0.1:{port}/mcp"),
@@ -138,6 +159,6 @@ impl Task {
         } else {
             return Err(IdeError::unavailable("This agent needs MCP support to join a Swarm"));
         };
-        Ok((entry, SwarmSession { _credential: Arc::new(credential), server }))
+        Ok((entry, SwarmSession { _credential: Arc::new(credential), forward, server }))
     }
 }

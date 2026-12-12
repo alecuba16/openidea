@@ -1026,6 +1026,14 @@ impl TaskState {
 }
 
 impl AgentTask {
+    fn session_mcp_overrides(&self) -> BTreeMap<String, bool> {
+        let mut overrides = self.mcp_overrides.clone();
+        if self.swarm.is_some() {
+            overrides.entry(mcp::BUILTIN_MCP_NAME.to_owned()).or_insert(false);
+        }
+        overrides
+    }
+
     fn normalize_after_restart(&mut self, externally_live: bool) {
         // The agent process did not survive the restart unless another live worker owns it.
         if !externally_live {
@@ -1950,6 +1958,7 @@ impl AgentManager {
             automation: None,
             prompt_suggestions: Box::default(),
             swarm: None,
+            remote: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -2053,6 +2062,7 @@ impl AgentManager {
             automation: None,
             prompt_suggestions: Box::default(),
             swarm: None,
+            remote: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -2187,6 +2197,54 @@ impl AgentManager {
                 (root, None, base, commit, before)
             }
         };
+        // A member on another machine works in a checkout of its branch there.
+        let remote = match seat.as_ref().and_then(|seat| seat.machine.clone()) {
+            Some(machine) => {
+                let machines = self
+                    .shared
+                    .machines
+                    .read()
+                    .clone()
+                    .ok_or_else(|| IdeError::unavailable("other machines can't be reached from here"))?;
+                let remote_cwd = if scratch {
+                    match machines.scratch_dir(&machine.id, &id).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            let _ = tokio::fs::remove_dir(&cwd).await;
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    let branch = branch
+                        .clone()
+                        .ok_or_else(|| IdeError::invalid("an agent on another machine needs a branch of its own"))?;
+                    match machines.checkout(&machine.id, &cwd, &branch).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            // Nothing was done in the worktree made for it: it goes, with its branch.
+                            let root = project_root
+                                .as_ref()
+                                .map_or_else(|| self.shared.paths.project_root.clone(), |p| p.0.clone());
+                            let (dir, at) = (self.shared.paths.worktrees_dir.clone(), cwd.clone());
+                            let cleaned = vcs(&self.shared, move || {
+                                worktree::remove(&root, &dir, &at)?;
+                                match Repo::discover(&root)? {
+                                    Some(repo) => repo.delete_branch(&branch, true),
+                                    None => Ok(()),
+                                }
+                            })
+                            .await;
+                            if let Err(cleanup) = cleaned {
+                                tracing::warn!("removing the worktree of a member that didn't start: {cleanup}");
+                            }
+                            return Err(e);
+                        }
+                    }
+                };
+                Some(Box::new(TaskRemote { machine: machine.id, label: machine.label, cwd: remote_cwd }))
+            }
+            None => None,
+        };
         // Until the session reports its own, show what the agent offered last time with the choices applied.
         let mut wanted = req.config;
         let mut config = self.shared.session_config(&spec.id, &wanted);
@@ -2251,6 +2309,7 @@ impl AgentManager {
             automation: automation_meta.clone().map(Box::new),
             prompt_suggestions: Box::default(),
             swarm: seat.as_ref().map(|seat| Box::new(seat.meta.clone())),
+            remote,
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -3884,6 +3943,17 @@ impl AgentManager {
         task.file.lock().deleted = true;
         let snapshot = task.state.lock().task.clone();
         self.forget_swarm_of(&snapshot);
+        let remove_remote = snapshot.remote.as_deref().cloned().filter(|remote| {
+            (remove_worktree || isolation == Isolation::Local)
+                && !self.tasks.read().values().any(|t| {
+                    t.state
+                        .lock()
+                        .task
+                        .remote
+                        .as_deref()
+                        .is_some_and(|other| other.machine == remote.machine && other.cwd == remote.cwd)
+                })
+        });
 
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
@@ -3921,6 +3991,15 @@ impl AgentManager {
         if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
+        }
+        if let Some(remote) = remove_remote
+            && let Some(machines) = self.shared.machines.read().clone()
+        {
+            self.shared.runtime.spawn(async move {
+                if let Err(e) = machines.remove_dir(&remote.machine, &remote.cwd).await {
+                    tracing::debug!("removing remote swarm folder on {}: {e}", remote.label);
+                }
+            });
         }
         Ok(())
     }
@@ -5925,6 +6004,26 @@ impl Task {
         Ok(())
     }
 
+    /// Runs the agent on another machine from now on (`None`: this computer). The session there
+    /// starts fresh with the conversation handed over.
+    pub(crate) fn move_to(self: &Arc<Self>, remote: Option<Box<TaskRemote>>) {
+        self.kill();
+        let dirty = {
+            let mut s = self.state.lock();
+            s.task.remote = remote;
+            s.session_id = None;
+            s.pending_model = None;
+            s.needs_handoff = !s.history.conversation.main.entries.is_empty();
+            s.task.usage = None;
+            s.task.updated_ms = now_ms();
+            s.history.conversation.archive_session()
+        };
+        self.streamed.lock().clear();
+        self.persist();
+        self.mark_dirty(dirty);
+        self.emit_task();
+    }
+
     /// Stops the agent's process once the task has stayed idle for [`IDLE_RELEASE`], so
     /// finished tasks don't keep an agent (and what it started) running. Only an agent that
     /// reloads its session: the next message starts it again with the conversation intact.
@@ -6420,14 +6519,21 @@ impl Task {
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
         let base_id = spec.base_id().to_owned();
-        let (mut spec, login_spec) = tokio::task::spawn_blocking(move || {
-            let spec = spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())?;
-            let launch = spec.clone().prepare_node(&launch_cwd).map_err(|error| error.message)?;
-            Ok::<_, String>((launch, spec))
-        })
-        .await
-        .map_err(|e| SessionOpenError::no_fallback(e.to_string()))?
-        .map_err(SessionOpenError::no_fallback)?;
+        // An agent on another machine is found on that machine's `PATH`, as configured.
+        let remote = self.state.lock().task.remote.as_deref().cloned();
+        let (mut spec, login_spec) = if remote.is_some() {
+            (spec.clone(), spec)
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let spec =
+                    spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())?;
+                let launch = spec.clone().prepare_node(&launch_cwd).map_err(|error| error.message)?;
+                Ok::<_, String>((launch, spec))
+            })
+            .await
+            .map_err(|e| SessionOpenError::no_fallback(e.to_string()))?
+            .map_err(SessionOpenError::no_fallback)?
+        };
         let catalog_spec = (spec.driver == provider::Driver::Copilot).then(|| spec.clone());
         let discovery_spec = (spec.driver == provider::Driver::Acp
             && saved.is_none()
@@ -6444,7 +6550,7 @@ impl Task {
         }
         let memory_delivery = self.memory_delivery(spec.driver, &base_id);
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
-            let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
+            let mcp_overrides = self.state.lock().task.session_mcp_overrides();
             for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
@@ -6477,15 +6583,18 @@ impl Task {
             saved.as_deref().filter(|_| pending_model.is_some() || spec.driver == provider::Driver::Copilot),
         );
         let handler = acp::Dialect::wrap(client.clone());
-        let raw_peer =
-            (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr).map_err(|e| SessionOpenError {
-                message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
-                acp_fallback: if !native::copilot::is_missing_binary_error(&e) {
-                    native::copilot::AcpFallback::Sticky
-                } else {
-                    native::copilot::AcpFallback::None
-                },
-            })?;
+        let started = match &remote {
+            Some(remote) => self.connect_remote(&spec, remote, handler.clone(), on_stderr),
+            None => (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr),
+        };
+        let raw_peer = started.map_err(|e| SessionOpenError {
+            message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
+            acp_fallback: if remote.is_none() && !native::copilot::is_missing_binary_error(&e) {
+                native::copilot::AcpFallback::Sticky
+            } else {
+                native::copilot::AcpFallback::None
+            },
+        })?;
         let mut stop_on_err = OpeningPeer::register(self, raw_peer.clone(), epoch)
             .ok_or_else(|| SessionOpenError::no_fallback("The agent manager shut down."))?;
         let peer = acp::Conn::new(raw_peer.clone(), handler);
@@ -6507,9 +6616,9 @@ impl Task {
         let (capabilities, embedded) = capabilities_of(&init);
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
-            (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
+            (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+        let mcp_nonce = if remote.is_some() || mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
             None
         } else {
             ide_mcp::mint_session_nonce().ok().map(|nonce| {
@@ -6520,15 +6629,28 @@ impl Task {
                 Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce })
             })
         };
-        let mut mcp_servers = self.shared.mcp_servers_for_session(
-            &base_id,
-            &init,
-            &mcp_overrides,
-            mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
-        );
+        let (mut mcp_servers, roots, skills_delivery, memory_delivery, cwd_s) = match &remote {
+            Some(remote) => {
+                (McpForSession { servers: Vec::new(), off: Vec::new() }, Vec::new(), None, None, remote.cwd.clone())
+            }
+            None => {
+                let mcp_servers = self.shared.mcp_servers_for_session(
+                    &base_id,
+                    &init,
+                    &mcp_overrides,
+                    mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
+                );
+                let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
+                let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
+                // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
+                let cwd_s =
+                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                (mcp_servers, roots, skills_delivery, memory_delivery, cwd_s)
+            }
+        };
         let swarm_session = if self.state.lock().task.swarm.is_some() {
             let (entry, session) = self
-                .open_swarm_mcp(&raw_peer, &init, spec.driver)
+                .open_swarm_mcp(&raw_peer, remote.as_ref(), &init, spec.driver)
                 .await
                 .map_err(|e| SessionOpenError::no_fallback(e.message))?;
             mcp_servers.servers.retain(|s| s["name"] != swarm_mcp::NAME);
@@ -6538,10 +6660,6 @@ impl Task {
         } else {
             None
         };
-        let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
-        let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
-        // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
-        let cwd_s = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
         let pending_native_fork = self.state.lock().pending_native_fork.clone();
 
         let mut opening_params =

@@ -2,11 +2,9 @@
 //! agent runs there in a checkout of the member's branch while its task, conversation and
 //! approvals stay here, and this computer's worktree follows the commits it makes.
 //!
-//! Ported from TS crates/ide-agent/src/machines.rs. Adaptation for the GPUI port's first cut:
-//! the port has no SSH host crate (`Shared::machines`, `TaskRemote`, `connect_remote` and the
-//! `native::*` remote drivers do not exist yet), so the execution-half of this module
-//! (`lazy_io`, `peer_over`, `Task::connect_remote`) is left out; `Machines` remains the seam
-//! the host crate will implement, and the swarm runs local-only until it does.
+//! Ported from TS crates/ide-agent/src/machines.rs. The execution half (`lazy_io`,
+//! `peer_over`, `Task::connect_remote`) returns once the host crate registers its SSH-backed
+//! [`Machines`] with [`crate::AgentManager::set_machines`].
 
 use ide_core::CancellationToken;
 use ide_core::{IdeResult, settings::AgentSwarmSettings};
@@ -14,6 +12,7 @@ use ide_core::{IdeResult, settings::AgentSwarmSettings};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -106,12 +105,113 @@ pub trait Machines: Send + Sync {
     fn launch<'a>(&'a self, machine: &'a str, launch: RemoteLaunch) -> BoxFuture<'a, IdeResult<RemoteIo>>;
     /// Forward the private board endpoint for the lifetime of a remote member connection.
     fn forward_swarm<'a>(&'a self, machine: &'a str, port: u16) -> BoxFuture<'a, IdeResult<SwarmForward>>;
+    /// Removes a remote working folder created for a swarm member (worktree or scratch folder).
+    fn remove_dir<'a>(&'a self, _machine: &'a str, _remote_cwd: &'a str) -> BoxFuture<'a, IdeResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 pub struct SwarmForward {
     pub port: u16,
     /// Dropping the lease closes the SSH forward.
     pub lease: Box<dyn Send + Sync>,
+}
+
+/// Starts `launch` on `machine` in the background and returns its stdio at once: a launch that
+/// fails ends stdout, after `on_stderr` got why.
+pub(crate) fn lazy_io(
+    machines: Arc<dyn Machines>,
+    machine: String,
+    launch: RemoteLaunch,
+    on_stderr: Arc<dyn Fn(String) + Send + Sync>,
+) -> RemoteIo {
+    let (our_in, their_in) = tokio::io::duplex(1 << 16);
+    let (their_out, our_out) = tokio::io::duplex(1 << 20);
+    let kill = CancellationToken::new();
+    let stop = kill.clone();
+    tokio::spawn(async move {
+        let io = tokio::select! {
+            io = machines.launch(&machine, launch) => io,
+            () = stop.cancelled() => return,
+        };
+        let io = match io {
+            Ok(io) => io,
+            Err(e) => {
+                on_stderr(e.message);
+                return;
+            }
+        };
+        let RemoteIo { stdin: mut remote_in, stdout: mut remote_out, kill: remote_kill } = io;
+        let (mut their_in, mut their_out) = (their_in, their_out);
+        let to_remote = tokio::io::copy(&mut their_in, &mut remote_in);
+        let from_remote = tokio::io::copy(&mut remote_out, &mut their_out);
+        tokio::select! {
+            _ = to_remote => {}
+            _ = from_remote => {}
+            () = stop.cancelled() => {}
+        }
+        remote_kill.cancel();
+    });
+    RemoteIo { stdin: Box::pin(our_in), stdout: Box::pin(our_out), kill }
+}
+
+/// A JSON-RPC connection over a remote program's stdio; closing it stops the program.
+pub(crate) fn peer_over(
+    io: RemoteIo,
+    handler: Arc<dyn ide_jsonrpc::Handler>,
+    framing: ide_jsonrpc::Framing,
+) -> ide_jsonrpc::Peer {
+    let RemoteIo { stdin, stdout, kill } = io;
+    let peer = ide_jsonrpc::Peer::connect_framed(stdout, stdin, handler, framing);
+    let watched = peer.clone();
+    tokio::spawn(async move {
+        watched.closed().await;
+        kill.cancel();
+    });
+    peer
+}
+
+impl crate::Task {
+    /// Connects to the task's agent on `remote.machine`, started in `remote.cwd` there.
+    pub(crate) fn connect_remote(
+        &self,
+        spec: &crate::provider::ProviderSpec,
+        remote: &crate::TaskRemote,
+        client: Arc<dyn ide_jsonrpc::Handler>,
+        on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    ) -> std::io::Result<ide_jsonrpc::Peer> {
+        use crate::provider::Driver;
+        let machines = self
+            .shared
+            .machines
+            .read()
+            .clone()
+            .ok_or_else(|| std::io::Error::other("other machines can't be reached from here"))?;
+        let on_stderr: Arc<dyn Fn(String) + Send + Sync> = Arc::from(on_stderr);
+        let start: crate::native::claude::cli::StartRemote = {
+            let (machines, machine, on_stderr) = (machines.clone(), remote.machine.clone(), on_stderr.clone());
+            Arc::new(move |launch| lazy_io(machines.clone(), machine.clone(), launch, on_stderr.clone()))
+        };
+        let launch = RemoteLaunch {
+            program: spec.executable().to_owned(),
+            args: spec.args.clone(),
+            env: spec.env.clone(),
+            cwd: remote.cwd.clone(),
+            files: Vec::new(),
+        };
+        match spec.driver {
+            Driver::Acp => Ok(peer_over(start(launch), client, ide_jsonrpc::Framing::Lines)),
+            Driver::Codex => crate::native::codex::connect_io(client, start(launch)),
+            Driver::Claude => crate::native::claude::connect_remote(
+                spec,
+                &remote.cwd,
+                client,
+                Box::new(move |line| on_stderr(line)),
+                start,
+            ),
+            Driver::Copilot => Err(std::io::Error::other(format!("{} runs only on this computer", spec.name))),
+        }
+    }
 }
 
 #[cfg(test)]
