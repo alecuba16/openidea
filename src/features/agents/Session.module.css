@@ -444,7 +444,9 @@
   text-overflow: ellipsis;
 }
 @container (max-width: 560px) {
-  display: none;
+  .turnRail {
+    display: none;
+  }
 }
 /* Your message with its actions, shown on hover. */
 .message {
