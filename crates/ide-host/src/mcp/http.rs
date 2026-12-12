@@ -250,6 +250,42 @@ mod tests {
         assert!(!is_http_file(Path::new("a.txt")));
     }
 
+    // ADAPTED from origin 9f283c529's test: origin checked a local
+    // `include_outside_project` helper on a hand-built list; the port extracts
+    // the includes with `ide_http::body_files` and guards with
+    // `ide_http::outside_project`, so this exercises that real path.
+    #[test]
+    fn body_includes_must_stay_in_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("secret.txt");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("body.json"), "{}").unwrap();
+        std::fs::write(&outside, "key").unwrap();
+        let http = root.join("req.http");
+        std::fs::write(&http, "POST https://x.example/\n\n< body.json\n").unwrap();
+        let text = std::fs::read_to_string(&http).unwrap();
+        let base = http.parent().unwrap();
+        let includes = ide_http::body_files(&text, 0);
+        assert_eq!(includes, vec!["body.json".to_owned()]);
+        assert_eq!(ide_http::outside_project(&includes, base, &root), None);
+        for body in ["../secret.txt", "{{file}}"] {
+            let text = format!("POST https://x.example/\n\n< {body}\n");
+            let includes = ide_http::body_files(&text, 0);
+            assert_eq!(includes, vec![body.to_owned()]);
+            assert!(ide_http::outside_project(&includes, base, &root).is_some());
+        }
+        let text = format!("POST https://x.example/\n\n< {}\n", outside.to_str().unwrap());
+        let includes = ide_http::body_files(&text, 0);
+        assert!(ide_http::outside_project(&includes, base, &root).is_some());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
+            let includes = ide_http::body_files("POST https://x.example/\n\n< link.json\n", 0);
+            assert!(ide_http::outside_project(&includes, base, &root).is_some());
+        }
+    }
+
     #[test]
     fn truncates_long_bodies() {
         let long = "x".repeat(MAX_BODY_CHARS + 10);
