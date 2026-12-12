@@ -1723,7 +1723,7 @@ impl Shell {
                 let prompts = prompts.clone();
                 let wake = wake.clone();
                 Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
-                    let remember = ide_ssh::askpass::remembers(&p.prompt);
+                    let remember = p.remember;
                     prompts.lock().unwrap().push(ide_gpui_shell::overlays::askpass::AskpassPrompt {
                         id: p.id,
                         prompt: p.prompt,
@@ -1736,6 +1736,8 @@ impl Shell {
             match ide_ssh::askpass::AskpassServer::start(exe, on_prompt) {
                 Ok(server) => {
                     ide_vcs::set_askpass_env(server.env());
+                    // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
+                    ipc::host(cx).ssh.set_auth_prompt(server.prompter());
                     self.askpass_server = Some(server);
                 }
                 Err(e) => tracing::warn!("askpass unavailable: {}", e.message),
