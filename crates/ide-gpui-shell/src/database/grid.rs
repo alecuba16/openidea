@@ -8,12 +8,17 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::TableEvent;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
+use ide_core::IdeEvent;
 use ide_db::DbDriver;
+use ide_gpui::platform::ipc;
+use ide_gpui::platform::window::WindowRegistry;
+use ide_host::ops::project::settings_get;
+use std::sync::Arc;
 
 // Cut-marker glyph, Grid.tsx:960-963's `truncated` badge: lucide scissors.
 const CUT_SVG: &[u8] = br#"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M8.12 8.12 12 12\"/><path d=\"M20 4 8.12 15.88\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/><path d=\"M14.8 14.8 20 20\"/></svg>\"#;
@@ -22,6 +27,12 @@ const CUT_SVG: &[u8] = br#"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\
 pub const ROW_H: usize = 24;
 /// Grid.tsx:270 `overscan: 12`, rows rendered past the visible viewport.
 pub const OVERSCAN: usize = 12;
+
+/// Grid.tsx `gridRowHeight`: the theme's 24px row, or `round(fontSize * 1.6)`
+/// when Editor › Font › Size is bigger, so a larger font is not clipped.
+pub fn grid_row_height(font_size: Option<f32>) -> f32 {
+    font_size.map_or(ROW_H as f32, |fs| (ROW_H as f32).max((fs * 1.6).round()))
+}
 
 /// A selected block of cells, inclusive; the lead is the cell last moved to
 /// (Grid.tsx:122-139 `GridRange`/`Sel`, whole-row ⌘-click extras deferred
@@ -114,6 +125,12 @@ pub struct GridModel {
     /// The cell being edited in place (Grid.tsx:227-236 `editing`): its
     /// input state renders over the cell in the delegate.
     editing: Option<EditingCellState>,
+    /// Editor › Font › Size, kept live by [`GridModel::watch_font_size`] and
+    /// driving the rendered row height (`gridRowHeight`).
+    font_size: Option<f32>,
+    /// The settings watcher's subscription and drain task, shared so a
+    /// cloned model keeps the live subscription alive with its source.
+    font_watch: Option<Arc<FontWatch>>,
 }
 
 /// The in-place editor's runtime state: the input the delegate renders and
@@ -135,6 +152,21 @@ impl Clone for EditingCellState {
 impl std::fmt::Debug for EditingCellState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditingCellState").field("row", &self.row).field("col", &self.col).finish()
+    }
+}
+
+/// Keeps the grid's live font-size read alive: the EventBus subscription
+/// plus its drain, the same queue/Notify shape as the problems pane's
+/// diagnostics watcher (problems/mod.rs). Dropping it unsubscribes; models
+/// share it through an `Arc`, so the last copy out ends the subscription.
+pub struct FontWatch {
+    _events: ipc::Subscription,
+    _drain: Task<()>,
+}
+
+impl std::fmt::Debug for FontWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontWatch").finish()
     }
 }
 
@@ -187,6 +219,76 @@ impl GridModel {
         let state = new_table_state(model, window, cx);
         self.table = Some(state.clone());
         state
+    }
+
+    /// The rendered row height, `gridRowHeight` over the live font size.
+    pub fn row_height(&self) -> f32 {
+        grid_row_height(self.font_size)
+    }
+
+    /// Editor › Font › Size applied (Grid.tsx's `gridRowHeight` re-measure:
+    /// the kit re-renders with the new row height on the notify).
+    pub fn set_font_size(&mut self, font_size: Option<f32>, cx: &mut Context<Self>) {
+        if self.font_size != font_size {
+            self.font_size = font_size;
+            cx.notify();
+        }
+    }
+
+    /// Arms the live Editor › Font › Size read once: a settings write emits
+    /// `SettingsChanged` for `editor.fontSize`, the drain re-reads the
+    /// effective settings and repaints at the new row height without a
+    /// restart (statusbar.rs's same route as the editor pane's).
+    pub fn watch_font_size(&mut self, cx: &mut Context<Self>) {
+        if self.font_watch.is_some() {
+            return;
+        }
+        let pending = Arc::new(std::sync::Mutex::new(false));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let handler_pending = pending.clone();
+        let handler_wake = wake.clone();
+        let events = cx.global::<ipc::EventBus>().subscribe(
+            WindowRegistry::MAIN,
+            "settingsChanged",
+            Arc::new(move |event: &IdeEvent| {
+                if let IdeEvent::SettingsChanged { key } = event
+                    && key == "editor.fontSize"
+                {
+                    *handler_pending.lock().unwrap() = true;
+                    handler_wake.notify_one();
+                }
+            }),
+        );
+        let drain_pending = pending.clone();
+        let drain_wake = wake.clone();
+        let host = ipc::host(cx);
+        let drain = cx.spawn(async move |this, cx| {
+            loop {
+                drain_wake.notified().await;
+                if !*drain_pending.lock().unwrap() {
+                    continue;
+                }
+                *drain_pending.lock().unwrap() = false;
+                // settings_get blocks (main.rs's read goes through
+                // spawn_blocking too), so keep it off the UI thread.
+                let read_host = host.clone();
+                let font_size = host
+                    .runtime
+                    .clone()
+                    .spawn_blocking(move || settings_get(&read_host, WindowRegistry::MAIN).editor.font_size)
+                    .await
+                    .ok();
+                let _ = this.update(cx, |model: &mut GridModel, cx: &mut Context<GridModel>| {
+                    model.set_font_size(font_size, cx);
+                });
+            }
+        });
+        self.font_watch = Some(Arc::new(FontWatch { _events: events, _drain: drain }));
+        // The first read: `notify_one` before the drain awaits leaves a
+        // permit, so its first `notified` returns immediately and the grid
+        // lands at the settings' size on mount, not the default.
+        *pending.lock().unwrap() = true;
+        wake.notify_one();
     }
 
     /// Grid.tsx:414 `startEdit`: open the in-place editor over (row, col)
@@ -446,7 +548,7 @@ impl TableDelegate for GridTable {
                 .min_w_0()
                 .items_center()
                 .size_full()
-                .child(Input::new(&input).h(px(20.0)).bordered(true).xsmall());
+                .child(Input::new(&input).size_full().bordered(true).xsmall());
         }
         div()
             .flex()
@@ -480,13 +582,21 @@ fn new_table_state(model: Entity<GridModel>, window: &mut Window, cx: &mut App) 
 impl Render for GridModel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Thin wrap: the kit table renders rows, headers, scrolling and cell
-        // selection visuals; the delegate reads this model for content.
+        // selection visuals; the delegate reads this model for content. The
+        // grid is drawn at the editor's font size (Grid.tsx's `gridRowHeight`):
+        // the watcher keeps `font_size` live, the wrapper styles the text and
+        // the table's rows stretch to fit it.
+        self.watch_font_size(cx);
         let table = self.table.clone().unwrap_or_else(|| {
             let state = new_table_state(cx.entity(), _window, cx);
             self.table = Some(state.clone());
             state
         });
-        div().size_full().child(DataTable::new(&table))
+        let row_h = self.row_height();
+        div()
+            .size_full()
+            .when_some(self.font_size, |d, fs| d.text_size(px(fs)))
+            .child(DataTable::new(&table).with_size(Size::Size(px(row_h))))
     }
 }
 
@@ -923,6 +1033,17 @@ mod tests {
         let mut m = GridModel::new(data);
         m.set_viewport(0, 10);
         m
+    }
+
+    /// Grid.test.tsx `gridRowHeight`: no editor font or a small one keeps
+    /// the theme's 24px row; a bigger font scales it to round(size * 1.6).
+    #[test]
+    fn row_height_follows_editor_font_size() {
+        assert_eq!(grid_row_height(None), 24.0);
+        assert_eq!(grid_row_height(Some(13.0)), 24.0);
+        assert_eq!(grid_row_height(Some(18.0)), 29.0);
+        // A fresh model sits at the default until the watcher's first read.
+        assert_eq!(grid(4).row_height(), 24.0);
     }
 
     #[test]
