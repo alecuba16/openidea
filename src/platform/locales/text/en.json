@@ -9232,5 +9232,7 @@
   "Stop Web Server": "Stop Web Server",
   "Settings changes take effect the next time the server starts.": "Settings changes take effect the next time the server starts.",
   "Web UI server": "Web UI server",
-  "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed"
+  "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed": "While the server runs, the app keeps running in the background with a tray icon, even with all windows closed",
+  "Size project tabs to their names": "Size project tabs to their names",
+  "Project tabs of a window group no longer share the row equally": "Project tabs of a window group no longer share the row equally"
 }
