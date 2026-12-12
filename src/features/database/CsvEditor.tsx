@@ -1,14 +1,15 @@
 /**
  * `.csv` / `.tsv` files with DataGrip's Text / Data tabs under the editor: Data shows the text
- * as a read-only table with the result grid's sort, local filter and search. Large files are
- * parsed in a worker; the table re-reads the text after edits only while it is shown.
+ * as a table with the result grid's sort, local filter and search; editing a cell rewrites that
+ * field in the text (one undo step in the editor). Large files are parsed in a worker; the table
+ * re-reads the text after edits only while it is shown.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { Checkbox, Tabs, T } from "@/ui";
-import { csvCellAt, type CsvTable } from "./csv";
+import { csvCellAt, csvField, csvFieldRange, type CsvTable } from "./csv";
 import { useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
 import { DataView, type DataPanel } from "./DataView";
 import styles from "./Database.module.css";
@@ -51,6 +52,17 @@ function CsvData({ path }: { path: string }) {
   }, [path, version, header]);
 
   const columns = useMemo(() => table?.columns.map((name) => ({ name, type: "" })) ?? [], [table]);
+  const editor = editorsFor(path)[0];
+  const editable = !!editor && !editor.view.state.readOnly;
+  const onEdit = (row: number, col: number, cell: string | null) => {
+    const view = editorsFor(path)[0]?.view;
+    if (!view || !table || view.state.readOnly) return;
+    const text = view.state.doc.toString();
+    const field = csvFieldRange(text, table.delimiter, row + (table.header ? 1 : 0), col);
+    if (!field) return;
+    const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter);
+    view.dispatch({ changes: { from: field.from, to: field.to, insert: value }, userEvent: "input.csv" });
+  };
   const value = useMemo(() => {
     const rows = table?.rows ?? [];
     return (r: number, c: number) => rows[r]?.[c] ?? "";
@@ -78,6 +90,8 @@ function CsvData({ path }: { path: string }) {
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
           revealCell={revealCell}
+          editable={editable}
+          onEdit={onEdit}
           aria-label={tx("Table view of the file")}
         />
       </div>
