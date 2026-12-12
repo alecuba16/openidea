@@ -1,15 +1,25 @@
 /**
  * `.csv` / `.tsv` files with DataGrip's Text / Data tabs under the editor: Data shows the text
- * as a table with the result grid's sort, local filter and search; editing a cell rewrites that
- * field in the text (one undo step in the editor). Large files are parsed in a worker; the table
+ * as a table with the result grid's sort, local filter and search. Editing a cell, adding or
+ * deleting rows and columns rewrites the text (one undo step in the editor each). Large files are parsed in a worker; the table
  * re-reads the text after edits only while it is shown.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { ChangeSpec } from "@codemirror/state";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { tx } from "@/platform/i18n";
-import { Checkbox, Tabs, T } from "@/ui";
-import { csvCellAt, csvField, csvFieldRange, type CsvTable } from "./csv";
+import { Checkbox, IconButton, Tabs, T, type MenuItem } from "@/ui";
+import {
+  csvAddColumn,
+  csvAddRow,
+  csvCellAt,
+  csvDeleteColumns,
+  csvDeleteRows,
+  csvField,
+  csvFieldRange,
+  type CsvTable,
+} from "./csv";
 import { useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
 import { DataView, type DataPanel } from "./DataView";
 import styles from "./Database.module.css";
@@ -63,6 +73,56 @@ function CsvData({ path }: { path: string }) {
     const value = table.delimiter.repeat(field.missing) + csvField(cell ?? "", table.delimiter);
     view.dispatch({ changes: { from: field.from, to: field.to, insert: value }, userEvent: "input.csv" });
   };
+  // Rows and columns of the table; record indexes count the header record.
+  const change = (make: (text: string, table: CsvTable) => ChangeSpec) => {
+    const view = editorsFor(path)[0]?.view;
+    if (!view || !table || view.state.readOnly) return;
+    view.dispatch({ changes: make(view.state.doc.toString(), table), userEvent: "input.csv", scrollIntoView: false });
+  };
+  const first = table?.header ? 1 : 0;
+  const addRow = (after?: number) =>
+    change((text, t) =>
+      csvAddRow(text, t.delimiter, t.columns.length, after === undefined ? undefined : after + first),
+    );
+  const newColumnName = (t: CsvTable) => {
+    let n = t.columns.length + 1;
+    while (t.columns.includes(`C${n}`)) n++;
+    return `C${n}`;
+  };
+  const rowMenu = (rows: number[], cols: number[]): MenuItem[] =>
+    editable && table
+      ? [
+          { id: "csv.addRow", label: "Add Row", icon: "plus", run: () => addRow(Math.max(...rows)) },
+          {
+            id: "csv.deleteRows",
+            label: "Delete Rows",
+            icon: "trash",
+            run: () =>
+              change((text, t) =>
+                csvDeleteRows(
+                  text,
+                  t.delimiter,
+                  rows.map((r) => r + first),
+                ),
+              ),
+          },
+          { kind: "separator" },
+          {
+            id: "csv.addColumn",
+            label: "Add Column",
+            run: () =>
+              change((text, t) =>
+                csvAddColumn(text, t.delimiter, Math.max(...cols), t.header ? newColumnName(t) : null),
+              ),
+          },
+          {
+            id: "csv.deleteColumns",
+            label: "Delete Columns",
+            disabled: cols.length >= table.columns.length,
+            run: () => change((text, t) => csvDeleteColumns(text, t.delimiter, cols)),
+          },
+        ]
+      : [];
   const value = useMemo(() => {
     const rows = table?.rows ?? [];
     return (r: number, c: number) => rows[r]?.[c] ?? "";
@@ -74,6 +134,7 @@ function CsvData({ path }: { path: string }) {
   return (
     <div className={styles.csvData}>
       <div className={styles.toolbar}>
+        {editable && <IconButton icon="plus" title="Add Row" onClick={() => addRow()} />}
         <Checkbox label="First row is header" checked={table.header} onChange={setHeader} />
         <span className={styles.spacer} />
         <span className={styles.csvSummary}>
@@ -92,6 +153,7 @@ function CsvData({ path }: { path: string }) {
           revealCell={revealCell}
           editable={editable}
           onEdit={onEdit}
+          rowMenu={rowMenu}
           aria-label={tx("Table view of the file")}
         />
       </div>
