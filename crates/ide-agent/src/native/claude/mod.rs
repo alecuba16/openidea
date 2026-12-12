@@ -82,8 +82,10 @@ pub(crate) fn connect_remote(
         args: spec.args.clone(),
         env: spec.env.clone(),
         // Its transcripts are on that machine.
+        // ADAPTED from 27b393d46: origin uses `ide_core::private_temp::dir("claude")` (c4b2d24d7),
+        // which the gpui line does not have yet; this matches the base expression below.
         config_dir: None,
-        pending_dir: ide_core::private_temp::dir("claude")?,
+        pending_dir: std::env::temp_dir().join("openidea-claude"),
         cwd: PathBuf::from(cwd),
     };
     let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
