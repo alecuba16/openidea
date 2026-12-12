@@ -26,6 +26,15 @@ cargo nextest run -p ide-host --test integration vcs_flow::   # 单个集成测�
 
 插件有自己的 workspace，见[插件宿主 › 测试宿主](/zh/contribute/architecture/plugin-host)。
 
+### Agent 与服务器测试规则
+
+需要拉起真实服务器或真实 agent 子进程的测试遵循同一套约定：
+
+- `openidea-server` 二进制来自 `env!("CARGO_BIN_EXE_openidea-server")`，cargo 会为 `ide-host` 的集成测试设置它（它拥有这个 `[[bin]]`），所以 `cargo nextest run --workspace` 会自动构建。其他 crate 的测试不要假设它存在；没有 `OPENIDEA_SERVER_BIN` 环境变量。
+- 服务器子进程使用隔离的 `HOME`/`OPENIDEA_SERVER_HOME` 和 `OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS=1` 运行，即使泄漏，守护进程也会自行退出；显式 kill 和 drop 守卫（`HostGuard`、`PeerGuard`）仍然加上，保证 panic 的测试在栈展开时清理子进程。
+- 监听一律绑 0 号端口并读回分配的端口；测试里永远不要硬编码 8787 或 8080。MCP stdio 测试不需要端口。
+- 门控真实进程拉起或就绪状态的等待用 45 秒截止（`agent_automations.rs` 里的 `wait_for`）；进程内 fake 保持 5-10 秒。固定次数的 sleep 循环是被它替代的 flake 来源。
+
 ## 前端单元测试
 
 `pnpm test` 在 jsdom 中对 `src/**/*.test.{ts,tsx}`、`perf/**/*.test.ts` 和 `scripts/**/*.test.ts` 运行 `vitest run`。完整套件要跑好几分钟，开发时只跑一部分：
