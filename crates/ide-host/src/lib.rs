@@ -383,6 +383,10 @@ impl Host {
             agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
         };
+        // The GPUI shell polls command futures on the GPUI executor, where
+        // no ambient Tokio reactor exists; registering the host runtime here
+        // lets ops::blocking's ambient lookup fall back to it (ops/mod.rs).
+        ops::set_ambient_fallback(host.runtime.clone());
         host.apply_proxy();
         host.apply_added_jdks();
         host.apply_git_executable();

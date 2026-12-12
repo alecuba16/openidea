@@ -159,15 +159,35 @@ pub(crate) fn join_error(e: tokio::task::JoinError) -> IdeError {
     IdeError::internal(e.to_string())
 }
 
+/// The host runtime, as the process-wide fallback for ambient-runtime lookups.
+/// The Tauri app and the remote server always call commands from inside a
+/// Tokio runtime, so [`tokio::runtime::Handle::try_current`] there resolves
+/// and this is never read. The GPUI shell polls command futures on the GPUI
+/// executor, where no ambient reactor exists; its `Host::new` registers the
+/// leaked runtime here once so the helpers below keep their contracts.
+static AMBIENT: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
+
+/// Registers the process-wide fallback runtime for [`blocking`] when no
+/// ambient reactor exists (the GPUI shell; see `AMBIENT` above). Idempotent:
+/// the first host to construct wins.
+pub(crate) fn set_ambient_fallback(runtime: tokio::runtime::Handle) {
+    let _ = AMBIENT.set(runtime);
+}
+
+fn ambient() -> tokio::runtime::Handle {
+    tokio::runtime::Handle::try_current()
+        .unwrap_or_else(|_| AMBIENT.get().expect("no ambient runtime: Host::new never ran").clone())
+}
+
 /// Runs blocking work (disk I/O, parsing, large copies) on the ambient runtime's blocking
 /// pool, keeping it off the main thread and the async runtime's workers.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)?
+    ambient().spawn_blocking(f).await.map_err(join_error)?
 }
 
 /// [`blocking`] for work that cannot fail: only a panic or cancellation is an error.
 pub(crate) async fn blocking_value<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)
+    ambient().spawn_blocking(f).await.map_err(join_error)
 }
 
 impl Host {

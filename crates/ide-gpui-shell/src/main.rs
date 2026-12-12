@@ -34238,22 +34238,54 @@ fn main() {
                         _notify_events: Some(_notify_events),
                         _interp_events: Some(_interp_events),
                     };
-                    // The persisted macros load with the shell (model.ts read
-                    // at store creation); the host is up by now (the same
-                    // Shell::new that owns the wiring below).
-                    ide_gpui_shell::macros::load(&ide_gpui::platform::ipc::host(cx));
-                    // startPasswordMigrationNotice (ssh/index.ts:18): the
-                    // first ssh_legacy_passwords check round, its notice
-                    // lands through the notifications store.
-                    {
-                        let host = ide_gpui::platform::ipc::host(cx);
-                        let runtime = host.runtime.clone();
-                        let catalogs = ide_gpui::platform::i18n::text_catalogs(cx);
-                        ide_gpui_shell::ssh::start_password_migration_notice(host.clone(), runtime, catalogs);
-                    }
-                    // The saved macros' play rows register after the load
-                    // (macros/index.ts registerSavedMacroActions sync).
-                    ide_gpui_shell::actions::register_saved_macro_actions(cx);
+                    // The host lands on the worker thread only after the
+                    // window opens (the boot-open spawn's poll below); a
+                    // release build reaches Shell::new before the worker
+                    // installs the ipc global, so every host read at boot
+                    // waits for it the same way instead of panicking
+                    // through ipc::host.
+                    cx.spawn(async move |this, cx| {
+                        let host = loop {
+                            if let Some(host) = cx.update(|cx| ide_gpui::platform::ipc::try_host(cx)) {
+                                break host;
+                            }
+                            _ = cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+                        };
+                        // The persisted macros load with the shell (model.ts
+                        // read at store creation); the play rows register
+                        // after the load (macros/index.ts
+                        // registerSavedMacroActions sync).
+                        // startPasswordMigrationNotice (ssh/index.ts:18):
+                        // the first ssh_legacy_passwords check round, its
+                        // notice lands through the notifications store.
+                        // tasks.ts's startup snapshot (commands.activeTasks):
+                        // the window adopts the host's still-running
+                        // clone/checkout tasks as live rows.
+                        let _ = this.update(cx, |shell: &mut Shell, cx| {
+                            ide_gpui_shell::macros::load(&host);
+                            ide_gpui_shell::actions::register_saved_macro_actions(cx);
+                            let runtime = host.runtime.clone();
+                            let catalogs = ide_gpui::platform::i18n::text_catalogs(cx);
+                            ide_gpui_shell::ssh::start_password_migration_notice(host.clone(), runtime, catalogs);
+                            let active = ide_host::ops::project::active_tasks(&host);
+                            if let Ok(mut tasks) = shell.tasks.lock() {
+                                for task in active {
+                                    if !tasks.iter().any(|t| t.id == task.id.0) {
+                                        tasks.push(statusbar::BackgroundTaskInfo {
+                                            id: task.id.0,
+                                            title: task.title,
+                                            message: task.message,
+                                            fraction: task.fraction,
+                                            done: false,
+                                            cancellable: task.cancellable,
+                                        });
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                     // The Shell's own theme copy follows the global too (its
                     // render and the tab strip read it directly).
                     cx.observe_global::<ide_gpui::platform::theme::Theme>(|shell: &mut Shell, cx| {
@@ -34364,27 +34396,6 @@ fn main() {
                         }
                     })
                     .detach();
-                    // tasks.ts's startup snapshot (commands.activeTasks): a
-                    // newly opened window adopts the host's still-running
-                    // clone/checkout tasks as live rows before the first render.
-                    {
-                        let host = ipc::host(cx).clone();
-                        let active = ide_host::ops::project::active_tasks(&host);
-                        if let Ok(mut tasks) = shell.tasks.lock() {
-                            for task in active {
-                                if !tasks.iter().any(|t| t.id == task.id.0) {
-                                    tasks.push(statusbar::BackgroundTaskInfo {
-                                        id: task.id.0,
-                                        title: task.title,
-                                        message: task.message,
-                                        fraction: task.fraction,
-                                        done: false,
-                                        cancellable: task.cancellable,
-                                    });
-                                }
-                            }
-                        }
-                    }
                     // Live system-mode follow: registered once the shell entity
                     // exists (the observer callback only receives the App, so it
                     // needs the handle); it re-resolves only while the committed
