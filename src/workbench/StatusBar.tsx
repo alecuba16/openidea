@@ -241,9 +241,18 @@ export function StatusInfo() {
   );
 }
 
-/** A task's cancel button: working, "Cancelling…", or disabled with the reason it can't be stopped. */
-function TaskCancel({ task: t }: { task: BackgroundTask }) {
+function TaskControl({ task: t }: { task: BackgroundTask }) {
   if (t.done) return null;
+  const scan = t.scan;
+  if (scan)
+    return (
+      <IconButton
+        icon={scan.paused ? "resume" : "pause"}
+        size="small"
+        title={scan.paused ? "Resume Indexing" : "Pause Indexing"}
+        action={scan.paused ? "workbench.resumeIndexing" : "workbench.pauseIndexing"}
+      />
+    );
   if (canCancel(t))
     return (
       <IconButton icon="stop" size="small" title={tx`Cancel ${txPart(t.title)}`} onClick={() => cancelTask(t.id)} />
@@ -335,7 +344,7 @@ export function TaskStatus() {
         className={styles.task}
       >
         <span className={styles.taskTitle}>
-          <T>{current.title}</T>
+          <T>{current.scan?.paused ? "Indexing Paused" : current.title}</T>
         </span>
         {openingProject ? (
           bar
@@ -402,14 +411,14 @@ export function BackgroundTasksHost() {
             return (
               <li key={t.id} className={styles.taskRow}>
                 <div className={styles.taskRowTitle}>
-                  <T>{t.title}</T>
+                  <T>{t.scan?.paused ? "Indexing Paused" : t.title}</T>
                 </div>
                 {t.message && <div className={styles.taskMessage}>{t.message}</div>}
                 <div className={styles.taskRowProgress}>
-                  <ProgressBar value={progress} aria-label={t.title} />
+                  <ProgressBar value={progress ?? (t.scan?.paused ? 0 : null)} aria-label={t.title} />
                   {progress != null && <span className={styles.taskPct}>{Math.round(progress * 100)}%</span>}
                   <div className={styles.taskRowAction}>
-                    <TaskCancel task={t} />
+                    <TaskControl task={t} />
                   </div>
                 </div>
               </li>

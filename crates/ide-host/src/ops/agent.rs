@@ -442,6 +442,7 @@ pub async fn agent_registry_install(
     // The agent then shows in `agent_providers`.
     let paths = registry_paths(host);
     let public_npm_fallback = !host.configured_registries_only();
+    let downloads = host.tool_downloads();
     let installing = Installing::begin(&id)?;
     let cancel = host.begin_request(request);
     // Also a background task of every project window, so it stays visible and can be
@@ -468,7 +469,7 @@ pub async fn agent_registry_install(
             move || cancel.cancel()
         });
         report(None, None, false);
-        let result = ide_agent::registry::install(&paths, &id, public_npm_fallback, &cancel, &|e| {
+        let result = ide_agent::registry::install(&paths, &id, &downloads, public_npm_fallback, &cancel, &|e| {
             match &e {
                 InstallEvent::Line { text } => report(Some(text.clone()), None, false),
                 InstallEvent::Progress { fraction, message } => {
@@ -530,7 +531,17 @@ pub async fn agent_entries(
 pub async fn agent_external_sessions(host: &Host, window: &str) -> IdeResult<Vec<ExternalSession>> {
     // Reads transcripts from disk on the blocking pool.
     let agents = host.project(window)?.agents.clone();
-    blocking_value(move || agents.external_sessions()).await
+    let mut sessions = blocking_value({
+        let agents = agents.clone();
+        move || agents.external_sessions()
+    })
+    .await?;
+    // Other ACP agents list their own sessions, which starts them: only in a trusted project.
+    if host.require_trust(window).is_ok() {
+        sessions.extend(agents.listed_sessions().await);
+        sessions.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    }
+    Ok(sessions)
 }
 
 /// Imports an external session as a task: its first turn loads and replays it.
@@ -895,14 +906,22 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
-pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
+pub async fn agent_delete(
+    host: &Host,
+    window: &str,
+    task: String,
+    remove_worktree: bool,
+    delete_session: Option<bool>,
+) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let delete_session = delete_session.unwrap_or(false);
     match host.automations.authorized_local_manager(host, window, &task, true)? {
-        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree).await
+            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
