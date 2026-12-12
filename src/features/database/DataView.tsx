@@ -209,6 +209,8 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
+  onMoveColumn?: GridProps["onMoveColumn"];
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   "aria-label"?: string;
@@ -335,6 +337,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            onMoveColumn={props.onMoveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}

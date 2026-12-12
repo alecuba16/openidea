@@ -1168,6 +1168,7 @@
   min-height: 0;
 }
 .headerFilter {
+  cursor: pointer;
   flex: none;
   display: inline-flex;
   align-items: center;
