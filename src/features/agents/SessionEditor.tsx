@@ -1,6 +1,7 @@
 /** An agent task as an editor tab: the conversation and a composer. */
+import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
-import { useTx } from "@/platform/i18n";
+import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { useEditorShown, useToolWindowShown, type EditorInput } from "@/workbench/contributions";
@@ -34,6 +35,8 @@ import { SessionComposer } from "./session/SessionComposer";
 import { Stream } from "./session/Stream";
 import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
+import { useSwarm } from "./swarm";
+import swarmStyles from "./Swarm.module.css";
 
 export function SessionEditor({ input, docked = false }: { input: EditorInput; docked?: boolean }) {
   const id = (input.data as { task: string }).task;
@@ -125,6 +128,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
     if (session.focusInput) return registerReachableSession(session);
   }, [session]);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
+  const seat = task?.swarm ?? null;
+  const coordinating = seat?.member === "coordinator";
   return (
     <div
       ref={sessionRoot}
@@ -138,6 +143,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       }}
     >
       <div className={styles.conversation}>
+        {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
         {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
@@ -177,6 +183,27 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Shown in a member's conversation: which swarm it works for, and the way to its board. */
+function MemberBanner({ swarmId, member }: { swarmId: string; member: string }) {
+  const tx = useTx();
+  const swarm = useSwarm(swarmId);
+  if (!swarm) return null;
+  const machine = swarm.members.find((m) => m.name === member)?.machineLabel;
+  return (
+    <div className={swarmStyles.memberBanner}>
+      <Icon name="swarm" size={13} />
+      <span>
+        {tx("Member")} <strong>{member}</strong> · {swarm.title}
+        {machine && ` · ${formatMessage(tx("runs on {machine}"), { machine })}`}
+      </span>
+      <span className={swarmStyles.spacer} />
+      <Button size="small" onClick={() => void executeAction("agents.openSwarm", { swarmId, member })}>
+        <T>Open Swarm</T>
+      </Button>
     </div>
   );
 }

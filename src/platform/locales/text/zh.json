@@ -13811,5 +13811,16 @@
   "Running openidea-plugin new": "正在运行 openidea-plugin new",
   "OpenIDEA Plugin": "OpenIDEA 插件",
   "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
-  "Icon theme": "图标主题"
+  "Icon theme": "图标主题",
+  "Open Conversation": "打开对话",
+  "Unread by {member}": "{member} 尚未读到这里",
+  "Show post #{seq} on board": "在消息板中查看 #{seq}",
+  "Open conversation with {member}": "打开与 {member} 的对话",
+  "Swarm notice": "Swarm 通知",
+  "Start Swarm": "启动 Swarm",
+  "Every member": "所有成员",
+  "{label} · {free} of {parallel} free": "{label} · {parallel} 个位置中空闲 {free} 个",
+  "Assignments": "任务分工",
+  "No tracked tasks yet.": "尚无已登记的任务。",
+  "The team": "团队"
 }

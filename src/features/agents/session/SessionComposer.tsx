@@ -83,6 +83,7 @@ import { PermissionLine } from "./QuestionForm";
 import { SessionStatus } from "./SessionStatus";
 import { Elapsed } from "./WorkingRow";
 import { useNow } from "./shared";
+import { useSwarmMentions } from "../swarmMentions";
 import { PlanList, WorkingSubagents } from "./toolEntries";
 
 const STOP_PENDING_MAX_MS = 10_000;
@@ -371,6 +372,8 @@ export function SessionComposer({
   const project = useProject((s) => s.project);
   const composer = useAgents((s) => s.composers.get(task.id)) ?? emptyDraft();
   const providers = useAgents((s) => s.providers);
+  const coordinates = task.swarm?.member === "coordinator";
+  const mentions = useSwarmMentions(coordinates, task.swarm?.swarmId);
   const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
   const provider = providers.find((p) => p.id === replyProvider);
   const agentOptions = providers
@@ -650,6 +653,7 @@ export function SessionComposer({
       )}
       <Composer
         id={task.id}
+        mentions={mentions}
         focusRequest={focusRequest + assetFocus}
         placeholder={
           queuedEdit
@@ -737,6 +741,7 @@ export function SessionComposer({
               }
             />
             <McpPicker
+              swarm={!!task.swarm}
               provider={task.provider}
               overrides={task.mcpOverrides}
               disabled={task.status === "archived"}

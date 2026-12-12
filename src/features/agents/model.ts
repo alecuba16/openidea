@@ -31,12 +31,17 @@ export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
 /** Settings › Agents › Command Rules. */
+export const SWARM_PAGE = "agents.swarm";
+
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;
 /** A task's Changes editor tab: its changed files and their diffs. */
 export const CHANGES_KIND = "agent-changes";
 export const changesKey = (task: string) => `agent-changes:${task}`;
+
+export const SWARM_KIND = "agent-swarm";
+export const swarmKey = (id: string) => `agent-swarm:${id}`;
 
 /** Key of a conversation in the entries store: the task's own, or its subagent `subagent`'s. */
 export const entriesKey = (task: string, subagent: string | null) => (subagent ? `${task}/${subagent}` : task);
@@ -104,8 +109,20 @@ export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | nul
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
 
+/** Team status used only for sorting and displaying a coordinator in the task list. */
+export type TaskListState = { swarmStatus?: "running" | "needsInput" | "failed" | "limited" | "stopped" };
+
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
+  status:
+    | "needsInput"
+    | "failed"
+    | "limited"
+    | "running"
+    | "interrupted"
+    | "ready"
+    | "automated"
+    | "archived"
+    | "stopped";
   label: string;
   tasks: AgentTask[];
 }
@@ -117,6 +134,7 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["limited", "Usage Limit", ["limited"]],
   ["running", "Running", ["running", "starting"]],
   ["interrupted", "Interrupted", []],
+  ["stopped", "Stopped", []],
   ["ready", "Ready to Review", ["ready"]],
   ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
@@ -142,15 +160,16 @@ export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
 
 /** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
 export const taskGroupStatus = (
-  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+  task: Pick<AgentTask, "status" | "interrupted" | "automation"> & TaskListState,
 ): TaskGroup["status"] => {
   if (task.status === "archived") return "archived";
+  if (task.swarmStatus) return task.swarmStatus;
   if (task.automation && !isUrgentTask(task)) return "automated";
   return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
 };
 
-export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
-  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted"> & TaskListState): number =>
+  task.swarmStatus === "stopped" || isInterrupted(task) ? 4 : (STATUS_RANK[task.swarmStatus ?? task.status] ?? 6);
 
 /** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
 export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {

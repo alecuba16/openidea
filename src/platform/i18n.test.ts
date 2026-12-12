@@ -297,6 +297,8 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The feature name, as the agents call it.
+    "Swarm",
     "SCREAMING_SNAKE_CASE",
     "camelCase",
     // The IDE's product name, in the What's New overlay and its version line.
