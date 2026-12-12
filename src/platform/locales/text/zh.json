@@ -13777,5 +13777,11 @@
   "{files} file changed": "已更改 {files} 个文件",
   "Size project tabs to their names": "按项目名调整项目标签宽度",
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
-  "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。"
+  "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。",
+  "Script finished: {ran} statement on {databases} database.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statements on {databases} database.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statement on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "Script finished: {ran} statements on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
+  "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
+  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。"
 }
