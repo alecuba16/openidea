@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { filterUsageAccess, loadAccessOptions, toggleUsageAccess, useUsageAccessOptions } from "./UsageAccessFilter";
+import {
+  filterUsageAccess,
+  loadAccessOptions,
+  loadFileSets,
+  setUsageFileSet,
+  toggleUsageAccess,
+  useUsageAccessOptions,
+  useUsageFileSets,
+} from "./UsageAccessFilter";
+import type { RootFolder } from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import type { Usage } from "./usages";
 const rows: Usage[] = ["read", "write", "readWrite", "unknown", undefined].map((access, line) => ({
   path: "/Bean.java",
@@ -11,6 +22,7 @@ const rows: Usage[] = ["read", "write", "readWrite", "unknown", undefined].map((
 }));
 afterEach(() => {
   localStorage.clear();
+  useUsageFileSets.setState({}, true);
   useUsageAccessOptions.setState({ read: true, write: true });
 });
 describe("read/write visibility", () => {
@@ -33,5 +45,36 @@ describe("read/write visibility", () => {
     expect(loadAccessOptions()).toEqual({ read: true, write: true });
     localStorage.setItem("openidea.usages.accessFilter.v1", '{"read":false,"write":false}');
     expect(loadAccessOptions()).toEqual({ read: true, write: true });
+  });
+});
+
+describe("file set", () => {
+  const roots: RootFolder[] = [
+    { path: "src/main/java", kind: "source", detectedFrom: null },
+    { path: "src/test/java", kind: "test", detectedFrom: null },
+  ];
+  const at = (path: string): Usage => ({ path, line: 0, col: 0, endCol: 1, text: "x" });
+  const items = [at("/p/src/main/java/A.java"), at("/p/src/test/java/ATest.java"), at("/elsewhere/Lib.java")];
+  const options = { read: true, write: true };
+  const kept = (set: "all" | "production" | "test") => filterUsageAccess(items, options, set, roots).map((u) => u.path);
+
+  it("keeps production or test files of the project, and everything only under all", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useProjectRoots.setState({ root: "/p", detected: roots });
+    expect(kept("all")).toHaveLength(3);
+    expect(kept("production")).toEqual(["/p/src/main/java/A.java"]);
+    expect(kept("test")).toEqual(["/p/src/test/java/ATest.java"]);
+  });
+
+  it("remembers the choice per project and falls back to all on bad storage", () => {
+    setUsageFileSet("/p", "test");
+    setUsageFileSet("/q", "production");
+    expect(loadFileSets()).toEqual({ "/p": "test", "/q": "production" });
+    localStorage.setItem("openidea.usages.fileSet.v1", '{"/p":"nonsense","/q":"test"}');
+    expect(loadFileSets()).toEqual({ "/q": "test" });
+    localStorage.setItem("openidea.usages.fileSet.v1", "{broken");
+    expect(loadFileSets()).toEqual({});
+    localStorage.setItem("openidea.usages.fileSet.v1", "7");
+    expect(loadFileSets()).toEqual({});
   });
 });

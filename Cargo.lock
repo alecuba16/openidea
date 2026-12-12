@@ -6518,6 +6518,7 @@ dependencies = [
  "ide-core",
  "ide-jsonrpc",
  "ide-mcp",
+ "ide-sdk",
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
@@ -6683,6 +6684,8 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "tree-sitter",
+ "tree-sitter-java",
  "windows-sys 0.61.2",
 ]
 
@@ -10440,6 +10443,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows 0.62.2",
+ "windows-registry 0.6.1",
  "windows-sys 0.61.2",
 ]
 
