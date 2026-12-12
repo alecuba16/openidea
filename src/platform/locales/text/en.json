@@ -1,4 +1,7 @@
 {
+  "Select two or three files to compare": "Select two or three files to compare",
+  "Include file in commit": "Include file in commit",
+  ", {count} included": ", {count} included",
   "1": "1",
   "2": "2",
   "3": "3",

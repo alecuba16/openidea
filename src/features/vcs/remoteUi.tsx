@@ -761,6 +761,7 @@ function MultiPushDialog({
       open
       title={only === undefined ? "Push Commits" : tx`Push Commits to ${repoName(only)}`}
       onClose={onClose}
+      primaryEnter
       width={PUSH_DIALOG_WIDTH}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
       minHeight={340}
@@ -1295,6 +1296,7 @@ function PushDialog({
           : "Push"
       }
       onClose={onClose}
+      primaryEnter
       width={commits?.length ? PUSH_DIALOG_WIDTH : 620}
       minWidth={PUSH_DIALOG_MIN_WIDTH}
       minHeight={340}

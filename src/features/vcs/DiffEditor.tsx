@@ -42,13 +42,14 @@ import {
 } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { useDocMeta } from "@/editor/core/model/document";
+import { unifiedChunkRows } from "./chunkRows";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { useDocMeta } from "@/editor/core/model/document";
 import { reducedMotion } from "@/platform/motion";
 import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
@@ -57,7 +58,7 @@ import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { Button, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
+import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import {
@@ -69,7 +70,6 @@ import {
   languageFor,
   viewerBase,
 } from "./cm";
-import { unifiedChunkRows } from "./chunkRows";
 import { collapsedDiffLines } from "./collapsedDiffLines";
 import {
   applyChunk,
@@ -85,6 +85,7 @@ import {
   HIGHLIGHT_OPTIONS,
   IGNORE_OPTIONS,
   ideaDiffConfig,
+  chunkLines,
   loadDiffOptions,
   saveDiffOptions,
   getDiffInsights,
@@ -133,7 +134,15 @@ import {
 } from "./diffViewerProviders";
 import { animateScrollTop, PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
-import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, inclusionGutter } from "./hunkInclusion";
+import {
+  commitLineTarget,
+  EXCLUDE_COMMIT_LINES,
+  INCLUDE_COMMIT_LINES,
+  inclusionGutter,
+  inclusionIcon,
+  toggleFileInclusion,
+  type FileInclusion,
+} from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
 import { unifiedLineNumbers } from "./unifiedLineNumbers";
 import { hunksOverlapping } from "./hunks";
@@ -147,7 +156,7 @@ import {
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
 import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
-import { hasIndex } from "./staging";
+import { hasIndex, useStagingArea } from "./staging";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -193,17 +202,6 @@ interface StaticSides {
   key: string;
   a: string | null;
   b: string | null;
-}
-
-/** 0-based line ranges of a chunk on both sides. */
-export function chunkLines(chunk: Chunk, a: Text, b: Text) {
-  const range = (from: number, to: number, end: number, doc: Text) => {
-    const start = doc.lineAt(Math.min(from, doc.length)).number - 1;
-    return from >= to ? [start, start] : [start, doc.lineAt(Math.min(end, doc.length)).number];
-  };
-  const [fromA, toA] = range(chunk.fromA, chunk.toA, chunk.endA, a);
-  const [fromB, toB] = range(chunk.fromB, chunk.toB, chunk.endB, b);
-  return { fromA: fromA!, toA: toA!, fromB: fromB!, toB: toB! };
 }
 
 /** The 0-based line of `to` matching `line` of `from`, given the chunks between them. */
@@ -605,6 +603,7 @@ function TwoPaneDiff({
   const aligned = fit || opts.alignChanges;
   const [lang, setLang] = useState<Extension | null>(null);
   const [chunkInfo, setChunkInfo] = useState({ count: 0, current: -1, moves: 0, whitespaceOnly: false });
+  const [fileInclusion, setFileInclusion] = useState<FileInclusion | null>(null);
   const [busy, setBusy] = useState(false);
   const editingIndex = useRef(false);
   const reloadTicket = useRef(0);
@@ -755,11 +754,13 @@ function TwoPaneDiff({
   }, []);
 
   // A HEAD ↔ working file diff of a tracked change: blocks can be left out of the commit.
+  const staging = useStagingArea();
   const includable =
     useVcs((s) => {
       const fs = s.status.find((f) => stripSlash(f.path) === path);
-      return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
+      return hasIndex(path, s) && !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
     }) &&
+    !staging &&
     left.type === "rev" &&
     left.rev === "HEAD" &&
     !left.path &&
@@ -881,7 +882,6 @@ function TwoPaneDiff({
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
     const highlightChanges = opts.highlight === "words" && !single;
-    const inclusion = includable ? inclusionGutter(path, textA) : [];
     const side = (
       att: DocumentAttachment | null,
       editable: boolean,
@@ -1043,8 +1043,8 @@ function TwoPaneDiff({
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            inclusion,
-            canRevert ? hoverRevert((_v, i) => apply(i, "a")) : [],
+            includable ? inclusionGutter(path, textA, setFileInclusion) : [],
+            canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
           ],
         },
         parent: host,
@@ -1092,7 +1092,6 @@ function TwoPaneDiff({
         doc: unifiedOnLeft ? textA : textB,
         parent: host,
         extensions: [
-          indexControls("b"),
           side(
             unifiedOnLeft ? attached.a : attached.b,
             unifiedOnLeft ? editableA : editableB,
@@ -1104,12 +1103,16 @@ function TwoPaneDiff({
           focusTracker(main),
           findWatch(main),
           keepEdits(main),
-          inclusion,
-          canRevert && !includable && revert ? unifiedRevertGutter(revert) : [],
+          single ? [] : unifiedLineNumbers(unifiedOnLeft),
+          indexControls("b"),
+          includable
+            ? inclusionGutter(path, textA, setFileInclusion, revert)
+            : revert
+              ? unifiedRevertGutter(revert)
+              : [],
           includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
           unifiedChunkRows(unifiedOnLeft, highlightChanges),
-          single ? [] : unifiedLineNumbers(unifiedOnLeft),
           unifiedMergeView({
             original: unifiedOnLeft ? textB : textA,
             highlightChanges,
@@ -1151,21 +1154,27 @@ function TwoPaneDiff({
       if (views.a) exposeHunkButtons(views.a);
       exposeHunkButtons(views.b);
     }
-    if (views.a && root && typeof ResizeObserver !== "undefined") {
+    if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
-      const align = () =>
-        root.style.setProperty(
-          "--diff-b-start",
-          `${paneB.getBoundingClientRect().left - root.getBoundingClientRect().left}px`,
-        );
+      const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
+      const align = () => {
+        const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
+        const paneLeft = paneB.getBoundingClientRect().left;
+        if (views.a)
+          root.style.setProperty("--diff-b-start", `${(paneLeft - root.getBoundingClientRect().left) / scale}px`);
+        if (icons)
+          root.style.setProperty("--diff-icon-start", `${(icons.getBoundingClientRect().left - paneLeft) / scale}px`);
+      };
       const observer = new ResizeObserver(align);
       observer.observe(root);
       observer.observe(paneB);
+      if (icons?.parentElement) observer.observe(icons.parentElement);
       align();
       const destroyPanes = views.destroy;
       views.destroy = () => {
         observer.disconnect();
         root.style.removeProperty("--diff-b-start");
+        root.style.removeProperty("--diff-icon-start");
         destroyPanes();
       };
     }
@@ -1973,7 +1982,25 @@ function TwoPaneDiff({
   const titleA = paneTitle(left);
   const titleB = paneTitle(right);
   const captionA = [titleA.label, titleA.revisionPath ?? titleA.detail].filter(Boolean).join(" ");
-  const captionB = [titleB.label, titleB.revisionPath ?? titleB.detail].filter(Boolean).join(" ");
+  const inclusion =
+    includable && fileInclusion?.path === path && ready && !binary && chunkInfo.count > 0 ? fileInclusion : null;
+  const currentTitle = inclusion && right.type === "worktree" && !right.label ? tx("Current version") : titleB.label;
+  const statusCount = inclusion?.total ?? chunkInfo.count;
+  const fileCheckbox = inclusion && (
+    <label className={styles.fileInclusion} title={tx("Include file in commit")}>
+      <Icon name={inclusionIcon(inclusion.checked, inclusion.partial)} size={14} />
+      <input
+        type="checkbox"
+        aria-label={tx("Include file in commit")}
+        checked={inclusion.checked}
+        ref={(el) => {
+          if (el) el.indeterminate = inclusion.partial;
+        }}
+        onChange={() => toggleFileInclusion(path)}
+      />
+    </label>
+  );
+  const captionB = [currentTitle, titleB.revisionPath ?? titleB.detail].filter(Boolean).join(" ");
   const sourceLabels = "labelDetail" in left || "labelDetail" in right;
   const labels = clsx(styles.labels, sourceLabels && styles.sourceLabels);
 
@@ -2172,11 +2199,15 @@ function TwoPaneDiff({
                     : chunkInfo.whitespaceOnly
                       ? tx("Whitespace-only changes")
                       : tx("No differences")
-                : chunkInfo.current >= 0
+                : chunkInfo.current >= 0 && !inclusion
                   ? tx`${chunkInfo.current + 1} of ${chunkInfo.count} differences`
-                  : chunkInfo.count === 1
-                    ? tx`${chunkInfo.count} difference`
-                    : tx`${chunkInfo.count} differences`}
+                  : statusCount === 1
+                    ? tx`${statusCount} difference`
+                    : tx`${statusCount} differences`}
+            {inclusion &&
+              inclusion.included !== null &&
+              inclusion.included < statusCount &&
+              tx`, ${inclusion.included} included`}
             {ready && !binary && chunkInfo.count > 0 && chunkInfo.whitespaceOnly && tx(" · Whitespace-only changes")}
             {ready &&
               !binary &&
@@ -2241,15 +2272,30 @@ function TwoPaneDiff({
               </span>
             )}
           </span>
-          <span className={styles.label} title={captionB}>
-            <span className={styles.labelText}>{titleB.label}</span>
+          <span className={clsx(styles.label, inclusion && styles.inclusionLabel)} title={captionB}>
+            {fileCheckbox}
+            <span className={styles.labelText}>{currentTitle}</span>
             <PaneTitleDetail {...titleB} />
             {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
-            {editableB && (
+            {editableB && !inclusion && (
               <span className={styles.badge}>
                 {isWorktree(right) && left.type === "rev" ? tx("working copy") : tx("editable")}
               </span>
             )}
+          </span>
+        </div>
+      ) : inclusion ? (
+        <div className={clsx(labels, styles.unifiedTitles)}>
+          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionA}>
+            <span className={styles.labelText}>{titleA.label}</span>
+            <PaneTitleDetail {...titleA} />
+            {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>}
+          </span>
+          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionB}>
+            {fileCheckbox}
+            <span className={styles.labelText}>{currentTitle}</span>
+            <PaneTitleDetail {...titleB} />
+            {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
           </span>
         </div>
       ) : single && indexSide === "b" ? (
