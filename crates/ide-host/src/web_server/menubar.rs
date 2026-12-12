@@ -25,6 +25,7 @@ use super::{MenubarHandle, WebServerConfig};
 ///   dereferences NULL and segfaults.
 /// - SystemUIServer gives status items only to processes with an app context, so a background-only
 ///   CLI cannot host one even when AppKit calls succeed.
+///
 /// A bundled server (an `.app` wrapper, `LSUIElement` so no Dock icon) takes the full menu bar;
 /// a bare binary falls back to running the server inline, with one stderr line saying why.
 pub fn run(config: WebServerConfig, base: PathBuf) -> i32 {
