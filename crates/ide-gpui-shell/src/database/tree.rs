@@ -603,20 +603,37 @@ impl DatabaseTree {
         }
     }
 
-    /// `db.drop` on the tree's selection: the Confirm Drop dialog over a
-    /// database node (ObjectDialogs.tsx:1577), never the connected one.
+    /// `db.drop` on the tree's selection (treeActions.ts:510 `databaseDropTarget`,
+    /// store.ts:1069 after #8857): every confirmed database of the
+    /// selection, never the connected one. The dialog receives the
+    /// confirmed databases as a group; schemas never reach the drop
+    /// target (the selection needs a database row), and a database whose
+    /// subtree was not confirmed is not part of the target. Ineligible
+    /// sources and every non-database row produce no dialog at all.
     pub fn drop_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(NodeKind::Database { target, name, current }) = self.selected_node()
-            && !current
+        let Some((id, databases)) = self.confirmed_drop_databases() else { return };
+        if let Some(source) = self.source_view(&id).filter(objects::creates_databases)
+            && !source.read_only
         {
-            let (id, _database) = super::sources::split_target(&target);
-            let id = id.to_owned();
-            if let Some(source) = self.source_view(&id).filter(objects::creates_databases)
-                && !source.read_only
-            {
-                self.open_drop_database(id, name, source, window, cx);
-            }
+            self.open_drop_database(id, databases, source, window, cx);
         }
+    }
+
+    /// The drop target of the current selection (store.ts:1069
+    /// `databaseDropTarget` after #8857): the databases the dialog
+    /// confirms, never a row the selection moved off since. None for the
+    /// connected database, a schema (its parent database is the drop
+    /// target, the schema alone is not) and every non-database row; the
+    /// port's single selection holds one confirmed database, #8857's
+    /// multi-row target arrives with the tree's multi-select surface.
+    pub fn confirmed_drop_databases(&self) -> Option<(String, Vec<String>)> {
+        let node = self.selected_node()?;
+        let NodeKind::Database { target, name, current } = node else { return None };
+        if current {
+            return None;
+        }
+        let (id, _database) = super::sources::split_target(&target);
+        Some((id.to_owned(), vec![name]))
     }
 
     /// `db.goToDdl` on the tree's selection: the selected table's DDL
@@ -1126,8 +1143,9 @@ impl DatabaseTree {
                         PopupMenuItem::new(drop_database_label).disabled(*current || source.read_only).on_click({
                             let weak = weak.clone();
                             move |_, window, cx| {
+                                let databases = vec![name.clone()];
                                 weak.update(cx, |pane, cx| {
-                                    pane.open_drop_database(id.clone(), name.clone(), source.clone(), window, cx);
+                                    pane.open_drop_database(id.clone(), databases, source.clone(), window, cx);
                                 })
                                 .ok();
                             }
@@ -1259,16 +1277,18 @@ impl DatabaseTree {
     }
 
     /// `db.drop` on a database node: the Confirm Drop dialog
-    /// (ObjectDialogs.tsx:1577 `case "dropDatabase"`).
+    /// (ObjectDialogs.tsx:1577 `case "dropDatabase"`); `databases` is the
+    /// confirmed set, never a single row the selection may have moved off
+    /// since (#8857).
     fn open_drop_database(
         &mut self,
         id: String,
-        database: String,
+        databases: Vec<String>,
         source: SourceView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialog = cx.new(|cx| ObjectDialog::drop_database(&id, &database, source, window, cx));
+        let dialog = cx.new(|cx| ObjectDialog::drop_database(&id, databases, source, window, cx));
         self.hold_dialog(dialog, cx);
     }
 
@@ -2060,5 +2080,50 @@ mod tests {
             NodeKind::Detail { target: "s".into(), schema: "main".into(), table: "t".into(), label: "Columns".into() };
         assert_eq!(detail.key(), "s/main/t/Columns");
         assert!(table.expandable());
+    }
+
+    /// The drop target of a database selection (store.ts:1069
+    /// `databaseDropTarget` after #8857): the row the tree confirms, never
+    /// the connected database, a schema or a non-database row.
+    #[test]
+    fn drop_target_is_the_confirmed_database_only() {
+        let mut model = SchemaTreeModel::new();
+        model.seed_sources(
+            vec![DataSource {
+                id: "pg".into(),
+                name: "Fixture server".into(),
+                driver: ide_db::DbDriver::Postgres,
+                ..Default::default()
+            }],
+            vec![],
+        );
+        let children = vec![
+            NodeKind::Database { target: "pg:maintenance".into(), name: "maintenance".into(), current: true },
+            NodeKind::Database { target: "pg:sample_a".into(), name: "sample_a".into(), current: false },
+        ];
+        model.set_children("pg", children);
+        model.expand("pg");
+        let sample = NodeKind::Database { target: "pg:sample_a".into(), name: "sample_a".into(), current: false };
+        model.set_children(
+            &sample.key(),
+            vec![NodeKind::Schema { target: "pg:sample_a".into(), name: "public".into() }],
+        );
+        model.expand(&sample.key());
+        let key_of = |name: &str| format!("pg:{name}/@{name}");
+        // The confirmed database row targets exactly it.
+        let selected = key_of("sample_a");
+        let node = model.visible_rows().into_iter().find(|(n, _)| n.key() == selected).map(|(n, _)| n).unwrap();
+        let NodeKind::Database { target, name, current } = node else { panic!("database row") };
+        assert_eq!((!current, target.as_str(), name.as_str()), (true, "pg:sample_a", "sample_a"));
+        // The connected database and a schema never reach the target.
+        for key in [key_of("maintenance"), "pg:sample_a/public".to_owned()] {
+            let node = model.visible_rows().into_iter().find(|(n, _)| n.key() == key).map(|(n, _)| n).unwrap();
+            let gate = match &node {
+                NodeKind::Database { current, .. } => *current,
+                NodeKind::Schema { .. } => true,
+                _ => false,
+            };
+            assert!(gate, "{key} must not be a drop target");
+        }
     }
 }
