@@ -12,6 +12,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("arduino", include_str!("../../../languages/arduino.toml")),
     ("arkts", include_str!("../../../languages/arkts.toml")),
     ("asciidoc", include_str!("../../../languages/asciidoc.toml")),
+    ("asm", include_str!("../../../languages/asm.toml")),
     ("astro", include_str!("../../../languages/astro.toml")),
     ("asm", include_str!("../../../languages/asm.toml")),
     ("axaml", include_str!("../../../languages/axaml.toml")),
@@ -95,6 +96,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("scss", include_str!("../../../languages/scss.toml")),
     ("shaderlab", include_str!("../../../languages/shaderlab.toml")),
     ("shellscript", include_str!("../../../languages/shellscript.toml")),
+    ("shaderlab", include_str!("../../../languages/shaderlab.toml")),
     ("slint", include_str!("../../../languages/slint.toml")),
     ("sql", include_str!("../../../languages/sql.toml")),
     ("svelte", include_str!("../../../languages/svelte.toml")),
@@ -749,6 +751,9 @@ mod tests {
         "FreeMarker",
         "Astro",
         "GoMod",
+        "HLSL",
+        "ShaderLab",
+        "Protobuf Text Format",
     ];
 
     fn reg() -> LanguageRegistry {

@@ -1,4 +1,6 @@
-//! The built-in web server's URLs.
+//! The built-in web server's URLs, plus the embedded web IDE server's
+//! start/stop and status (src-tauri's web_server commands; the GPUI shell
+//! reaches them in-process).
 
 use crate::Host;
 use ide_command::command;
@@ -116,4 +118,35 @@ mod tests {
     }
 }
 
-ide_command::domain!(web: web_url);
+ide_command::domain!(web: web_url, web_server_start, web_server_status, web_server_stop);
+
+/// Whether the embedded web IDE server runs, and where (webServer.tsx's
+/// status row; src-tauri `web_server_status`, trust `always`).
+#[command(trust = always)]
+pub fn web_server_status(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
+    Ok(host.web_server.status())
+}
+
+/// Starts the embedded web IDE server (Settings › Tools › Web Server's
+/// Start button; src-tauri `web_server_start`, trust `outside_restricted`).
+/// The server lives in this process, so it always starts from the global
+/// settings, whatever window asked.
+#[command(trust = outside_restricted)]
+pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
+    let settings = host.global_settings.effective().web_server;
+    // src-tauri reads the identifier's config/data dirs; the port's Host
+    // already sits under their shared parent (`base`).
+    let base = host.config_dir.parent().unwrap_or(&host.config_dir).to_owned();
+    let status = host.web_server.start(&settings, &base).await?;
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    Ok(status)
+}
+
+/// Stops the embedded web IDE server (Settings › Tools › Web Server's Stop
+/// button; src-tauri `web_server_stop`, trust `outside_restricted`).
+#[command(trust = outside_restricted)]
+pub async fn web_server_stop(host: &Host) -> IdeResult<()> {
+    host.web_server.stop().await?;
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    Ok(())
+}

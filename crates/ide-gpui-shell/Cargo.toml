@@ -1,0 +1,74 @@
+[package]
+name = "ide-gpui-shell"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "GPUI shell for OpenIDEA"
+
+[[bin]]
+name = "openidea_rust"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { workspace = true, features = ["test-support", "assets"] }
+ide-core = { path = "../ide-core" }
+ide-plugin = { workspace = true }
+ide-dap = { path = "../ide-dap" }
+ide-heap = { path = "../ide-heap" }
+ide-gpui = { path = "../ide-gpui" }
+ide-notebook = { path = "../ide-notebook" }
+uuid.workspace = true
+ide-db = { path = "../ide-db" }
+ide-docker = { path = "../ide-docker" }
+ide-index = { path = "../ide-index" }
+ide-lsp = { path = "../ide-lsp" }
+ide-vfs = { path = "../ide-vfs" }
+ide-workspace = { path = "../ide-workspace" }
+ide-host = { path = "../ide-host" }
+ide-extension.workspace = true
+ide-cli = { path = "../ide-cli" }
+ide-http = { path = "../ide-http" }
+ide-scaffold.workspace = true
+ide-sdk.workspace = true
+ide-agent = { path = "../ide-agent" }
+jiff.workspace = true
+ide-ssh = { path = "../ide-ssh" }
+ide-remote = { path = "../ide-remote" }
+ide-run = { path = "../ide-run" }
+ide-coverage = { path = "../ide-coverage" }
+ide-build = { path = "../ide-build" }
+ide-language = { path = "../ide-language" }
+ide-text = { path = "../ide-text" }
+lsp-types.workspace = true
+ide-search = { path = "../ide-search" }
+ide-terminal = { path = "../ide-terminal" }
+ide-vcs = { path = "../ide-vcs" }
+ide-github = { path = "../ide-github" }
+ide-analysis = { path = "../ide-analysis" }
+regex.workspace = true
+ide-tools = { path = "../ide-tools" }
+ide-web = { path = "../ide-web" }
+serde.workspace = true
+dunce.workspace = true
+similar = { version = "2.7", default-features = false }
+anyhow = "1"
+vte = "0.15.0"
+unicode-width = "0.2"
+tokio.workspace = true
+tokio-util.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# Image decode for the diff view's image comparison (imageDiff.rs) and
+# uitest dump_png (Window::render_to_image hands back an image::RgbaImage).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "avif"] }
+base64 = "0.22"
+smallvec = "1"
+parking_lot.workspace = true
+ide-pair.workspace = true
+ide-jsonrpc.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+whoami = { version = "2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+gpui-kit = { workspace = true, features = ["syntect"] }

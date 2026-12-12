@@ -312,6 +312,22 @@
   background: var(--bg-hover);
   color: var(--fg);
 }
+.unifiedRevert .hunkButtons {
+  height: var(--openidea-editor-line-height, var(--lh-code));
+  color: var(--fg-icon);
+}
+.unifiedRevert .hunkButtons > button {
+  width: var(--h-control-small);
+  color: inherit;
+}
+.unifiedControls {
+  display: inline-flex;
+  vertical-align: top;
+}
+.unifiedSlot {
+  display: inline-flex;
+  width: var(--h-control-small);
+}
 .select {
   height: var(--h-control-small);
   font-size: var(--fs-small);

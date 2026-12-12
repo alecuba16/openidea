@@ -420,3 +420,14 @@ pub enum ScaffoldEvent {
     /// A line of a tool's output.
     Line { text: String },
 }
+
+/// The UI-side decode of [`ScaffoldEvent`] (the Channel only needs
+/// Serialize; the shell's stream subscription decodes JSON).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ScaffoldEventDto {
+    #[serde(rename = "step")]
+    Step { text: String },
+    #[serde(rename = "line")]
+    Line { text: String },
+}

@@ -193,6 +193,21 @@ describe("terminal tab memory", () => {
     expect(getSession(state().tabs[0]!.session)?.state.cwd).toBe("/repo");
   });
 
+  // Ported from upstream persist.test.ts (3b9a8ee5f): adoptTerminal shows a PTY another
+  // window of the project opened.
+  it("shows a terminal another window of the project opened, attached to it, once", () => {
+    syncTerminalProject("/repo");
+    newTab("/repo");
+    adoptTerminal(7, "Local");
+    adoptTerminal(7, "Local");
+    expect(state().tabs).toHaveLength(2);
+    const adopted = getSession(state().tabs[1]!.session) as unknown as { attachTerminalId?: number | null };
+    expect(adopted.attachTerminalId).toBe(7);
+    syncTerminalProject(null);
+    adoptTerminal(8, "Local");
+    expect(state().tabs).toEqual([]);
+  });
+
   it("restored tabs fall back to the project root, fresh tabs do not", () => {
     syncTerminalProject("/repo");
     newTab("/repo/logs");

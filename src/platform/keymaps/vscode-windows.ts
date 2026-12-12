@@ -89,4 +89,5 @@ export const vscodeWindows: Record<string, string[]> = {
   "agents.cycleEffort": ["Alt+T"],
   "agents.showToolWindow": [],
   "agents.sendToAgent": [],
+  "vcs.reformatCommitMessage": ["Alt+Shift+F"],
 };

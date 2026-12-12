@@ -645,6 +645,18 @@ impl SessionEntry {
     }
 }
 
+#[derive(Clone)]
+struct CatalogSlot {
+    entries: Arc<Vec<ModelEntry>>,
+    stale: bool,
+}
+
+#[derive(Default)]
+struct RefreshQueue {
+    active: bool,
+    sessions: HashSet<String>,
+}
+
 struct CopilotEvents(Weak<CopilotShim>);
 
 impl Handler for CopilotEvents {

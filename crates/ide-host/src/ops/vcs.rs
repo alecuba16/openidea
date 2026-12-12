@@ -242,6 +242,7 @@ pub mod commands;
 mod rebase_editor;
 mod worktree_setup;
 pub use commands::*;
+pub use rebase_editor::RebaseEditorPrompt;
 pub(crate) use rebase_editor::RebaseEditors;
 
 /// Refuses (with `refusal`) to remove or move the worktree that holds the open project.

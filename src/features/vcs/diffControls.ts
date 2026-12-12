@@ -12,6 +12,7 @@ import {
   ViewPlugin,
   WidgetType,
   gutter,
+  BlockType,
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";

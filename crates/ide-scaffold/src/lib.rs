@@ -14,5 +14,6 @@ pub use catalog::catalog;
 pub use engine::{Emit, create, free_name, name_error, needs_program, options, requirements, target_taken};
 pub use model::{
     ChoiceOption, CreateRequest, Dependency, DependencyGroup, Field, FieldKind, GeneratorInfo, Requirement,
-    ScaffoldEvent, Values,
+    ScaffoldEvent, ScaffoldEventDto, Values,
 };
+pub use template::render;

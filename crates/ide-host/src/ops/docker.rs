@@ -212,7 +212,8 @@ pub async fn docker_container_stats_stream(
     .await
 }
 
-/// Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state.
+/// Dev container resource limits, live usage (`docker stats`), per-machine local override,
+/// pending limit removals, `hostRequirements` and OOM state.
 #[command(trust = trusted)]
 pub async fn docker_devcontainer_status(
     host: &Host,

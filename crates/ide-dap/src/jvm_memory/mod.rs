@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 pub use heap::*;
+pub use ide_jvm_inspect::{JvmField, JvmReferrer, JvmValue};
 pub use inspect::{JvmFieldsResult, JvmInspectUnavailable, JvmInstancesResult, JvmObjectRef, JvmReferrersResult};
 pub(crate) use inspect::{fields, instances, referrers, set_inspector, vm_target, watch_link};
 #[cfg(all(test, unix))]

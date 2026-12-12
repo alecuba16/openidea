@@ -873,6 +873,7 @@ ide_command::domain!(
     sdk_python_create_venv,
     sdk_python_effective,
     sdk_python_hatch_envs,
+    sdk_python_install_requirements,
     sdk_python_interpreter,
     sdk_python_packages,
     sdk_python_package_index,

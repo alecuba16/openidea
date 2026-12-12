@@ -133,6 +133,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "db.reformatValue": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "db.findInValue": [],
   "code.reformat": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "project.reformatCode": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "vcs.reformatCommitMessage": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "code.unwrap": ["Alt+R"],

@@ -340,8 +340,17 @@ export const EXECUTION_PAGES: PageSpec[] = [
     sections: [
       {
         options: [
-          { kind: "toggle", key: "console.softWrap", label: "Use soft wraps in console" },
-          { kind: "custom", label: "Override console cycle buffer size", keywords: ["KB"], component: BufferRow },
+          {
+            kind: "toggle",
+            key: "console.softWrap",
+            label: "Use soft wraps in console",
+          },
+          {
+            kind: "custom",
+            label: "Override console cycle buffer size",
+            keywords: ["KB"],
+            component: BufferRow,
+          },
           {
             kind: "select",
             key: "console.encoding",
@@ -351,7 +360,15 @@ export const EXECUTION_PAGES: PageSpec[] = [
           },
         ],
       },
-      { options: [{ kind: "custom", label: "Fold console lines that contain", component: FoldPatterns }] },
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Fold console lines that contain",
+            component: FoldPatterns,
+          },
+        ],
+      },
       {
         options: [
           {
@@ -384,9 +401,21 @@ export const EXECUTION_PAGES: PageSpec[] = [
     sections: [
       {
         options: [
-          { kind: "toggle", key: "debugger.showOnBreakpoint", label: "Show debug window on breakpoint hit" },
-          { kind: "toggle", key: "debugger.focusAppOnBreakpoint", label: "Focus application on breakpoint" },
-          { kind: "toggle", key: "debugger.hideOnTermination", label: "Hide debug window on process termination" },
+          {
+            kind: "toggle",
+            key: "debugger.showOnBreakpoint",
+            label: "Show debug window on breakpoint hit",
+          },
+          {
+            kind: "toggle",
+            key: "debugger.focusAppOnBreakpoint",
+            label: "Focus application on breakpoint",
+          },
+          {
+            kind: "toggle",
+            key: "debugger.hideOnTermination",
+            label: "Hide debug window on process termination",
+          },
         ],
       },
       {
@@ -474,7 +503,11 @@ export const EXECUTION_PAGES: PageSpec[] = [
     sections: [
       {
         options: [
-          { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
+          {
+            kind: "toggle",
+            key: "debugger.sortValues",
+            label: "Sort values alphabetically",
+          },
           {
             kind: "toggle",
             key: "debugger.liveWatches",
@@ -498,7 +531,11 @@ export const EXECUTION_PAGES: PageSpec[] = [
             keywords: ["Value tooltip delay (ms)", tooltipHint],
             component: ValueTooltipRow,
           },
-          { kind: "toggle", key: "debugger.valueTooltipOnSelection", label: "Show value tooltip on code selection" },
+          {
+            kind: "toggle",
+            key: "debugger.valueTooltipOnSelection",
+            label: "Show value tooltip on code selection",
+          },
         ],
       },
     ],
@@ -557,8 +594,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
     sections: [
       {
         options: [
-          { kind: "toggle", key: "run.confirmRerun", label: "Confirm rerun with process termination" },
-          { kind: "toggle", key: "run.confirmTerminate", label: "Confirm closing a tab with a running process" },
+          {
+            kind: "toggle",
+            key: "run.confirmRerun",
+            label: "Confirm rerun with process termination",
+          },
+          {
+            kind: "toggle",
+            key: "run.confirmTerminate",
+            label: "Confirm closing a tab with a running process",
+          },
           {
             kind: "toggle",
             key: "run.showOnStart",

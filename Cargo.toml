@@ -20,6 +20,7 @@ ide-language = { path = "crates/ide-language" }
 ide-index = { path = "crates/ide-index" }
 ide-syntax = { path = "crates/ide-syntax" }
 ide-search = { path = "crates/ide-search" }
+ide-pair = { path = "crates/ide-pair" }
 ide-jsonrpc = { path = "crates/ide-jsonrpc" }
 ide-pair = { path = "crates/ide-pair" }
 ide-lsp = { path = "crates/ide-lsp" }
@@ -59,6 +60,9 @@ ide-jdwp = { path = "crates/ide-jdwp" }
 ide-heap = { path = "crates/ide-heap" }
 ide-streams = { path = "crates/ide-streams" }
 
+# ui (GPUI frontend)
+gpui-kit = { version = "0.12", features = ["syntect"] }
+
 # serialization & IPC typing
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -87,6 +91,7 @@ chardetng = "0.1"
 ignore = "0.4"
 base64 = "0.22"
 globset = "0.4"
+roxmltree = "0.21"
 notify = "8"
 trash = "5"
 blake3 = "1"
@@ -165,5 +170,9 @@ strip = "debuginfo"
 
 # tauri-plugin-mcp-bridge 0.13.2 (debug-only E2E bridge) pins `tauri ~2.12`; this copy only widens
 # that requirement to 2.13. Drop it once a release supporting tauri 2.13 is published.
+# gpui-base: vendored for the editor overlay hook (sticky scroll's pinned rows),
+# one additive surface; drop when upstream ships an equivalent.
 [patch.crates-io]
 tauri-plugin-mcp-bridge = { path = "vendor/tauri-plugin-mcp-bridge" }
+gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { path = "vendor/gpui-component" }

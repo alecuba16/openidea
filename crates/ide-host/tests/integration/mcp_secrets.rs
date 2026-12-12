@@ -28,6 +28,13 @@ fn open(host: &Host, root: &Path) {
     host.open_project("main", root).unwrap();
 }
 
+/// The project watcher records `.openidea/settings.toml` re-saves into Local History
+/// (data/history) as "External change" snapshots, so those blobs are not secret leaks.
+fn excluding_history_blobs(found: Vec<PathBuf>, tmp: &tempfile::TempDir) -> Vec<PathBuf> {
+    let history = tmp.path().join("data").join("history");
+    found.into_iter().filter(|p| !p.starts_with(&history)).collect()
+}
+
 fn header(servers: &[McpServer], id: &str) -> String {
     let server = servers.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id} in {servers:?}"));
     server.headers.iter().find(|h| h.name == "Authorization").map(|h| h.value.clone()).unwrap_or_default()
@@ -72,7 +79,7 @@ async fn user_server_values_stay_out_of_the_user_settings() {
     host.close_project("main");
 
     // Only the project's own file holds a value; nothing in the user's config or data does.
-    let found = files_containing(tmp.path(), VALUE);
+    let found = excluding_history_blobs(files_containing(tmp.path(), VALUE), &tmp);
     assert!(found.len() == 1 && found[0].ends_with(Path::new(".openidea/settings.toml")), "{found:?}");
 
     let host = self::host(tmp.path());
@@ -122,6 +129,6 @@ async fn a_projects_own_values_stay_in_its_file() {
         ide_host::ops::agent::agent_mcp_set_enabled(&host, "main", "workspace::remote".into(), false).unwrap();
     assert_eq!(header(&servers, "workspace::remote"), format!("Bearer {VALUE}"));
     assert!(std::fs::read_to_string(&file).unwrap().contains(VALUE));
-    assert_eq!(files_containing(&tmp.path().join("data"), VALUE), Vec::<PathBuf>::new());
+    assert_eq!(excluding_history_blobs(files_containing(&tmp.path().join("data"), VALUE), &tmp), Vec::<PathBuf>::new());
     host.close_project("main");
 }

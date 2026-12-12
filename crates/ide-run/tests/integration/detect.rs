@@ -998,6 +998,7 @@ fn cmake_names_only_include_context_that_distinguishes_duplicates() {
         ];
         assert_eq!(single.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), expected);
         assert_eq!(find(&single, &format!("cmake:build:{configuration}:hello")).name, "hello");
+        assert_eq!(find(&single, "cmake:build:install").name, "CMake Install");
 
         cmake_reply(root.path(), "build-debug", &[(configuration, &["hello", "unique"])]);
         let multiple = detect(root.path());

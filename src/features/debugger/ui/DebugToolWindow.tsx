@@ -97,9 +97,17 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.smartStepInto", icon: "smart-step-into" },
   { kind: "separator" },
   { kind: "action", action: "debug.runToCursor", icon: "run-to-cursor" },
-  { kind: "action", action: "debug.forceRunToCursor", icon: "force-run-to-cursor" },
+  {
+    kind: "action",
+    action: "debug.forceRunToCursor",
+    icon: "force-run-to-cursor",
+  },
   { kind: "separator" },
-  { kind: "action", action: "debug.showExecutionPoint", icon: "show-execution-point" },
+  {
+    kind: "action",
+    action: "debug.showExecutionPoint",
+    icon: "show-execution-point",
+  },
   { kind: "separator" },
   { kind: "action", action: "debug.evaluate", icon: "evaluate-expression" },
   { kind: "action", action: "debug.resetFrame", icon: "reset-frame" },
@@ -186,7 +194,9 @@ export function DebugTabs() {
       onTogglePin={(id) => void executeAction("debug.pinTab", ownerOf(id))}
       onContextMenu={(id, e) => {
         e.preventDefault();
-        showContextMenu(e, debugTabMenu(ownerOf(id)), { owner: e.currentTarget });
+        showContextMenu(e, debugTabMenu(ownerOf(id)), {
+          owner: e.currentTarget,
+        });
       }}
       panelIdPrefix="openidea-debug"
     />
@@ -296,7 +306,13 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
       : null;
   const extraTabs = extension?.extraTabs ?? [];
   // The selected session may be one without the Memory, Memory View, Disassembly, Network, or extension tab.
-  const validTab = tabExists(view.tab, { hasMemory, hasMemoryView, hasDisassembly, hasNetwork, extraTabs })
+  const validTab = tabExists(view.tab, {
+    hasMemory,
+    hasMemoryView,
+    hasDisassembly,
+    hasNetwork,
+    extraTabs,
+  })
     ? view.tab
     : "variables";
   const tab: Tab = validTab;
@@ -391,7 +407,11 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
               className={clsx(styles.tab, tab === id && styles.tabActive)}
               onClick={() => {
                 chosenTab = id;
-                setView({ session: active.startedAt, status: active.status, tab: id });
+                setView({
+                  session: active.startedAt,
+                  status: active.status,
+                  tab: id,
+                });
               }}
               onContextMenu={
                 id === "variables"
@@ -706,17 +726,28 @@ function VariablesPane({ session }: { session: DebugSession }) {
   const evalField = useRef<HTMLInputElement>(null);
   const evalRow = useRef<HTMLDivElement>(null);
   const completion = useExpressionCompletion(evalField, expression, setExpression, session);
-  const [history, setHistory] = useState<{ sessionId: number; stopSeq: number; entries: string[] } | null>(null);
+  const [history, setHistory] = useState<{
+    sessionId: number;
+    stopSeq: number;
+    entries: string[];
+  } | null>(null);
   const [lastEval, setLastEval] = useState<EvalRow | null>(null);
   // Each carries the generation it was fetched in. Adapters reuse frame ids across stops, so matching the
   // frame alone would show the last stop's variables, and the tree would expand them by references the
   // adapter has dropped or recomputes (#6170).
-  const [scopeData, setScopeData] = useState<{ generation: number; scopes: Scope[]; locals: Variable[] }>({
+  const [scopeData, setScopeData] = useState<{
+    generation: number;
+    scopes: Scope[];
+    locals: Variable[];
+  }>({
     generation: -1,
     scopes: [],
     locals: [],
   });
-  const [watchData, setWatchData] = useState<{ generation: number; rows: EvalRow[] }>({
+  const [watchData, setWatchData] = useState<{
+    generation: number;
+    rows: EvalRow[];
+  }>({
     generation: -1,
     rows: [],
   });
@@ -763,9 +794,17 @@ function VariablesPane({ session }: { session: DebugSession }) {
       const rows = await Promise.all(
         watches.map(async (w): Promise<EvalRow> => {
           try {
-            return { expression: w, result: await evaluate(w, "watch", session), error: null };
+            return {
+              expression: w,
+              result: await evaluate(w, "watch", session),
+              error: null,
+            };
           } catch (e) {
-            return { expression: w, result: null, error: e instanceof Error ? e.message : String(e) };
+            return {
+              expression: w,
+              result: null,
+              error: e instanceof Error ? e.message : String(e),
+            };
           }
         }),
       );
@@ -838,7 +877,11 @@ function VariablesPane({ session }: { session: DebugSession }) {
         error: null,
       });
     } catch (err) {
-      setLastEval({ expression: e, result: null, error: err instanceof Error ? err.message : String(err) });
+      setLastEval({
+        expression: e,
+        result: null,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -938,7 +981,11 @@ function VariablesPane({ session }: { session: DebugSession }) {
           onDone={() => setHistory(null)}
           items={
             history?.entries.length
-              ? history.entries.map((entry) => ({ label: entry, verbatim: true, run: () => recall(entry) }))
+              ? history.entries.map((entry) => ({
+                  label: entry,
+                  verbatim: true,
+                  run: () => recall(entry),
+                }))
               : [{ label: "No history", disabled: true }]
           }
         />

@@ -308,6 +308,114 @@ test("a reassigned Replace shortcut still runs in the Markdown preview", async (
   await expect(page.getByRole("search", { name: "Replace in file" })).toBeHidden();
 });
 
+test("finds in the focused pane of a Markdown split", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/split-find.md";
+    docBackend().files.set(
+      path,
+      ["# Search", "A **blue** foxglove.", ...Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}`)].join("\n\n"),
+    );
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const editor = page.locator(".cm-content");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const sourceReplace = page.getByRole("search", { name: "Replace in file" });
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  const previewFind = page.getByRole("search", { name: "Find in Preview" });
+  const previewField = previewFind.getByRole("textbox", { name: "Find in Preview" });
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
+  await expect(preview).toBeFocused();
+
+  await editor.click();
+  await page.keyboard.press("Meta+R");
+  const replacementField = sourceReplace.getByRole("textbox", { name: "Replace", exact: true });
+  await expect(replacementField).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sourceReplace).toBeHidden();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+  await sourceField.fill("Search");
+  await page.keyboard.press("Escape");
+  await expect(sourceField).toBeHidden();
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await page.keyboard.press("Meta+F");
+  await expect(previewField).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(sourceReplace).toBeHidden();
+  await expect(previewField).toBeFocused();
+  await previewField.fill("blue foxglove");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("1/1");
+  await previewField.press("Enter");
+  await previewField.press("Escape");
+  await expect(preview).toBeFocused();
+  await editor.click();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+});
+
+test("a reassigned Replace shortcut still runs in the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const actionsPath = "/src/platform/actions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { onActionExecuted } = await import(actionsPath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/replace-override.md";
+    docBackend().files.set(path, "# Preview keyboard shortcuts");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "file.save": ["Meta+R"] } });
+    onActionExecuted((id: string) => {
+      if (id === "file.save") document.body.dataset.saved = "true";
+    });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.getByRole("heading", { name: "Preview keyboard shortcuts" }).click();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+R");
+  await expect(page.locator("body")).toHaveAttribute("data-saved", "true");
+  await expect(page.getByRole("search", { name: "Replace in file" })).toBeHidden();
+});
+
+test("a chord bound to Replace stays out of the Markdown preview", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const keymapPath = "/src/platform/keymap.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const { useKeymap } = await import(keymapPath);
+    const path = "/dev/acme-api/chord.md";
+    docBackend().files.set(path, "# Replace shortcut");
+    await editorService().openFile(path);
+    useKeymap.setState({ overrides: { "find.replaceInFile": ["Meta+Shift+F9 Meta+Shift+F10"] } });
+  });
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const playChord = async () => {
+    await page.keyboard.press("Meta+Shift+F9");
+    await page.keyboard.press("Meta+Shift+F10");
+  };
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.locator(".cm-content").click();
+  await playChord();
+  await expect(replace).toBeVisible();
+});
+
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
   const path = "/dev/acme-api/incremental-markdown.md";
   const workerCounts = await page.evaluateHandle(() => {
