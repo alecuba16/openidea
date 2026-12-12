@@ -760,9 +760,10 @@ impl NewProjectOverlay {
                 cx.notify();
             });
         }));
+        let host = self.host.clone();
         let id = generator.id.clone();
         self._check = Some(cx.spawn(async move |this, cx| {
-            let requirements = ide_host::ops::scaffold::scaffold_requirements(id, values).await;
+            let requirements = ide_host::ops::scaffold::scaffold_requirements(&host, id, values).await;
             let taken = match path.as_deref() {
                 Some(p) => ide_host::ops::scaffold::scaffold_target_taken(std::path::PathBuf::from(location), folder)
                     .await

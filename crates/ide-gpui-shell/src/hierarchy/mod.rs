@@ -170,7 +170,7 @@ pub fn spawn_type_level(
     let runtime = host.runtime.clone();
     runtime.spawn(async move {
         let _ = host.begin_request(request);
-        let result = lsp_type_hierarchy(&host, WindowRegistry::MAIN, doc, pos, direction).await;
+        let result = lsp_type_hierarchy(&host, WindowRegistry::MAIN, request, doc, pos, direction).await;
         host.end_request(request);
         result
     })
@@ -310,7 +310,8 @@ impl HierarchyDialog {
             match mode {
                 HierarchyMode::Type => {
                     let _ = host.begin_request(request);
-                    let r = lsp_type_hierarchy(&host, WindowRegistry::MAIN, query.doc, query.pos, direction).await;
+                    let r =
+                        lsp_type_hierarchy(&host, WindowRegistry::MAIN, request, query.doc, query.pos, direction).await;
                     host.end_request(request);
                     r.map(|items| (items, None))
                 }
@@ -386,7 +387,7 @@ impl HierarchyDialog {
         let run = runtime.spawn(async move {
             let _ = host.begin_request(req);
             let r = match mode {
-                HierarchyMode::Type => lsp_type_hierarchy(&host, WindowRegistry::MAIN, doc, at, direction).await,
+                HierarchyMode::Type => lsp_type_hierarchy(&host, WindowRegistry::MAIN, req, doc, at, direction).await,
                 HierarchyMode::Call => {
                     lsp_call_hierarchy(&host, WindowRegistry::MAIN, req, doc, at, direction).await.map(|ch| ch.items)
                 }

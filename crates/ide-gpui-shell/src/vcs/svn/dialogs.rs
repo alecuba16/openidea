@@ -1056,6 +1056,7 @@ impl SvnOverlay {
                 plan.revision,
                 Some(plan.depth),
                 Some(plan.ignore_externals),
+                Some(true),
             )
             .await;
             let _ = this.update(cx, |this: &mut Self, cx| {

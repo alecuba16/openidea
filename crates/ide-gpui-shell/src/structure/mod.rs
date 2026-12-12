@@ -325,7 +325,15 @@ async fn type_hierarchy(
     doc: ide_core::DocId,
     pos: Pos,
 ) -> ide_core::IdeResult<Vec<HierarchyItem>> {
-    ide_host::ops::lsp::lsp_type_hierarchy(host, WindowRegistry::MAIN, doc, pos, HierarchyDirection::Incoming).await
+    ide_host::ops::lsp::lsp_type_hierarchy(
+        host,
+        WindowRegistry::MAIN,
+        ide_core::RequestId::next(),
+        doc,
+        pos,
+        HierarchyDirection::Incoming,
+    )
+    .await
 }
 
 /// doc_open is idempotent for open files (commands.rs:11); the current doc
@@ -1408,6 +1416,7 @@ mod tests {
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         }
     }
 

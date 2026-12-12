@@ -16877,9 +16877,10 @@ impl Shell {
         let selected_id = run.read(cx).selected_config_id();
         // store.ts history(PINNED_KEY): the persisted pin set feeds the
         // overlay's rows, one settings_get read at open.
-        let pinned = ide_host::ops::project::settings_get(&ide_gpui::platform::ipc::host(cx), WindowRegistry::MAIN)
-            .run
-            .pinned_configs;
+        // The reference keeps the pin set in localStorage (store.ts
+        // PINNED_KEY), which the shell does not share: the chooser opens
+        // with nothing pinned.
+        let pinned: Vec<String> = Vec::new();
         let overlay = cx.new(|cx| {
             let mut chooser = ide_gpui_shell::run::chooser::ConfigChooserOverlay::new(configs, selected_id, window, cx);
             chooser.set_pinned(pinned, cx);
@@ -18678,22 +18679,9 @@ impl Shell {
                 return;
             }
             let [left, right] = [paths[0].clone(), paths[1].clone()];
-            // The stored "Compare by" wins (loadMode,
-            // DirectoryCompare.tsx:66-70): the settings store stands in for
-            // the reference's localStorage MODE_KEY.
-            let mode = {
-                let spell =
-                    ide_host::ops::project::settings_get(&host, WindowRegistry::MAIN).vcs.diff.directory_compare_mode;
-                [
-                    ide_vfs::DirectoryCompareMode::Content,
-                    ide_vfs::DirectoryCompareMode::Text,
-                    ide_vfs::DirectoryCompareMode::Size,
-                    ide_vfs::DirectoryCompareMode::SizeAndTimestamp,
-                ]
-                .into_iter()
-                .find(|m| ide_gpui_shell::diff::directory_compare::mode_setting(*m) == spell)
-                .unwrap_or(ide_vfs::DirectoryCompareMode::Content)
-            };
+            // The reference keeps the mode in localStorage (DirectoryCompare.tsx
+            // MODE_KEY), which the shell does not share: it opens on content.
+            let mode = ide_vfs::DirectoryCompareMode::Content;
             let request = ipc::next_request_id();
             let channel = ide_host::ops::Channel::new(|_p: ide_vfs::DirectoryCompareProgress| {});
             let result = ide_host::ops::fs::fs_compare_directories(
@@ -29167,7 +29155,7 @@ impl Shell {
                 let Some(id) = debug.read(cx).live_session().map(|s| s.id) else { return };
                 let host = ipc::host(cx);
                 cx.spawn(async move |_, _| {
-                    let _ = ide_host::ops::debug::debug_redefine_classes(&host, id).await;
+                    let _ = ide_host::ops::debug::debug_redefine_classes(&host, id, None, None).await;
                 })
                 .detach();
             }

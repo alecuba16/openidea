@@ -407,6 +407,7 @@ mod tests {
                 }),
                 data: None,
                 server: ide_core::ServerId(1),
+                distance: None,
             }],
         };
         let CompletionResponse::List(l) = to_lsp_response(list) else { panic!("list response") };
@@ -469,6 +470,7 @@ mod tests {
                 command: None,
                 data: None,
                 server: ide_core::ServerId(1),
+                distance: None,
             }],
         };
         let CompletionResponse::List(l) = to_lsp_response(list) else { panic!("list response") };
@@ -506,6 +508,7 @@ mod tests {
             command: None,
             data: None,
             server: ide_core::ServerId(1),
+            distance: None,
         };
         let out = to_lsp_item(item);
         // `$0` expanded away, format flag dropped: the kit inserts verbatim
@@ -535,6 +538,7 @@ mod tests {
             command: None,
             data: None,
             server: ide_core::ServerId(1),
+            distance: None,
         };
         let out = to_lsp_item(item);
         assert_eq!(out.insert_text.as_deref(), Some("call(arg, a)"));

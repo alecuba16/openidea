@@ -3484,6 +3484,7 @@ mod tests {
             images: Vec::new(),
             output: None,
             diffs,
+            description: None,
             started_ms: None,
             ended_ms: None,
             command: None,

@@ -399,17 +399,11 @@ impl DirectoryCompareOverlay {
         self.mode
     }
 
-    /// The stored mode the shell reads at open (loadMode,
-    /// DirectoryCompare.tsx:66-70): the settings store's spelling, default
-    /// content.
-    pub fn stored_mode(cx: &App) -> DirectoryCompareMode {
-        use ide_host::ops::project::settings_get_global;
-        let stored = settings_get_global(&ide_gpui::platform::ipc::host(cx)).vcs.diff.directory_compare_mode;
-        COMPARE_MODES
-            .iter()
-            .find(|(mode, _)| mode_setting(*mode) == stored)
-            .map(|(mode, _)| *mode)
-            .unwrap_or(DirectoryCompareMode::Content)
+    /// The mode the shell reads at open (loadMode, DirectoryCompare.tsx:66-70):
+    /// the reference keeps it in localStorage, which the shell does not
+    /// share, so it always opens on the default, content.
+    pub fn stored_mode(_cx: &App) -> DirectoryCompareMode {
+        DirectoryCompareMode::Content
     }
 
     /// The shell reports the compare task's state: entries replace the

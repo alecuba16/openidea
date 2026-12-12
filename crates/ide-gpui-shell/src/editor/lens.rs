@@ -286,6 +286,7 @@ mod tests {
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         }
     }
 
@@ -307,6 +308,7 @@ mod tests {
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         }
     }
 

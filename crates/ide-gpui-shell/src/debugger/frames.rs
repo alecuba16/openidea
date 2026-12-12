@@ -141,6 +141,7 @@ mod tests {
             source_url: None,
             missing_source: None,
             module: None,
+            decompiled: false,
         })
     }
 

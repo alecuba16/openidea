@@ -193,7 +193,7 @@ pub fn sort_agents(agents: Vec<RegistryAgent>) -> Vec<RegistryAgent> {
 
 /// The agent-CLI section state of one selected provider (AgentCli.tsx's
 /// AgentCliUpdate: busy kind, check/update result, error line).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct CliSectionState {
     /// "check" | "update" | "remove" while an op runs (busy's union).
     pub busy: Option<&'static str>,
@@ -1871,7 +1871,12 @@ mod tests {
 
     #[test]
     fn cli_status_line_matches_ts_paragraphs() {
-        let offer = AgentCliOffer { current: "1.0.0".into(), latest: "1.1.0".into(), prefix: "/usr/local".into() };
+        let offer = AgentCliOffer {
+            current: "1.0.0".into(),
+            latest: "1.1.0".into(),
+            prefix: "/usr/local".into(),
+            managed_install: false,
+        };
         assert_eq!(
             cli_status_line(&AgentCliUpdateResult::Available(offer.clone())),
             Some("Installed: 1.0.0 · npm latest: 1.1.0 · /usr/local".into())

@@ -26,6 +26,18 @@ use ide_gpui::platform::window::WindowRegistry;
 use ide_run::BuildPolicy;
 use ide_run::RunConfig;
 
+/// The dialog's stored spelling of the Build policy (ConfigForm.tsx:229-233)
+/// as the enum, unknown values keeping the default, automatic.
+fn build_policy_from_key(key: &str) -> BuildPolicy {
+    match key {
+        "make" => BuildPolicy::Make,
+        "rebuild" => BuildPolicy::Rebuild,
+        "noBuild" => BuildPolicy::NoBuild,
+        "makeAndContinueOnErrors" => BuildPolicy::MakeAndContinueOnErrors,
+        _ => BuildPolicy::Automatic,
+    }
+}
+
 use super::config_types::{self, FieldControl};
 use super::edit_dialog::{self, ExtraFolder, TreeRow};
 
@@ -309,7 +321,7 @@ impl EditConfigsDialog {
         let debug_adapter = value("debug_adapter", cx);
         config.debug_adapter = (!debug_adapter.trim().is_empty()).then(|| debug_adapter.trim().to_owned());
         let build_policy = value("build_policy", cx);
-        config.extras.build_policy = BuildPolicy::from_key(&build_policy);
+        config.extras.build_policy = Some(build_policy_from_key(&build_policy));
         // The Storage checkbox (`Store as project file`, ConfigForm
         // .tsx:511): checked stores the shared `run.toml`, unchecked the
         // workspace-local `run.local.toml`.

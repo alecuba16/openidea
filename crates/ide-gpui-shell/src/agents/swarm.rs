@@ -555,6 +555,7 @@ mod tests {
             task: Some(name.to_owned()),
             provider: "codex".to_owned(),
             model: None,
+            effort: None,
             workspace: SwarmWorkspace::Own,
             owns: String::new(),
             brief_seq: Some(brief_seq),

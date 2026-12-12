@@ -57,6 +57,7 @@ pub fn new_facet(kind: &str, module: &str) -> FacetConfig {
         module: if module.is_empty() { ".".into() } else { module.to_string() },
         descriptor: default_descriptor(kind).to_string(),
         web_root: if kind == "web" { "web".into() } else { String::new() },
+        descriptor_version: if kind == "web" { "6.1".into() } else { String::new() },
     }
 }
 
@@ -800,6 +801,7 @@ mod tests {
                 module: ".".into(),
                 descriptor: "../web.xml".into(),
                 web_root: String::new(),
+                descriptor_version: String::new(),
             },
         );
         // A ".." segment may normalize inside the join; the caller rejects

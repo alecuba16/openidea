@@ -2539,7 +2539,12 @@ impl JavaMoveDialog {
         }
         let JavaMoveState::Ready(info) = &self.state else { return };
         let Some(destination) = info.destinations.get(self.selected) else { return };
-        let choice = ide_lsp::types::MoveChoice { kind: destination.kind.clone(), id: destination.id.clone() };
+        let choice = ide_lsp::types::MoveChoice {
+            kind: destination.kind.clone(),
+            id: destination.id.clone(),
+            name: destination.name.clone(),
+        };
+        let kind = info.kind;
         let host = self.host.clone();
         let runtime = self.runtime.clone();
         let doc = self.doc;
@@ -2547,9 +2552,9 @@ impl JavaMoveDialog {
         let request = ipc::next_request_id();
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = runtime
-                .spawn(
-                    async move { lsp_ops::lsp_move_edit(&host, WindowRegistry::MAIN, request, doc, pos, choice).await },
-                )
+                .spawn(async move {
+                    lsp_ops::lsp_move_edit(&host, WindowRegistry::MAIN, request, doc, pos, kind, choice).await
+                })
                 .await
                 .map_err(|e| e.to_string());
             let _ = this.update_in(cx, |dialog: &mut Self, _window, cx| {

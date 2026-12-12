@@ -3130,6 +3130,7 @@ mod tests {
             rel_path: rel.into(),
             range: Range::new(Pos::new(line, col), Pos::new(line, col + 4)),
             definition: true,
+            flavor: None,
             score: 1,
             indices: Vec::new(),
         }

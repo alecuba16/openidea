@@ -646,7 +646,7 @@ fn create_staging_patch(
 
 // ---- shelf (`.openidea/shelf`) and change lists (`.openidea/changelists.json`) ----
 
-const PRIVATE_ENTRIES: [&str; 2] = ["/shelf/", "/changelists.json"];
+const PRIVATE_ENTRIES: [&str; 3] = ["/shelf/", "/changelists.json", "/favorite_branches.json"];
 
 fn shelf_dir(root: &Path) -> PathBuf {
     ide_core::project_dir::path(root, "shelf")
@@ -656,6 +656,21 @@ fn keep_private(root: &Path) {
     if let Err(e) = ide_vcs::changelists::ensure_ignored(&ide_core::project_dir::path(root, ""), &PRIVATE_ENTRIES) {
         tracing::warn!("could not update .openidea/.gitignore: {e}");
     }
+}
+
+/// The branches pane's favorite branches, per repository (the localStorage
+/// list of branchOps.ts, kept on the host so the GPUI shell shares it).
+/// Plain host functions, not domain commands: the TS desktop stores its
+/// favorites in localStorage, and only the GPUI shell calls these in-process.
+pub async fn vcs_favorite_branches_load(host: &Host, window: &str) -> IdeResult<ide_vcs::FavoriteBranches> {
+    let project = host.project(window)?;
+    Ok(ide_vcs::favorites::load(&ide_core::project_dir::path(&project.root, "favorite_branches.json")))
+}
+
+pub fn vcs_favorite_branches_save(host: &Host, window: &str, favorites: ide_vcs::FavoriteBranches) -> IdeResult<()> {
+    let project = host.project(window)?;
+    keep_private(&project.root);
+    ide_vcs::favorites::save(&ide_core::project_dir::path(&project.root, "favorite_branches.json"), &favorites)
 }
 
 /// Directory Mappings: the repository roots detection finds, before any are excluded or added.

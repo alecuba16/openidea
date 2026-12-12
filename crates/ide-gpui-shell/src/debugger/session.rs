@@ -957,6 +957,7 @@ mod tests {
             source_url: None,
             missing_source: None,
             module: None,
+            decompiled: false,
         };
         let row = frame_row(&frame);
         assert_eq!(row.line, 25, "0-based, the IPC rule");

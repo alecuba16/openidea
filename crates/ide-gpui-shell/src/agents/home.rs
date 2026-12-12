@@ -2263,6 +2263,7 @@ mod tests {
                 })
                 .collect(),
             via: AgentConfigVia::default(),
+            boolean: None,
         }
     }
 

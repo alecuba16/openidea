@@ -1404,6 +1404,7 @@ mod send_tests {
                 })
                 .collect(),
             via: AgentConfigVia::default(),
+            boolean: None,
         }
     }
 

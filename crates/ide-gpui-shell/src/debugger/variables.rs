@@ -680,6 +680,7 @@ mod tests {
             column: 0,
             presentation_hint: hint.map(str::to_string),
             instruction_pointer_reference: None,
+            decompiled: false,
             source_url: None,
             missing_source: None,
             module: None,
