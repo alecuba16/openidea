@@ -108,8 +108,8 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
-agent_subscribe_mobile                       always             project_host bindings async
 agent_subscribe_all                          always             project_host bindings sync
+agent_subscribe_mobile                       always             project_host bindings async
 agent_swap_accepted_changes                  trusted            project_host bindings async
 agent_swarm_available                        always             project_host bindings sync
 agent_swarm_get                              always             project_host bindings sync
@@ -407,6 +407,7 @@ fs_scratches_dir                             always             project_host bin
 fs_set_writable                              always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
+fs_write_text                                always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async
 gh_api                                       trusted            project_host bindings async
 gh_availability                              trusted            project_host bindings async
@@ -703,7 +704,6 @@ profiler_prepare                             trusted            desktop      bin
 project_current                              always             project_host bindings sync
 project_rename                               always             desktop      bindings sync
 project_roots                                always             project_host bindings spawn
-project_trust_add_location                   always             desktop      bindings async
 project_trust_list                           always             project_host bindings sync
 project_trust_remove_location                always             project_host bindings async
 project_trust_set                            always             project_host bindings async

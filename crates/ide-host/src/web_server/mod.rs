@@ -1833,17 +1833,23 @@ mod tests {
         let (status, _, _) = http_post(server.addr, "/api/auth", r#"{"username":"user","password":"nope"}"#).await;
         assert_eq!(status, 401);
 
-        // Correct credentials issue the token as a long-lived HttpOnly cookie.
+        // Correct credentials issue the per-run session credential as a
+        // long-lived HttpOnly cookie (not the fixed token).
         let (status, headers, body) =
             http_post(server.addr, "/api/auth", r#"{"username":"user","password":"user"}"#).await;
         assert_eq!(status, 200, "body={body}");
         let cookie = headers.get("set-cookie").unwrap();
-        assert!(cookie.contains("openidea_token=server-token"), "cookie={cookie}");
+        let session = cookie
+            .split_once("openidea_token=")
+            .and_then(|(_, rest)| rest.split(';').next())
+            .map(str::to_owned)
+            .unwrap_or_default();
+        assert!(!session.is_empty() && session != "server-token", "cookie={cookie}");
         assert!(cookie.contains("Max-Age="), "cookie={cookie}");
         assert!(cookie.contains("HttpOnly"), "cookie={cookie}");
 
         // The cookie alone authorizes the entry page.
-        let (status, _, html) = http_get(server.addr, "/", &[("Cookie", "openidea_token=server-token")]).await;
+        let (status, _, html) = http_get(server.addr, "/", &[("Cookie", &format!("openidea_token={session}"))]).await;
         assert_eq!(status, 200);
         assert!(html.contains(WEB_META_TAG));
 
