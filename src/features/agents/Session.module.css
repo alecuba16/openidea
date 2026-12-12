@@ -1087,6 +1087,10 @@
 .toolDiff:hover {
   background: var(--bg-toolbar-hover);
 }
+.toolCardMultiName {
+  color: var(--fg-secondary);
+  font-family: var(--agent-font-code, var(--font-mono));
+}
 
 .inlineDiff {
   max-height: 240px;
