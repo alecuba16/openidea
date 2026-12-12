@@ -2980,14 +2980,14 @@ impl AgentManager {
         Ok(probe)
     }
 
-    async fn probe_once(&self, spec: &provider::ProviderSpec) -> Result<Value, (String, bool)> {
+    async fn probe_once(&self, spec: &provider::ProviderSpec) -> Result<Value, (String, native::copilot::AcpFallback)> {
         let spec = {
             let spec = spec.clone();
             let cwd = self.shared.paths.project_root.clone();
             tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd).prepare_node(&cwd))
                 .await
-                .map_err(|e| (e.to_string(), false))?
-                .map_err(|e| (e.message, false))?
+                .map_err(|e| (e.to_string(), native::copilot::AcpFallback::None))?
+                .map_err(|e| (e.message, native::copilot::AcpFallback::None))?
         };
         let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
         let lines = stderr.clone();
@@ -3007,7 +3007,11 @@ impl AgentManager {
         match started {
             Err(e) => Err((
                 format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
-                !native::copilot::is_missing_binary_error(&e),
+                if native::copilot::is_missing_binary_error(&e) {
+                    native::copilot::AcpFallback::None
+                } else {
+                    native::copilot::AcpFallback::Sticky
+                },
             )),
             Ok(peer) => {
                 let params = acp::initialize_params(&client_info());
@@ -6424,19 +6428,19 @@ impl Task {
         .await
         .map_err(|e| SessionOpenError::no_fallback(e.to_string()))?
         .map_err(SessionOpenError::no_fallback)?;
+        let catalog_spec = (spec.driver == provider::Driver::Copilot).then(|| spec.clone());
         let discovery_spec = (spec.driver == provider::Driver::Acp
             && saved.is_none()
             && open_for == OpenFor::Message
             && !self.state.lock().ephemeral)
             .then(|| spec.clone());
-        if let Some(catalog_spec) = discovery_spec.as_ref()
-            && catalog_spec.driver == provider::Driver::Copilot
+        if self.shared.shut_down_since(epoch) {
+            return Err(SessionOpenError::no_fallback("The agent manager shut down."));
+        }
+        if let Some(catalog_spec) = catalog_spec.as_ref()
             && let Some(saved_catalog) = self.shared.paths.catalogs.cached_matching(&self.shared, catalog_spec)
         {
             self.shared.paths.catalogs.copilot_catalogs().seed_from_saved(&spec, &saved_catalog);
-        }
-        if self.shared.shut_down_since(epoch) {
-            return Err(SessionOpenError::no_fallback("The agent manager shut down."));
         }
         let memory_delivery = self.memory_delivery(spec.driver, &base_id);
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
@@ -6956,6 +6960,7 @@ impl Task {
             if let Some(discovery) = adopted_discovery.take() {
                 discovery.consume().map_err(SessionOpenError::no_fallback)?;
             }
+            let remembered = options.clone();
             s.task.model = model_of(&options).or(s.task.model.take());
             s.task.config = options;
             s.pending_model = None;
@@ -6970,10 +6975,6 @@ impl Task {
             // The (re)started process runs nothing yet: whatever it reports next is all of it.
             s.background_tasks = Vec::new();
             s.task.background.clear();
-            let remembered = options.clone();
-            s.task.model = model_of(&options).or(s.task.model.take());
-            s.task.config = options;
-            s.pending_model = None;
             remembered
         };
         let model = model_of(&remembered).filter(|_| model_options);

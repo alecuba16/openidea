@@ -709,17 +709,35 @@ fn invalid(message: impl Into<String>) -> ResponseError {
 }
 
 fn from_copilot(e: RpcError) -> ResponseError {
+    let transient_net = crate::is_transient_network_error(&e) || crate::usage_limit(&e).is_some();
     match e {
         RpcError::Server { code, message, data } => {
             let protocol = matches!(
                 code,
                 codes::PARSE_ERROR | codes::INVALID_REQUEST | codes::METHOD_NOT_FOUND | codes::INVALID_PARAMS
             );
-            let code = if !protocol && crate::acp::auth_required(code, &message) { AUTH_REQUIRED } else { code };
-            ResponseError { code, message, data }
+            let is_auth = !protocol && crate::acp::auth_required(code, &message);
+            let code = if is_auth { AUTH_REQUIRED } else { code };
+            let details = crate::with_details(message.clone(), data.as_ref());
+            let transient = !protocol
+                && !is_auth
+                && (transient_net
+                    || is_transient_timeout_or_network_text(&details)
+                    || crate::is_usage_limit_text(&details));
+            ResponseError { code, message, data, transient }
         }
+        RpcError::Timeout => ResponseError {
+            code: codes::INTERNAL_ERROR,
+            message: RpcError::Timeout.to_string(),
+            data: None,
+            transient: true,
+        },
         RpcError::Closed => error(codes::INTERNAL_ERROR, "GitHub Copilot exited"),
-        e => error(codes::INTERNAL_ERROR, e.to_string()),
+        e => {
+            let message = e.to_string();
+            let transient = is_transient_timeout_or_network_text(&message);
+            ResponseError { code: codes::INTERNAL_ERROR, message, data: None, transient }
+        }
     }
 }
 
@@ -1483,12 +1501,8 @@ impl CopilotShim {
                 } else {
                     codes::INTERNAL_ERROR
                 };
-                Err(ResponseError {
-                    code,
-                    message,
-                    data,
-                    transient: code != AUTH_REQUIRED && is_transient_timeout_or_network_text(&message),
-                })
+                let transient = code != AUTH_REQUIRED && is_transient_timeout_or_network_text(&message);
+                Err(ResponseError { code, message, data, transient })
             }
         }
     }
