@@ -1,4 +1,4 @@
-# GPUI port status — wave-34 close + boot-crash repair (2026-12-12 17:40 UTC)
+# GPUI port status — wave-34 close + boot repair + wave-35 (2026-12-12 18:10 UTC)
 
 Temporary branch annotation: port status, in-flight work, next steps.
 Author: chick (coordinator session). Supersedes docs/gpui_port.md and
@@ -51,6 +51,18 @@ Proof: release rebuild + boot-smoke (timeout-guarded launch, expect
 exit 124 survival, not 134 abort). Evidence in
 ~/.jcode/scratch/w44/bootfix-*.log.
 
+**BOOT SMOKE GREEN at 1e8408159.** Release binary rebuilt (28m15s, exit
+0), launched in an empty temp dir under `timeout 10`:
+`EXIT=124`, empty log (no panic output). Log:
+~/.jcode/scratch/w45/bootsmoke-1e8408159.log. The binary is
+`target/release/openidea_rust` (316783056 bytes, 18:09).
+
+3. **Four ambient-sleep sites** (`1e8408159`). Same defect class as (2):
+   `tokio::time::sleep` inside `cx.spawn` loops (perf poll, pair-dialog
+   countdown, plugin-host poll, libraries debounce) needed a reactor the
+   GPUI executor does not have. All four now use
+   `cx.background_executor().timer(..)`.
+
 ## Binary builds handed to the user
 
 - `/Applications/openidea_dogfood.app` (Tauri, 407 MiB) from 26c047477-era tip.
@@ -58,7 +70,51 @@ exit 124 survival, not 134 abort). Evidence in
   317 MiB) rebuilt after the boot fixes; smoke result in the commit
   message evidence.
 
-## Why gates missed both defects (Gate24 additions, standing lessons)
+## Wave-35 in flight (parallel lanes, 2026-12-12 18:09 UTC)
+
+Five independent lanes on separate worktrees, all based on 1e8408159,
+disjoint file sets. Each reports its own commit; merges are serial and
+coordinator-owned.
+
+| Lane          | Worktree             | Branch            | Files owned                              |
+| ------------- | -------------------- | ----------------- | ---------------------------------------- |
+| ambient fix   | ../gpui-ambient      | gpui-ambient      | ide-gpui-shell call sites + jupyter      |
+| private_temp  | ../gpui-privatetemp  | gpui-privatetemp  | ide-core module + 20 consumers           |
+| xcode sigterm | ../gpui-xcodesigterm | gpui-xcodesigterm | ide-run/src/xcode.rs test only           |
+| csv cell edit | ../gpui-csvcell      | gpui-csvcell      | database/csv_view.rs (+csv.rs if forced) |
+| db tree rows  | ../gpui-dbtree       | gpui-dbtree       | database/tree.rs, objects.rs             |
+
+ambient fix closes the last known crash class: 9 sites where an op
+body needs an ambient reactor but the shell polls it on the GPUI
+executor (vcs_remote, vcs_operation, vcs_update_branches,
+debug_heap_capture, debug_heap_open, debug_fetch_source,
+notebook_restart, notebook_interrupt, notebook_variables). Audit:
+~/.jcode/scratch/w45/ambient-audit.md.
+
+private_temp ports c4b2d24d7 (the 97-line `ide_core::private_temp`
+module plus 23 production call sites); it also removes the d5b6ee78c
+`std::env::temp_dir().join("openidea-claude")` workaround, which existed
+only because the module was missing.
+
+xcode sigterm ports f2c2b11d5's wider budget (20s deadline, 10s margin)
+to the existing stub test, which had no recorded pass and was the
+standing Gate24 flake risk.
+
+csv cell edit ports 7002ae96f (editing in the CSV data view); db tree
+rows ports 0e9cabce9 (alphabetical data sources) and 1f4a757aa (drop
+exactly the confirmed databases).
+
+## Gate24 (rewritten for this port)
+
+Runbook: ~/.jcode/scratch/w45/gate24-runbook.md. Two steps are new and
+not in CI: **pnpm build** (bundling; the wave-32 turnRail CSS defect
+survived typecheck and vitest and only failed here) and the **GPUI
+boot smoke** (124 = alive, 134 = abort on boot).
+
+Frontend steps already run clean on the wave-34 tip. The Rust battery
+waits for the wave-35 merges so it runs once on the final tree.
+
+## Why gates missed both boot defects (Gate24 additions, standing lessons)
 
 - No gate step launches the app. All steps are static (fmt, clippy,
   nextest, typecheck, vitest, locale, bindings). The gate "uitest" hits
@@ -73,19 +129,17 @@ exit 124 survival, not 134 abort). Evidence in
 
 ## Next steps (in order)
 
-1. Boot-smoke pass on the fixed release binary (in flight at writing).
-2. Commit the boot fixes (descriptive titles, 8bccc4a06 precedent; no
-   TS origin carries these subjects) + this status fold + docs removal.
-3. Gate24 on the local tip (add the two steps above; runbook base:
-   ~/.jcode/scratch/w39/gate23-runbook.md, baselines: nextest 11036+/11033,
-   vitest 21473+, locale 82/9/0, bindings idempotent at tip).
-4. Gate-green push of 70613a758 + 26c047477 + boot fixes to origin/gpui.
-5. Census20/triage20 inputs: c4b2d24d7 private_temp gap as own lane
-   (ide_core::private_temp 97-line module never landed; BL214/BL215
-   ADAPTED fallbacks cite d5b6ee78c); xcode-sigterm idle-watch still
-   polling (no pass record anywhere, log
-   ~/.jcode/scratch/w40/xcode-sigterm-idle-rerun.log); TS-tip
-   CsvEditor/DataView ahead-of-port cluster candidates.
+1. Wave-35 lane reports -> fresh-context verify per lane -> serial
+   `--no-ff` merges (ambient fix first: it is the crash-class fix).
+2. Gate24 full battery on the merged tip, including the two new steps.
+3. Gate-green push of 1e8408159 + wave-35 to origin/gpui.
+4. census20/triage20 for wave-36: inputs in
+   ~/.jcode/scratch/w45/census20-inputs.md (private_temp now owned by
+   wave-35; remaining PORTABLE items: CSV table search aad1588d5,
+   grid font size 5129c45c0, JetBrains data-source import 122ddb349,
+   editor-scheme grid colours 7cbd61965, output-log selector f7975431c;
+   NEEDS-DECISION: csv.worker.ts large-file parsing, port-only
+   openidea-* temp users, DataView Aggregates surface).
 
 ## Standing rules reminders
 
