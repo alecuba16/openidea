@@ -184,15 +184,30 @@ follow-up fixes (activity strip CSS, swarm selector, gate status),
 - Test-harness pattern to watch in review: globals registered manually
   in every harness hide production registration-order defects.
 
+## Wave-36 in flight (2026-12-12 23:55 UTC)
+
+Four lanes on separate worktrees from a11ac5d07, disjoint files:
+
+| Lane         | Worktree          | Branch             | Origins                         |
+| ------------ | ----------------- | ------------------ | ------------------------------- |
+| csv search   | ../gpui-csvsearch | gpui-w36-csvsearch | aad1588d5 + 1db5da346/f25ea998b |
+| grid font    | ../gpui-gridfont  | gpui-w36-gridfont  | 5129c45c0                       |
+| db import    | ../gpui-dbimport  | gpui-w36-dbimport  | 122ddb349                       |
+| grid colours | ../gpui-griddiff  | gpui-w36-griddiff  | 7cbd61965 + f7975431c           |
+
+The wave rule this time is scope honesty over coverage: a lane that cannot
+port a feature whole must port the complete coherent part and report the
+rest as blocked. The db import lane carries that instruction explicitly
+because it maps a foreign IDE's format into the port's model.
+
 ## Next steps (in order)
 
-1. Wave-36 from the census20 inputs: CSV table search (aad1588d5 +
-   1db5da346/f25ea998b), grid at the editor's font size (5129c45c0),
-   JetBrains data-source import (122ddb349), editor-scheme grid
-   colours (7cbd61965), output-log selector (f7975431c).
-2. Needs a decision first: `csv.worker.ts` large-file parsing,
-   DataView Aggregates surface, port-only `openidea-*` temp users.
-3. Standing gate lesson from this wave: `CI=1` cannot be used for
+1. Wave-36 lane reports -> verify -> serial `--no-ff` merges.
+2. Gate24 on the merged tree (runbook: ~/.jcode/scratch/w45/gate24-runbook.md;
+   two port-specific steps: `pnpm build` and the 124-vs-134 boot smoke).
+3. Needs a decision: `csv.worker.ts` large-file parsing, DataView
+   Aggregates surface, port-only `openidea-*` temp users.
+4. Standing gate lesson from this wave: `CI=1` cannot be used for
    nextest here (it demands svnserve/dotnet), and the workspace suite
    has a load-dependent flake carousel that must be adjudicated by
    isolation, not counted.
