@@ -64,7 +64,6 @@ import { useCommit } from "../commitStore";
 import type { FileStatus } from "@/bindings";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { useProject } from "@/platform/project";
-import type { FileStatus } from "@/bindings";
 import { useVcs } from "../store";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { setContext } from "@/platform/context";

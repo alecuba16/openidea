@@ -14,11 +14,6 @@ fn export_bindings() {
 /// whether it is in `bindings.ts`, and how Tauri runs it. A change to any of these shows up in
 /// this file's diff.
 ///
-/// Intentional port divergences from the TS desktop (do not "fix" to `desktop` in a regen):
-/// `mobile_pair`, `mobile_cancel_pairing`, `mobile_devices`, `mobile_device_remove` and
-/// `project_trust_add_location` are hosted on the project host rather than the desktop
-/// (BL144/BL159R hosting decision), and `web_server_start/status/stop` are port-only
-/// commands that TS removed but the port keeps (BL146 hosting).
 #[test]
 fn export_command_snapshot() {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/commands.snap");

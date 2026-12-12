@@ -14,7 +14,6 @@ import {
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
-import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { appendGeneratedRequests } from "../generatedRequests";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
