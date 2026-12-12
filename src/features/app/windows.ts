@@ -448,20 +448,17 @@ async function showLaunchedTask(task: string): Promise<void> {
 }
 
 /**
- * `openidea diff a.txt b.txt`: the two files side by side in the diff viewer (both editable).
+ * `openidea diff a.txt b.txt [base.txt]`: the two files side by side in the diff viewer (both
  * Without a project or LightEdit session the right file opens one first, like a launched file does.
  */
-async function openCliDiff(diff: { left: string; right: string }): Promise<void> {
+async function openCliDiff(diff: { left: string; right: string; base?: string | null }): Promise<void> {
   const s = useProject.getState();
   if (!s.project && !s.lightEdit) await openLightEdit(diff.right).catch(() => {});
   const [{ openVcsDiff }, { compareFilesData }] = await Promise.all([
     import("@/features/vcs/diffInput"),
     import("@/features/vcs/compareData"),
   ]);
-  await openVcsDiff({
-    ...compareFilesData(diff.left, diff.right),
-    swappable: true,
-  });
+  await openVcsDiff({ ...compareFilesData(diff.left, diff.right, diff.base ?? undefined), swappable: !diff.base });
 }
 
 /** Closes the project tabs on `side` of the `arg` tab (default: the current one), keeping that tab. */
