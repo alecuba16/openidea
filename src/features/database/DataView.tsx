@@ -179,6 +179,7 @@ export interface DataViewProps extends Pick<
   | "rowState"
   | "isModified"
   | "editable"
+  | "plainText"
   | "onEdit"
   | "onResetCell"
   | "driver"
@@ -346,6 +347,7 @@ export function DataView(props: DataViewProps) {
             rowState={props.rowState && ((r) => props.rowState!(at(r)))}
             isModified={props.isModified && ((r, c) => props.isModified!(at(r), c))}
             editable={props.editable}
+            plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
