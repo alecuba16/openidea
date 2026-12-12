@@ -5960,5 +5960,20 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Pas encore enregistrée : tant qu'aucune toolchain n'est modifiée ou ajoutée, les outils trouvés dans le PATH sont utilisés.",
   "Compare Value with Clipboard": "Comparer la valeur avec le presse-papiers",
   "Cannot compare the value": "Impossible de comparer la valeur",
-  "The clipboard could not be read": "Impossible de lire le presse-papiers"
+  "The clipboard could not be read": "Impossible de lire le presse-papiers",
+  "Compare Structure…": "Comparer la structure…",
+  "Database…": "Base de données…",
+  "Diagrams": "Diagrammes",
+  "Export with 'mysqldump'…": "Exporter avec 'mysqldump'…",
+  "Export with 'pg_dump'…": "Exporter avec 'pg_dump'…",
+  "Introspect All Databases": "Introspecter toutes les bases de données",
+  "Query Workspace": "Espace de travail de requêtes",
+  "Restore with 'mysql'…": "Restaurer avec 'mysql'…",
+  "Restore with 'pg_restore'/'psql'…": "Restaurer avec 'pg_restore'/'psql'…",
+  "Schema…": "Schéma…",
+  "Separate Procedures and Functions": "Séparer procédures et fonctions",
+  "Show Diagram": "Afficher le diagramme",
+  "Show Diagram Popup": "Afficher le diagramme en fenêtre contextuelle",
+  "Workspace Settings…": "Paramètres de l'espace de travail…",
+  "Showing the first {limit} of {total} tables in the diagram": "Affichage des {limit} premières tables sur {total} dans le diagramme"
 }
