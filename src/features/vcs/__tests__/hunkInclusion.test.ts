@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 async function open(_unified = false) {
-  const extensions = inclusionGutter(path, "one\ntwo\n");
+  const extensions = inclusionGutter(path, "one\ntwo\n", () => {});
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({ doc: "one\ntwo\nadded\n", extensions }),
