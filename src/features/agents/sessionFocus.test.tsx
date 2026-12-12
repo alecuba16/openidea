@@ -23,7 +23,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentCommands: () => ok([]),
     agentHistory: () => ok([]),
     agentSchedules: () => ok([]),
-    recentProjects: () => ok([]),
+    recentProjects: () => Promise.resolve([]),
     vcsBranchInfo: () => ok({ head: "main" }),
     vcsBranches: () => ok([]),
   },
