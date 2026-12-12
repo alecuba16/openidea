@@ -198,7 +198,14 @@ mod tests {
 
     #[test]
     fn wildcard_patterns_match_like_file_types() {
-        assert!(associated_application(Path::new("/a/b/data.XLSX"), &["*.xlsx".into()]));
+        // Windows and macOS match case-insensitively, Linux verbatim (fileKinds.ts:55).
+        let (upper, lower) = if cfg!(target_os = "linux") {
+            ("/a/b/data.xlsx", "/a/b/data.xlsx")
+        } else {
+            ("/a/b/data.XLSX", "/a/b/data.xlsx")
+        };
+        assert!(associated_application(Path::new(upper), &["*.xlsx".into()]));
+        assert!(associated_application(Path::new(lower), &["*.xlsx".into()]));
         assert!(associated_application(Path::new("/a/b/?eadme.md"), &["?eadme.md".into()]));
         assert!(!associated_application(Path::new("/a/b/myxlsx"), &["*.xlsx".into()]));
         assert!(!associated_application(Path::new("/a/b/a.xlsx.bak"), &["*.xlsx".into()]));
