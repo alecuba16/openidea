@@ -511,7 +511,6 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
-
 // jdtls never rebinds a file opened before the Maven import to the imported project: its
 // changes drop and its diagnostics go stale. ServiceReady reopens the open Java files.
 #[tokio::test(flavor = "multi_thread")]
@@ -534,7 +533,6 @@ async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
     assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
     h.mgr.shutdown_all().await;
 }
-
 
 #[tokio::test(flavor = "multi_thread")]
 async fn project_reload_reimports_on_jdtls_and_java_analyzer() {
