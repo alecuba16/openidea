@@ -9075,6 +9075,8 @@
   ". A member there works in a copy of its branch; its commits come back here.": ". A member there works in a copy of its branch; its commits come back here.",
   "Member Models": "Member Models",
   "Members at once": "Members at once",
+  "Remote repository path": "Remote repository path",
+  "Optional path to an existing Git clone on this machine. Reuses its Git history so only new commits are transferred.": "Optional path to an existing Git clone on this machine. Reuses its Git history so only new commits are transferred.",
   "Agents": "Agents",
   "Check Agents": "Check Agents",
   "No agent found": "No agent found",
