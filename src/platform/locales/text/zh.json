@@ -1,6 +1,6 @@
 {
   "This view is read-only": "此视图为只读",
-  "Select two or three files to compare": "\u9009\u62e9\u4e24\u4e2a\u6216\u4e09\u4e2a\u8981\u6bd4\u8f83\u7684\u6587\u4ef6",
+  "Select two or three files to compare": "选择两个或三个要比较的文件",
   "1": "1",
   "2": "2",
   "3": "3",
@@ -13824,5 +13824,9 @@
   "{label} · {free} of {parallel} free": "{label} · {parallel} 个位置中空闲 {free} 个",
   "Assignments": "任务分工",
   "No tracked tasks yet.": "尚无已登记的任务。",
-  "The team": "团队"
+  "The team": "团队",
+  "Response handler error": "响应处理脚本出错",
+  "HTTP test failed": "HTTP 测试失败",
+  "{count} HTTP tests failed": "{count} 项 HTTP 测试失败",
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
 }

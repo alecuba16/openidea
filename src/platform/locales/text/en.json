@@ -9289,5 +9289,10 @@
   "{label} · {free} of {parallel} free": "{label} · {free} of {parallel} free",
   "Assignments": "Assignments",
   "No tracked tasks yet.": "No tracked tasks yet.",
-  "The team": "The team"
+  "The team": "The team",
+  "Response handler error": "Response handler error",
+  "HTTP test failed": "HTTP test failed",
+  "{count} HTTP tests failed": "{count} HTTP tests failed",
+  "Tests ({passed}/{total})": "Tests ({passed}/{total})",
+  "Passed": "Passed"
 }

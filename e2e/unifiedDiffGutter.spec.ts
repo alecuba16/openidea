@@ -23,7 +23,7 @@ async function openDiff(page: Page, left: string, right: string, options: Record
 
 async function rowNumbers(page: Page, text: string, deleted = false) {
   return page
-    .locator(deleted ? ".cm-deletedLine" : ".cm-line")
+    .locator(deleted ? ".cm-diffChunkRows-deleted > .cm-diffChunkRow" : ".cm-line")
     .filter({ hasText: text })
     .evaluate((row) => {
       const top = row.getBoundingClientRect().top;
@@ -58,7 +58,9 @@ test("Unified Diff keeps original and modified numbers aligned with wrapped and 
     await expect.poll(() => rowNumbers(page, "Report totals")).toEqual(["4", "3"]);
   }
 
-  const removed = page.locator(".cm-deletedLine").filter({ hasText: "Obsolete settlement rule" });
+  const removed = page
+    .locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow")
+    .filter({ hasText: "Obsolete settlement rule" });
   const lineHeight = await removed.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
   expect((await removed.boundingBox())!.height).toBeGreaterThan(lineHeight * 2);
   await toolbar.getByRole("button", { name: "Next Difference", exact: true }).click();
@@ -82,7 +84,9 @@ test("Unified Diff numbers account for ignored empty lines and a removal at EOF 
 test("Unified Diff follows vertical scrolling inside one large removal", async ({ workbench: page }) => {
   const removed = Array.from({ length: 250 }, (_, i) => `Retired workflow ${i + 1}.`);
   await openDiff(page, ["Start batch", ...removed, "Finish batch"].join("\n"), "Start batch\nFinish batch");
-  const target = page.locator(".cm-deletedLine").filter({ hasText: "Retired workflow 229." });
+  const target = page
+    .locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow")
+    .filter({ hasText: "Retired workflow 229." });
   await target.scrollIntoViewIfNeeded();
   await expect.poll(() => rowNumbers(page, "Retired workflow 229.", true)).toEqual(["230", null]);
 });
@@ -107,7 +111,8 @@ test("unified Revert stays beside the first displayed row and outside a dragged 
   const editor = page.locator(".cm-editor:visible");
   const buttons = editor.locator(".cm-gutter").getByRole("button", { name: "Revert", exact: true });
   await expect(buttons).toHaveCount(3);
-  const row = (value: string) => editor.locator(".cm-line, .cm-deletedLine").getByText(value, { exact: true });
+  const row = (value: string) =>
+    editor.locator(".cm-line, .cm-diffChunkRows-deleted > .cm-diffChunkRow").getByText(value, { exact: true });
   for (const [i, value] of ["inserted value", "old value", "deleted value"].entries()) {
     await expect
       .poll(async () => {
