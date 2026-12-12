@@ -2912,14 +2912,14 @@ web = "web/view.html"
         let when = source.replace("height = 20", "height = 20\nwhen = \"plugin.progress-bar.showing\"");
         assert_eq!(check(&when).unwrap().json["when"], "plugin.progress-bar.showing");
         let with_surfaces = |list: &str| source.replace("height = 20", &format!("height = 20\nsurfaces = {list}"));
-        let explicit_status_bar = with_surfaces(r#"[\"status-bar\"]"#);
+        let explicit_status_bar = with_surfaces(r#"["status-bar"]"#);
         assert_eq!(check(&explicit_status_bar).unwrap().json["surfaces"], serde_json::json!(["status-bar"]));
         for (bad, error) in [
             (with_surfaces("[]"), "`surfaces` must be"),
-            (with_surfaces(r#"[\"status-bar\", \"status-bar\"]"#), "`surfaces` must be"),
-            (with_surfaces(r#"[\"project-opening\"]"#), "project-opening"),
-            (with_surfaces(r#"[\"status-bar\", \"settings-loading\"]"#), "settings-loading"),
-            (with_surfaces(r#"[\"status-bar\", \"modal\"]"#), "unknown variant `modal`"),
+            (with_surfaces(r#"["status-bar", "status-bar"]"#), "`surfaces` must be"),
+            (with_surfaces(r#"["project-opening"]"#), "project-opening"),
+            (with_surfaces(r#"["status-bar", "settings-loading"]"#), "settings-loading"),
+            (with_surfaces(r#"["status-bar", "modal"]"#), "unknown variant `modal`"),
             (format!("{source}\n[[contributes.views]]\nid = \"probe\"\ntitle = \"Probe\"\n"), "same id"),
             (format!("{source}\n[[contributes.webTabs]]\nid = \"probe\"\n"), "same id"),
             (source.replace("^1.23", "^1.22"), "1.23"),
@@ -2930,7 +2930,7 @@ web = "web/view.html"
             (source.replace("height = 20", "height = 20\nwhen = \"a &&\""), "when"),
             (source.replace("height = 20", "height = 20\ninteractive = true"), "interactive"),
             (source.replace("web/index.html", "web/missing.html"), "no such file"),
-            (source.replace(r#"id = \"probe\""#, r#"id = \"Pro Be\""#), "id"),
+            (source.replace(r#"id = "probe""#, r#"id = "Pro Be""#), "id"),
         ] {
             let err = check(&bad).unwrap_err();
             assert!(err.contains(error), "{bad}\n→ {err}");
