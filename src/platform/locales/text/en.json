@@ -1,4 +1,5 @@
 {
+  "This view is read-only": "This view is read-only",
   "Select two or three files to compare": "Select two or three files to compare",
   "Include file in commit": "Include file in commit",
   ", {count} included": ", {count} included",

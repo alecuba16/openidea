@@ -33,7 +33,14 @@ import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
-import { fixRuffDocument, formatAttachedDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
+import {
+  fixRuffDocument,
+  formatAsFile,
+  formatAttachedDocument,
+  formatDocument,
+  reformatDialog,
+  type FormatResult,
+} from "./format";
 import { showHint } from "./hint";
 import {
   refactorThis,
@@ -379,9 +386,17 @@ export function registerLspActions(): () => void {
     editorAction("code.applyQuickFix", "Apply Quick Fix", "Code", applyQuickFix, {
       keywords: ["fix error", "problem", "lightbulb"],
     }),
-    editorAction("code.reformat", "Reformat Code", "Code", reformat, {
-      keywords: ["format", "prettier"],
-    }),
+    // Also in a diff or a preview (Find in Files): the editable side of a file, and a merge result,
+    // which is formatted as the file it will be. On a read-only side it says so instead of doing nothing.
+    alsoInDiff(
+      editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
+      (view) => {
+        const doc = docOf(view);
+        const editable = doc ? !doc.readOnly : !view.state.readOnly && view.state.facet(formatAsFile) !== null;
+        return editable ? reformat(view) : showHint(view, "This view is read-only");
+      },
+      () => true,
+    ),
     editorAction(
       "code.reformatWithPrettier",
       "Reformat with Prettier",
