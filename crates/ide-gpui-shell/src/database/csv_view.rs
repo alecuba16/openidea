@@ -8,13 +8,17 @@
 //! editor buffer (applyCsvChange's `Change` list, back to front, each an
 //! Atomic replace like the color picker's commit).
 //!
-//! Honest gaps, stated like svg.rs: the TS table searches itself
-//! (csvSearches / useCsvLastSearch, a Find bar over the table) and parses
-//! large files in csv.worker.ts; the port parses inline (the honest
-//! fallback the TS keeps for worker failure) and Find stays the text
-//! editor's. Cell editing (DataView's onEdit) rides the same
-//! csv_field_range seam: the grid's in-place editor commits through
-//! edit_cell, one undoable change per field like the menus.
+//! Honest gaps, stated like svg.rs: the TS table parses large files
+//! in csv.worker.ts; the port parses inline (the honest fallback the
+//! TS keeps for worker failure). Its own search - the Find bar over
+//! the table (aad1588d5), kept per file by 1db5da346's csvSearches /
+//! useCsvLastSearch - is ported here over the shared console bar
+//! (console_find.rs), whose Filter rows checkbox and Alt+C/W/X, F3
+//! arms stay that bar's own stated gaps; the Data tab claims
+//! find.inFile in the shell (the markdown preview's claim shape). Cell
+//! editing (DataView's onEdit) rides the same csv_field_range seam:
+//! the grid's in-place editor commits through edit_cell, one undoable
+//! change per field like the menus.
 
 use super::csv::{
     Change, csv_add_column, csv_add_row, csv_delete_columns, csv_delete_rows, csv_field, csv_field_range,
@@ -22,18 +26,111 @@ use super::csv::{
 };
 use super::grid::GridModel;
 use super::model::{Column, GridData};
+use crate::console_find::{
+    self as consolefind, ConsoleFind, FindBarHandlers, FindBarSnapshot, FindOptions, FindToggle,
+};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::table::TableEvent;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, EventEmitter, FocusHandle, Focusable, ParentElement, Render, Styled, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, ParentElement, Render, Styled, Window, div,
+    px,
+};
 use ide_gpui::platform::i18n;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// The table search's accessible name (DataView.tsx's GridSearchBar
+/// aria-label, the TS's exact wording).
+const CSV_FIND_LABEL: &str = "Search in results";
+
+/// csv_cell_matcher + findCells (resultView.ts:400-446) over the table
+/// the grid shows: one matcher per option set, the cells it hits in
+/// row-major display order. The header record never shows (parseCsv
+/// moves it into `columns`), so the search covers `table.rows` only,
+/// the same `value` the TS passes its DataView.
+struct CsvCellMatches {
+    /// (row, col) of each hit, row-major (display order).
+    cells: Vec<(usize, usize)>,
+    /// The query is an invalid regular expression.
+    invalid: bool,
+}
+
+/// cellMatcher's cell test (resultView.ts:400-429): the plain query
+/// is substring-folded, the regex one compiled, `None` on a bad
+/// pattern; whole words add the WORD_CHAR bounds around the hit.
+#[allow(clippy::type_complexity)]
+fn cell_matcher(query: &str, options: FindOptions) -> Option<Box<dyn Fn(&str) -> bool + '_>> {
+    if query.is_empty() {
+        return None;
+    }
+    if !options.regex {
+        let sensitive = options.case_sensitive;
+        let needle: Vec<char> = if sensitive {
+            query.chars().collect()
+        } else {
+            query.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+        };
+        let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+        return Some(Box::new(move |text: &str| {
+            let hay: Vec<char> = if sensitive { text.chars().collect() } else { text.chars().map(fold).collect() };
+            if needle.is_empty() || hay.len() < needle.len() {
+                return false;
+            }
+            (0..=hay.len() - needle.len()).any(|i| (0..needle.len()).all(|k| hay[i + k] == needle[k]))
+        }));
+    }
+    let mut builder = regex::RegexBuilder::new(query);
+    builder.case_insensitive(!options.case_sensitive).unicode(true);
+    let re = builder.build().ok()?;
+    // Words (resultView.ts:427): no word character on either side of
+    // the first hit, the TS's WORD_CHAR test.
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    Some(Box::new(move |text: &str| {
+        let Some(found) = re.find(text) else { return false };
+        if !options.whole_word {
+            return true;
+        }
+        let before = text[..found.start()].chars().next_back().is_some_and(is_word);
+        let after = text[found.end()..].chars().next().is_some_and(is_word);
+        !before && !after
+    }))
+}
+
+/// findCells (resultView.ts:431-446): the cells matching `query`,
+/// row-major over the table the grid shows; an empty query matches
+/// nothing without the `invalid` flag, a bad regex sets it and matches
+/// nothing (cellMatcher's null / "invalid" arms).
+fn cell_matches(table: &super::csv::CsvTable, query: &str, options: FindOptions) -> CsvCellMatches {
+    if query.is_empty() {
+        return CsvCellMatches { cells: Vec::new(), invalid: false };
+    }
+    if options.regex {
+        let mut builder = regex::RegexBuilder::new(query);
+        builder.case_insensitive(!options.case_sensitive).unicode(true);
+        if builder.build().is_err() {
+            return CsvCellMatches { cells: Vec::new(), invalid: true };
+        }
+    }
+    let Some(test) = cell_matcher(query, options) else {
+        return CsvCellMatches { cells: Vec::new(), invalid: false };
+    };
+    let mut cells = Vec::new();
+    for (row, record) in table.rows.iter().enumerate() {
+        for (col, value) in record.iter().enumerate() {
+            if test(value) {
+                cells.push((row, col));
+            }
+        }
+    }
+    CsvCellMatches { cells, invalid: false }
+}
 
 /// CsvModes.ts:4 `CsvMode`: the view a CSV tab shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +212,50 @@ impl CsvModes {
     }
 }
 
+/// One file's kept search (csvModes.ts's `useCsvSearches` entry: the
+/// bar's shown flag, query, options and cursor).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedCsvSearch {
+    pub open: bool,
+    pub query: String,
+    pub options: FindOptions,
+    pub current: usize,
+}
+
+/// csvModes.ts:39 `useCsvSearches` + :42 `useCsvLastSearch`: each
+/// CSV file's search kept while its tab is in the background, and the
+/// last search of any file, which a file whose bar opens for the
+/// first time starts from (as an editor's Find does).
+#[derive(Default)]
+pub struct CsvSearches {
+    by_path: HashMap<String, SavedCsvSearch>,
+    last: Option<SavedCsvSearch>,
+}
+
+impl CsvSearches {
+    /// A pane's saved search: the file's own, else the last one of any
+    /// file (keepSearch's useCsvLastSearch seed on first open).
+    pub fn saved(&self, path: &str) -> Option<&SavedCsvSearch> {
+        self.by_path.get(path).or(self.last.as_ref())
+    }
+
+    /// keepSearch: the file's search moves and a non-empty query
+    /// becomes the last one, its cursor reset (useCsvLastSearch's
+    /// `current: 0`).
+    pub fn keep(&mut self, path: &str, search: SavedCsvSearch) {
+        if !search.query.is_empty() {
+            self.last = Some(SavedCsvSearch { current: 0, ..search.clone() });
+        }
+        self.by_path.insert(path.to_string(), search);
+    }
+
+    /// A pane's live search (DataViewProps's `search` prop): the
+    /// shell folds it into the store on every change.
+    pub fn search_of(&self, path: &str, live: &SavedCsvSearch) -> SavedCsvSearch {
+        self.by_path.get(path).cloned().unwrap_or_else(|| live.clone())
+    }
+}
+
 /// What the pane asks the shell to do with the editor buffer: the change
 /// list of one menu action (applyCsvChange's input), applied back to
 /// front so earlier offsets stay valid.
@@ -123,6 +264,9 @@ pub enum CsvPaneEvent {
     /// applyCsvChange into the editor buffer (CsvData's `change`
     /// dispatches `view.dispatch({ changes })`).
     ApplyChanges(Vec<Change>),
+    /// keepSearch into the shell's store (csvModes.ts:33): the pane's
+    /// search moved, so the file keeps it across tab switches.
+    SearchChanged(SavedCsvSearch),
 }
 
 /// CsvData's surface: the toolbar (Add Row, the header checkbox, the
@@ -146,6 +290,14 @@ pub struct CsvPane {
     /// The pane's current text: the shell feeds the live editor text
     /// (csvLive's bump), and the grid re-parses when it moves.
     text: String,
+    /// The table's own find (CsvData's searchOpen/search state over the
+    /// shared bar): separate from the text editor's find, as the TS's
+    /// is.
+    find: ConsoleFind,
+    /// The bar's query field (the findInput ref).
+    find_input: Option<Entity<InputState>>,
+    /// One tab stop shared by the bar's icon buttons.
+    find_button_focus: FocusHandle,
 }
 
 impl EventEmitter<CsvPaneEvent> for CsvPane {}
@@ -159,7 +311,18 @@ impl Focusable for CsvPane {
 impl CsvPane {
     /// CsvData's mount: the first parse of the file's text, the grid the
     /// result grid's own reader fills (DataView over parseCsv's table).
-    pub fn new(path: PathBuf, text: String, editable: bool, cx: &mut Context<Self>) -> Self {
+    /// `saved` seeds the search: the file's kept one, else the last of
+    /// any file (useCsvSearches / useCsvLastSearch).
+    pub fn new(
+        path: PathBuf,
+        text: String,
+        editable: bool,
+        saved: Option<SavedCsvSearch>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let saved = saved.unwrap_or_default();
+        let find =
+            ConsoleFind { open: false, query: saved.query.clone(), options: saved.options, active: saved.current };
         Self {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             path,
@@ -168,6 +331,9 @@ impl CsvPane {
             header_override: None,
             editable,
             text,
+            find,
+            find_input: None,
+            find_button_focus: cx.focus_handle(),
         }
     }
 
@@ -183,6 +349,132 @@ impl CsvPane {
 
     pub fn editable(&self) -> bool {
         self.editable
+    }
+
+    /// The table's current scan (the `matches` memo over findCells): the
+    /// cells the query hits, plus the invalid flag for the counter.
+    fn cell_matches(&self) -> CsvCellMatches {
+        if !self.find.open {
+            return CsvCellMatches { cells: Vec::new(), invalid: false };
+        }
+        cell_matches(&self.table(), &self.find.query, self.find.options)
+    }
+
+    /// searchOpen (useCsvSearches's `open`): whether the bar shows.
+    pub fn find_open(&self) -> bool {
+        self.find.open
+    }
+
+    /// The pane's search as the shell keeps it (keepSearch's `next`).
+    pub fn saved_search(&self) -> SavedCsvSearch {
+        SavedCsvSearch {
+            open: self.find.open,
+            query: self.find.query.clone(),
+            options: self.find.options,
+            current: self.find.active,
+        }
+    }
+
+    /// keepSearch: the shell folds the pane's search into its store on
+    /// every change (csvModes.ts:33-38).
+    fn keep_search(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CsvPaneEvent::SearchChanged(self.saved_search()));
+    }
+
+    /// openSearch (DataView.tsx:311): the bar opens over the current
+    /// matches and the query field takes the focus (searchInput's
+    /// focus + select).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.open();
+        self.mount_find_input(window, cx);
+        self.reveal_current(cx);
+        self.keep_search(cx);
+        let focus = self.find_input.as_ref().unwrap().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// The query field mounts with the bar (InputState needs a
+    /// `&mut Window`, which the pane mount lacks) and keeps whatever
+    /// the saved search seeded, so a reopened bar shows the old query
+    /// (useCsvSearches's seeded value).
+    fn mount_find_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_input.is_some() {
+            return;
+        }
+        let query = self.find.query.clone();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(i18n::text_catalogs(cx).tx(CSV_FIND_LABEL, &[]));
+            state.set_value(query, window, cx);
+            state
+        });
+        // GridSearchBar's onChange: the query re-scans from the top
+        // (changeQuery's current: 0).
+        cx.subscribe(&input, |pane, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let Some(input) = pane.find_input.clone() else { return };
+                let query = input.read(cx).value().to_string();
+                pane.set_find_query(query, cx);
+            }
+        })
+        .detach();
+        self.find_input = Some(input);
+    }
+
+    /// onClose (GridSearchBar's Close): the bar goes, the pane root
+    /// takes the focus back.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.close();
+        self.keep_search(cx);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// The shared bar's close without a Window (on_close's Rc closure
+    /// only gets an App): the run pane's reclose_find shape.
+    fn reclose_find(&mut self, cx: &mut Context<Self>) {
+        self.find.close();
+        self.keep_search(cx);
+        cx.notify();
+    }
+
+    /// GridSearchBar's onChange({ query }): a new query restarts from the
+    /// top (changeQuery's current: 0) and the first match selects.
+    fn set_find_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.find.set_query(query);
+        self.reveal_current(cx);
+        self.keep_search(cx);
+        cx.notify();
+    }
+
+    /// A bar toggle (GridSearchBar's onChange({ options })): the flipped
+    /// option restarts the walk the same way.
+    fn toggle_find(&mut self, which: FindToggle, cx: &mut Context<Self>) {
+        self.find.toggle(which);
+        self.reveal_current(cx);
+        self.keep_search(cx);
+        cx.notify();
+    }
+
+    /// step (DataView.tsx:298): the cursor wraps through the match
+    /// count and the current match's cell selects and scrolls into
+    /// view (Grid.tsx:284-293's currentMatch effect).
+    pub fn step_find(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let count = self.cell_matches().cells.len();
+        self.find.step(delta, count);
+        self.reveal_current(cx);
+        self.keep_search(cx);
+        cx.notify();
+    }
+
+    /// The current match's reveal: the grid selects the cell and scrolls
+    /// to it, as the TS grid's currentMatch effect does.
+    fn reveal_current(&mut self, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid.clone() else { return };
+        let found = self.cell_matches();
+        let Some(active) = self.find.active_index(found.cells.len()) else { return };
+        let (row, col) = found.cells[active];
+        grid.update(cx, |m, _| m.click_cell(row, col, false));
     }
 
     /// The file's table (the worker's parseCsv, inline here).
@@ -492,13 +784,68 @@ impl Render for CsvPane {
             .flex_1()
             .min_h_0()
             .child(toolbar)
+            .children(self.find_bar(cx))
             .child(body)
+    }
+}
+
+impl CsvPane {
+    /// GridSearchBar (DataView.tsx:344-361): the shared find bar over
+    /// the table, rendered above the grid while the search is open.
+    fn find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.find.open {
+            return None;
+        }
+        let found = self.cell_matches();
+        let snapshot = FindBarSnapshot {
+            options: self.find.options,
+            count: found.cells.len(),
+            active: self.find.active_index(found.cells.len()),
+            overflow: false,
+            invalid: found.invalid,
+        };
+        let theme = self.theme.clone();
+        let tx = i18n::text_catalogs(cx);
+        let input = self.find_input.clone()?;
+        let button_focus = self.find_button_focus.clone();
+        let weak = cx.weak_entity();
+        Some(consolefind::render_find_bar(
+            "csv-find-bar",
+            CSV_FIND_LABEL,
+            &input,
+            &button_focus,
+            &snapshot,
+            FindBarHandlers {
+                on_toggle: {
+                    let weak = weak.clone();
+                    Rc::new(move |which: FindToggle, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.toggle_find(which, cx));
+                    })
+                },
+                on_step: {
+                    let weak = weak.clone();
+                    Rc::new(move |delta: i32, cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.step_find(delta, cx));
+                    })
+                },
+                on_close: {
+                    let weak = weak.clone();
+                    Rc::new(move |cx: &mut App| {
+                        let _ = weak.update(cx, |pane, cx| pane.reclose_find(cx));
+                    })
+                },
+            },
+            &theme,
+            tx,
+            cx,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::console_find::DEFAULT_FIND_OPTIONS;
     use crate::database::csv::is_csv_path;
 
     // csvModes.ts:16 initialCsvMode: "data" only when stored, else Text.
@@ -581,6 +928,79 @@ mod tests {
         assert_eq!(super::super::csv::apply_csv_change(text, &add_col), "a,b,C3\n1,2,\n");
         let del_col = csv_delete_columns(text, ',', &[1]);
         assert_eq!(super::super::csv::apply_csv_change(text, &del_col), "a\n1\n");
+    }
+
+    // cellMatcher + findCells (resultView.ts:400-446): plain folding,
+    // case sensitivity, whole words, regex, the invalid arm, the empty
+    // query; row-major order and the header record staying out.
+    #[test]
+    fn cell_matches_fold_case_and_bound_words_like_the_ts() {
+        let table = parse_csv("name,city\nZhang Wei,Beijing\nLi Na,Shanghai\n", "x.csv", None);
+        let found = cell_matches(&table, "shang", DEFAULT_FIND_OPTIONS);
+        assert_eq!(found.cells, vec![(1, 1)]);
+        assert!(!found.invalid);
+
+        let case = FindOptions { case_sensitive: true, ..DEFAULT_FIND_OPTIONS };
+        assert!(cell_matches(&table, "shang", case).cells.is_empty());
+
+        let word = FindOptions { whole_word: true, ..DEFAULT_FIND_OPTIONS };
+        // Some(true): the header record moves into `columns`, so rows
+        // are the data rows only.
+        let nums = parse_csv("v\n2.5\n215\n", "x.csv", Some(true));
+        assert_eq!(cell_matches(&nums, "2.5", word).cells, vec![(0, 0)]);
+
+        let re = FindOptions { regex: true, ..DEFAULT_FIND_OPTIONS };
+        assert_eq!(cell_matches(&table, "^Li", re).cells, vec![(1, 0)]);
+        assert!(cell_matches(&table, "(", re).invalid);
+        assert!(cell_matches(&table, "(", re).cells.is_empty());
+
+        // The header record never shows: a query only it would hit finds nothing.
+        assert_eq!(cell_matches(&table, "name", DEFAULT_FIND_OPTIONS).cells, Vec::<(usize, usize)>::new());
+        assert_eq!(cell_matches(&table, "", DEFAULT_FIND_OPTIONS).cells, Vec::<(usize, usize)>::new());
+    }
+
+    // DataView.tsx:297-303: the cursor clamps, wraps both ways and a
+    // zero count is a no-op (ConsoleFind's own step contract).
+    #[test]
+    fn find_state_steps_and_wraps_like_the_ts() {
+        let mut find = ConsoleFind::default();
+        find.open();
+        find.set_query("Shanghai".into());
+        find.step(1, 2);
+        assert_eq!(find.active, 1);
+        find.step(1, 2);
+        assert_eq!(find.active, 0, "next wraps");
+        find.step(-1, 2);
+        assert_eq!(find.active, 1, "previous wraps");
+        find.active = 9;
+        assert_eq!(find.active_index(2), Some(1), "the cursor clamps");
+        find.step(1, 0);
+        assert_eq!(find.active, 9, "no matches is a no-op");
+    }
+
+    // csvModes.ts:33-42 keepSearch / useCsvLastSearch: each file keeps
+    // its search, a new one starts from the last query, the last's
+    // cursor resets.
+    #[test]
+    fn searches_keep_per_file_and_seed_from_the_last() {
+        let mut searches = CsvSearches::default();
+        assert!(searches.saved("/a.csv").is_none());
+        searches.keep("/a.csv", SavedCsvSearch { open: true, query: "Li Na".into(), current: 3, ..Default::default() });
+        // useCsvLastSearch: the last query with its cursor reset.
+        assert_eq!(searches.saved("/b.csv").map(|s| (s.query.clone(), s.current)), Some(("Li Na".to_string(), 0)));
+        // The file's own search wins over the last one.
+        searches
+            .keep("/b.csv", SavedCsvSearch { open: false, query: "China".into(), current: 0, ..Default::default() });
+        assert_eq!(searches.saved("/b.csv").map(|s| s.query.clone()), Some("China".to_string()));
+        // Switching back keeps the file's search.
+        let a = searches.saved("/a.csv").unwrap();
+        assert!(a.open);
+        assert_eq!(a.query, "Li Na");
+        assert_eq!(a.current, 3);
+        // A live pane without its own entry falls back to the pane's
+        // own state (DataViewProps's `search ?? EMPTY_SEARCH` shape).
+        let live = SavedCsvSearch::default();
+        assert_eq!(searches.search_of("/c.csv", &live).query, "");
     }
 
     // CsvData's onEdit: the edit lands on the right row/column as one
