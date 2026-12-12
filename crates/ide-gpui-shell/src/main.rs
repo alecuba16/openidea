@@ -330,6 +330,10 @@ struct Shell {
     /// The CSV editors' per-tab Text/Data modes (csvModes.ts's
     /// useCsvModes + initialCsvMode/selectCsvMode).
     csv_modes: ide_gpui_shell::database::csv_view::CsvModes,
+    /// The CSV editors' per-file searches (1db5da346's csvSearches
+    /// store + useCsvLastSearch): each file keeps its own bar state,
+    /// a first-opened one starts from the last query of any file.
+    csv_searches: ide_gpui_shell::database::csv_view::CsvSearches,
     /// The mounted Notebook editor pane (jupyter.rs), shown in place of
     /// the text editor while an .ipynb tab is active (NotebookEditor's
     /// editor kind, fileKinds.ts). None on non-notebook tabs.
@@ -21759,6 +21763,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// The CSV data pane's own find claim (aad1588d5): the table's
+    /// search takes the find keystrokes only while the active tab is a
+    /// CSV file in Data mode (useCsvSourceHidden hides the source
+    /// editor, so its strip is unreachable there).
+    fn csv_table_search_ready(&self, cx: &App) -> bool {
+        use ide_gpui_shell::database::csv::is_csv_path;
+        let Some(path) = self.active_editor_path(cx) else { return false };
+        if !is_csv_path(&path.to_string_lossy()) {
+            return false;
+        }
+        let key = path.to_string_lossy().into_owned();
+        matches!(self.csv_modes.mode_of(&key), ide_gpui_shell::database::csv_view::CsvMode::Data)
+    }
+
     /// The Markdown preview's mount point (registerTextEditorWrapper
     /// viewers/index.ts:183-193): a markdown tab shows the preview in its
     /// mode's layout, a non-markdown tab unmounts it. The pane follows the
@@ -21886,8 +21904,13 @@ impl Shell {
                 if need_new {
                     // pin: the new tab takes the last-chosen mode.
                     let _ = self.csv_modes.pin(&key);
-                    let pane =
-                        cx.new(|cx| ide_gpui_shell::database::csv_view::CsvPane::new(path.clone(), text, editable, cx));
+                    // useCsvLastSearch: a file whose bar opens first
+                    // starts from the last query of any CSV file
+                    // (1db5da346's csvSearches seeding).
+                    let seed = self.csv_searches.saved(&key).cloned();
+                    let pane = cx.new(|cx| {
+                        ide_gpui_shell::database::csv_view::CsvPane::new(path.clone(), text, editable, seed, cx)
+                    });
                     // The menu actions apply to the editor buffer
                     // (applyCsvChange): back to front, each an Atomic
                     // replace over its span like the color commit. The
@@ -21895,15 +21918,36 @@ impl Shell {
                     // edit hops through the shell's own window (the
                     // editor buffer's replace needs `&mut Window`).
                     cx.subscribe(&pane, |shell, _, event: &ide_gpui_shell::database::csv_view::CsvPaneEvent, cx| {
-                        let ide_gpui_shell::database::csv_view::CsvPaneEvent::ApplyChanges(changes) = event;
-                        let Some(editor_pane) = shell.ready_editor() else { return };
-                        let ordered = changes.clone();
-                        if let Some(handle) = cx.windows().first().copied() {
-                            let _ = handle.update(cx, |_, window, cx| {
-                                editor_pane.update(cx, |pane, cx| pane.apply_csv_changes(&ordered, window, cx));
-                            });
+                        match event {
+                            ide_gpui_shell::database::csv_view::CsvPaneEvent::ApplyChanges(changes) => {
+                                let changes = changes.clone();
+                                let Some(editor_pane) = shell.ready_editor() else { return };
+                                let ordered = changes;
+                                if let Some(handle) = cx.windows().first().copied() {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        editor_pane.update(cx, |pane, cx| pane.apply_csv_changes(&ordered, window, cx));
+                                    });
+                                }
+                            }
+                            // The search store folds in through its own
+                            // subscriber below.
+                            ide_gpui_shell::database::csv_view::CsvPaneEvent::SearchChanged(_) => {}
                         }
                     })
+                    .detach();
+                    // keepSearch (1db5da346): every pane change folds
+                    // into the per-file store (open, query, options,
+                    // cursor), so reopening or another file's first
+                    // open seeds from it.
+                    let key_for_seed = key.clone();
+                    cx.subscribe(
+                        &pane,
+                        move |shell, _, event: &ide_gpui_shell::database::csv_view::CsvPaneEvent, _cx| {
+                            if let ide_gpui_shell::database::csv_view::CsvPaneEvent::SearchChanged(search) = event {
+                                shell.csv_searches.keep(&key_for_seed, search.clone());
+                            }
+                        },
+                    )
                     .detach();
                     self.csv_pane = Some(pane);
                 } else if let Some(pane) = &self.csv_pane {
@@ -28566,6 +28610,17 @@ impl Shell {
                     }
                     return;
                 }
+                // The CSV table's own claim (aad1588d5): while its bar is
+                // open over Data mode, F3 steps the table's matches.
+                if self.csv_table_search_ready(cx)
+                    && let Some(pane) = &self.csv_pane
+                    && pane.read(cx).find_open()
+                {
+                    let delta = if forward { 1 } else { -1 };
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.step_find(delta, cx));
+                    return;
+                }
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.repeat_doc_search(forward, window, cx));
                 }
@@ -28580,6 +28635,17 @@ impl Shell {
                 {
                     let pane = pane.clone();
                     pane.update(cx, |pane, cx| pane.open_find(cx));
+                    return;
+                }
+                // The CSV table's own claim (aad1588d5): a .csv tab in
+                // Data mode takes Cmd+F over the text editor's strip
+                // (CsvEditor's wrapper: the source editor is hidden).
+                if !replace_mode
+                    && self.csv_table_search_ready(cx)
+                    && let Some(pane) = &self.csv_pane
+                {
+                    let pane = pane.clone();
+                    pane.update(cx, |pane, cx| pane.open_find(window, cx));
                     return;
                 }
                 if let Some(pane) = self.ready_editor() {
@@ -34102,6 +34168,7 @@ fn main() {
             svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
             csv_pane: None,
             csv_modes: ide_gpui_shell::database::csv_view::CsvModes::new(None),
+            csv_searches: ide_gpui_shell::database::csv_view::CsvSearches::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
@@ -35286,6 +35353,7 @@ mod tests {
             svg_modes: ide_gpui_shell::viewers::svg::svg_modes(None),
             csv_pane: None,
             csv_modes: ide_gpui_shell::database::csv_view::CsvModes::new(None),
+            csv_searches: ide_gpui_shell::database::csv_view::CsvSearches::default(),
             stripe_more_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
             gear_menu: None,
             gear_menu_at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
