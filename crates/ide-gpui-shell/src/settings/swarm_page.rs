@@ -81,6 +81,7 @@ impl SwarmPageModel {
             enabled: id == LOCAL,
             parallel: DEFAULT_PARALLEL,
             excluded_agents: Vec::new(),
+            remote_repo_path: None,
         })
     }
 }

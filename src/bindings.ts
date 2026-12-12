@@ -5382,7 +5382,7 @@ export type AgentSettings_Deserialize = {
 	 *  switch this window's project to it. User settings only.
 	 */
 	navigation?: AgentNavigationSettings_Deserialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
 	/**  Which projects the Agents panel lists (`[agents.panel]`). User settings only. */
 	panel?: AgentPanelSettings_Deserialize,
@@ -5486,7 +5486,7 @@ export type AgentSettings_Serialize = {
 	 *  switch this window's project to it. User settings only.
 	 */
 	navigation: AgentNavigationSettings_Serialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
 	/**  Which projects the Agents panel lists (`[agents.panel]`). User settings only. */
 	panel: AgentPanelSettings_Serialize,
@@ -5889,8 +5889,13 @@ export type AgentTask_Deserialize = {
 	automation?: AgentTaskAutomation_Deserialize | null,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
-	/**  The task's seat in a swarm, when it has one (TS model.rs:218). */
+	/**  The swarm this task coordinates or works in. */
 	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 export type AgentTask_Serialize = {
@@ -5962,8 +5967,13 @@ export type AgentTask_Serialize = {
 	automation?: AgentTaskAutomation_Serialize | null,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
-	/**  The task's seat in a swarm, when it has one (TS model.rs:218). */
+	/**  The swarm this task coordinates or works in. */
 	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -19400,6 +19410,11 @@ export type SwarmMachineSettings_Deserialize = {
 	parallel?: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 /**  One machine of Settings › Agents › Swarm. */
@@ -19410,6 +19425,11 @@ export type SwarmMachineSettings_Serialize = {
 	parallel: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
@@ -19700,6 +19720,16 @@ export type TableSort = {
 
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
+
+/**  Where a task's agent runs on another machine. */
+export type TaskRemote = {
+	/**  The SSH configuration's id. */
+	machine: string,
+	/**  The machine's name, as the user knows it. */
+	label: string,
+	/**  The agent's folder there. */
+	cwd: string,
+};
 
 /**  Snapshot and live binding returned when reattaching to an existing session. */
 export type TerminalAttach = {

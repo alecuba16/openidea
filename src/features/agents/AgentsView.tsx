@@ -32,7 +32,9 @@ import {
   sessionKey,
   taskDisplayTitle,
   taskGroupStatus,
+  taskStatusLabel,
   type TaskGroup,
+  type TaskListState,
 } from "./model";
 import {
   PINNED_SECTION,
@@ -47,6 +49,7 @@ import {
   statusSection,
   type OrganizeGroup,
 } from "./organize";
+import { swarmListTasks, useSwarms } from "./swarm";
 import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
 import {
   agentIcon,
@@ -113,7 +116,7 @@ type Node =
   | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: AgentTask[] }
-  | { kind: "task"; task: AgentTask };
+  | { kind: "task"; task: AgentTask & TaskListState };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -169,6 +172,23 @@ function GroupRow({
   );
 }
 
+/** Swarm members by their coordinator's task, and the ids that list under one. */
+function membersByCoordinator(tasks: Iterable<AgentTask>) {
+  const all = [...tasks];
+  const coordinators = new Map<string, string>();
+  for (const t of all) if (t.swarm?.member === "coordinator") coordinators.set(t.swarm.swarmId, t.id);
+  const byCoordinator = new Map<string, AgentTask[]>();
+  const nested = new Set<string>();
+  for (const t of all) {
+    const coordinator = t.swarm && t.swarm.member !== "coordinator" ? coordinators.get(t.swarm.swarmId) : undefined;
+    if (!coordinator) continue;
+    nested.add(t.id);
+    byCoordinator.set(coordinator, [...(byCoordinator.get(coordinator) ?? []), t]);
+  }
+  for (const list of byCoordinator.values()) list.sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0));
+  return { byCoordinator, nested };
+}
+
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
 
@@ -214,7 +234,9 @@ export function AgentsView() {
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
-  const tasks = useAgents((s) => s.tasks);
+  const taskRecords = useAgents((s) => s.tasks);
+  const swarms = useSwarms((s) => s.swarms);
+  const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
   const unread = useAgents((s) => s.unread);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
@@ -267,7 +289,7 @@ export function AgentsView() {
         const task = sessionTask(input);
         if (!task) return;
         setSelected((current) => (current.has(task) ? current : new Set([task])));
-        const known = useAgents.getState().tasks.get(task);
+        const known = swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).get(task);
         const keys = known ? keysOf(known, rootOfRef.current) : [];
         if (keys.length)
           setCollapsed((c) => (keys.some((k) => c.has(k)) ? new Set([...c].filter((k) => !keys.includes(k))) : c));
@@ -285,9 +307,13 @@ export function AgentsView() {
     return found;
   }, [tasks, query]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
+  // Swarm members list under their coordinator, not on their own.
+  const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter((t) =>
-      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated),
+    const all = [...tasks.values()].filter(
+      (t) =>
+        (matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated)) &&
+        (matches !== null || !swarmMembers.nested.has(t.id)),
     );
     const pinned = pinnedMembers(all, organize);
     return [
@@ -306,10 +332,13 @@ export function AgentsView() {
         ];
       })(),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects]);
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects, swarmMembers]);
   const expanded = useMemo(
-    () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
-    [roots, collapsed, matches],
+    () =>
+      new Set(
+        [...roots.map(nodeKey), ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)),
+      ),
+    [roots, collapsed, matches, swarmMembers],
   );
   const searchingRef = useRef(false);
   useEffect(() => {
@@ -355,7 +384,8 @@ export function AgentsView() {
       }
 
       if (data.type !== TASK_DRAG) return null;
-      const { tasks, organize } = useAgents.getState();
+      const { tasks: records, organize } = useAgents.getState();
+      const tasks = swarmListTasks(records, useSwarms.getState().swarms);
       const source = tasks.get(data.payload);
       if (!source) return null;
       // Dragging a selected task moves the whole selection.
@@ -656,10 +686,12 @@ export function AgentsView() {
         }
         getChildren={(n) =>
           n.kind === "task"
-            ? undefined
+            ? matches
+              ? undefined
+              : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
             : (n.kind === "group" ? n.group.tasks : n.tasks).map((task) => ({ kind: "task", task }) as Node)
         }
-        isExpandable={(n) => n.kind !== "task"}
+        isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
         expanded={expanded}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
@@ -729,11 +761,16 @@ export function AgentsView() {
               );
             case "task": {
               const interrupted = isInterrupted(n.task);
+              const { swarmStatus } = n.task;
+              const shown = swarmStatus && swarmStatus !== "stopped" ? { ...n.task, status: swarmStatus } : n.task;
               const autoMeta = n.task.automation;
               const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
               const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
               const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
-              const displayTitle = taskDisplayTitle(n.task);
+              const seat = n.task.swarm;
+              const coordinator = seat?.member === "coordinator";
+              const displayTitle =
+                seat && seat.member !== "coordinator" && !matches ? seat.member : taskDisplayTitle(n.task);
               const tooltipParts: string[] = [];
               if (interrupted) {
                 tooltipParts.push(
@@ -756,10 +793,18 @@ export function AgentsView() {
                   }
                 }
               }
+              if (swarmStatus === "needsInput") tooltipParts.push(tx("A member needs input"));
+              else if (swarmStatus)
+                tooltipParts.push(tx(swarmStatus === "stopped" ? "Stopped" : taskStatusLabel(shown)));
+              if (coordinator) tooltipParts.push(providerName(n.task.provider));
               const tooltip = tooltipParts.join(" · ");
               return (
                 <span className={styles.row} title={tooltip}>
-                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <Icon
+                    name={coordinator ? "swarm" : agentIcon(n.task.provider, providers)}
+                    size={16}
+                    label={coordinator ? tx("Swarm") : providerName(n.task.provider)}
+                  />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
                       <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
@@ -767,6 +812,7 @@ export function AgentsView() {
                       displayTitle
                     )}
                   </span>
+
                   {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
                   {autoMeta && !inAutomatedGroup && (
                     <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
@@ -776,7 +822,7 @@ export function AgentsView() {
                       <T>Detached</T>
                     </span>
                   )}
-                  {unread.has(n.task.id) && (
+                  {unread.has(n.task.id) && swarmStatus !== "stopped" && (
                     <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
                   )}
                   {project?.workspace && !rootOf && (
@@ -800,7 +846,11 @@ export function AgentsView() {
                       beside the age so the marks line up whatever the title length. */}
                   {(n.task.status !== "ready" || interrupted) && (
                     <span className={styles.status}>
-                      <TaskStatusIcon task={n.task} />
+                      {swarmStatus === "stopped" ? (
+                        <Icon name="stop" size={13} label="Stopped" />
+                      ) : (
+                        <TaskStatusIcon task={shown} />
+                      )}
                     </span>
                   )}
                   <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>

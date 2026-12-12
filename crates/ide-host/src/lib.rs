@@ -37,6 +37,7 @@ pub mod settings_webdav;
 pub mod shell_env;
 pub(crate) mod singleflight;
 pub mod svn;
+pub mod swarm_machines;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;

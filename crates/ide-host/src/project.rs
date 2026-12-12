@@ -2,7 +2,6 @@
 //! watchers and the per-project services, opened by [`crate::Host::open_project`].
 
 use crate::Host;
-use ide_core::settings::AgentSwarmSettings;
 use ide_core::workflow_settings::VcsMappings;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, LanguageId, SharedSink};
 use ide_index::ProjectIndex;
@@ -1283,10 +1282,14 @@ impl Host {
             }));
         }
         {
-            // Local swarm machines come from settings; the SSH half is not wired yet.
             let settings = settings.clone();
-            let machines: Arc<dyn ide_agent::machines::Machines> = Arc::new(MachinesFromSettings(settings));
-            agents.set_machines(machines);
+            agents.set_machines(Arc::new(crate::swarm_machines::SshMachines::new(
+                self.ssh.clone(),
+                Box::new(move || {
+                    let s = settings.effective();
+                    (s.ssh.configs, s.agents.swarm)
+                }),
+            )));
         }
         agents.start_swarms();
         if let Some(git_on) = force_git_enabled {
@@ -3783,86 +3786,6 @@ mod index_event_tests {
         assert_ne!(before, std::fs::read(&index).unwrap(), "status must actually write the index");
         assert!(!vcs_path_changed(&index));
         assert!(vcs_path_changed(&main.join(".git/worktrees/linked/HEAD")));
-    }
-}
-
-/// Feeds the agent swarm the machines Settings offer: this computer plus the SSH
-/// configurations (TS project.ts MachinesFromSettings). The remote half of `Machines` is
-/// not wired in this port; only the listing and settings come through so far.
-struct MachinesFromSettings(Arc<ide_workspace::SettingsStore>);
-
-impl ide_agent::machines::Machines for MachinesFromSettings {
-    fn list(&self) -> Vec<ide_agent::machines::Machine> {
-        // ADAPTED (TS project.ts): the port's Host owns the SSH configurations; without a
-        // project open only the local machine is offered.
-        vec![ide_agent::machines::Machine {
-            id: ide_core::settings::SWARM_LOCAL_MACHINE.into(),
-            label: "This computer".into(),
-        }]
-    }
-
-    fn settings(&self) -> AgentSwarmSettings {
-        self.0.effective().agents.swarm.clone()
-    }
-
-    fn has_program<'a>(
-        &'a self,
-        _machine: &'a str,
-        _program: &'a str,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<bool>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn scratch_dir<'a>(
-        &'a self,
-        _machine: &'a str,
-        _task: &'a str,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<String>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn checkout<'a>(
-        &'a self,
-        _machine: &'a str,
-        _repo: &'a Path,
-        _branch: &'a str,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<String>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn push<'a>(
-        &'a self,
-        _machine: &'a str,
-        _repo: &'a Path,
-        _branches: Vec<String>,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<()>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn pull<'a>(
-        &'a self,
-        _machine: &'a str,
-        _remote_cwd: &'a str,
-        _branch: &'a str,
-        _local: &'a Path,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<bool>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn launch<'a>(
-        &'a self,
-        _machine: &'a str,
-        _launch: ide_agent::machines::RemoteLaunch,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<ide_agent::machines::RemoteIo>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
-    }
-
-    fn forward_swarm<'a>(
-        &'a self,
-        _machine: &'a str,
-        _port: u16,
-    ) -> ide_agent::machines::BoxFuture<'a, IdeResult<ide_agent::machines::SwarmForward>> {
-        Box::pin(async { Err(IdeError::unavailable("other machines can't be reached from here")) })
     }
 }
 

@@ -251,8 +251,7 @@ pub(crate) struct Seat {
     pub meta: AgentTaskSwarm,
     /// Sent ahead of the first message and not shown in the conversation.
     pub preface: String,
-    /// The other machine the agent runs on. ADAPTED: always `None` in the local-only first cut.
-    #[allow(dead_code)]
+    /// The other machine the agent runs on.
     pub machine: Option<crate::machines::Machine>,
 }
 
@@ -729,10 +728,19 @@ impl AgentManager {
     /// Copies the swarm's branches to the machine of member task `task`, if it runs elsewhere.
     async fn push_to_member(&self, id: &str, task: &str) {
         let Some(machines) = self.machines() else { return };
+        let Ok(handle) = self.task(task) else { return };
+        let (remote, cwd) = {
+            let s = handle.state.lock();
+            if s.task.branch.is_none() {
+                return;
+            }
+            (s.task.remote.clone(), s.task.cwd.0.clone())
+        };
+        let Some(remote) = remote else { return };
         let branches = self.swarm_branches(id);
-        // ADAPTED (TS swarm.rs:724-736): no TaskRemote in the port; a member task never runs
-        // elsewhere yet, so there is nothing to push. Kept as the hook for when it does.
-        let _ = (id, task, machines, branches);
+        if let Err(e) = machines.push(&remote.machine, &cwd, branches).await {
+            tracing::warn!("swarm: copying the branches to {}: {e}", remote.label);
+        }
     }
 
     fn swarm_step(&self, id: &str) -> Vec<Action> {
@@ -1173,9 +1181,7 @@ impl AgentManager {
             }
             return choices;
         }
-        // ADAPTED (TS swarm.rs:1176-1197): the port has no Shared::session_config or
-        // AutomationPermissionMode clamp for non-coordinator agents; the interactive
-        // approvals setting is applied the way the port's other task creations do.
+        let Some(spec) = self.shared.spec(provider) else { return choices };
         let interactive = self
             .shared
             .new_task_approvals
@@ -1183,9 +1189,19 @@ impl AgentManager {
             .as_ref()
             .map(|h| h())
             .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
-        if interactive == ide_core::settings::NewTaskApprovals::Ask && !choices.is_empty() {
-            let _ = &known;
-        }
+        let mode = if crate::config::bypass_approvals(&coordinator.config) {
+            crate::automation::AutomationPermissionMode::AllowAll
+        } else {
+            crate::automation::AutomationPermissionMode::Default
+        };
+        let mut options = self.shared.session_config(&spec.id, &choices);
+        crate::config::clamp_automation_permissions(
+            spec.base_id(),
+            Some(mode),
+            interactive,
+            &mut options,
+            &mut choices,
+        );
         choices
     }
 
@@ -1555,9 +1571,28 @@ impl AgentManager {
     /// Brings the commits of swarm `id`'s members elsewhere here.
     async fn pull_members(&self, id: &str) {
         let Some(machines) = self.machines() else { return };
-        // ADAPTED (TS swarm.rs:1564-1588): without TaskRemote no member runs elsewhere, so
-        // there is nothing to pull. The hook stays for the machines implementation.
-        let _ = (machines, id);
+        let tasks: Vec<String> = {
+            let runs = self.swarms.runs.lock();
+            let Some(run) = runs.get(id) else { return };
+            run.swarm.workers().filter(|m| !m.removed && m.machine.is_some()).filter_map(|m| m.task.clone()).collect()
+        };
+        for task in tasks {
+            self.pull_member(&machines, &task).await;
+        }
+    }
+
+    async fn pull_member(&self, machines: &Arc<dyn crate::machines::Machines>, task: &str) {
+        let Ok(handle) = self.task(task) else { return };
+        let (remote, branch, cwd) = {
+            let s = handle.state.lock();
+            (s.task.remote.clone(), s.task.branch.clone(), s.task.cwd.0.clone())
+        };
+        let (Some(remote), Some(branch)) = (remote, branch) else { return };
+        match machines.pull(&remote.machine, &remote.cwd, &branch, &cwd).await {
+            Ok(true) => tracing::debug!("swarm: {branch} came from {}", remote.label),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("swarm: bringing {branch} from {}: {e}", remote.label),
+        }
     }
 
     /// The branches of swarm `id`'s members and its coordinator, for a member elsewhere to read.
@@ -1669,20 +1704,39 @@ impl AgentManager {
         // made on this computer, be dropped when its commits from the new machine come here.
         self.stop_turn_for_move(id, name, &task_id).await?;
         if let Some(machines) = self.machines() {
-            let _ = machines;
-            // ADAPTED (TS swarm.rs:1698-1700): pull_member needs TaskRemote; nothing to pull
-            // in the local-only first cut.
+            self.pull_member(&machines, &task_id).await;
         }
-        let (cwd, branch) = {
+        let (cwd, branch, old_remote) = {
             let s = handle.state.lock();
-            (s.task.cwd.0.clone(), s.task.branch.clone())
+            (s.task.cwd.0.clone(), s.task.branch.clone(), s.task.remote.as_deref().cloned())
         };
-        let _ = (cwd, branch);
-        // ADAPTED (TS swarm.rs:1705-1724): TaskRemote / Task::move_to do not exist in the port;
-        // a move to another machine is refused until the machines implementation lands. A move
-        // back to this computer is a no-op that records where it was asked to run.
-        if target.is_some() {
-            return Err(IdeError::unavailable("other machines can't be reached from here"));
+        let remote = match &target {
+            Some(machine) => {
+                let machines = self
+                    .machines()
+                    .ok_or_else(|| IdeError::unavailable("other machines can't be reached from here"))?;
+                let remote_cwd = if member.workspace == SwarmWorkspace::Scratch {
+                    machines.scratch_dir(&machine.id, &task_id).await?
+                } else {
+                    let branch = branch
+                        .ok_or_else(|| IdeError::invalid(format!("{name} has no branch of its own to take along")))?;
+                    machines.checkout(&machine.id, &cwd, &branch).await?
+                };
+                Some(Box::new(crate::TaskRemote {
+                    machine: machine.id.clone(),
+                    label: machine.label.clone(),
+                    cwd: remote_cwd,
+                }))
+            }
+            None => None,
+        };
+        handle.move_to(remote);
+        if member.workspace != SwarmWorkspace::Scratch
+            && let Some(old) = old_remote
+            && let Some(machines) = self.machines()
+            && let Err(e) = machines.remove_dir(&old.machine, &old.cwd).await
+        {
+            tracing::debug!("removing previous remote swarm worktree on {}: {e}", old.label);
         }
         let label = target.as_ref().map_or_else(|| "this computer".to_owned(), |m| m.label.clone());
         let mut runs = self.swarms.runs.lock();
