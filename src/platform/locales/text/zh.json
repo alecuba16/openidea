@@ -13802,5 +13802,13 @@
   "No usages found in Project Test Files": "在项目测试文件中未找到用法",
   "Only one usage in Project Production Files": "项目生产文件中只有一个用法",
   "Only one usage in Project Test Files": "项目测试文件中只有一个用法",
-  "No usages match the filters": "没有符合筛选条件的引用"
+  "No usages match the filters": "没有符合筛选条件的引用",
+  "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.": "由 openidea-plugin new 生成的插件包：命令插件、配色主题、图标主题或语言。",
+  "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin": "安装插件工具：cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin",
+  "Lowercase parts separated by dots, such as acme.tools.": "用点分隔的小写部分，例如 acme.tools。",
+  "Plugin ID:": "插件 ID:",
+  "Running openidea-plugin new": "正在运行 openidea-plugin new",
+  "OpenIDEA Plugin": "OpenIDEA 插件",
+  "Command plugin (Rust, WebAssembly)": "命令插件（Rust，WebAssembly）",
+  "Icon theme": "图标主题"
 }
