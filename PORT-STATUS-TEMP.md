@@ -129,8 +129,22 @@ not in CI: **pnpm build** (bundling; the wave-32 turnRail CSS defect
 survived typecheck and vitest and only failed here) and the **GPUI
 boot smoke** (124 = alive, 134 = abort on boot).
 
-Frontend steps already run clean on the wave-34 tip. The Rust battery
-waits for the wave-35 merges so it runs once on the final tree.
+Gate results on the merged tip `a78b9400a`:
+
+- typecheck 0, lint 0, format:check 0, knip 0 (was 1 before the imports
+  lane fixed the CSS composes graph), locale 82/9/0, `pnpm build` 0.
+- `pnpm test`: 1702 passed, 1 skipped, 2 failed. Both failures are load
+  flakes (`copyString`, `quickReviewAndRail`), each passing in
+  isolation. Evidence: gate24-test3.log, iso-2.log.
+- `pnpm test` also caught two REAL defects, both fixed here:
+  (1) the composer activity strip CSS family was never ported (the TSX
+  half of 7b480f361 landed without the 100-line stylesheet block, so
+  five `styles.*` reads had no rule); (2) `.overview > * + *` in
+  Swarm.module.css restyled whole subtrees, now `.overview >
+  :not(:first-child)`. Commit `a78b9400a`.
+- **Boot smoke GREEN on a78b9400a**: release build exit 0, then
+  `timeout 10 openidea_rust` in an empty dir -> `EXIT=124`, empty log.
+  Evidence: ~/.jcode/scratch/w45/bootsmoke-a78b9400a.log.
 
 ## Why gates missed both boot defects (Gate24 additions, standing lessons)
 
