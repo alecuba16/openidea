@@ -1,6 +1,11 @@
 {
   "'{ref}' was not found in the log": "日志中未找到“{ref}”",
   "Activated {n}×, {calls} calls, {errors} errors": "已激活 {n} 次，{calls} 次调用，{errors} 个错误",
+  "The program is no longer paused at the evaluation frame": "程序已不再暂停于求值栈帧",
+  "java-analyzer can assign fields and array elements only in the stopped thread's top frame": "java-analyzer 只能在暂停线程的顶层栈帧中对字段和数组元素赋值",
+  "Cannot find writable variable `{name}` in this frame": "在此栈帧中找不到可写变量 `{name}`",
+  "`{container}` is not a writable object": "`{container}` 不是可写对象",
+  "`{container}` is not a writable array": "`{container}` 不是可写数组",
   "Add File to {system}": "将文件添加到 {system}",
   "Add 1 file to {system}": "将 1 个文件添加到 {system}",
   "Add {n} files to {system}": "将 {n} 个文件添加到 {system}",
