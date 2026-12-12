@@ -615,17 +615,17 @@ mod tests {
             ["Conservative", "Aggressive"]
         );
 
-        let reply = answer_questions(&form, Some(&json!({ "answer": ["Aggressive"] }).to_string()));
+        let reply = answer_questions(&form, &params, Some(&json!({ "answer": ["Aggressive"] }).to_string()));
         let (response, chosen) = answer(&form, reply.as_deref());
         assert_eq!(response, json!({ "action": "accept", "content": { "answer": "bold" } }));
         assert_eq!(chosen, "How should I refactor?: Aggressive");
 
-        let typed = answer_questions(&form, Some(&json!({ "answer": ["some typed text"] }).to_string()));
+        let typed = answer_questions(&form, &params, Some(&json!({ "answer": ["some typed text"] }).to_string()));
         assert_eq!(
             answer(&form, typed.as_deref()).0,
             json!({ "action": "accept", "content": { "answer": "some typed text" } })
         );
-        assert_eq!(answer_questions(&form, Some(SKIP)).as_deref(), Some(DECLINE));
+        assert_eq!(answer_questions(&form, &params, Some(SKIP)).as_deref(), Some(DECLINE));
     }
 
     #[test]
@@ -639,7 +639,7 @@ mod tests {
         let form = form_of(&params).unwrap();
         let questions = questions_of(&form, &params, "Which checks?").unwrap();
         assert_eq!((questions[0].question.as_str(), questions[0].multi_select), ("Which checks?", true));
-        let reply = answer_questions(&form, Some(&json!({ "answer": ["disk", "gpu"] }).to_string()));
+        let reply = answer_questions(&form, &params, Some(&json!({ "answer": ["disk", "gpu"] }).to_string()));
         assert_eq!(
             answer(&form, reply.as_deref()).0,
             json!({ "action": "accept", "content": { "answer": ["disk", "gpu"] } })
