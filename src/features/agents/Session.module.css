@@ -1553,8 +1553,115 @@
   padding: var(--space-1-5) var(--space-3) var(--space-3);
 }
 
+.activityStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--h-row);
+  padding: 2px var(--space-2);
+  font-size: var(--fs-small);
+}
 .activityStrip + .background {
   margin-block-start: calc(-1 * var(--space-1));
+}
+.activityStripMain {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+.activityStripActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+.activityChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 var(--space-1-5);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activityChip:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.activityChipText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activityChevron {
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.activityChevronOpen {
+  transform: rotate(90deg);
+}
+.activitySep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+}
+.activityAction {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.activityAction:hover {
+  background: var(--bg-toolbar-hover);
+  color: var(--fg-strong);
+}
+.activityDrawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
+  padding: var(--space-1-5) var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  font-size: var(--fs-small);
+}
+.activityDrawer .planItem {
+  font-size: inherit;
+}
+.activityFileRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-1) 0 var(--space-1-5);
+  border-radius: var(--radius-row);
+}
+.activityFileRow:hover {
+  background: var(--bg-toolbar-hover);
 }
 .background {
   display: flex;
