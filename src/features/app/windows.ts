@@ -591,6 +591,7 @@ export function windowActions(): Action[] {
       title: "Move Tab to New Window",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         const label = typeof arg === "string" ? arg : useWindowGroup.getState().tabs.find((tab) => tab.current)?.label;
         if (label) await call(commands.windowGroupDetach(label));
@@ -601,6 +602,7 @@ export function windowActions(): Action[] {
       title: "Change Project Color…",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: ({ arg }) => {
         const tabs = useWindowGroup.getState().tabs;
         const label = typeof arg === "string" ? arg : tabs.find((tab) => tab.current)?.label;
@@ -622,6 +624,7 @@ export function windowActions(): Action[] {
       title: "Select Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupSelect(arg));
       },
@@ -631,6 +634,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tab",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupClose(arg));
       },
@@ -640,6 +644,7 @@ export function windowActions(): Action[] {
       title: "Close Other Project Tabs",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("others"),
     },
     {
@@ -647,6 +652,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Left",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("left"),
     },
     {
@@ -654,6 +660,7 @@ export function windowActions(): Action[] {
       title: "Close Project Tabs to the Right",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: closeProjectTabs("right"),
     },
     {
@@ -661,6 +668,7 @@ export function windowActions(): Action[] {
       title: "Reorder Project Tabs",
       hidden: true,
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: async ({ arg }) => {
         if (Array.isArray(arg) && arg.every((v) => typeof v === "string")) await call(commands.windowGroupReorder(arg));
       },
@@ -670,6 +678,7 @@ export function windowActions(): Action[] {
       title: "Next Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(true),
     },
     {
@@ -677,6 +686,7 @@ export function windowActions(): Action[] {
       title: "Previous Project Tab",
       category: t("app.category.window"),
       when: "windowGrouped",
+      whileProjectOpens: true,
       run: () => cycleWindowTab(false),
     },
     {

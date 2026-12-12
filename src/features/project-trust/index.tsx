@@ -342,12 +342,15 @@ export function activate(): () => void {
         id: "project.trust",
         title: "Trust Project",
         category: "Project",
+        // A remote open asks while it is already opening.
+        whileProjectOpens: true,
         run: trustProject,
       },
       {
         id: "project.previewRestricted",
         title: "Preview in Restricted Mode",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => decide(false),
       },
@@ -355,6 +358,7 @@ export function activate(): () => void {
         id: "project.dontOpen",
         title: "Don't Open",
         category: "Project",
+        whileProjectOpens: true,
         hidden: true,
         run: () => usePrompt.getState().finish?.(false),
       },
