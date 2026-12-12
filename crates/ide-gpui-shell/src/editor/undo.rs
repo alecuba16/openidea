@@ -73,9 +73,23 @@ mod tests {
         cx.simulate_keystrokes(keys);
     }
 
+    /// Dispatches the input undo/redo actions the way the platform keymap
+    /// does. The `cmd`-prefixed keystrokes those keymaps use on macOS are not
+    /// bound on other platforms, so tests go through the action and exercise
+    /// the same render-time `on_action` wiring (state.rs:5678).
+    fn undo(window: AnyWindowHandle, cx: &mut gpui_kit::TestAppContext) {
+        cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(gpui_kit::base::input::Undo), cx))
+            .unwrap();
+    }
+
+    fn redo(window: AnyWindowHandle, cx: &mut gpui_kit::TestAppContext) {
+        cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(gpui_kit::base::input::Redo), cx))
+            .unwrap();
+    }
+
     fn undo_times(window: AnyWindowHandle, cx: &mut gpui_kit::TestAppContext, times: usize) {
         for _ in 0..times {
-            keystrokes(window, cx, "cmd-z");
+            undo(window, cx);
         }
     }
 
@@ -93,7 +107,7 @@ mod tests {
             editor.update(cx, |state, _| assert_eq!(state.value().as_ref(), "hi"));
         })
         .unwrap();
-        keystrokes(window, cx, "cmd-z");
+        undo(window, cx);
         cx.update_window(window, |_, _, cx| {
             editor.update(cx, |state, _| {
                 assert_eq!(state.value().as_ref(), "");
@@ -102,7 +116,7 @@ mod tests {
             });
         })
         .unwrap();
-        keystrokes(window, cx, "cmd-shift-z");
+        redo(window, cx);
         cx.update_window(window, |_, _, cx| {
             // Redo puts the caret back after the restored word.
             editor.update(cx, |state, _| {
@@ -120,7 +134,10 @@ mod tests {
             editor.update(cx, |state, cx| state.focus(window, cx));
         })
         .unwrap();
-        keystrokes(window, cx, "a cmd-z b cmd-shift-z");
+        keystrokes(window, cx, "a");
+        undo(window, cx);
+        keystrokes(window, cx, "b");
+        redo(window, cx);
         cx.update_window(window, |_, _, cx| {
             // The redo of "a" was dropped when "b" was typed; the redo
             // keystroke finds an empty stack and changes nothing.

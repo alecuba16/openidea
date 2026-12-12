@@ -480,9 +480,18 @@ fn new_native_json_files_are_written_as_indented_json() {
     )
     .unwrap();
     set_json_plugin_enabled(&path, "p@m", true).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    // The file is written indented; object key order follows the workspace's
+    // serde_json feature set, so compare parsed values.
+    assert!(written.contains("\n  \"extraKnownMarketplaces\""), "not indented: {written}");
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "{\n  \"extraKnownMarketplaces\": {\n    \"m\": {\n      \"source\": {\n        \"path\": \"/x\",\n        \"source\": \"directory\"\n      }\n    }\n  },\n  \"enabledPlugins\": {\n    \"p@m\": true\n  }\n}\n"
+        serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+        json!({
+            "extraKnownMarketplaces": {
+                "m": { "source": { "source": "directory", "path": "/x" } }
+            },
+            "enabledPlugins": { "p@m": true }
+        })
     );
 }
 
