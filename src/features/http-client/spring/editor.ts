@@ -7,13 +7,13 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import {
   activeEditor,
-  gutterIconsOn,
   iconAreaSource,
   intentionProviders,
   mapLineStart,
   type ContributedIntention,
   type EditorDocContext,
 } from "@/editor/api";
+import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
 import { appendGeneratedRequests } from "../generatedRequests";
 import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
