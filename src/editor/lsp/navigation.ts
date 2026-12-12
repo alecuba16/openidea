@@ -76,10 +76,10 @@ import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
 import {
   SYNTAX_NOTE,
   declarationFallback,
+  identifierText,
   indexDefinitions,
   isDeclarationName,
   isSelfTarget,
-  identifierText,
   localHighlights,
   projectIndexDefinitions,
   usageRole,
