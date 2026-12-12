@@ -280,16 +280,6 @@ pub fn affects_build(rel: &Path) -> bool {
         || matches!(name, "mvnw" | "mvnw.cmd" | "gradlew" | "gradlew.bat")
 }
 
-/// Source, resource and build folders of the last sbt sync of every build under `root`,
-/// with the folder of the project reporting each; all absolute.
-pub fn sbt_source_roots(root: &Path, cache_dir: &Path) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = sbt::load(root)
-        .iter()
-        .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
-        .collect::<Vec<_>>();
-    sbt::reported_source_roots(&reported)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

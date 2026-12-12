@@ -761,7 +761,6 @@ ide_command::domain!(
     nav_pytest_fixtures,
     nav_python_library_imports,
     nav_python_stubs,
-    nav_document_file,
     nav_resolve_module,
     path_completions,
     recent_files,

@@ -72,20 +72,6 @@ pub struct ConfiguredResourceLimits {
     pub config_path: Option<String>,
 }
 
-/// Per-project, per-machine CPU / memory limit override persisted locally by OpenIDEA.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalResourceOverride {
-    pub cpus: Option<f64>,
-    pub memory_bytes: Option<u64>,
-}
-
-impl LocalResourceOverride {
-    pub fn is_empty(&self) -> bool {
-        self.cpus.is_none() && self.memory_bytes.is_none()
-    }
-}
-
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct DevContainer {
     pub path: PathBuf,

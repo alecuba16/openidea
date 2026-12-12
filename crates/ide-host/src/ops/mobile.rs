@@ -265,14 +265,12 @@ fn desktop_name() -> String {
 
 /// Starts accepting phones and gives the pairing code: the current one while it works,
 /// else a new one (PairDialog.tsx's `mobilePair`; TS mobile.rs, trust `outside_restricted`).
-#[command(trust = outside_restricted)]
 pub async fn mobile_pair(host: &Arc<Host>) -> IdeResult<MobilePairing> {
     host.mobile().pair(host).await
 }
 
 /// Stops the current pairing code from pairing anything (PairDialog.tsx's
 /// `mobileCancelPairing`; TS mobile.rs, trust `always`).
-#[command(trust = always)]
 pub async fn mobile_cancel_pairing(host: &Arc<Host>) -> IdeResult<()> {
     host.mobile().cancel_pairing();
     Ok(())
@@ -280,14 +278,12 @@ pub async fn mobile_cancel_pairing(host: &Arc<Host>) -> IdeResult<()> {
 
 /// The paired phones, each with whether it is connected now (PairDialog.tsx's
 /// `mobileDevices`; TS mobile.rs, trust `always`).
-#[command(trust = always)]
 pub async fn mobile_devices(host: &Arc<Host>) -> IdeResult<Vec<MobileDevice>> {
     Ok(host.mobile().devices())
 }
 
 /// Forgets a paired phone and drops its connection; it has to pair again
 /// (PairDialog.tsx's `mobileDeviceRemove`; TS mobile.rs, trust `outside_restricted`).
-#[command(trust = outside_restricted)]
 pub async fn mobile_device_remove(host: &Arc<Host>, id: String) -> IdeResult<()> {
     host.mobile().remove_device(&id)
 }
@@ -308,4 +304,6 @@ mod tests {
     }
 }
 
-ide_command::domain!(mobile: mobile_cancel_pairing, mobile_device_remove, mobile_devices, mobile_pair);
+// Plain host functions from here on, not domain commands: the desktop app registers its own
+// mobile_* commands (src-tauri/src/mobile.rs), and the GPUI shell calls these in-process.
+// A domain entry would make src-tauri derive a colliding adapter.

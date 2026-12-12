@@ -585,11 +585,6 @@ impl TerminalManager {
         self.sessions.lock().contains_key(&id)
     }
 
-    /// What terminal `id` is filed under ([`Self::list_key`]).
-    pub fn key_of(&self, id: TerminalId) -> Option<String> {
-        self.sessions.lock().get(&id).map(|s| s.key.clone())
-    }
-
     pub fn list(&self) -> Vec<TerminalInfo> {
         let mut out: Vec<TerminalInfo> = self.sessions.lock().values().map(|s| s.info.clone()).collect();
         out.sort_by_key(|i| i.id);

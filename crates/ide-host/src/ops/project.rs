@@ -302,7 +302,9 @@ pub async fn project_trust_remove_location(host: &Host, path: PathBuf) -> IdeRes
     host.refresh_project_trust().await
 }
 
-#[command(trust = always)]
+/// Plain host function, not a domain command: the desktop app registers its own
+/// `project_trust_add_location` (src-tauri/src/commands/app.rs), and the GPUI shell
+/// calls this in-process.
 pub async fn project_trust_add_location(host: &Host, path: PathBuf) -> IdeResult<()> {
     host.trust.add_location(&path)?;
     host.refresh_project_trust().await
@@ -721,55 +723,6 @@ pub async fn gh_set_project_account(
     .await
 }
 
-/// The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
-/// workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
-/// lists the remote machine's folders. Cancel with `cancel_request(request)`.
-#[command(trust = always)]
-pub async fn workspace_discover_projects(
-    host: &Host,
-    request: RequestId,
-    folders: Vec<PathBuf>,
-) -> IdeResult<ide_workspace::project_discovery::ProjectDiscovery> {
-    let cancel = host.begin_request(request);
-    let result = host.blocking(move || ide_workspace::project_discovery::discover(folders, &cancel)).await;
-    host.end_request(request);
-    result
-}
-
-/// New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root.
-#[command(trust = always)]
-pub async fn workspace_create(
-    host: &Host,
-    path: PathBuf,
-    name: String,
-    projects: Vec<PathBuf>,
-) -> IdeResult<ide_core::IpcPath> {
-    host.blocking(move || {
-        ide_workspace::workspace::Workspace::save(&path, &name, projects, true)?;
-        Ok(dunce::canonicalize(path)?.into())
-    })
-    .await
-}
-
-/// Manage Workspace: renames the window's workspace and sets its projects.
-#[command(trust = always, desktop_body = async)]
-pub async fn workspace_update(
-    host: &Arc<Host>,
-    window: &str,
-    name: String,
-    projects: Vec<PathBuf>,
-) -> IdeResult<ProjectInfo> {
-    let (h, window) = (host.clone(), window.to_owned());
-    host.blocking(move || save_workspace(&h, &window, &name, projects)).await
-}
-
-/// Attaches the trusted folder `path` to the window's project as a workspace member.
-#[command(trust = always, desktop_body = async)]
-pub async fn workspace_attach(host: &Arc<Host>, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
-    let (h, window) = (host.clone(), window.to_owned());
-    host.blocking(move || attach_workspace(&h, &window, &path)).await
-}
-
 ide_command::domain!(
     project:
     active_tasks,
@@ -781,7 +734,6 @@ ide_command::domain!(
     open_project,
     project_current,
     project_roots,
-    project_trust_add_location,
     project_trust_list,
     project_trust_remove_location,
     project_trust_set,

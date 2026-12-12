@@ -139,7 +139,6 @@ pub async fn db_test_external_tunnel(
 
 ide_command::desktop_domain!(
     db_approve_external_tunnel,
-    db_import_global_sources,
     db_test_external_tunnel,
     db_dump_info,
     db_export_file,

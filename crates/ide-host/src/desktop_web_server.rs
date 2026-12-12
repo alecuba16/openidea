@@ -97,7 +97,7 @@ impl DesktopWebServer {
             return Err(IdeError::invalid(message));
         }
         let config = Self::config(settings, web_dir.to_owned());
-        match web_server::start(config, base.to_owned()).await {
+        match web_server::start(config, base.to_owned(), None, None).await {
             Ok(server) => {
                 *self.error.lock() = None;
                 tracing::info!("embedded web server listening on http://{}", server.addr);
@@ -328,7 +328,7 @@ mod tests {
         assert!(config.auth_token.is_some());
         assert_ne!(config.auth_token.as_deref(), Some(""));
 
-        let server = web_server::start(config, base).await.unwrap();
+        let server = web_server::start(config, base, None, None).await.unwrap();
 
         let http = |req: String| {
             let addr = server.addr;

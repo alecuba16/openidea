@@ -160,10 +160,6 @@ pub struct Connections {
 }
 
 impl Connection {
-    /// The live SSH session behind this connection (`None`: WSL or dev container).
-    pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
-        self.session.clone()
-    }
     pub(crate) fn snapshot(&self) -> RemoteSession {
         RemoteSession {
             target: self.target.clone(),

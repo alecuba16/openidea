@@ -118,11 +118,15 @@ mod tests {
     }
 }
 
-ide_command::domain!(web: web_url, web_server_start, web_server_status, web_server_stop);
+ide_command::domain!(web: web_url);
+
+// Plain host functions from here on, not domain commands: the desktop app registers
+// its own web_server_start/status/stop (src-tauri/src/commands/web.rs, with the app
+// identifier's config/data dirs and tray sync), and the GPUI shell calls these
+// in-process. A domain entry would make src-tauri derive a colliding adapter.
 
 /// Whether the embedded web IDE server runs, and where (webServer.tsx's
 /// status row; src-tauri `web_server_status`, trust `always`).
-#[command(trust = always)]
 pub fn web_server_status(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
     Ok(host.web_server.status())
 }
@@ -131,7 +135,6 @@ pub fn web_server_status(host: &Host) -> IdeResult<ide_core::settings::WebServer
 /// Start button; src-tauri `web_server_start`, trust `outside_restricted`).
 /// The server lives in this process, so it always starts from the global
 /// settings, whatever window asked.
-#[command(trust = outside_restricted)]
 pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
     let settings = host.global_settings.effective().web_server;
     // src-tauri reads the identifier's config/data dirs; the port's Host
@@ -144,7 +147,6 @@ pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebS
 
 /// Stops the embedded web IDE server (Settings › Tools › Web Server's Stop
 /// button; src-tauri `web_server_stop`, trust `outside_restricted`).
-#[command(trust = outside_restricted)]
 pub async fn web_server_stop(host: &Host) -> IdeResult<()> {
     host.web_server.stop().await?;
     host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
