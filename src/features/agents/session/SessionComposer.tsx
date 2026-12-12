@@ -620,6 +620,7 @@ export function SessionComposer({
     changingAgent ? config : task.config,
     setOption,
   );
+  const background = (task.background ?? []).filter((b) => b.kind !== "local_agent");
   const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
   return (
     <div className={styles.composerArea}>
