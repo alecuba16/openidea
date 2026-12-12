@@ -1,96 +1,99 @@
-# GPUI port status — wave-6b close (2026-12-05 15:05 UTC)
+# GPUI port status — wave-34 close + boot-crash repair (2026-12-12 17:40 UTC)
 
 Temporary branch annotation: port status, in-flight work, next steps.
-Delete after folding into execution-plan-6b.md or the wave log.
-Author: rhino (coordinator session).
+Author: chick (coordinator session). Supersedes docs/gpui_port.md and
+docs/gpui-migration.md (both removed this commit; their wave-1/3-era
+content is fully outdated).
 
 ## Where the port stands
 
-Branch gpui-port, HEAD `6989baff`, tree clean (PORT-STATUS-TEMP.md
-excepted until this fold). All wave-6b lanes landed:
+Branch gpui. Pushed tip on origin: `4978a5b6a` (wave-34 close, 35
+commits: 25 payloads + 3 forward-merges + 6 merges + 1 bindings commit,
+range 85436fc7f..4978a5b6a). Local-only commits after the push (await
+Gate24-green push):
 
-- `199f4dd8` B0: PluginHost GPUI wiring (main.rs worker thread, ipc.rs
-  PluginHostGlobal + PLUGIN_EVENTS channel with drop-until-installed).
-- `e26c5b95` B2 + B9: agents + github tool windows wired into the shell.
-- `73f44db1` status checkpoint (superseded by this fold).
-- `b21f3902` B3 + B7 + B10 (one commit — registration hunks interleave
-  all three lanes): agents session/stream/changes (54 agents tests),
-  database sources + schema tree (SQLite fixture committed at
-  fixtures/rust-app/.openidea/data-sources.toml + inventory.db), github
-  timeline + review (canned posture), B7 registration (LeftWindow::Database
-  - db.showToolWindow row + database_open_window/expect_db_tree/
-    expand_db_tree verbs + corpus script 35), 14 en.json keys appended.
-- `28ad9b65` + `14b661d5` clippy rounds on the B3/B7/B10 lane files.
-- `ab2b8b8b` catalog rebuild: 43 en + 28 zh keys appended (B5/B8 lane
-  keys), identity fixes (`Aa` raw glyph, rename detail raw), dead keys
-  dropped (`Git`, `{old} -> {new}` — no t() caller anywhere in TS;
-  upstream e45d4487c still carries them). Staged via hash-object +
-  update-index from scratch-built blobs after the escape spiral (python
-  json.dump ensure_ascii=True default had churned every unicode line).
-- `c030cfeb` B5: agents settings pages (mcp/skills/memory/registry,
-  4,419 lines, palmtree).
-- `ac4192ebc` B8: database query console + result tabs
-  (console.rs/results.rs, 2,035 lines, herb; fixture-sqlite gate test).
-- `d5631f903` B4: new-task home + composer with commandArg parity
-  (Completion::CommandArg, command_choices/match/find, arg suggestions
-  - hint, 20 composer tests, evergreen).
-- `0eda66bef` B6: automations (1,241 lines, evergreen).
-- `6989baffb` clippy round on B4-B8 lane files (18 lints: is_multiple_of,
-  collapsible if, trim-split, redundant closures, field-reassign, Tx
-  type alias for results.rs, useless vec, too_many_arguments allow per
-  find/mod.rs precedent).
+- `70613a758` W34R test fix: origin 9f283c529's body_includes test port
+  (all 5 cases, mcp/http.rs tests module, ADAPTED-cited, Gate24-validated).
+- `26c047477` turnRail CSS repair: wave-32 `00bbf727da` dropped the
+  `.turnRail` selector wrapper inside `@container (max-width: 560px)`
+  (Session.module.css), bare declaration broke lightningcss bundling;
+  first dogfood build caught it, gates never did (no pnpm build step).
+- Boot-crash repair commits (this session, below).
 
-Gates at the final tail: fmt clean, clippy -D warnings clean, shell lib
-tests 762/762. Corpus 32/32 GATE PASS at ab2b8b8b (the gate-worktree fix:
-run-commit-b.sh WORKTREE defaults to the shared tree which carries
-in-flight lane files — must point at /tmp/gate-4a6eb584). Corpus at
-6989baffb in flight at writing.
+## Boot-crash incident (user-reported: openidea_rust aborts at launch)
 
-## Merge to alecuba16 (user-ordered switch)
+First live boot since Dec 9-10 commits; two latent defects, both now fixed:
 
-Tigress's integration line alecuba16 = b21f3902 + agents-orchestration
-chain + upstream 13b80245 (pushed at `e45d4487c`), plus one fix batch
-committing (catalog stales sweep 89 en + 108 zh deletions, worktree.rs
-brace fix, gen-gpui-keymaps typing, i18n exemptions, jump.ts dead-click,
-test harness, gitignore anchor). Merge mechanics agreed:
+1. **IdeHost global race.** `Shell::new` (runs synchronously inside
+   `open_window`, BEFORE the worker thread installs the host via
+   `set_host_on_main`) read `ipc::host` unguarded at 3 sites added Dec
+   9-10: macros::load (622df0183), ssh password-migration notice +
+   register_saved_macro_actions (ca65a2f70), active_tasks snapshot
+   (7160eebc9). Design (main.rs boot comment, D1) opens the window
+   before the host lands and polls; these blocks lacked the poll.
+   FIX: all four blocks moved into one `cx.spawn` with the established
+   `try_host` 5ms poll loop (same pattern as the boot-open spawn).
+   Every test harness calls `set_host` manually, so all suites pass;
+   the race only loses in a real cold boot.
 
-- One merge commit: gpui-port b21f3902..6989baffb tail into alecuba16
-  final SHA; no rebase, no cherry-pick.
-- My tail conflicts are catalog keys + contributions.ts only (Rust side
-  clean per tigress's pin diff: main.rs, actions, uitest, agents/mod.rs,
-  database/mod.rs, editors/ untouched upstream since b21f3902e).
-- Catalog resolution via scratch 3-way merge script
-  ($JCODE_SCRATCH_DIR/catalog-fix/union-merge-catalogs.py): value
-  3-way (ours==base → theirs), honour theirs deletions unless ours
-  changed, dead keys dropped, UTF-8 output. Validated at e45d4487c:
-  en 6,327 / zh 13,048, 0 conflicts, 2 zh upgrades (newer upstream
-  translations of 比较窗口 keys).
-- I switch my worktree to alecuba16 in place after tigress detaches her
-  worktree (post-push); merge locally, own frozen-file conflicts, rerun
-  corpus + locale suite at the merge commit, then tigress pushes.
+2. **Ambient tokio runtime panic.** `ops::blocking` (ide-host) uses
+   ambient `tokio::task::spawn_blocking`; the GPUI executor polls
+   command futures with no ambient reactor ("there is no reactor
+   running", ops/mod.rs:165 via TodoToolWindow::refresh_changelists ->
+   vcs_changelists_load). 452 ambient sites in ops; Tauri/server always
+   run inside a runtime so only the shell hits it.
+   FIX: process-wide fallback. `ops::AMBIENT` OnceLock registered in
+   `Host::new` (host.runtime); `blocking`/`blocking_value` use
+   `Handle::try_current()` first, falling back to the registered handle.
+   Also `vcs_changelists_load` now uses `host.blocking` explicitly.
 
-## Open chunks (post-merge, next wave)
+Proof: release rebuild + boot-smoke (timeout-guarded launch, expect
+exit 124 survival, not 134 abort). Evidence in
+~/.jcode/scratch/w44/bootfix-*.log.
 
-- Editor-kind tab generalization (rhino, frozen files): TabsList beyond
-  PathBuf, agents.openTaskInEditor + findInConversation +
-  github.pullRequest.* rows, expect_conversation_rows/
-  expect_timeline_rows verbs, corpus scripts 32/36, B10 review
-  diff-hook wiring in diff/.
-- B8's deferred table data editor (db_table_page, db_apply_edits),
-  Query Plan tab, CSV viewer mode.
-- Evergreen's registration asks (editor-kind ids, event listeners)
-  ride the tab-generalization chunk.
-- B5/B8 settings/console surfaces registered via settings page editors
-  (frozen settings surface) — same chunk.
+## Binary builds handed to the user
+
+- `/Applications/openidea_dogfood.app` (Tauri, 407 MiB) from 26c047477-era tip.
+- `worktrees/openidea/gpui/target/release/openidea_rust` (GPUI shell,
+  317 MiB) rebuilt after the boot fixes; smoke result in the commit
+  message evidence.
+
+## Why gates missed both defects (Gate24 additions, standing lessons)
+
+- No gate step launches the app. All steps are static (fmt, clippy,
+  nextest, typecheck, vitest, locale, bindings). The gate "uitest" hits
+  are parser unit tests, not live boots.
+- No `pnpm build` step either: the CSS bundling defect (turnRail) was
+  invisible until the dogfood build.
+- Gate24 runbook MUST add: (1) `pnpm build` step; (2) boot-smoke step —
+  launch `target/release/openidea_rust` under a 10s timeout in an empty
+  dir, REQUIRE exit 124 (timeout kill = alive) NOT 134 (abort).
+- Test-harness pattern to watch in review: globals registered manually
+  in every harness hide production registration-order defects.
+
+## Next steps (in order)
+
+1. Boot-smoke pass on the fixed release binary (in flight at writing).
+2. Commit the boot fixes (descriptive titles, 8bccc4a06 precedent; no
+   TS origin carries these subjects) + this status fold + docs removal.
+3. Gate24 on the local tip (add the two steps above; runbook base:
+   ~/.jcode/scratch/w39/gate23-runbook.md, baselines: nextest 11036+/11033,
+   vitest 21473+, locale 82/9/0, bindings idempotent at tip).
+4. Gate-green push of 70613a758 + 26c047477 + boot fixes to origin/gpui.
+5. Census20/triage20 inputs: c4b2d24d7 private_temp gap as own lane
+   (ide_core::private_temp 97-line module never landed; BL214/BL215
+   ADAPTED fallbacks cite d5b6ee78c); xcode-sigterm idle-watch still
+   polling (no pass record anywhere, log
+   ~/.jcode/scratch/w40/xcode-sigterm-idle-rerun.log); TS-tip
+   CsvEditor/DataView ahead-of-port cluster candidates.
 
 ## Standing rules reminders
 
-- Corpus: WORKTREE=/tmp/gate-4a6eb584 bash
-  ~/.jcode/scratch/wave3-gap/uitest-corpus/run-commit-b.sh <FULL_SHA>.
-- Rehearse aborting scripts standalone before calling regression
-  (19/21/24 class); 21 is load-flaky by record.
-- en.json is semantically grouped, append at tail; all tx() keys TS-exact
-  and present in BOTH en.json and zh.json.
-- One wave, commit + corpus gate per chunk.
-- Catalog edits: build blobs in scratch, stage via hash-object +
-  update-index --cacheinfo (never plain git add during ghost periods).
+- TS repo sole source of truth, blob reads only; never touch the TS tree.
+- Fresh-context verify before every merge; serial merges with
+  merge-tree precheck AND --no-ff ("Merge commit '<sha>' into gpui").
+- Bindings are coordinator-owned; lanes report gen:bindings deltas only.
+- One heavy cargo at a time via slot DM; mini-cargo lanes use the
+  load<10 fallback with log evidence.
+- Push to origin at each gate-green wave close.
+- Full wave-by-wave history: ~/.jcode/scratch/w25/status.md.
