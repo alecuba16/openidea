@@ -9,7 +9,9 @@
 
 use super::objects::{self, ObjectDialog, ObjectDialogEvent, SourceView};
 use super::source_dialog::{SourcePropertiesDialog, SourcePropertiesEvent};
-use super::sources::{SourceStore, lists_databases};
+use super::sources::{JetBrainsDataSourcesImport, SourceStore, lists_databases, parse_jetbrains_data_sources};
+use crate::notifications;
+use crate::overlays::prompt::{PromptDialog, PromptEvent, PromptSpec};
 use crate::tabbable;
 use crate::theme::IslandsTheme;
 use gpui_kit::component::label::Label;
@@ -436,6 +438,9 @@ pub struct DatabaseTree {
     /// The open Data Source Properties dialog (openSourceDialog,
     /// store.ts:846), rendered the same way.
     source_dialog: Option<Entity<SourcePropertiesDialog>>,
+    /// The open data-source import confirm (the JetBrains import's
+    /// `ask`), rendered the same way.
+    import_dialog: Option<Entity<PromptDialog>>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     /// Toolbar buttons (the DatabaseView.tsx:836-882 strip plus the
@@ -483,6 +488,7 @@ impl DatabaseTree {
             loading: true,
             dialog: None,
             source_dialog: None,
+            import_dialog: None,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             tool_new_focus: tabbable(cx),
@@ -1719,6 +1725,7 @@ impl DatabaseTree {
         let label_from_url = t.tx("Data Source from URL…", &[]);
         let label_from_clipboard = t.tx("Import from Clipboard", &[]);
         let label_new_folder = t.tx("New Data Source Folder…", &[]);
+        let label_import_jetbrains = t.tx("Import Data Sources from JetBrains IDE…", &[]);
         let weak = cx.entity().downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let menu = menu
@@ -1739,6 +1746,13 @@ impl DatabaseTree {
                 .item(PopupMenuItem::new(label_from_file).disabled(true))
                 .item(PopupMenuItem::new(label_from_url).disabled(true))
                 .item(PopupMenuItem::new(label_from_clipboard).disabled(true))
+                .separator()
+                .item(PopupMenuItem::new(label_import_jetbrains).on_click({
+                    let weak = weak.clone();
+                    move |_, window, cx| {
+                        weak.update(cx, |pane, cx| pane.import_jetbrains_data_sources(window, cx)).ok();
+                    }
+                }))
                 .separator()
                 .item(PopupMenuItem::new(label_new_folder).disabled(true));
             let _ = (window, cx);
@@ -1778,6 +1792,164 @@ impl DatabaseTree {
         .detach();
         self.source_dialog = Some(dialog);
         cx.notify();
+    }
+
+    /// Import Data Sources from JetBrains IDE… (the data-sources half of
+    /// importJetBrainsSettings, jetbrainsSettings.tsx:604): pick the IDE's
+    /// settings folder, read its `options/dataSources.xml` and
+    /// `options/dataSources.local.xml`, confirm the parsed sources, then
+    /// add them app-wide through `db_import_global_sources`'s import.
+    /// A `settings.zip` export has no shell reader yet, so the folder is
+    /// what the picker asks for.
+    fn import_jetbrains_data_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let receiver = cx.prompt_for_paths(gpui_kit::gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let read = runtime
+                .spawn(async move {
+                    fn read(root: &std::path::Path, name: &str) -> ide_core::IdeResult<Option<String>> {
+                        let path = root.join(name);
+                        if path.is_file() {
+                            std::fs::read_to_string(&path)
+                                .map(Some)
+                                .map_err(|e| ide_core::IdeError::internal(format!("{}: {e}", path.display())))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    let read = |name: &str| read(&path, name);
+                    let xml = read("options/dataSources.xml")?;
+                    let local_xml = read("options/dataSources.local.xml")?;
+                    let home = host.home_dir();
+                    Ok((xml, local_xml, home))
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            let _ = this.update_in(cx, move |pane: &mut DatabaseTree, window, cx| match read {
+                Ok((xml, local_xml, home)) => {
+                    pane.open_jetbrains_import_confirm(xml, local_xml, home, window, cx);
+                }
+                Err(e) => {
+                    notifications::notify(
+                        notifications::NotificationLevel::Error,
+                        &i18n::text_catalogs(cx).tx("Import failed", &[]),
+                        Some(e.to_string()),
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The import's confirmation (`ask`, jetbrainsSettings.tsx:625): the
+    /// "These settings will be imported:" summary over a confirm prompt,
+    /// Import as the OK label. No sources parse into the origin's
+    /// "No settings OpenIDEA can import were found" warning instead.
+    fn open_jetbrains_import_confirm(
+        &mut self,
+        xml: Option<String>,
+        local_xml: Option<String>,
+        home: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = i18n::text_catalogs(cx);
+        let import = parse_jetbrains_data_sources(xml.as_deref(), local_xml.as_deref(), home.as_deref());
+        if import.sources.is_empty() {
+            let mut body = String::new();
+            if import.skipped > 0 {
+                body = t.tx(
+                    "{skipped} data sources without usable connection details",
+                    &[("skipped", &import.skipped.to_string())],
+                );
+            }
+            notifications::notify(
+                notifications::NotificationLevel::Warning,
+                &t.tx("No settings OpenIDEA can import were found", &[]),
+                if body.is_empty() { None } else { Some(body) },
+            );
+            cx.notify();
+            return;
+        }
+        let imported = import.sources.len().to_string();
+        let value = if import.skipped > 0 {
+            t.tx(
+                "{imported} to import, {skipped} skipped",
+                &[("imported", &imported), ("skipped", &import.skipped.to_string())],
+            )
+        } else {
+            t.tx("{imported} to import", &[("imported", &imported)])
+        };
+        let message =
+            format!("{}\n{}: {}", t.tx("These settings will be imported:", &[]), t.tx("Data sources", &[]), value);
+        let mut spec = PromptSpec::confirm(t.tx("Import JetBrains Settings", &[]), message);
+        spec.ok_label = t.tx("Import", &[]);
+        let dialog = cx.new(|cx| PromptDialog::new(spec, window, cx));
+        cx.subscribe_in(&dialog, window, move |pane, _, event: &PromptEvent, _window, cx| match event {
+            PromptEvent::Confirmed(_) => {
+                pane.import_dialog = None;
+                pane.commit_jetbrains_import(import.clone(), cx);
+            }
+            PromptEvent::Cancelled => {
+                pane.import_dialog = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        dialog.update(cx, |dialog, cx| dialog.focus_first(window, cx));
+        self.import_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    /// The confirmed import: `dbImportGlobalSources` (the origin's appends
+    /// without replacing saved connections, re-imports skipped), then the
+    /// sources reload and the "Settings imported" notification with the
+    /// origin's `Data sources added:` line.
+    fn commit_jetbrains_import(&mut self, import: JetBrainsDataSourcesImport, cx: &mut Context<Self>) {
+        let host = ipc::host(cx);
+        let runtime = host.runtime.clone();
+        let dir = host.data_dir.clone();
+        let sources = import.sources;
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(
+                    async move { ide_host::ops::blocking(move || ide_db::source::import_global(&dir, sources)).await },
+                )
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
+            let _ = this.update(cx, |pane, cx| {
+                match result {
+                    Ok(added) => {
+                        let t = i18n::text_catalogs(cx);
+                        let body = t.tx("Data sources added: {dataSources}", &[("dataSources", &added.to_string())]);
+                        notifications::notify(
+                            notifications::NotificationLevel::Info,
+                            &t.tx("Settings imported", &[]),
+                            Some(body),
+                        );
+                        pane.reload_roots(cx);
+                    }
+                    Err(e) => {
+                        notifications::notify(
+                            notifications::NotificationLevel::Error,
+                            &i18n::text_catalogs(cx).tx("Import failed", &[]),
+                            Some(e.to_string()),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// One toolbar icon button (IconButton size="small": 20px square,
@@ -1922,6 +2094,7 @@ impl Render for DatabaseTree {
             .child(body)
             .when_some(self.dialog.clone(), |el, dialog| el.child(dialog))
             .when_some(self.source_dialog.clone(), |el, dialog| el.child(dialog))
+            .when_some(self.import_dialog.clone(), |el, dialog| el.child(dialog))
             .when_some(self.new_menu.clone(), |el, menu| el.child(menu))
             .child(Scrollbar::vertical(&self.scroll).id("db-scrollbar-thumb").styles(|styles| {
                 styles
