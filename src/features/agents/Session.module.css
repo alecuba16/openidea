@@ -336,6 +336,92 @@
   background: var(--bg-hover);
   color: var(--fg-strong);
 }
+/* Minimal right-edge turn navigation rail for long multi-turn conversations. */
+.turnRail {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1-5);
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-0-5);
+  max-height: calc(100% - 24px);
+  padding: var(--space-1) 2px;
+}
+.turnRailTick {
+  position: relative;
+  flex: 0 1 10px;
+  min-height: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.turnRailTick:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  border-radius: var(--radius-small);
+}
+.turnRailBar {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--fg-faint);
+  opacity: 0.55;
+  transition:
+    width var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick:hover .turnRailBar,
+.turnRailTick:focus-visible .turnRailBar {
+  width: 14px;
+  background: var(--fg-secondary);
+  opacity: 1;
+}
+.turnRailTickActive .turnRailBar {
+  width: 14px;
+  background: var(--accent);
+  opacity: 1;
+}
+.turnRailLabel {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  max-width: 240px;
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.turnRailNum {
+  flex: none;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.turnRailPreview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 560px) {
+  display: none;
+}
 /* Your message with its actions, shown on hover. */
 .message {
   position: relative;
@@ -976,6 +1062,46 @@
 }
 .toolDiff:hover {
   background: var(--bg-toolbar-hover);
+}
+
+.inlineDiff {
+  max-height: 240px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  font-family: var(--agent-font-code, var(--font-mono));
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+}
+.inlineDiffLine {
+  padding: 0 var(--space-3);
+  white-space: pre;
+  color: var(--fg-secondary);
+}
+.inlineDiffAdd {
+  background: color-mix(in srgb, var(--diff-inserted) 45%, transparent);
+  color: var(--fg);
+}
+.inlineDiffDel {
+  background: color-mix(in srgb, var(--diff-deleted) 45%, transparent);
+  color: var(--fg);
+}
+.inlineDiffHunk {
+  color: var(--fg-muted);
+  background: var(--bg-elev);
+}
+.inlineDiffHunkBtn {
+  display: block;
+  width: 100%;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inlineDiffHunkBtn:hover,
+.inlineDiffHunkBtn:focus-visible {
+  background: var(--bg-tree-hover);
+  color: var(--link);
 }
 
 /* Reasoning and tool calls between messages, folded as one block per turn. */
