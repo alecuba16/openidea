@@ -2134,6 +2134,7 @@
   "Resolved Dependencies": "Resolved Dependencies",
   "Usages of {symbol}": "Usages of {symbol}",
   "Usage access filters": "Usage access filters",
+  "Show import statements": "Show import statements",
   "Read the clipboard's text and images when you run one of its commands": "Read the clipboard's text and images when you run one of its commands",
   "Output: {channel}": "Output: {channel}",
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing",
