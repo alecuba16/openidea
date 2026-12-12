@@ -256,6 +256,7 @@ impl NotebookPane {
     fn simple_op(&mut self, op: SimpleNotebookOp, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.snapshot else { return };
         let host = self.host.clone();
+        let runtime = host.runtime.clone();
         let id = snapshot.id.clone();
         if matches!(op, SimpleNotebookOp::Interrupt) {
             self.running = false;
@@ -275,14 +276,20 @@ impl NotebookPane {
                 SimpleNotebookOp::Redo => {
                     ide_host::ops::notebook::notebook_redo(&host, WindowRegistry::MAIN, id.clone()).await.map(Some)
                 }
-                SimpleNotebookOp::Restart => {
-                    ide_host::ops::notebook::notebook_restart(&host, WindowRegistry::MAIN, id.clone()).await.map(Some)
-                }
-                SimpleNotebookOp::Interrupt => {
-                    ide_host::ops::notebook::notebook_interrupt(&host, WindowRegistry::MAIN, id.clone())
-                        .await
-                        .map(|_: ()| None)
-                }
+                SimpleNotebookOp::Restart => runtime
+                    .spawn(async move {
+                        ide_host::ops::notebook::notebook_restart(&host, WindowRegistry::MAIN, id).await.map(Some)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string()))),
+                SimpleNotebookOp::Interrupt => runtime
+                    .spawn(async move {
+                        ide_host::ops::notebook::notebook_interrupt(&host, WindowRegistry::MAIN, id)
+                            .await
+                            .map(|_: ()| None)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string()))),
             };
             let _ = this.update(cx, |pane, cx| {
                 match result {
@@ -1413,9 +1420,15 @@ impl JupyterVariablesPane {
             return;
         }
         let host = self.host.clone();
+        let runtime = host.runtime.clone();
         let id = self.notebook.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
         cx.spawn(async move |this, cx| {
-            let result = ide_host::ops::notebook::notebook_variables(&host, WindowRegistry::MAIN, id).await;
+            let result = runtime
+                .spawn(
+                    async move { ide_host::ops::notebook::notebook_variables(&host, WindowRegistry::MAIN, id).await },
+                )
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = this.update(cx, |pane, cx| {
                 match result {
                     Ok(rows) => {

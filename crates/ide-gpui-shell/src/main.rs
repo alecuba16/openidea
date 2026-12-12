@@ -16048,6 +16048,7 @@ impl Shell {
             return;
         }
         let host = ide_gpui::platform::ipc::host(cx);
+        let runtime = host.runtime.clone();
         let shell = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let info = ide_host::ops::vcs::vcs_branch_info(&host, WindowRegistry::MAIN, None).await;
@@ -16065,8 +16066,12 @@ impl Shell {
             let op =
                 ide_host::ops::vcs::GitOperation::Abort { expected: Some("rebase".to_string()), expected_rebase: None };
             let channel = ide_host::ops::Channel::new(|_line: String| {});
-            let result =
-                ide_host::ops::vcs::vcs_operation(&host, WindowRegistry::MAIN, None, request, op, channel).await;
+            let result = runtime
+                .spawn(async move {
+                    ide_host::ops::vcs::vcs_operation(&host, WindowRegistry::MAIN, None, request, op, channel).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
             let _ = shell.update(cx, |shell: &mut Self, cx| {
                 match result {
                     Ok(_) => {
@@ -29126,12 +29131,18 @@ impl Shell {
                     return;
                 };
                 let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
                 let request = ide_core::RequestId::next();
                 self.debug_source_fetch = Some(request);
                 let window_name = debugger::breakpoints::MAIN_WINDOW.to_owned();
                 let line = location.line;
                 cx.spawn_in(window, async move |this, cx| {
-                    let result = ide_host::ops::debug::debug_fetch_source(&host, &window_name, request, url).await;
+                    let result = runtime
+                        .spawn(async move {
+                            ide_host::ops::debug::debug_fetch_source(&host, &window_name, request, url).await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
                     // openFrame (state.ts:1436): a superseded fetch drops its
                     // late completion, whatever it carries.
                     if this
@@ -29221,17 +29232,23 @@ impl Shell {
                 let debug = if let ShellState::Ready { debug, .. } = &self.state { debug.clone() } else { return };
                 let Some(id) = debug.read(cx).paused_session().map(|s| s.id) else { return };
                 let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
                 cx.spawn(async move |this, cx| {
                     let request = ipc::next_request_id();
                     let channel = ide_host::ops::Channel::new(|_| {});
-                    let result = ide_host::ops::heap::debug_heap_capture(
-                        &host,
-                        debugger::breakpoints::MAIN_WINDOW,
-                        id,
-                        request,
-                        channel,
-                    )
-                    .await;
+                    let result = runtime
+                        .spawn(async move {
+                            ide_host::ops::heap::debug_heap_capture(
+                                &host,
+                                debugger::breakpoints::MAIN_WINDOW,
+                                id,
+                                request,
+                                channel,
+                            )
+                            .await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
                     let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
                         shell.fold_heap_capture(result, cx);
                         cx.notify();
@@ -29250,19 +29267,25 @@ impl Shell {
                     prompt: None,
                 });
                 let host = ipc::host(cx);
+                let runtime = host.runtime.clone();
                 cx.spawn(async move |this, cx| {
                     let Ok(Ok(Some(paths))) = receiver.await else { return };
                     let Some(path) = paths.into_iter().next() else { return };
                     let request = ipc::next_request_id();
                     let channel = ide_host::ops::Channel::new(|_| {});
-                    let result = ide_host::ops::heap::debug_heap_open(
-                        &host,
-                        debugger::breakpoints::MAIN_WINDOW,
-                        path.into(),
-                        request,
-                        channel,
-                    )
-                    .await;
+                    let result = runtime
+                        .spawn(async move {
+                            ide_host::ops::heap::debug_heap_open(
+                                &host,
+                                debugger::breakpoints::MAIN_WINDOW,
+                                path.into(),
+                                request,
+                                channel,
+                            )
+                            .await
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(ide_core::IdeError::internal(e.to_string())));
                     let _ = this.update_in(cx, |shell: &mut Shell, _window, cx| {
                         shell.fold_heap_open(result, cx);
                         cx.notify();
