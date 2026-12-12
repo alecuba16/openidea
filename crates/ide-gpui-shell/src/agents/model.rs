@@ -398,6 +398,7 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         usage: None,
         queue: Vec::new(),
         capabilities: Default::default(),
+        expired_checkpoints: None,
         resets_ms: None,
         retry: None,
         background: Box::default(),

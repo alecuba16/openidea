@@ -139,6 +139,8 @@ mod tests {
             presentation_hint: subtle.then(|| "subtle".to_string()),
             instruction_pointer_reference: None,
             source_url: None,
+            missing_source: None,
+            module: None,
         })
     }
 

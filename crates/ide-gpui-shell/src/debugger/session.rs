@@ -955,6 +955,8 @@ mod tests {
             presentation_hint: Some("subtle".into()),
             instruction_pointer_reference: None,
             source_url: None,
+            missing_source: None,
+            module: None,
         };
         let row = frame_row(&frame);
         assert_eq!(row.line, 25, "0-based, the IPC rule");
