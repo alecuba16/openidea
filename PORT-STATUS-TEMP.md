@@ -104,6 +104,24 @@ csv cell edit ports 7002ae96f (editing in the CSV data view); db tree
 rows ports 0e9cabce9 (alphabetical data sources) and 1f4a757aa (drop
 exactly the confirmed databases).
 
+## Wave-35 merged (2026-12-12 18:56 UTC)
+
+Five lanes landed on top of 1e8408159, all verified before merge, all
+`--no-ff`, all with clean `merge-tree` prechecks:
+
+| Lane           | Commit                   | What it does                                                                                                                                                                                                                          |
+| -------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| private_temp   | `ee6853762` (+3)         | ports c4b2d24d7: `ide_core::private_temp` byte-identical, 22 files converted, `d5b6ee78c` workaround removed. Proof: check/clippy/fmt green, 585/586 nextest (1 failure = the xcode test, fixed separately below, reproduced on base) |
+| xcode sigterm  | `585efd651`              | ports f2c2b11d5's budget: 20s + 10s margin, byte-identical to the origin hunk. Proof: target test PASS 20.089s then 10.957s at load ~100; the old 8s assert would have failed                                                         |
+| imports filter | `14c6cd501`, `dc1fe49dc` | ports ad311ce0b (Show Import Statements toggle, SVGs byte-identical, 57/57 ported tests) + knip CSS composes fix. Proof: typecheck/lint/format/knip/build all exit 0                                                                  |
+| ambient fix    | `1037f4c8f`              | all 9 audited reactor sites hop to `host.runtime.spawn`; no ide-host semantics changed. Proof: check + clippy (shell and host) + fmt green, nextest `-p ide-gpui-shell` 2310/2310                                                     |
+| csv cell edit  | `c51997639`              | ports 7002ae96f into `csv_view.rs` reusing the DB grid editor; `csv.rs` untouched. Proof: clippy exit 0 after one `cloned_ref_to_slice_refs` fix, fmt exit 0, nextest csv 27/27                                                       |
+
+Still open: db tree rows (`f78306fff` alphabetical sources, `827f28ae0`
+drop exactly the confirmed databases) — code complete, compile proof
+running; it found and fixed one call-site break from its own signature
+change during review.
+
 ## Gate24 (rewritten for this port)
 
 Runbook: ~/.jcode/scratch/w45/gate24-runbook.md. Two steps are new and
@@ -129,15 +147,18 @@ waits for the wave-35 merges so it runs once on the final tree.
 
 ## Next steps (in order)
 
-1. Wave-35 lane reports -> fresh-context verify per lane -> serial
-   `--no-ff` merges (ambient fix first: it is the crash-class fix).
-2. Gate24 full battery on the merged tip, including the two new steps.
-3. Gate-green push of 1e8408159 + wave-35 to origin/gpui.
-4. census20/triage20 for wave-36: inputs in
-   ~/.jcode/scratch/w45/census20-inputs.md (private_temp now owned by
-   wave-35; remaining PORTABLE items: CSV table search aad1588d5,
-   grid font size 5129c45c0, JetBrains data-source import 122ddb349,
-   editor-scheme grid colours 7cbd61965, output-log selector f7975431c;
+1. db tree rows lane: compile proof -> merge.
+2. Release rebuild + boot smoke on the merged tip (ambient fix touched
+   boot-adjacent VCS and notebook paths, so this must be re-proven, not
+   assumed from 1e8408159).
+3. Gate24 full battery once on the merged tree, including the two new
+   steps (pnpm build, boot smoke).
+4. Gate-green push of 1e8408159 + wave-35 to origin/gpui.
+5. census20/triage20 for wave-36: inputs in
+   ~/.jcode/scratch/w45/census20-inputs.md (private_temp now landed;
+   remaining PORTABLE items: CSV table search aad1588d5, grid font size
+   5129c45c0, JetBrains data-source import 122ddb349, editor-scheme
+   grid colours 7cbd61965, output-log selector f7975431c;
    NEEDS-DECISION: csv.worker.ts large-file parsing, port-only
    openidea-* temp users, DataView Aggregates surface).
 
