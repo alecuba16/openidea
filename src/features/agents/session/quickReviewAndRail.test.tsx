@@ -175,7 +175,6 @@ describe("Stream TurnRail", () => {
     render(
       <Stream
         task={task}
-        revision={0}
         entries={hugeEntries}
         loadError={null}
         subagent={null}
