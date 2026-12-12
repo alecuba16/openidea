@@ -3,12 +3,14 @@ import { setLocale } from "./platform/i18n";
 import { isTauri } from "./platform/ipc";
 import { installKeyboardDispatcher } from "./platform/keymap";
 import { loadSettings, useProject } from "./platform/project";
+import { logStartupAfterFirstPaint, markStartup } from "./platform/startupTiming";
 import { mountWindowRoot } from "./windowBoot";
 import { activateWorkbench } from "./workbench/activate";
 import { installFullscreenEscapeGuard } from "./workbench/fullscreenEscape";
 import { Workbench } from "./workbench/Workbench";
 
 export async function bootWorkbenchWindow(): Promise<void> {
+  markStartup("script");
   if (isTauri()) {
     try {
       await loadSettings();
@@ -16,6 +18,7 @@ export async function bootWorkbenchWindow(): Promise<void> {
     } catch (error) {
       console.warn("cannot load startup settings", error);
     }
+    markStartup("settings");
   }
   // Before the features' and the dispatcher's key handlers: it wraps the Escape they see.
   installFullscreenEscapeGuard();
@@ -34,5 +37,7 @@ export async function bootWorkbenchWindow(): Promise<void> {
   // that must run before the global dispatcher.
   activateFeatures();
   installKeyboardDispatcher();
+  markStartup("features");
   mountWindowRoot(Workbench, { prefetchLazy: true });
+  logStartupAfterFirstPaint();
 }

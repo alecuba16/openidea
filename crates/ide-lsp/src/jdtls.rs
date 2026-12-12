@@ -267,7 +267,7 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-fn project_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
     // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
     let normalized = match uri.strip_prefix("file:") {
         Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
@@ -697,6 +697,9 @@ impl LspManager {
     }
 
     pub(crate) fn java_import_ready(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        // Files opened before this import never rebind to the imported project on the
+        // server side; reopen them so their changes and diagnostics flow again.
+        self.rebind_java_documents(&server, generation);
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
@@ -738,6 +741,7 @@ impl LspManager {
     /// Open editors may have cached empty tokens or inheritance results during the import.
     /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        self.forget_document_symbols(None);
         let uris: Vec<String> = self
             .docs
             .lock()
@@ -1365,7 +1369,7 @@ impl LspManager {
             return self.archive_class(jar, entry, false).await;
         }
         let cancel = CancellationToken::new();
-        self.jdtls(&self.project_root, &cancel).await?;
+        self.jdtls(self.jdtls_class_route(path, false), &cancel).await?;
         // classFileContents accepts file URIs for classes outside the Java model.
         Ok(crate::uri::path_to_uri_string(path))
     }

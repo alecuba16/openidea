@@ -140,7 +140,7 @@ async fn docker_targets_run_through_the_docker_cli() {
         ]),
         "{out}"
     );
-    debug.debug_adapter = Some("delve".into());
+    debug.debug_adapter = Some("codelldb".into());
     let err = ops::run::run_start(&host, "main", debug, ops::Channel::new(|_| {}), None).await.unwrap_err();
     assert!(err.message.contains("only Python"), "{}", err.message);
 

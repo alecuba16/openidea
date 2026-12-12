@@ -71,8 +71,8 @@ pub use uri::{path_to_uri_string, uri_target, uri_to_path};
 
 use caps::{ServerCaps, SyncKind};
 use convert::{Conv, lsp_range};
-use futures::StreamExt;
 use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use ide_core::error::ErrorKind;
 use ide_core::{
     CancellationToken, DocId, IdeError, IdeResult, LanguageId, Location, OutlineItem, Pos, Range, SharedSink, TextEdit,
@@ -199,6 +199,9 @@ struct DocState {
     /// When the servers last got new text (open or change): diagnostics published before are stale.
     changed: std::time::Instant,
     flutter_outline: Option<FlutterOutline>,
+    /// The `textDocument/documentSymbol` request in flight for the current text, joined by every
+    /// caller: the outline, Code Vision, gutter markers and Next Method each ask after an edit.
+    symbols: Option<SymbolsRequest>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
 }
@@ -237,6 +240,17 @@ struct ClosingLabels {
     server: ide_core::ServerId,
     generation: u64,
     hints: Vec<InlayHint>,
+}
+
+type SymbolsAnswer = IdeResult<Option<Vec<OutlineItem>>>;
+type SharedSymbols = futures::future::Shared<futures::future::BoxFuture<'static, SymbolsAnswer>>;
+
+struct SymbolsRequest {
+    version: i32,
+    /// The instances asked; a restart or another server becoming ready asks again.
+    servers: Vec<(ide_core::ServerId, u64)>,
+    /// Weak: when every caller gives up, the request is dropped (and cancelled) as before.
+    answer: futures::future::WeakShared<futures::future::BoxFuture<'static, SymbolsAnswer>>,
 }
 
 /// The widget tree last published for a document, valid while that server instance runs.
@@ -387,6 +401,10 @@ pub struct LspManager {
     /// workspace folders; `projectConfigurations` stays unset so the opened root is
     /// still discovered automatically.
     jdtls_import_roots: RwLock<Vec<PathBuf>>,
+    /// Folders of the Maven projects linked inside `project_root` (canonical). Two or more
+    /// independent ones (no aggregator POM above them) share one java-analyzer at the opened
+    /// root, so navigation between them reaches workspace sources, not library copies.
+    linked_build_roots: RwLock<Vec<PathBuf>>,
     languages: Arc<LanguageRegistry>,
     sink: SharedSink,
     launcher: Arc<dyn Launcher>,
@@ -720,6 +738,7 @@ impl LspManager {
             project_root,
             content_roots: RwLock::new(Vec::new()),
             jdtls_import_roots: RwLock::new(Vec::new()),
+            linked_build_roots: RwLock::new(Vec::new()),
             languages,
             sink: {
                 let me = me.clone();
@@ -806,6 +825,36 @@ impl LspManager {
         if changed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+    }
+
+    /// The Maven projects linked inside the opened root ([`Self::linked_build_roots`]).
+    pub fn set_linked_build_roots(&self, mut roots: Vec<PathBuf>) {
+        roots.sort();
+        roots.dedup();
+        let changed = {
+            let mut current = self.linked_build_roots.write();
+            let changed = *current != roots;
+            *current = roots;
+            changed
+        };
+        if changed && let Some(me) = self.me.upgrade() {
+            me.reconfigure_soon();
+        }
+    }
+
+    /// java-analyzer imports one workspace from its root: with several Maven projects linked
+    /// side by side in the opened folder, a file of one of them is served from the opened root
+    /// (which the server scans for every project) instead of that project's own folder.
+    fn joins_linked_java_workspace(&self, cfg: &LanguageServerConfig, marked: &Path) -> bool {
+        if cfg.name != "java-analyzer" {
+            return false;
+        }
+        let linked = self.linked_build_roots.read();
+        if linked.len() < 2 {
+            return false;
+        }
+        let marked = dunce::canonicalize(marked).unwrap_or_else(|_| marked.to_path_buf());
+        linked.contains(&marked)
     }
 
     pub fn jdtls_import_roots(&self) -> Vec<PathBuf> {
@@ -905,15 +954,18 @@ impl LspManager {
             // Java completion and navigation see the import jdtls made of both.
             self.project_root.clone()
         } else {
-            sketch.or_else(|| launch::find_root(&project, path, &cfg.root_markers)).unwrap_or_else(|| {
-                // Outside the project (library sources, …): reuse a running instance.
-                servers
-                    .iter()
-                    .filter(|s| s.name == cfg.name)
-                    .min_by_key(|s| s.root != self.project_root)
-                    .map(|s| s.root.clone())
-                    .unwrap_or_else(|| self.project_root.clone())
-            })
+            sketch
+                .or_else(|| launch::find_root(&project, path, &cfg.root_markers))
+                .map(|root| if self.joins_linked_java_workspace(cfg, &root) { project.clone() } else { root })
+                .unwrap_or_else(|| {
+                    // Outside the project (library sources, …): reuse a running instance.
+                    servers
+                        .iter()
+                        .filter(|s| s.name == cfg.name)
+                        .min_by_key(|s| s.root != self.project_root)
+                        .map(|s| s.root.clone())
+                        .unwrap_or_else(|| self.project_root.clone())
+                })
         };
         if let Some(s) = servers.iter().find(|s| s.name == cfg.name && s.root == root) {
             if !path.starts_with(&project) {
@@ -1625,6 +1677,7 @@ impl LspManager {
             notebook: None,
             changed: std::time::Instant::now(),
             flutter_outline: None,
+            symbols: None,
             closing_labels: None,
         };
         // A diff pane may have this file swapped while an editor tab opens it:
@@ -1694,6 +1747,7 @@ impl LspManager {
         d.version = self.send_version(&d.path, version as i32);
         d.changed = std::time::Instant::now();
         d.closing_labels = None;
+        d.symbols = None;
 
         // Servers that have this document open on their current instance.
         let targets: Vec<(Arc<Server>, Running, SyncKind, Encoding)> = d
@@ -1782,6 +1836,7 @@ impl LspManager {
             me.reconfigure_soon();
         }
         self.schedule_pull(doc, None, pull::AFTER_EDIT);
+        self.pull_dependents_after_edit(doc);
         self.invalidate_injections(doc);
         self.schedule_injections(doc);
     }
@@ -1793,11 +1848,12 @@ impl LspManager {
         if run.caps.read().sync == SyncKind::None {
             return;
         }
-        let docs = self.docs.lock();
-        for d in docs.values().filter(|d| d.notebook.is_none()) {
+        let mut docs = self.docs.lock();
+        for d in docs.values_mut().filter(|d| d.notebook.is_none()) {
             if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
                 continue;
             }
+            d.symbols = None;
             let params = json!({
                 "textDocument": { "uri": d.uri, "version": d.version },
                 "contentChanges": [{ "text": d.text.as_str() }],
@@ -1808,9 +1864,45 @@ impl LspManager {
         }
     }
 
+    /// Reopens the Java files open on `server`'s instance `generation` (a `didClose`/`didOpen`
+    /// pair each) once jdtls has imported the project. A file opened before the import resolves
+    /// to the fallback standalone project, and jdtls never rebinds it to the real one: its later
+    /// `didChange`s silently drop (the re-resolved compilation unit is no working copy), so the
+    /// server's buffer keeps the text it was opened with and only workspace builds — nothing
+    /// triggers one for an open file — refresh its diagnostics. Reopening resolves the file
+    /// against the imported project; the document itself and its versions are unaffected.
+    pub(crate) fn rebind_java_documents(&self, server: &Server, generation: u64) {
+        let Some(run) = server.running_gen(generation) else { return };
+        if run.caps.read().sync == SyncKind::None {
+            return;
+        }
+        let mut docs = self.docs.lock();
+        for d in
+            docs.values_mut().filter(|d| d.notebook.is_none() && d.language.as_str() == "java" && d.path.is_absolute())
+        {
+            if !d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)) {
+                continue;
+            }
+            if !run.opens_document(&d.language, &d.path) {
+                continue;
+            }
+            d.symbols = None;
+            if let Err(e) = run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } })) {
+                tracing::debug!("{}: didClose: {e}", server.name);
+                continue;
+            }
+            let language_id = self.languages.server_language_id(&d.language, &server.name);
+            if let Err(e) = run.peer.notify("textDocument/didOpen", d.did_open_params(&language_id)) {
+                tracing::debug!("{}: didOpen: {e}", server.name);
+            }
+        }
+    }
+
     pub fn did_save(&self, doc: DocId, text: &str) {
         let mut docs = self.docs.lock();
         let Some(d) = docs.get_mut(&doc) else { return };
+        // A save can rebuild the project (and the text may differ): ask for symbols again.
+        d.symbols = None;
         if d.text.as_str() != text {
             Arc::make_mut(&mut d.text).set(text);
         }
@@ -3061,8 +3153,67 @@ impl LspManager {
     pub async fn document_symbols(&self, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
         let snap = self.snapshot(doc)?;
         let targets = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentSymbolProvider")).await;
+        let servers: Vec<_> = targets.iter().map(|t| (t.server.id, t.run.generation)).collect();
+        let version = snap.version;
+        let started = std::time::Instant::now();
+        let me = self.me.upgrade().ok_or_else(IdeError::cancelled)?;
+        let (answer, joined) = {
+            let mut docs = self.docs.lock();
+            // A notebook cell's version moves before its servers get the text: don't join across that.
+            let mut d = docs.get_mut(&doc).filter(|d| d.version == version && d.notebook.is_none());
+            let asking = d
+                .as_ref()
+                .and_then(|d| d.symbols.as_ref())
+                .filter(|r| r.version == version && r.servers == servers)
+                .and_then(|r| r.answer.upgrade())
+                .filter(|s| s.peek().is_none());
+            match asking {
+                Some(shared) => (shared, Some((snap, targets))),
+                None => {
+                    let shared: SharedSymbols =
+                        async move { me.ask_document_symbols(&snap, &targets).await }.boxed().shared();
+                    if let Some(d) = d.as_mut() {
+                        d.symbols = shared.downgrade().map(|answer| SymbolsRequest { version, servers, answer });
+                    }
+                    (shared, None)
+                }
+            }
+        };
+        let result = answer.clone().await;
+        // Only requests in flight are shared: a server can answer differently for the same text
+        // later (a build, a classpath or settings change), so the next caller asks again.
+        {
+            let mut docs = self.docs.lock();
+            if let Some(d) = docs.get_mut(&doc)
+                && d.symbols.as_ref().and_then(|r| r.answer.upgrade()).is_some_and(|s| s.ptr_eq(&answer))
+            {
+                d.symbols = None;
+            }
+        }
+        // A caller that joined late would have had its own timeout: a failure isn't its answer.
+        // It asks again within what is left of that timeout.
+        match (result, joined) {
+            (Err(e), Some((snap, targets))) => match DEFAULT_TIMEOUT.checked_sub(started.elapsed()) {
+                Some(left) => {
+                    tokio::time::timeout(left, self.ask_document_symbols(&snap, &targets)).await.unwrap_or(Err(e))
+                }
+                None => Err(e),
+            },
+            (result, _) => result,
+        }
+    }
+
+    /// Callers after this don't join a symbols request of `path` (of every document for `None`)
+    /// sent before: the server analysed again (a build, a classpath change).
+    pub(crate) fn forget_document_symbols(&self, path: Option<&Path>) {
+        for d in self.docs.lock().values_mut().filter(|d| path.is_none_or(|p| d.path == p)) {
+            d.symbols = None;
+        }
+    }
+
+    async fn ask_document_symbols(&self, snap: &DocSnap, targets: &[Target]) -> SymbolsAnswer {
         let mut out = Outcome::new();
-        for t in &targets {
+        for t in targets {
             let params = json!({ "textDocument": snap.ident() });
             match self
                 .call::<_, Option<lsp::DocumentSymbolResponse>>(
