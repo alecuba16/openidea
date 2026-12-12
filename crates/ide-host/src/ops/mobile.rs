@@ -2,8 +2,9 @@
 //! TS app's src-tauri/src/mobile.rs. The TS surface is four desktop commands
 //! (mobile_pair / mobile_cancel_pairing / mobile_devices /
 //! mobile_device_remove), declared there with `#[desktop_command]`; the
-//! GPUI shell has no src-tauri, so the same operations are `#[command]`s on
-//! the host here, answered in-process and by `openidea-server` alike. A
+//! GPUI shell has no src-tauri, so the same operations live as plain
+//! functions on the host here, answered in-process and by `openidea-server`
+//! alike. A
 //! connected phone is a remote development client of this backend: its
 //! windows (`mobile-<device>-...`) open projects on the shared
 //! [`crate::Host`] through `rpc::serve_scoped`, their events go back over
@@ -14,7 +15,6 @@
 
 use crate::rpc::{self, Dispatcher};
 use crate::{Host, SinkFactory};
-use ide_command::command;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for};
 use serde::Serialize;

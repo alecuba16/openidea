@@ -379,17 +379,6 @@ pub enum HighlightPolicy {
     None,
 }
 
-/// The highlighting policy the settings store names, mapped to the enum.
-/// Unknown values fall back to the reference default, words (diffOptions.ts:42),
-/// like parseDiffOptions' one-of (diffOptions.ts:53-66).
-fn highlight_from_setting(raw: &str) -> HighlightPolicy {
-    match raw {
-        "lines" => HighlightPolicy::Lines,
-        "none" => HighlightPolicy::None,
-        _ => HighlightPolicy::Words,
-    }
-}
-
 /// The policy's settings-store spelling (HIGHLIGHT_OPTIONS values,
 /// diffOptions.ts:33-36).
 fn highlight_setting(policy: HighlightPolicy) -> &'static str {

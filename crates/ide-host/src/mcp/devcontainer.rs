@@ -364,7 +364,6 @@ status, plus host requirements when Docker is ready), `docker` \
                 let local_data = call.host.local_data_dir.clone();
                 let folder = target.folder().to_path_buf();
                 let config = ide_core::ipc_path::to_ipc(config);
-                let local_data = call.host.local_data_dir.clone();
                 let resources = call
                     .host
                     .blocking(move || {
