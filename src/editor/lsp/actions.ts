@@ -54,8 +54,8 @@ import { isolateHistory } from "@codemirror/commands";
 import { textEditsToChanges } from "./positions";
 import { tx } from "@/platform/i18n";
 
-/** Editor actions apply to the active text editor unless a tool window or popup owns the keyboard. */
-export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+/** The editor tab, or a popup run on it (Find Action); not while a preview has focus (its keys are its own). */
+export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /**
  * Languages whose servers (or, for Python, the editor itself) offer Generate (constructors,
