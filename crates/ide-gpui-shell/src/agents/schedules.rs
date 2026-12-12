@@ -110,7 +110,13 @@ impl SessionScheduleStrip {
     pub fn create(&mut self, task_id: &str, prompt: &str, kind: SessionScheduleKind, cx: &mut Context<Self>) {
         let input = CreateSessionScheduleInput {
             task_id: task_id.to_owned(),
-            prompt: AgentPrompt { text: prompt.to_owned(), files: Vec::new(), images: Vec::new() },
+            prompt: AgentPrompt {
+                target_provider: None,
+                target_config: Vec::new(),
+                text: prompt.to_owned(),
+                files: Vec::new(),
+                images: Vec::new(),
+            },
             kind,
         };
         self.op(cx, move |host| async move {
@@ -339,7 +345,13 @@ mod tests {
             id: id.to_owned(),
             task_id: task.to_owned(),
             project_root: IpcPath(std::path::PathBuf::from("/repo")),
-            prompt: AgentPrompt { text: "poll CI".to_owned(), files: Vec::new(), images: Vec::new() },
+            prompt: AgentPrompt {
+                target_provider: None,
+                target_config: Vec::new(),
+                text: "poll CI".to_owned(),
+                files: Vec::new(),
+                images: Vec::new(),
+            },
             kind,
             paused,
             paused_reason: None,

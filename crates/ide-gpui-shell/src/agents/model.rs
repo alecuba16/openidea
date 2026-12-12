@@ -381,6 +381,7 @@ pub fn test_task(id: &str, status: AgentStatus) -> AgentTask {
         id: id.to_owned(),
         title: id.to_owned(),
         provider: "test".to_owned(),
+        previous_agents: Box::default(),
         model: None,
         status,
         isolation: Isolation::Local,

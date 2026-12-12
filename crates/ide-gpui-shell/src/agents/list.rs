@@ -411,7 +411,7 @@ impl AgentsPane {
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
         runtime.spawn(async move {
-            let _ = ide_host::ops::agent::agent_delete(&host, WindowRegistry::MAIN, id, remove_worktree).await;
+            let _ = ide_host::ops::agent::agent_delete(&host, WindowRegistry::MAIN, id, remove_worktree, None).await;
         });
     }
 

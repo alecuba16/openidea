@@ -804,6 +804,8 @@ pub fn to_prompt(draft: &ComposerDraft) -> AgentPrompt {
         files.push(std::path::PathBuf::from(&file.path));
     }
     AgentPrompt {
+        target_provider: None,
+        target_config: Vec::new(),
         text: draft.text.trim().to_owned(),
         files: files.into_iter().map(ide_core::IpcPath).collect(),
         images: draft.images.clone(),
@@ -1436,7 +1438,13 @@ mod send_tests {
         let msg = ComposerDraft { text: "fix it".to_owned(), files: vec![], ..Default::default() };
         assert_eq!(
             send_path(&msg),
-            Some(SendPath::Prompt(AgentPrompt { text: "fix it".to_owned(), files: vec![], images: vec![] }))
+            Some(SendPath::Prompt(AgentPrompt {
+                target_provider: None,
+                target_config: Vec::new(),
+                text: "fix it".to_owned(),
+                files: vec![],
+                images: vec![],
+            }))
         );
         assert_eq!(send_path(&ComposerDraft::empty()), None);
     }
