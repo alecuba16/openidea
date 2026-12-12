@@ -6,7 +6,7 @@
 
 use ide_db::source::{DbDuckLake, DbDuckLakeKind};
 use ide_db::{DataSource, DbDriver};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// hosts.ts' `windows` flag: Windows paths normalise to `/` separators
@@ -291,6 +291,560 @@ pub struct ManualCommitConflict {
     pub target: String,
 }
 
+/// One `<data-source>` of a JetBrains `options/dataSources.xml` mapped onto a
+/// data source, jetbrainsDataSources.ts:11 `JetBrainsDataSourcesImport`.
+#[derive(Clone, Debug, Default)]
+pub struct JetBrainsDataSourcesImport {
+    /// The sources to add, in the file's order.
+    pub sources: Vec<DataSource>,
+    /// Entries without usable connection details.
+    pub skipped: u32,
+}
+
+/// The Database tool's data sources of a JetBrains IDE's `options/dataSources.xml`
+/// (DataGrip, and every IDE with the Database tool): each `<data-source>` entry
+/// becomes one of OpenIDEA's data sources, stored app-wide. Passwords, auth
+/// providers and tunnels stay in JetBrains' own stores and are not migrated.
+/// The optional `local_xml` (`options/dataSources.local.xml`) carries the user
+/// name by entry UUID; `$USER_HOME$` in SQLite paths expands to `home`
+/// (jetbrainsDataSources.ts:92 `expandPath`).
+pub fn parse_jetbrains_data_sources(
+    xml: Option<&str>,
+    local_xml: Option<&str>,
+    home: Option<&Path>,
+) -> JetBrainsDataSourcesImport {
+    let mut local_users: HashMap<String, String> = HashMap::new();
+    if let Some(doc) = jetbrains::parse_xml(local_xml.unwrap_or(""))
+        && let Some(root) = doc.first()
+    {
+        for el in jetbrains::data_source_elements(root, &["dataSourceStorageLocal"]) {
+            if let Some(uuid) = el.attr("uuid").map(str::trim).filter(|u| !u.is_empty())
+                && let Some(user) = jetbrains::source_user(el)
+            {
+                local_users.insert(uuid.to_ascii_lowercase(), user);
+            }
+        }
+    }
+    let mut out = JetBrainsDataSourcesImport::default();
+    let Some(doc) = xml.and_then(jetbrains::parse_xml) else { return out };
+    let Some(root) = doc.first() else { return out };
+    for el in jetbrains::data_source_elements(root, &["dataSourceStorage", "DataSourceManagerImpl"]) {
+        let Some(name) = el.attr("name").map(str::trim).filter(|n| !n.is_empty()) else {
+            out.skipped += 1;
+            continue;
+        };
+        let Some(url) = jetbrains::child_text(el, "jdbc-url") else {
+            out.skipped += 1;
+            continue;
+        };
+        let Some(mut source) = jetbrains::source_from_url(&url, el, home) else {
+            out.skipped += 1;
+            continue;
+        };
+        let uuid = el.attr("uuid").unwrap_or("").trim().to_ascii_lowercase();
+        let user = local_users
+            .get(&uuid)
+            .cloned()
+            .or_else(|| jetbrains::source_user(el))
+            .unwrap_or_else(|| source.user.clone());
+        source.id = if uuid.is_empty() { String::new() } else { format!("jetbrains-{uuid}") };
+        source.name = name.to_owned();
+        source.user = user;
+        source.comment = jetbrains::child_text(el, "remarks").unwrap_or_default();
+        source.global = true;
+        out.sources.push(source);
+    }
+    out
+}
+
+/// Hand-parsed XML element: the ide-run import's `El` shape (import/jetbrains.rs:88),
+/// with the text between its tags.
+#[derive(Debug, Default)]
+struct XmlElement {
+    name: String,
+    attrs: Vec<(String, String)>,
+    children: Vec<XmlElement>,
+    text: String,
+}
+
+impl XmlElement {
+    fn attr(&self, key: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    fn child(&self, name: &str) -> Option<&XmlElement> {
+        self.children.iter().find(|c| c.name == name)
+    }
+
+    /// childText, jetbrainsDataSources.ts:67: the direct child's trimmed text, or None.
+    fn child_text(&self, name: &str) -> Option<String> {
+        self.child(name).map(|c| c.text.trim().to_owned()).filter(|t| !t.is_empty())
+    }
+
+    /// sourceUser, jetbrainsDataSources.ts:71: `user-name`, else a
+    /// `<property name="user" value=…>` child.
+    fn source_user(&self) -> Option<String> {
+        if let Some(name) = self.child_text("user-name") {
+            return Some(name);
+        }
+        self.child("properties")?.children.iter().find_map(|p| {
+            (p.name == "property" && p.attr("name") == Some("user"))
+                .then(|| p.attr("value").map(|v| v.trim().to_owned()))
+                .flatten()
+        })
+    }
+}
+
+/// The hand-parsed XML subset the import reads (quick-xml is not a dependency
+/// of the shell crate).
+mod jetbrains {
+    use super::{DataSource, XmlElement};
+    use ide_core::IpcPath;
+    use ide_db::source::parse_url;
+    use ide_db::source::{DbDriver, DbProperty, DbSnowflake, DbSnowflakeAuth, DbSslMode};
+    use std::path::{Path, PathBuf};
+
+    /// A parsed document's root elements; a malformed file yields None
+    /// (DOMParser's parsererror, jetbrainsDataSources.ts:86).
+    pub fn parse_xml(xml: &str) -> Option<Vec<XmlElement>> {
+        let mut out: Vec<XmlElement> = Vec::new();
+        let mut stack: Vec<XmlElement> = Vec::new();
+        let mut rest = xml;
+        while !rest.is_empty() {
+            let Some(open) = rest.find('<') else { break };
+            if let Some(parent) = stack.last_mut() {
+                parent.text.push_str(&unescape(&rest[..open]));
+            }
+            let after = &rest[open + 1..];
+            if let Some(body) = after.strip_prefix("![CDATA[") {
+                let end = body.find("]]>")?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.text.push_str(&body[..end]);
+                }
+                rest = &body[end + 3..];
+                continue;
+            }
+            if after.starts_with("!--") {
+                let end = after.find("-->")?;
+                rest = &after[end + 3..];
+                continue;
+            }
+            if after.starts_with('?') || after.starts_with('!') {
+                // `<?xml …?>` and `<!DOCTYPE …>`: nothing the import reads.
+                let end = after.find('>')?;
+                rest = &after[end + 1..];
+                continue;
+            }
+            let end = after.find('>')?;
+            let mut inner = &after[..end];
+            rest = &after[end + 1..];
+            let self_closing = inner.ends_with('/');
+            if self_closing {
+                inner = inner[..inner.len() - 1].trim_end();
+            }
+            if let Some(name) = inner.strip_prefix('/') {
+                // A closing tag; unbalanced XML rejects the whole file.
+                if stack.last()?.name != name.trim() {
+                    return None;
+                }
+                let el = stack.pop()?;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(el);
+                } else {
+                    out.push(el);
+                }
+                continue;
+            }
+            let (name, attrs) = parse_attrs(inner)?;
+            let el = XmlElement { name, attrs, children: Vec::new(), text: String::new() };
+            if self_closing {
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(el);
+                } else {
+                    out.push(el);
+                }
+            } else {
+                stack.push(el);
+            }
+        }
+        if !stack.is_empty() {
+            return None;
+        }
+        Some(out)
+    }
+
+    /// Element attributes, values unescaped; quoted values may contain spaces.
+    fn parse_attrs(inner: &str) -> Option<(String, Vec<(String, String)>)> {
+        let mut attrs = Vec::new();
+        let mut rest = inner.trim();
+        let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let name = rest[..name_end].to_owned();
+        rest = rest[name_end..].trim_start();
+        while !rest.is_empty() {
+            let eq = rest.find('=')?;
+            let key = rest[..eq].trim_end();
+            rest = rest[eq + 1..].trim_start();
+            let quote = rest.chars().next()?;
+            if quote != '"' && quote != '\'' {
+                return None;
+            }
+            rest = &rest[1..];
+            let vend = rest.find(quote)?;
+            attrs.push((key.to_owned(), unescape(&rest[..vend])));
+            rest = rest[vend + 1..].trim_start();
+        }
+        Some((name, attrs))
+    }
+
+    /// Decodes the entities DOMParser would (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
+    /// `&apos;` and the numeric forms); anything else is left as written.
+    fn unescape(text: &str) -> String {
+        if !text.contains('&') {
+            return text.to_owned();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find('&') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            let Some(end) = after.find(';') else {
+                out.push('&');
+                rest = after;
+                continue;
+            };
+            let entity = &after[..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            match decoded {
+                Some(decoded) => out.push(decoded),
+                None => {
+                    out.push('&');
+                    out.push_str(entity);
+                    out.push(';');
+                }
+            }
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// dataSourceElements (jetbrainsDataSources.ts:83): the `<data-source>`
+    /// children of the named `<component>` elements.
+    pub fn data_source_elements<'a>(root: &'a XmlElement, components: &[&str]) -> impl Iterator<Item = &'a XmlElement> {
+        root.children
+            .iter()
+            .filter(|c| c.name == "component" && c.attr("name").is_some_and(|n| components.contains(&n)))
+            .flat_map(|c| c.children.iter())
+            .filter(|c| c.name == "data-source")
+    }
+
+    pub fn child_text(el: &XmlElement, tag: &str) -> Option<String> {
+        el.child_text(tag)
+    }
+
+    pub fn source_user(el: &XmlElement) -> Option<String> {
+        el.source_user()
+    }
+
+    /// One mapped `<data-source>` (jetbrainsDataSources.ts:147): SQLite keeps
+    /// its file, other URLs map through `parsed_source` (model.ts:463
+    /// `parseSourceUrl`), and what neither can parse keeps its URL for manual
+    /// configuration (:150). `None` skips the entry.
+    pub fn source_from_url(url: &str, el: &XmlElement, home: Option<&Path>) -> Option<DataSource> {
+        let url = url.trim();
+        let lowered = url.to_ascii_lowercase();
+        let sqlite_path = ["jdbc:sqlite3:", "jdbc:sqlite:", "sqlite3:", "sqlite:"]
+            .into_iter()
+            .find_map(|prefix| lowered.strip_prefix(prefix).map(|_| &url[prefix.len()..]));
+        if let Some(path) = sqlite_path {
+            let (file, read_only) = sqlite_source(path, child_text(el, "working-dir").as_deref(), home)?;
+            let mut source = blank();
+            source.driver = DbDriver::Sqlite;
+            source.file = Some(IpcPath::from(PathBuf::from(file)));
+            source.read_only = read_only;
+            return Some(source);
+        }
+        if url.starts_with("jdbc:duckdb:") {
+            // parseSourceUrl's DuckDB prefix; a URL with line breaks is not
+            // accepted there either and stays URL-only without the vendor.
+            let mut source = url_only(url);
+            if !url.contains(['\r', '\n']) {
+                source.vendor = "duckdb".into();
+            }
+            return Some(source);
+        }
+        parsed_source(url).or_else(|| Some(url_only(url)))
+    }
+
+    /// parseSourceUrl (model.ts:463) for the non-SQLite schemes: a URL without
+    /// a vendor OpenIDEA knows returns None, so the entry keeps its URL.
+    fn parsed_source(url: &str) -> Option<DataSource> {
+        let parsed = parse_url(url).ok()?;
+        let driver = parsed.driver?;
+        if driver == DbDriver::Sqlite || parsed.port == Some(0) {
+            return None;
+        }
+        let lowered = url.to_ascii_lowercase();
+        let scheme = lowered.strip_prefix("jdbc:").unwrap_or(&lowered).split(':').next().unwrap_or("");
+        // vendorOfScheme (vendors.ts:183): a URL without a vendor OpenIDEA
+        // knows is not parsed either (model.ts:482).
+        let id = SCHEMES.iter().find(|(s, _)| *s == scheme).map(|(_, id)| *id)?;
+        let mut source = blank();
+        source.driver = driver;
+        if id != driver_id(driver) {
+            source.vendor = id.to_owned();
+        }
+        source.host = parsed.host;
+        source.port = parsed.port;
+        source.database = parsed.database;
+        source.user = parsed.user;
+        for (k, v) in parsed.params {
+            match k.to_ascii_lowercase().as_str() {
+                "sslmode" | "ssl-mode" => source.ssl = ssl_mode(&v).unwrap_or(source.ssl),
+                "sslrootcert" | "ssl-ca" => source.ssl_ca_file = v,
+                "sslcert" | "ssl-cert" => source.ssl_cert_file = v,
+                "sslkey" | "ssl-key" => source.ssl_key_file = v,
+                key => {
+                    if driver == DbDriver::Snowflake && snowflake_parameter(&mut source, key, &v) {
+                        continue;
+                    }
+                    source.properties.push(DbProperty { name: k, value: v });
+                }
+            }
+        }
+        // ClickHouse URL schemes carry the transport's TLS (model.ts:536-539).
+        if driver == DbDriver::Clickhouse {
+            if scheme == "https" {
+                source.ssl = DbSslMode::VerifyFull;
+            } else if scheme == "http" {
+                source.ssl = DbSslMode::Disable;
+            }
+        }
+        Some(source)
+    }
+
+    /// blankSource (jetbrainsDataSources.ts:19): the fields every imported
+    /// data source starts from; the dialog default's `localhost` host is not
+    /// one of them.
+    fn blank() -> DataSource {
+        DataSource { host: String::new(), ..DataSource::default() }
+    }
+
+    /// The fallback of jetbrainsDataSources.ts:150: keep the URL, connect
+    /// through it only once the driver is configured by hand.
+    fn url_only(url: &str) -> DataSource {
+        let mut source = blank();
+        source.driver = DbDriver::Jdbc;
+        source.url_only = true;
+        source.url = url.to_owned();
+        source
+    }
+
+    /// The id the vendor table's own entry names its driver (vendors.ts:
+    /// `driver` per id); a wire-compatible product (`id != driver`, model.ts:502)
+    /// keeps its preset id.
+    fn driver_id(driver: DbDriver) -> &'static str {
+        match driver {
+            DbDriver::Postgres => "postgres",
+            DbDriver::Mysql => "mysql",
+            DbDriver::SqlServer => "sqlServer",
+            DbDriver::Oracle => "oracle",
+            DbDriver::Clickhouse => "clickhouse",
+            DbDriver::Snowflake => "snowflake",
+            DbDriver::Sqlite | DbDriver::Jdbc => "",
+        }
+    }
+
+    /// SCHEMES (vendors.ts:156): URL scheme to vendor id.
+    const SCHEMES: [(&str, &str); 24] = [
+        ("clickhouse", "clickhouse"),
+        ("http", "clickhouse"),
+        ("https", "clickhouse"),
+        ("postgres", "postgres"),
+        ("postgresql", "postgres"),
+        ("pgsql", "postgres"),
+        ("redshift", "redshift"),
+        ("cockroachdb", "cockroachdb"),
+        ("cockroach", "cockroachdb"),
+        ("yugabytedb", "yugabytedb"),
+        ("timescaledb", "timescaledb"),
+        ("greenplum", "greenplum"),
+        ("mysql", "mysql"),
+        ("mariadb", "mariadb"),
+        ("tidb", "tidb"),
+        ("singlestore", "singlestore"),
+        ("memsql", "singlestore"),
+        ("oceanbase", "oceanbase"),
+        ("starrocks", "starrocks"),
+        ("oracle", "oracle"),
+        ("oracledb", "oracle"),
+        ("sqlserver", "sqlServer"),
+        ("mssql", "sqlServer"),
+        ("snowflake", "snowflake"),
+    ];
+
+    /// SSL_MODES (model.ts:404).
+    fn ssl_mode(value: &str) -> Option<DbSslMode> {
+        Some(match value.to_ascii_lowercase().as_str() {
+            "disable" | "disabled" => DbSslMode::Disable,
+            "prefer" | "preferred" => DbSslMode::Prefer,
+            "require" | "required" => DbSslMode::Require,
+            "verify-ca" | "verify_ca" => DbSslMode::VerifyCa,
+            "verify-full" | "verify_identity" | "verify-identity" => DbSslMode::VerifyFull,
+            _ => return None,
+        })
+    }
+
+    /// snowflakeParameter (model.ts:427): whether the parameter named one of
+    /// the connection settings instead of staying a property.
+    fn snowflake_parameter(source: &mut DataSource, name: &str, value: &str) -> bool {
+        let settings = source.snowflake.get_or_insert_with(DbSnowflake::default);
+        match name {
+            "db" | "database" => source.database = value.to_owned(),
+            "schema" => source.options.default_schema = value.to_owned(),
+            "warehouse" => settings.warehouse = value.to_owned(),
+            "role" => settings.role = value.to_owned(),
+            "private_key_file" => settings.private_key_file = value.to_owned(),
+            "authenticator" => {
+                let Some(auth) = authenticator(value) else { return false };
+                settings.auth = auth;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// SNOWFLAKE_AUTHENTICATORS (model.ts:418).
+    fn authenticator(value: &str) -> Option<DbSnowflakeAuth> {
+        Some(match value.to_ascii_lowercase().as_str() {
+            "snowflake_jwt" => DbSnowflakeAuth::KeyPair,
+            "snowflake" => DbSnowflakeAuth::Password,
+            "programmatic_access_token" => DbSnowflakeAuth::Token,
+            "oauth" => DbSnowflakeAuth::OAuth,
+            "externalbrowser" => DbSnowflakeAuth::Browser,
+            _ => return None,
+        })
+    }
+
+    /// sqliteSource (jetbrainsDataSources.ts:97): the SQLite file of the URL,
+    /// with the `file:` URI's query parameters (only `mode=ro|rw|rwc`) and
+    /// the `$USER_HOME$` macro resolved. `None` skips the entry.
+    fn sqlite_source(url_path: &str, working_dir: Option<&str>, home: Option<&Path>) -> Option<(String, bool)> {
+        let mut file = url_path.to_owned();
+        let mut read_only = false;
+        if file.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
+            let rest = &file[5..];
+            let (uri_path, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let mut mode: Option<&str> = None;
+            for pair in query.split('&').filter(|p| !p.is_empty()) {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                if key != "mode" || !matches!(value, "ro" | "rw" | "rwc") {
+                    return None;
+                }
+                mode = mode.or(Some(value));
+            }
+            read_only = mode == Some("ro");
+            let uri_path = uri_path.strip_prefix("//").unwrap_or(uri_path);
+            let uri_path = uri_path
+                .strip_prefix("localhost")
+                .filter(|rest| rest.starts_with('/'))
+                .map(|rest| format!("/{rest}"))
+                .unwrap_or_else(|| uri_path.to_owned());
+            file = percent_decode(&uri_path)?;
+        }
+        let file = expand_path(&file, home)?;
+        if file.is_empty() || file == ":memory:" || file.contains('\0') {
+            return None;
+        }
+        let file = strip_drive_slash(&file);
+        if absolute(&file) {
+            return Some((file, read_only));
+        }
+        let directory = working_dir.and_then(|dir| expand_path(dir, home))?;
+        if !absolute(&directory) || drive_letter(&file) {
+            return None;
+        }
+        Some((format!("{}/{}", directory.trim_end_matches(['/', '\\']), file), read_only))
+    }
+
+    /// `replace(/^\/([A-Za-z]:[/\\])/, "$1")` (jetbrainsDataSources.ts:115):
+    /// a `file:` URI's `/C:/…` is a Windows drive path.
+    fn strip_drive_slash(file: &str) -> String {
+        let bytes = file.as_bytes();
+        if bytes.first() == Some(&b'/')
+            && bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(2) == Some(&b':')
+            && matches!(bytes.get(3), Some(b'/') | Some(b'\\'))
+        {
+            file[1..].to_owned()
+        } else {
+            file.to_owned()
+        }
+    }
+
+    /// The `absolute` regex (jetbrainsDataSources.ts:117): `/…`, `\…` or `C:/…`.
+    fn absolute(path: &str) -> bool {
+        path.starts_with('/') || path.starts_with('\\') || drive_absolute(path)
+    }
+
+    fn drive_absolute(path: &str) -> bool {
+        path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && path.as_bytes().get(1) == Some(&b':')
+            && matches!(path.as_bytes().get(2), Some(b'/') | Some(b'\\'))
+    }
+
+    /// /^[A-Za-z]:/ (jetbrainsDataSources.ts:120).
+    fn drive_letter(path: &str) -> bool {
+        path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':')
+    }
+
+    /// expandPath (jetbrainsDataSources.ts:92): `$USER_HOME$` expands to
+    /// `home` (trailing separators dropped); a path with any macro left
+    /// rejects the entry.
+    fn expand_path(value: &str, home: Option<&Path>) -> Option<String> {
+        let expanded = match home {
+            Some(home) => value.replace("$USER_HOME$", home.to_string_lossy().trim_end_matches(['/', '\\'])),
+            None => value.to_owned(),
+        };
+        (!expanded.contains('$')).then_some(expanded)
+    }
+
+    /// decodeURIComponent (jetbrainsDataSources.ts:109): `None` on an invalid
+    /// escape, which rejects the entry.
+    fn percent_decode(value: &str) -> Option<String> {
+        let b = value.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' {
+                let high = hex(b.get(i + 1))?;
+                let low = hex(b.get(i + 2))?;
+                out.push(high * 16 + low);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
+
+    fn hex(byte: Option<&u8>) -> Option<u8> {
+        byte.and_then(|b| (*b as char).to_digit(16).map(|d| d as u8))
+    }
+}
+
 /// Host-op bridges, GPUI-free async fns the pane spawns on the host runtime
 /// (ops/mod.rs:160 ruling: host ops never await on GPUI's executor). All
 /// mirror the store.ts call sites cited per fn.
@@ -539,6 +1093,7 @@ pub fn connect_remedy(kind: ide_core::error::ErrorKind, message: &str, ssh_open_
 mod tests {
     use super::*;
     use ide_core::IpcPath;
+    use ide_db::source::{DbProperty, DbSslMode};
     use std::path::PathBuf;
 
     fn sqlite(id: &str, name: &str, file: &str) -> DataSource {
@@ -805,5 +1360,201 @@ mod tests {
         let source = sqlite("fx", "Fixture", "sample.db");
         ide_db::source::save(&root, std::slice::from_ref(&source)).unwrap();
         assert_eq!(ide_db::source::load(&root).unwrap(), vec![source]);
+    }
+
+    fn storage(body: &str) -> String {
+        format!(r#"<component name="dataSourceStorage">{body}</component>"#)
+    }
+
+    fn data_sources_xml(body: &str) -> String {
+        format!("<application>{}</application>", storage(body))
+    }
+
+    /// parseJetbrainsDataSources' fixture body (jetbrainsDataSources.test.ts).
+    #[test]
+    fn jetbrains_import_maps_each_url_onto_the_fields() {
+        let import = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(
+                r#"
+      <data-source source="LOCAL" name="prod" uuid="uuid-1">
+        <driver-ref>postgresql</driver-ref>
+        <jdbc-url>jdbc:postgresql://db.example.com:5433/app</jdbc-url>
+        <user-name>admin</user-name>
+        <remarks>the production database</remarks>
+      </data-source>"#,
+            )),
+            None,
+            None,
+        );
+        assert_eq!(import.skipped, 0);
+        assert_eq!(import.sources.len(), 1);
+        let source = &import.sources[0];
+        assert_eq!(source.id, "jetbrains-uuid-1");
+        assert_eq!(source.name, "prod");
+        assert_eq!(source.driver, DbDriver::Postgres);
+        assert_eq!(source.host, "db.example.com");
+        assert_eq!(source.port, Some(5433));
+        assert_eq!(source.database, "app");
+        assert_eq!(source.user, "admin");
+        assert_eq!(source.comment, "the production database");
+        assert!(source.global);
+    }
+
+    #[test]
+    fn jetbrains_import_reads_sqlite_paths_and_wire_compatible_vendors() {
+        let import = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(
+                r#"
+      <data-source source="LOCAL" name="local file" uuid="uuid-2">
+        <driver-ref>sqlite.xerial</driver-ref>
+        <jdbc-url>jdbc:sqlite:/home/me/data/app.db</jdbc-url>
+        <properties>
+          <property name="user" value="me" />
+        </properties>
+      </data-source>
+      <data-source source="LOCAL" name="analytics" uuid="uuid-3">
+        <driver-ref>redshift</driver-ref>
+        <jdbc-url>jdbc:redshift://analytics.example.com:5439/dev?ssl=true</jdbc-url>
+      </data-source>"#,
+            )),
+            None,
+            None,
+        );
+        assert_eq!(import.sources.len(), 2);
+        assert_eq!(import.sources[0].name, "local file");
+        assert_eq!(import.sources[0].driver, DbDriver::Sqlite);
+        assert_eq!(import.sources[0].file.as_ref().map(|f| f.to_string_lossy()), Some("/home/me/data/app.db".into()));
+        assert_eq!(import.sources[0].user, "me");
+        assert_eq!(import.sources[1].name, "analytics");
+        assert_eq!(import.sources[1].driver, DbDriver::Postgres);
+        assert_eq!(import.sources[1].vendor, "redshift");
+        assert_eq!(import.sources[1].host, "analytics.example.com");
+        assert_eq!(import.sources[1].database, "dev");
+    }
+
+    #[test]
+    fn jetbrains_import_keeps_an_unparsable_url_url_only() {
+        let import = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(
+                r#"
+      <data-source source="LOCAL" name="exotic" uuid="uuid-4">
+        <driver-ref>presto</driver-ref>
+        <jdbc-url>jdbc:presto://coordinator.example.com:8080/catalog</jdbc-url>
+      </data-source>"#,
+            )),
+            None,
+            None,
+        );
+        assert_eq!(import.sources.len(), 1);
+        assert_eq!(import.sources[0].name, "exotic");
+        assert_eq!(import.sources[0].driver, DbDriver::Jdbc);
+        assert!(import.sources[0].url_only);
+        assert_eq!(import.sources[0].url, "jdbc:presto://coordinator.example.com:8080/catalog");
+    }
+
+    #[test]
+    fn jetbrains_import_joins_local_usernames_by_uuid_and_decodes_entities() {
+        let import = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(
+                r#"<data-source uuid="one" name="Team &amp; Ops" source="LOCAL">
+        <jdbc-url>jdbc:postgresql://url%2Duser@db.example.com/app?sslmode=require&amp;applicationName=Ops</jdbc-url>
+        <user-name>shared</user-name>
+      </data-source>
+      <data-source name="Team &amp; Ops" uuid="two" source="LOCAL">
+        <jdbc-url>jdbc:postgresql://url%2Duser@db.example.com/other</jdbc-url>
+      </data-source>"#,
+            )),
+            Some(
+                r#"<application><component created-in="DB-1" name="dataSourceStorageLocal">
+        <data-source name="Old name" uuid="one"><auth-provider>user-pass</auth-provider><user-name>A &amp; B</user-name></data-source>
+        <data-source name="Team &amp; Ops" uuid="unrelated"><user-name>wrong</user-name></data-source>
+      </component></application>"#,
+            ),
+            None,
+        );
+        assert_eq!(import.sources.len(), 2);
+        assert_eq!(import.sources[0].name, "Team & Ops");
+        assert_eq!(import.sources[0].user, "A & B");
+        assert_eq!(import.sources[0].ssl, DbSslMode::Require);
+        assert_eq!(
+            import.sources[0].properties,
+            vec![DbProperty { name: "applicationName".into(), value: "Ops".into() }]
+        );
+        assert_eq!(import.sources[1].name, "Team & Ops");
+        assert_eq!(import.sources[1].user, "url-user");
+    }
+
+    #[test]
+    fn jetbrains_import_ignores_unrelated_components_and_recovers_from_bad_local_xml() {
+        let import = parse_jetbrains_data_sources(
+            Some(
+                r#"<application>
+        <component name="unrelated"><data-source name="other"><jdbc-url>jdbc:postgresql://wrong</jdbc-url></data-source></component>
+        <component name="dataSourceStorage"><data-source name="right"><jdbc-url>jdbc:postgresql://db</jdbc-url></data-source></component>
+      </application>"#,
+            ),
+            Some(r#"<component name="dataSourceStorageLocal"><data-source"#),
+            None,
+        );
+        assert_eq!(import.sources.len(), 1);
+        assert_eq!(import.sources[0].name, "right");
+        assert_eq!(import.sources[0].host, "db");
+    }
+
+    #[test]
+    fn jetbrains_import_resolves_sqlite_paths_working_directories_and_file_urls() {
+        let entry = |name: &str, url: &str, extra: &str| {
+            format!(r#"<data-source name="{name}"><jdbc-url>{url}</jdbc-url>{extra}</data-source>"#)
+        };
+        let import = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(
+                &[
+                    entry("home", "jdbc:sqlite:$USER_HOME$/a&amp;b.sqlite", ""),
+                    entry("uri", "jdbc:sqlite:file:$USER_HOME$/a%20b.sqlite?mode=ro", ""),
+                    entry("Windows", "jdbc:sqlite:file:///C:/Data/a%20b.sqlite", ""),
+                    entry("relative", "jdbc:sqlite:relative.sqlite", "<working-dir>$USER_HOME$/db</working-dir>"),
+                    entry("unresolved", "jdbc:sqlite:$PROJECT_DIR$/a.sqlite", ""),
+                    entry("unknown working directory", "jdbc:sqlite:a.sqlite", ""),
+                    entry("memory", "jdbc:sqlite:file:shared?mode=memory", ""),
+                ]
+                .concat(),
+            )),
+            None,
+            Some(Path::new("/home/A & B/")),
+        );
+        assert_eq!(import.skipped, 3);
+        let file = |i: usize| import.sources[i].file.as_ref().map(|f| f.to_string_lossy()).unwrap();
+        assert_eq!(import.sources.len(), 4);
+        assert_eq!(import.sources[0].driver, DbDriver::Sqlite);
+        assert_eq!(file(0), "/home/A & B/a&b.sqlite");
+        assert_eq!(import.sources[1].driver, DbDriver::Sqlite);
+        assert_eq!(file(1), "/home/A & B/a b.sqlite");
+        assert!(import.sources[1].read_only);
+        assert_eq!(import.sources[2].driver, DbDriver::Sqlite);
+        assert_eq!(file(2), "C:/Data/a b.sqlite");
+        assert_eq!(import.sources[3].driver, DbDriver::Sqlite);
+        assert_eq!(file(3), "/home/A & B/db/relative.sqlite");
+    }
+
+    #[test]
+    fn jetbrains_import_skips_urlless_entries_and_reports_malformed_xml_as_nothing() {
+        assert_eq!(parse_jetbrains_data_sources(None, None, None).sources.len(), 0);
+        assert_eq!(parse_jetbrains_data_sources(None, None, None).skipped, 0);
+        let template = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(r#"<data-source name="template" source="TEMPLATE" />"#)),
+            None,
+            None,
+        );
+        assert_eq!(template.sources.len(), 0);
+        assert_eq!(template.skipped, 1);
+        let malformed = parse_jetbrains_data_sources(Some("<component><unclosed>"), None, None);
+        assert_eq!(malformed.sources.len(), 0);
+        assert_eq!(malformed.skipped, 0);
+        let no_url = parse_jetbrains_data_sources(
+            Some(&data_sources_xml(r#"<data-source source="LOCAL" name="no url" uuid="u" />"#)),
+            None,
+            None,
+        );
+        assert_eq!(no_url.sources.len(), 0);
     }
 }
