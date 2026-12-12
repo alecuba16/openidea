@@ -11471,7 +11471,7 @@ impl Shell {
                 if this.update(cx, |shell: &mut Shell, cx| shell.refresh_memory_label(cx)).is_err() {
                     break;
                 }
-                cx.background_spawn(async move { tokio::time::sleep(ide_gpui_shell::perf::interval()).await }).await;
+                cx.background_executor().timer(ide_gpui_shell::perf::interval()).await;
             }
         }))
     }

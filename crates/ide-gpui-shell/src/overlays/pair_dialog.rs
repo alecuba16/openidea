@@ -90,7 +90,7 @@ impl PairDialog {
         // the dialog lives and a code is loaded.
         cx.spawn(async move |this, cx| {
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |dialog, cx| {
                         if dialog.pairing.is_some() && dialog.left > 0 {

@@ -1015,7 +1015,7 @@ impl ProjectTree {
             loop {
                 notify.notified().await;
                 // The reference's 500ms debounce before refresh.
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 let _ = this.update(cx, |tree, cx| tree.refresh_libraries(cx));
             }
         }));

@@ -236,7 +236,7 @@ impl PluginsPage {
                 let Some((host, runtime)) =
                     cx.update(|cx| ipc::plugin_host(cx).map(|host| (host.clone(), ipc::host(cx).runtime.clone())))
                 else {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                     continue;
                 };
                 let project = project.clone();
