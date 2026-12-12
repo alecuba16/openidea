@@ -21,6 +21,10 @@ allow = [
 # pulls it (via notify); scoped so a new BSL crate cannot slip in unnoticed.
 exceptions = [
     { allow = ["BSL-1.0"], name = "xxhash-rust", version = "*" },
+    # libfuzzer-sys (via rav1e, pulled by the vendored gpui image stack) is
+    # (MIT OR Apache-2.0) AND NCSA; NCSA is the OSI-approved University of
+    # Illinois license. Scoped so only this crate gets it.
+    { allow = ["NCSA"], name = "libfuzzer-sys", version = "*" },
 ]
 
 [bans]
