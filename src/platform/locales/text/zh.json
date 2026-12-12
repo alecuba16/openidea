@@ -13783,5 +13783,10 @@
   "Script finished: {ran} statement on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
   "Script finished: {ran} statements on {databases} databases.": "脚本已完成：在 {databases} 个数据库上执行了 {ran} 条语句。",
   "{failedQueries} statement failed.": "{failedQueries} 条语句失败。",
-  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。"
+  "{failedQueries} statements failed.": "{failedQueries} 条语句失败。",
+  "No usages found in Project Production Files": "在项目生产文件中未找到用法",
+  "No usages found in Project Test Files": "在项目测试文件中未找到用法",
+  "Only one usage in Project Production Files": "项目生产文件中只有一个用法",
+  "Only one usage in Project Test Files": "项目测试文件中只有一个用法",
+  "No usages match the filters": "没有符合筛选条件的引用"
 }

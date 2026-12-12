@@ -9241,5 +9241,9 @@
   "Script finished: {ran} statement on {databases} databases.": "Script finished: {ran} statement on {databases} databases.",
   "Script finished: {ran} statements on {databases} databases.": "Script finished: {ran} statements on {databases} databases.",
   "{failedQueries} statement failed.": "{failedQueries} statement failed.",
-  "{failedQueries} statements failed.": "{failedQueries} statements failed."
+  "{failedQueries} statements failed.": "{failedQueries} statements failed.",
+  "No usages match the filters": "No usages match the filters",
+  "Project Production Files": "Project Production Files",
+  "Project Test Files": "Project Test Files",
+  "Project and Libraries": "Project and Libraries"
 }

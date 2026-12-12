@@ -332,7 +332,7 @@ interface ScriptOutcome {
 
 /**
  * Runs the script on one database: parse it, execute it, close its connection.
- * Never throws — a broken database reports its failure instead of stopping the batch.
+ * Never throws: a broken database reports its failure instead of stopping the batch.
  */
 async function runScriptOn(id: string, text: string): Promise<ScriptOutcome> {
   const fail = (e: unknown) => log("error", `[${targetLabel(id)}] ${failureText(e)}`);
@@ -370,7 +370,7 @@ async function runScriptOn(id: string, text: string): Promise<ScriptOutcome> {
 
 /**
  * SQL Scripts › Run SQL Script…: picks a `.sql` file and runs all its statements on every
- * target in turn — connect to one, run the script, close its connection, next.
+ * target in turn: connect to one, run the script, close its connection, next.
  */
 async function runScriptFile(ids: string[]) {
   const { open } = await import("@/platform/dialog");
