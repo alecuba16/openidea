@@ -39,7 +39,7 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "../automationsModel";
-import { canSend, emptyDraft, retryParts } from "../composerModel";
+import { canSend, emptyDraft, queuedPromptText, retryParts } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork } from "../model";
@@ -786,10 +786,16 @@ function BackgroundTasks({ task }: { task: AgentTask }) {
 }
 
 function Queue({ task }: { task: AgentTask }) {
+  const project = useProject((s) => s.project);
+  const roots = {
+    root: task.cwd,
+    projectRoot: task.projectRoot ?? project?.root ?? task.cwd,
+    members: project?.workspace?.projects,
+  };
   return (
     <div className={styles.queue} aria-label={tx("Queued messages")}>
       {task.queue.map((q) => (
-        <QueueRow key={q.id} task={task.id} item={q} />
+        <QueueRow key={q.id} task={task.id} item={q} text={queuedPromptText(q.prompt, roots)} />
       ))}
     </div>
   );
@@ -828,12 +834,8 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
   );
 }
 
-function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
-  const tx = useTx();
+function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text: string }) {
   const [pending, setPending] = useState(false);
-  const fileCount = item.prompt.files.length;
-  const imageCount = item.prompt.images.length;
-  const attachmentCount = fileCount + imageCount;
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
     setPending(true);
@@ -850,19 +852,8 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   return (
     <div className={styles.queued}>
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
-      <span className={styles.queuedBody}>
-        <span className={styles.queuedText} title={item.prompt.text}>
-          {item.prompt.text || <T>Image</T>}
-        </span>
-        {attachmentCount > 0 && (
-          <span
-            className={styles.queuedAttachments}
-            aria-label={attachmentCount === 1 ? tx("1 attachment") : tx`${attachmentCount} attachments`}
-          >
-            <Icon name="paperclip" size={11} />
-            {attachmentCount}
-          </span>
-        )}
+      <span className={styles.queuedText} title={text || undefined}>
+        {text || <T>Queued</T>}
       </span>
       <span className={styles.queuedActions}>
         <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />
