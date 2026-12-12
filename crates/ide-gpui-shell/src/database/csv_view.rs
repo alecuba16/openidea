@@ -13,19 +13,22 @@
 //! large files in csv.worker.ts; the port parses inline (the honest
 //! fallback the TS keeps for worker failure) and Find stays the text
 //! editor's. Cell editing (DataView's onEdit) rides the same
-//! csv_field_range seam and lands with the W-slice that owns the grid's
-//! in-place editor for file tables; the menus here are the lane's scope.
+//! csv_field_range seam: the grid's in-place editor commits through
+//! edit_cell, one undoable change per field like the menus.
 
 use super::csv::{
-    Change, csv_add_column, csv_add_row, csv_delete_columns, csv_delete_rows, csv_move_columns, parse_csv,
+    Change, csv_add_column, csv_add_row, csv_delete_columns, csv_delete_rows, csv_field, csv_field_range,
+    csv_move_columns, parse_csv,
 };
 use super::grid::GridModel;
 use super::model::{Column, GridData};
 use crate::theme::IslandsTheme;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::table::TableEvent;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, EventEmitter, FocusHandle, Focusable, ParentElement, Render, Styled, Window, div, px};
 use ide_gpui::platform::i18n;
@@ -297,10 +300,48 @@ impl CsvPane {
         let changes = csv_move_columns(&self.text, table.delimiter, &order);
         self.emit_changes(changes, cx);
     }
+
+    /// CsvData's `onEdit` (the grid's commit): the edited cell rewrites
+    /// its field as one undoable change; out-of-range and unchanged edits
+    /// leave the text alone.
+    fn edit_cell(&mut self, row: usize, col: usize, value: Option<String>, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let table = self.table();
+        let Some(change) = csv_edit_change(&self.text, table.header, table.delimiter, row, col, value.as_deref())
+        else {
+            return;
+        };
+        self.emit_changes(vec![change], cx);
+    }
+}
+
+/// CsvEditor.tsx's `onEdit`: the change that rewrites field `col` of
+/// display row `row` with `value` - `csv_field_range` for the range
+/// (record indexes count the header record), the delimiters a short row
+/// still misses prepended, `csv_field` for the quoting. `None` when the
+/// cell is out of range or the text would not move.
+fn csv_edit_change(
+    text: &str,
+    header: bool,
+    delimiter: char,
+    row: usize,
+    col: usize,
+    value: Option<&str>,
+) -> Option<Change> {
+    let (from, to, missing) = csv_field_range(text, delimiter, row + usize::from(header), col)?;
+    let value = value.unwrap_or("");
+    let field = csv_field(value, delimiter);
+    let insert = format!("{}{}", delimiter.to_string().repeat(missing), field);
+    if text[from..to] == insert {
+        return None;
+    }
+    Some(Change { from, to: Some(to), insert: Some(insert) })
 }
 
 impl Render for CsvPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.clone();
         let spacing = IslandsTheme::SPACING;
         let typography = IslandsTheme::TYPOGRAPHY;
@@ -329,6 +370,35 @@ impl Render for CsvPane {
         let grid = self.grid.clone().unwrap_or_else(|| {
             let data = self.grid_data();
             let model = cx.new(|_| GridModel::new(data));
+            // CsvData's onEdit wiring (the same shape as the table Data
+            // dialog): a double-click opens the in-place editor on an
+            // editable cell; the input's Enter commits through edit_cell,
+            // one undoable change like the menus (Grid.tsx:414-440).
+            let editable = self.editable;
+            let table = model.update(cx, |m, cx| m.table(model.clone(), window, cx));
+            cx.subscribe_in(&table, window, move |pane, _, event: &TableEvent, window, cx| {
+                if !editable {
+                    return;
+                }
+                if let TableEvent::DoubleClickedCell(row, col) = event
+                    && let Some(grid) = pane.grid.clone()
+                {
+                    grid.update(cx, |m, cx| m.start_editing(*row, *col, window, cx));
+                    let Some(editing) = grid.read(cx).editing().map(|e| e.input.clone()) else { return };
+                    cx.subscribe_in(&editing, window, move |pane, _state, event: &InputEvent, _window, cx| {
+                        if !matches!(event, InputEvent::PressEnter { .. }) {
+                            return;
+                        }
+                        let Some(grid) = pane.grid.clone() else { return };
+                        let committed = grid.update(cx, |m, cx| m.commit_editing(cx));
+                        if let Some((row, col, value)) = committed {
+                            pane.edit_cell(row, col, value, cx);
+                        }
+                    })
+                    .detach();
+                }
+            })
+            .detach();
             self.grid = Some(model.clone());
             model
         });
@@ -511,5 +581,29 @@ mod tests {
         assert_eq!(super::super::csv::apply_csv_change(text, &add_col), "a,b,C3\n1,2,\n");
         let del_col = csv_delete_columns(text, ',', &[1]);
         assert_eq!(super::super::csv::apply_csv_change(text, &del_col), "a\n1\n");
+    }
+
+    // CsvData's onEdit: the edit lands on the right row/column as one
+    // change, quotes when it must, pads a short row; out-of-range and
+    // unchanged edits leave the text alone.
+    #[test]
+    fn cell_edits_rewrite_the_field() {
+        let text = "id,name\n1,\"a, b\"\n3\n";
+        // Display row 0 col 1 (the quoted field), rewritten with the quoting kept.
+        let edit = csv_edit_change(text, true, ',', 0, 1, Some("c, d")).unwrap();
+        assert_eq!(super::super::csv::apply_csv_change(text, &[edit]), "id,name\n1,\"c, d\"\n3\n");
+
+        // A field past a short row (display row 1): the missing delimiter is added.
+        let padded = csv_edit_change(text, true, ',', 1, 1, Some("x")).unwrap();
+        assert_eq!(super::super::csv::apply_csv_change(text, &[padded]), "id,name\n1,\"a, b\"\n3,x\n");
+
+        // Out of range and unchanged edits: no change.
+        assert!(csv_edit_change(text, true, ',', 9, 0, Some("x")).is_none());
+        assert!(csv_edit_change(text, true, ',', 0, 0, Some("1")).is_none());
+
+        // An emptying edit drops the field's quotes; `None` writes the same empty field.
+        let empty = csv_edit_change(text, true, ',', 0, 1, Some("")).unwrap();
+        assert_eq!(super::super::csv::apply_csv_change(text, std::slice::from_ref(&empty)), "id,name\n1,\n3\n");
+        assert_eq!(csv_edit_change(text, true, ',', 0, 1, None), Some(empty));
     }
 }
