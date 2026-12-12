@@ -21,6 +21,7 @@ import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
+import { consumePostfixIntroduce, markPostfixIntroduce } from "@/editor/refactor/serverIntroduce";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import {
   bodyFromText,
@@ -575,7 +576,10 @@ async function runPostfixAction(
   const after = view.state.doc.sliceString(end, Math.min(view.state.doc.length, end + 80));
   const insert = statement && !/^[ \t]*;/.test(after) ? ";" : "";
   view.dispatch({ changes: { from: dot, to: end, insert }, selection: EditorSelection.range(from, dot) });
+  markPostfixIntroduce(view);
   if (await executeAction(action)) return true;
+  // The action didn't run (unavailable / cancelled): don't leak the marker into a later introduce.
+  consumePostfixIntroduce(view);
   if (insert)
     view.dispatch({ changes: { from: dot, to: dot + insert.length }, selection: EditorSelection.range(from, dot) });
   return false;
