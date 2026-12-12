@@ -920,6 +920,9 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
 
 function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text: string }) {
   const [pending, setPending] = useState(false);
+  const target = useAgents(
+    (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
+  );
   async function run(action: (task: string, queued: string) => Promise<unknown>) {
     if (pending) return;
     setPending(true);
@@ -937,7 +940,8 @@ function QueueRow({ task, item, text }: { task: string; item: AgentQueued; text:
     <div className={styles.queued}>
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
       <span className={styles.queuedText} title={text || undefined}>
-        {text || <T>Queued</T>}
+        {target && <strong>{text ? `${target} · ` : target}</strong>}
+        {text || (!target && <T>Queued</T>)}
       </span>
       <span className={styles.queuedActions}>
         <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />
