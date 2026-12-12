@@ -179,6 +179,7 @@ export interface DataViewProps extends Pick<
   | "rowState"
   | "isModified"
   | "editable"
+  | "plainText"
   | "onEdit"
   | "onResetCell"
   | "driver"
@@ -208,6 +209,8 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
+  onMoveColumn?: GridProps["onMoveColumn"];
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   "aria-label"?: string;
@@ -334,6 +337,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            onMoveColumn={props.onMoveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
@@ -346,6 +350,7 @@ export function DataView(props: DataViewProps) {
             rowState={props.rowState && ((r) => props.rowState!(at(r)))}
             isModified={props.isModified && ((r, c) => props.isModified!(at(r), c))}
             editable={props.editable}
+            plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
@@ -353,8 +358,8 @@ export function DataView(props: DataViewProps) {
             onSort={onSort}
             copySelectedCells={copySelectedCells}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
-            rowMenu={(rows) => {
-              const own = props.rowMenu?.(rows.map(at)) ?? [];
+            rowMenu={(rows, cols) => {
+              const own = props.rowMenu?.(rows.map(at), cols) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
               return own.length ? [...own, { kind: "separator" }, ...view] : view;
             }}

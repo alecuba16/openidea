@@ -25,6 +25,13 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
+const { hitElement } = vi.hoisted(() => {
+  const hitElement = { current: null as Element | null };
+  // The header drag reads the element under the cursor off the document.
+  document.elementFromPoint = () => hitElement.current;
+  return { hitElement };
+});
+
 vi.mock("@tanstack/react-virtual", () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
     getTotalSize: () => count * 24,
@@ -133,6 +140,62 @@ describe("database grid", () => {
     fireEvent.mouseEnter(number(2));
     fireEvent.mouseUp(window);
     expect(copied()).toBe("2\tb\n3\tc");
+  });
+  it("drags a column header onto another to reorder it", () => {
+    const onMoveColumn = vi.fn();
+    render(
+      <Grid
+        columns={[
+          { name: "a", type: "text" },
+          { name: "b", type: "text" },
+          { name: "c", type: "text" },
+        ]}
+        rowCount={1}
+        value={() => "x"}
+        onMoveColumn={onMoveColumn}
+        onSort={vi.fn()}
+      />,
+    );
+    const headers = screen.getAllByRole("columnheader");
+    // The drag is plain mouse tracking: press a header, move onto another, release there.
+    fireEvent.mouseDown(headers[2]!, { button: 0, clientX: 200, clientY: 10 });
+    hitElement.current = headers[0]!;
+    act(() => {
+      fireEvent.pointerMove(window, { clientX: 10, clientY: 10 });
+    });
+    expect(screen.getAllByRole("columnheader")[0]!.className).toContain("headerDrop");
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).toHaveBeenCalledWith(2, 0);
+  });
+  it("sorts the column when the header is pressed and released without moving", () => {
+    const onSort = vi.fn();
+    render(
+      <Grid
+        columns={[{ name: "a", type: "text" }]}
+        rowCount={1}
+        value={() => "x"}
+        onSort={onSort}
+        onMoveColumn={vi.fn()}
+      />,
+    );
+    const header = screen.getByRole("columnheader");
+    fireEvent.mouseDown(header, { button: 0 });
+    // hitElement stays null: the pointer never moved onto another header.
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onSort).toHaveBeenCalledWith("a", false);
+  });
+  it("leaves the header non-draggable when the caller cannot reorder columns", () => {
+    render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={1} value={() => "x"} />);
+    const onMoveColumn = vi.fn();
+    fireEvent.mouseDown(screen.getByRole("columnheader"), { button: 0 });
+    act(() => {
+      fireEvent.pointerUp(window);
+    });
+    expect(onMoveColumn).not.toHaveBeenCalled();
   });
   it("copies the selection in the extractor's format for plain ⌘C", () => {
     const writeText = vi.fn();
@@ -877,6 +940,20 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(entry.getAttribute("aria-disabled")).toBe("true");
     await act(async () => void fireEvent.click(entry));
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
+  });
+
+  it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
+    render(
+      <>
+        <Grid columns={[columns[0]!]} rowCount={1} value={() => "old"} editable plainText onEdit={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    expect(screen.getByRole("menuitem", { name: /Edit Cell/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Set NULL/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Set DEFAULT/ })).toBeNull();
   });
 
   it("sets DEFAULT from the context menu and ⇧⌘⌫: literals, added rows, never expressions", async () => {
