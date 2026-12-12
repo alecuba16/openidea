@@ -9265,5 +9265,13 @@
   "The conversation history could not be loaded for the next agent.": "The conversation history could not be loaded for the next agent.",
   "{above} more above": "{above} more above",
   "{below} more below": "{below} more below",
-  "Open at line {hunkLine}": "Open at line {hunkLine}"
+  "Open at line {hunkLine}": "Open at line {hunkLine}",
+  "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.": "A plugin package from openidea-plugin new: a command plugin, a color theme, an icon theme or a language.",
+  "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin": "Install the plugin tool: cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin",
+  "Lowercase parts separated by dots, such as acme.tools.": "Lowercase parts separated by dots, such as acme.tools.",
+  "Plugin ID:": "Plugin ID:",
+  "Running openidea-plugin new": "Running openidea-plugin new",
+  "OpenIDEA Plugin": "OpenIDEA Plugin",
+  "Command plugin (Rust, WebAssembly)": "Command plugin (Rust, WebAssembly)",
+  "Icon theme": "Icon theme"
 }
