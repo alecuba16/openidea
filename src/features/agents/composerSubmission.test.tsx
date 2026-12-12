@@ -5,7 +5,7 @@ import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
 import { SessionEditor } from "./SessionEditor";
 import { emptyDraft, type ComposerDraft } from "./composerModel";
-import { setCaret, textOf, typeIn } from "./composerTesting";
+import { textOf, typeIn } from "./composerTesting";
 import { HOME_KEY, SESSION_KIND, sessionKey } from "./model";
 import {
   HOME,
@@ -170,6 +170,8 @@ describe.each(paths)("$name acknowledgement", (path) => {
     return { ...response, pending };
   }
   const success = () => ok(path.key === HOME ? task("created") : null);
+  // A session send clears its composer at once; a new task clears Home once it's created.
+  const clearsAtOnce = path.key !== HOME;
 
   it.each([
     { name: "text", draft: { ...emptyDraft(), text: "hello" } },
@@ -180,7 +182,7 @@ describe.each(paths)("$name acknowledgement", (path) => {
     updateComposer(path.key, draft);
     const response = begin();
     expect(path.mock).toHaveBeenCalledTimes(1);
-    expect(composerDraft(path.key)).toEqual(draft);
+    expect(composerDraft(path.key)).toEqual(clearsAtOnce ? emptyDraft() : draft);
     response.resolve(success());
     await response.pending;
     expect(composerDraft(path.key)).toEqual(emptyDraft());
@@ -237,7 +239,14 @@ describe.each(paths)("$name acknowledgement", (path) => {
     const rejected = expect(response.pending).rejects.toThrow("send failed");
     response.resolve({ status: "error", error: { kind: "internal", message: "send failed" } });
     await rejected;
-    expect(composerDraft(path.key)).toEqual(next);
+    if (!clearsAtOnce) expect(composerDraft(path.key)).toEqual(next);
+    else if (!edited) expect(composerDraft(path.key)).toEqual(mixed());
+    else
+      expect(composerDraft(path.key)).toMatchObject({
+        text: `${mixed().text}\nunsent changes`,
+        files: mixed().files,
+        images: [image("sent.png"), image("new.png")],
+      });
   });
 
   it.each([false, true])("keeps current content after a transport error (edited=%s)", async (edited) => {
@@ -248,7 +257,13 @@ describe.each(paths)("$name acknowledgement", (path) => {
     const rejected = expect(response.pending).rejects.toThrow("connection lost");
     response.reject(new Error("connection lost"));
     await rejected;
-    expect(composerDraft(path.key)).toEqual(next);
+    if (!clearsAtOnce) expect(composerDraft(path.key)).toEqual(next);
+    else
+      expect(composerDraft(path.key)).toMatchObject({
+        text: mixed().text,
+        files: edited ? [file("sent.ts"), file("new.ts")] : mixed().files,
+        images: mixed().images,
+      });
   });
 
   it("clears only the submitted composer and keeps the last edited destination", async () => {
@@ -323,7 +338,7 @@ describe.each(paths)("$name acknowledgement", (path) => {
     if (order === "old first") {
       first.resolve(success());
       await first.pending;
-      expect(composerDraft(path.key).text).toBe("second");
+      expect(composerDraft(path.key).text).toBe(clearsAtOnce ? "" : "second");
       second.resolve(success());
       await second.pending;
     } else {
@@ -487,7 +502,7 @@ describe("composer UI during submission", () => {
     response.reject(new Error("Send failed"));
     await expect(result).rejects.toThrow("Send failed");
     expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
-    expect(composerDraft("A").text).toBe("Newer draft");
+    expect(composerDraft("A").text).toBe("  submitted prompt  \nNewer draft");
   });
 
   it("shows a queued send only in the queue, even if the idle status was stale", async () => {
@@ -542,16 +557,25 @@ describe("composer UI during submission", () => {
     expect(screen.getByTitle("Codex")).toHaveTextContent("Codex");
   });
 
-  it("clears an unchanged session draft after only moving the caret", async () => {
+  it("clears the session composer as soon as Send is pressed", async () => {
     const response = deferred();
     backend.prompt.mockReturnValue(response.promise);
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
     const box = screen.getByRole("textbox", { name: "Message" });
     typeIn(box, "sent message");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    setCaret(box, 2);
+    expect(textOf(box)).toBe("");
     await act(async () => response.resolve(ok(null)));
     expect(textOf(box)).toBe("");
+  });
+
+  it("puts a session message back when the connection drops before Send is acknowledged", () => {
+    backend.prompt.mockReturnValue(new Promise(() => {}));
+    updateComposer("A", mixed());
+    void sendMessage("A", false);
+    expect(composerDraft("A")).toEqual(emptyDraft());
+    disconnect();
+    expect(composerDraft("A")).toEqual(mixed());
   });
 
   it("keeps the next Home draft when task creation succeeds and opens the created task", async () => {
