@@ -196,7 +196,8 @@ impl SchemaTreeModel {
         Self::default()
     }
 
-    /// The sources seed (loadSources): the roots, in file order.
+    /// The sources seed (loadSources): the roots, in save order; display
+    /// order is `root_nodes`' alphabetical one.
     pub fn seed_sources(&mut self, sources: Vec<DataSource>, connected: Vec<String>) {
         self.connected = connected.into_iter().collect();
         self.sources = sources;
@@ -240,10 +241,15 @@ impl SchemaTreeModel {
         self.errors.get(key).map(|s| s.as_str())
     }
 
-    /// The root rows: one per source, its name the label (DatabaseView.tsx
-    /// `roots`, :189-204 order).
+    /// The root rows: one per source, alphabetically by name, case
+    /// differences and non-ASCII resolved by code point (DatabaseView.tsx
+    /// `roots`, :189-204's `sort(byName)` after #9230; the reference's
+    /// `localeCompare` gives its ICU order, closest basis-order port).
     pub fn root_nodes(&self) -> Vec<NodeKind> {
-        self.sources.iter().map(|s| NodeKind::Source { id: s.id.clone(), name: s.name.clone() }).collect()
+        let mut roots: Vec<NodeKind> =
+            self.sources.iter().map(|s| NodeKind::Source { id: s.id.clone(), name: s.name.clone() }).collect();
+        roots.sort_by_key(|a| a.label());
+        roots
     }
 
     /// Visible rows top to bottom, tree/mod.rs's walk over node keys: every
@@ -1930,13 +1936,20 @@ mod tests {
     }
 
     #[test]
-    fn roots_are_sources_in_file_order() {
+    fn roots_sort_alphabetically_regardless_of_save_order() {
         let mut model = SchemaTreeModel::new();
-        model.seed_sources(vec![sqlite("b", "Beta"), sqlite("a", "Alpha")], vec![]);
-        let rows = model.visible_rows();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].0.label(), "Beta");
-        assert_eq!(rows[1].0.label(), "Alpha");
+        model.seed_sources(
+            vec![
+                sqlite("pg", "PostgreSQL"),
+                sqlite("lite", "SQLite"),
+                sqlite("mysql", "MySQL"),
+                sqlite("prod2", "zeta-prod"),
+                sqlite("prod1", "alpha-prod"),
+            ],
+            vec![],
+        );
+        let names: Vec<String> = model.visible_rows().into_iter().map(|(n, _)| n.label()).collect();
+        assert_eq!(names, vec!["MySQL", "PostgreSQL", "SQLite", "alpha-prod", "zeta-prod"]);
     }
 
     #[test]
