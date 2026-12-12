@@ -1,7 +1,7 @@
 /** Background task progress (from `task` / `indexState` backend events). */
 import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
-import { commands, IpcError, onIdeEvent } from "@/platform/ipc";
+import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
 import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
@@ -266,6 +266,7 @@ export function upsertTaskSoon(t: TaskUpdate) {
 }
 
 export function installTaskEvents(): () => void {
+  let disposed = false;
   const notCancellable = tx("This task can't be cancelled");
   const a = onIdeEvent("task", (e) => {
     if (isBackendIndexTask(e)) {

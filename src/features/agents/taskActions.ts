@@ -2,7 +2,7 @@ import type { AgentTask } from "@/bindings";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { confirm, showError, confirmChecked } from "@/workbench/messages";
+import { confirm, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { openTaskInWorktreeWindow } from "./taskSwitcher/worktreeWindow";
