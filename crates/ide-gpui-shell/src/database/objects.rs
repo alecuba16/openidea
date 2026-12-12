@@ -215,6 +215,16 @@ pub fn drop_database_sql(driver: DbDriver, name: &str, force: bool) -> String {
     format!("drop database {db}{suffix};")
 }
 
+/// The confirmed databases `databases[completed..]`, each with its
+/// statement (ObjectDialogs.tsx:417 `plan` after #8857): exactly the
+/// confirmed set, the unconfirmed ones left alone, in confirmation order.
+pub fn drop_plan(driver: DbDriver, databases: &[String], completed: usize, force: bool) -> Vec<(String, String)> {
+    databases[completed..]
+        .iter()
+        .map(|database| (database.clone(), drop_database_sql(driver, database, force)))
+        .collect()
+}
+
 /// The Rust-side data-source (driver + read-only) view the tree nodes give
 /// the dialogs, `driverOf`/`readOnly` of the store.
 #[derive(Clone, Debug)]
@@ -258,6 +268,25 @@ pub mod ops {
         statement: String,
     ) -> ide_core::IdeResult<()> {
         db_ops::db_drop_database(host, WindowRegistry::MAIN, id, database, statement).await
+    }
+
+    /// The confirmed plan in order, stopping at the first failure
+    /// (`dropDatabases`, store.ts:2009 after #8857): how many dropped plus
+    /// the first failure with its database. The host op disconnects each
+    /// target first, exactly like the TS loop.
+    pub async fn drop_databases(
+        host: &Arc<Host>,
+        id: String,
+        plan: Vec<(String, String)>,
+    ) -> (usize, Option<(String, ide_core::IdeError)>) {
+        let mut dropped = 0;
+        for (database, statement) in plan {
+            if let Err(e) = drop_database(host, id.clone(), database.clone(), statement).await {
+                return (dropped, Some((database, e)));
+            }
+            dropped += 1;
+        }
+        (dropped, None)
     }
 
     /// `db_ddl` (openDdl, store.ts:2059 over `commands.dbDdl`): a table or
@@ -341,8 +370,18 @@ pub struct ObjectDialog {
     kind: DialogKind,
     /// The data source id the statement runs on (`driverOf`, ObjectDialogs.tsx:120).
     id: String,
-    /// The database node's name (drop) — `splitTarget` already applied.
-    database: String,
+    /// The confirmed databases (drop) — `splitTarget` already applied, the
+    /// set the tree confirmed (#8857), never a row the selection may have
+    /// moved off since.
+    databases: Vec<String>,
+    /// `databases[completed..]`: the ones still to drop after a partial
+    /// run (the dialog offers them again, `completed` counting from the
+    /// plan's start).
+    completed: usize,
+    /// The first failure of the last run with its database, shown in the
+    /// dialog until the next attempt (the TS error notification's stand-in
+    /// for the shell, which has no notification surface).
+    failure: Option<(String, ide_core::IdeError)>,
     source: SourceView,
     name: String,
     opts: CreateOptions,
@@ -367,24 +406,25 @@ pub enum DialogKind {
 impl ObjectDialog {
     /// The New Database dialog (`CreateDialog`, ObjectDialogs.tsx:307).
     pub fn new_database(id: &str, source: SourceView, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new(DialogKind::CreateDatabase, id, String::new(), source, window, cx)
+        Self::new(DialogKind::CreateDatabase, id, Vec::new(), source, window, cx)
     }
 
-    /// The Drop Database dialog (ObjectDialogs.tsx:392 `DropDatabaseDialog`).
+    /// The Drop Database dialog (ObjectDialogs.tsx:392 `DropDatabaseDialog`):
+    /// `databases` is the confirmed set (#8857).
     pub fn drop_database(
         id: &str,
-        database: &str,
+        databases: Vec<String>,
         source: SourceView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(DialogKind::DropDatabase, id, database.to_owned(), source, window, cx)
+        Self::new(DialogKind::DropDatabase, id, databases, source, window, cx)
     }
 
     fn new(
         kind: DialogKind,
         id: &str,
-        database: String,
+        databases: Vec<String>,
         source: SourceView,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -417,7 +457,9 @@ impl ObjectDialog {
             theme: ide_gpui::platform::theme::theme(cx).clone(),
             kind,
             id: id.to_owned(),
-            database,
+            databases,
+            completed: 0,
+            failure: None,
             source: source.clone(),
             name: String::new(),
             opts: CreateOptions::default(),
@@ -452,7 +494,8 @@ impl ObjectDialog {
         dialog
     }
 
-    /// The SQL preview (SqlPreview, ObjectDialogs.tsx:82).
+    /// The SQL preview (SqlPreview, ObjectDialogs.tsx:82): the pending
+    /// plan's statements joined by newlines (#8857).
     fn sql(&self) -> String {
         match self.kind {
             DialogKind::CreateDatabase => {
@@ -460,9 +503,21 @@ impl ObjectDialog {
                 create_database_sql(self.source.driver, if name.is_empty() { "<name>" } else { name }, &self.opts)
             }
             DialogKind::DropDatabase => {
-                drop_database_sql(self.source.driver, &self.database, self.force && self.can_force())
+                self.pending().iter().map(|(_, sql)| sql.as_str()).collect::<Vec<_>>().join("\n")
             }
         }
+    }
+
+    /// Each pending database with its statement (ObjectDialogs.tsx:417
+    /// `plan` after #8857).
+    fn pending(&self) -> Vec<(String, String)> {
+        drop_plan(self.source.driver, &self.databases, self.completed, self.force && self.can_force())
+    }
+
+    /// The confirmed databases still pending, comma-joined for the dialog
+    /// lead (`pending.join(", ")`, ObjectDialogs.tsx:430).
+    fn pending_names(&self) -> String {
+        self.databases[self.completed..].join(", ")
     }
 
     /// canForce (ObjectDialogs.tsx:409): SQL Server always, PostgreSQL from 13.
@@ -471,37 +526,51 @@ impl ObjectDialog {
     }
 
     /// OK: create runs `create_database` (store.ts:1972 — the template is
-    /// disconnected first by the host op), drop runs `drop_database`
-    /// (store.ts:1988); both close only on success.
+    /// disconnected first by the host op), drop runs the confirmed plan in
+    /// order, stopping at the first failure (`dropDatabases`, store.ts:2009
+    /// after #8857: every earlier database is dropped, the failed and the
+    /// untried stay pending); both close only on a full success.
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         let statement = self.sql();
+        let (template, plan) = match self.kind {
+            DialogKind::CreateDatabase => (template_of(self.source.driver, &self.opts), Vec::new()),
+            DialogKind::DropDatabase => (String::new(), self.pending()),
+        };
         self.busy = true;
         cx.notify();
         let host = ipc::host(cx);
         let runtime = host.runtime.clone();
         let id = self.id.clone();
-        let (template, database) = match self.kind {
-            DialogKind::CreateDatabase => (template_of(self.source.driver, &self.opts), String::new()),
-            DialogKind::DropDatabase => (String::new(), self.database.clone()),
-        };
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
                     match template.is_empty() {
-                        false => ops::create_database(&host, id, template, statement).await,
-                        true => ops::drop_database(&host, id, database, statement).await,
+                        false => ops::create_database(&host, id, template, statement).await.map(|_| (0, None)),
+                        true => Ok(ops::drop_databases(&host, id, plan).await),
                     }
                 })
                 .await
                 .unwrap_or_else(|e| Err(ide_core::IdeError::invalid(format!("{e}"))));
             this.update(cx, |dialog, cx| {
                 dialog.busy = false;
-                // A failed run keeps the dialog open (createDatabase's false).
-                if result.is_ok() {
-                    cx.emit(ObjectDialogEvent::Confirmed);
+                match result {
+                    Ok((dropped, None)) if dropped == dialog.databases.len() - dialog.completed => {
+                        cx.emit(ObjectDialogEvent::Confirmed);
+                    }
+                    Ok((dropped, failure)) => {
+                        // A partial drop offers the rest again; the failed
+                        // database names the error (the TS notification's
+                        // title, which the shell has no surface for).
+                        dialog.completed += dropped;
+                        dialog.failure = failure;
+                    }
+                    Err(_) => {
+                        // A failed create keeps the dialog open
+                        // (createDatabase's false).
+                    }
                 }
                 cx.notify();
             })
@@ -609,7 +678,19 @@ impl Render for ObjectDialog {
                 );
             }
             DialogKind::DropDatabase => {
-                let database = self.database.clone();
+                let count = self.databases.len() - self.completed;
+                let names = self.pending_names();
+                let lead = if count == 1 {
+                    tx.tx("Drop database", &[])
+                } else {
+                    tx.tx("Drop {count} databases:", &[("count", &count.to_string())])
+                };
+                let hint = if count == 1 {
+                    tx.tx("The IDE closes its own connections to the database first.", &[])
+                } else {
+                    tx.tx("The IDE closes its own connections to each database first.", &[])
+                };
+                let failure = self.failure.clone();
                 body = body
                     .child(
                         div()
@@ -617,11 +698,31 @@ impl Render for ObjectDialog {
                             .flex()
                             .flex_wrap()
                             .gap(px(IslandsTheme::SPACING.half))
-                            .child(Label::new(tx.tx("Drop database", &[])))
-                            .child(Label::new(database).font_weight(gpui_kit::FontWeight::BOLD))
+                            .child(Label::new(lead))
+                            .child(Label::new(names).font_weight(gpui_kit::FontWeight::BOLD))
                             .child(Label::new(tx.tx("? This cannot be undone.", &[]))),
                     )
-                    .child(Label::new(tx.tx("The IDE closes its own connections to the database first.", &[])))
+                    .child(Label::new(hint));
+                if let Some((database, error)) = failure {
+                    body = body.child(
+                        div()
+                            .id("db-object-drop-failure")
+                            .p(px(IslandsTheme::SPACING.two))
+                            .rounded(px(IslandsTheme::RADIUS.toolbar_button))
+                            .bg(theme.palette.bg_tree_hover)
+                            .child(
+                                Label::new(format!(
+                                    "{}: {}",
+                                    tx.tx("Cannot drop database {database}", &[("database", database.as_str())]),
+                                    error
+                                ))
+                                .font_family(typography.font_ui)
+                                .text_size(px(typography.fs_ui))
+                                .text_color(theme.danger()),
+                            ),
+                    );
+                }
+                body = body
                     .child(
                         div()
                             .id("db-object-drop-force-row")
@@ -631,10 +732,10 @@ impl Render for ObjectDialog {
                             .child(
                                 Checkbox::new("db-object-drop-force")
                                     .checked(self.force && self.can_force())
-                                    .tab_index(if self.can_force() { 0 } else { -1 })
+                                    .tab_index(if self.can_force() && !self.busy { 0 } else { -1 })
                                     .accessibility_label(tx.tx("Close the sessions of other clients", &[]))
                                     .on_click(cx.listener(|dialog, checked: &bool, _window, cx| {
-                                        if dialog.can_force() {
+                                        if dialog.can_force() && !dialog.busy {
                                             dialog.force = *checked;
                                             cx.notify();
                                         }
@@ -668,8 +769,8 @@ impl Render for ObjectDialog {
         div()
             .id("db-object-overlay")
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|_dialog, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
+            .on_key_down(cx.listener(|dialog, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" && !dialog.busy {
                     cx.stop_propagation();
                     cx.emit(ObjectDialogEvent::Closed);
                 }
@@ -726,8 +827,14 @@ impl Render for ObjectDialog {
                                 "db-object-cancel",
                                 tx.tx("Cancel", &[]),
                                 false,
-                                false,
-                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ObjectDialogEvent::Closed)),
+                                self.busy,
+                                cx.listener(|dialog, _: &ClickEvent, _, cx| {
+                                    // Cancel while a run is in flight waits for
+                                    // it to settle (the TS `running` ref).
+                                    if !dialog.busy {
+                                        cx.emit(ObjectDialogEvent::Closed);
+                                    }
+                                }),
                             ))
                             .child(self.button(
                                 "db-object-ok",
@@ -743,6 +850,9 @@ impl Render for ObjectDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The tree model the three-database drop test renders with.
+    use super::super::tree::{NodeKind, SchemaTreeModel};
+    use ide_db::DataSource;
 
     fn source(driver: DbDriver, read_only: bool) -> SourceView {
         SourceView { driver, read_only }
@@ -822,6 +932,73 @@ mod tests {
             drop_database_sql(DbDriver::SqlServer, "main db", true),
             "alter database [main db] set single_user with rollback immediate;\ndrop database [main db];"
         );
+    }
+
+    #[test]
+    fn drop_plan_lists_exactly_the_confirmed_databases() {
+        let databases = vec!["sample_a".into(), "Sample \"B\"".into(), "untouched".into()];
+        let plan = drop_plan(DbDriver::Postgres, &databases, 0, false);
+        let names: Vec<&str> = plan.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(names, vec!["sample_a", "Sample \"B\"", "untouched"], "confirmation order");
+        assert_eq!(
+            plan.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("\n"),
+            "drop database sample_a;\ndrop database \"Sample \"\"B\"\"\";\ndrop database untouched;"
+        );
+        // A partial run re-offers only the remainder (#8857's `completed`).
+        let rest = drop_plan(DbDriver::Postgres, &databases, 2, false);
+        let names: Vec<&str> = rest.iter().map(|(d, _)| d.as_str()).collect();
+        assert_eq!(names, vec!["untouched"]);
+    }
+
+    #[test]
+    fn drop_plan_dropping_two_of_three_leaves_the_third() {
+        // A source with three databases, `third` expanded with a schema and
+        // a table under it (the tree's cached children).
+        let mut model = SchemaTreeModel::new();
+        model.seed_sources(
+            vec![DataSource {
+                id: "pg".into(),
+                name: "Fixture server".into(),
+                driver: DbDriver::Postgres,
+                ..Default::default()
+            }],
+            vec![],
+        );
+        let databases = ["first", "second", "third"];
+        let children: Vec<NodeKind> = databases
+            .iter()
+            .map(|&name| NodeKind::Database { target: format!("pg:{name}"), name: name.into(), current: false })
+            .collect();
+        model.set_children("pg", children);
+        model.expand("pg");
+        let third = NodeKind::Database { target: "pg:third".into(), name: "third".into(), current: false };
+        model.set_children(&third.key(), vec![NodeKind::Schema { target: "pg:third".into(), name: "public".into() }]);
+        let schema = NodeKind::Schema { target: "pg:third".into(), name: "public".into() };
+        model.set_children(
+            &schema.key(),
+            vec![NodeKind::Table {
+                target: "pg:third".into(),
+                schema: "public".into(),
+                name: "users".into(),
+                view: false,
+            }],
+        );
+        // Two of the three confirmed: the plan drops exactly those two,
+        // `third` and its children never appear in a statement.
+        let confirmed = vec!["first".to_string(), "second".to_string()];
+        let statements: Vec<String> =
+            drop_plan(DbDriver::Postgres, &confirmed, 0, false).into_iter().map(|(_, s)| s).collect();
+        assert_eq!(statements, vec!["drop database first;".to_string(), "drop database second;".to_string()]);
+        assert!(statements.iter().all(|s| !s.contains("third") && !s.contains("users")));
+        // After the two drops, `third` and its subtree still render intact.
+        let rows = model.visible_rows();
+        let labels: Vec<String> = rows.into_iter().map(|(n, _)| n.label()).collect();
+        assert!(labels.contains(&"third".to_string()));
+        model.expand(&third.key());
+        model.expand(&schema.key());
+        let labels: Vec<String> = model.visible_rows().into_iter().map(|(n, _)| n.label()).collect();
+        assert!(labels.contains(&"public".to_string()));
+        assert!(labels.contains(&"users".to_string()));
     }
 
     #[test]
