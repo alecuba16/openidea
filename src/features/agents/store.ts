@@ -8,6 +8,7 @@ import type {
   AgentChanges,
   AgentChangesView,
   AgentCommand,
+  AgentConfigChoice,
   AgentConfigOption,
   AgentEntry,
   AgentEvent,
@@ -141,6 +142,8 @@ interface AgentsState {
   unread: Set<string>;
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
   entries: Map<string, AgentEntry[]>;
+  /** Local echoes while an idle task accepts its next message. Never part of backend history. */
+  pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
   changes: Map<string, AgentChange[]>;
   /** The task's uncommitted changes and commits, when the Changes pane groups by commit. */
@@ -220,6 +223,8 @@ function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentConfigChoice[];
   text: string;
   files: FileRef[];
 }
@@ -236,7 +241,15 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
           (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
         )
       : [];
-    const draft: ComposerDraft = { text: entry.text, files, images: [] };
+    const draft: ComposerDraft = {
+      text: entry.text,
+      files,
+      images: [],
+      ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(Array.isArray(entry.targetConfig) && {
+        targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
+      }),
+    };
     if (canSend(draft) && draft.text.length <= MAX_SAVED_DRAFT_CHARS) out.set(key, draft);
     if (out.size >= MAX_SAVED_DRAFTS) break;
   }
@@ -257,7 +270,10 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     ) {
       continue;
     }
-    entries.push([key, { text: draft.text, files: draft.files }]);
+    entries.push([
+      key,
+      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+    ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
   save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
@@ -371,6 +387,7 @@ export const useAgents = create<AgentsState>(() => ({
   tasks: new Map(),
   unread: new Set(),
   entries: new Map(),
+  pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
   groupedChanges: new Map(),
@@ -437,21 +454,22 @@ export const agentIcon = (id: string, providers: readonly AgentProvider[] = useA
  */
 export function draftConfig(
   provider: AgentProvider | undefined,
-  draft: Draft,
+  draft: Draft | AgentConfigChoice[],
   defaults: Record<string, string> = providerDefaults(provider?.id),
   newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
 ): AgentConfigOption[] {
+  const choices = Array.isArray(draft) ? Object.fromEntries(draft.map((c) => [c.id, c.value])) : draft.config;
   const catalog = provider && useAgents.getState().modelCatalogs.get(provider.id);
   const offered = catalog?.config ?? provider?.config ?? [];
-  const priorModel = provider?.config.find((o) => o.category === "model");
+  const priorModel = provider?.config?.find((o) => o.category === "model");
   const source =
-    priorModel && draft.config[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
+    priorModel && choices[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
       ? [...offered, { ...priorModel, values: [] }]
       : offered;
   const base = source.filter((o) => !isPerModelOption(o));
   const approvals = approvalDefaults(base, newTaskApprovals);
   const config = base.map((o) => {
-    const explicit = draft.config[o.id];
+    const explicit = choices[o.id];
     const choice = explicit ?? defaults[o.id] ?? approvals[o.id];
     return {
       ...o,
@@ -469,7 +487,7 @@ export function draftConfig(
     config.push(
       ...(draftModelSettings(
         (catalog ?? provider)?.thoughtLevels?.[model],
-        draft.thoughtLevels?.[model],
+        Array.isArray(draft) ? choices : draft.thoughtLevels?.[model],
         defaults,
         provider?.base ?? provider?.id,
       ) ?? []),
@@ -654,6 +672,53 @@ function clearSubmittedComposer(key: string, submitted: ComposerDraft, started: 
     saveComposerDraftsImmediate(composers);
     return { composers, queuedEdits };
   });
+}
+
+// Restores for sends still waiting for their acknowledgement; a disconnect runs them.
+const pendingRestores = new Set<() => void>();
+
+/**
+ * Clears the submitted composer before its acknowledgement arrives, so the prompt leaves the
+ * input at once even over a slow (remote) connection. `restore` puts it back (above anything
+ * typed meanwhile) when the send fails or the connection changes; `settle` keeps it cleared.
+ */
+function takeSubmittedComposer(key: string, submitted: ComposerDraft) {
+  const before = useAgents.getState();
+  if (before.composers.get(key) !== submitted) return { restore: () => {}, settle: () => {} };
+  const queuedEdit = before.queuedEdits.get(key);
+  clearSubmittedComposer(key, submitted, generation);
+  const replacement = useAgents.getState().composers.get(key);
+  let done = false;
+  const settle = () => {
+    done = true;
+    pendingRestores.delete(restore);
+  };
+  const restore = () => {
+    if (done) return;
+    settle();
+    useAgents.setState((s) => {
+      const current = s.composers.get(key);
+      if (!current) return s;
+      const restored =
+        current === replacement
+          ? submitted
+          : {
+              ...current,
+              ...prependImagePrompt(current, submitted),
+              files: [
+                ...submitted.files,
+                ...current.files.filter((f) => !submitted.files.some((g) => g.path === f.path)),
+              ],
+            };
+      const composers = new Map(s.composers).set(key, restored);
+      saveComposerDraftsImmediate(composers);
+      const queuedEdits =
+        queuedEdit && !s.queuedEdits.has(key) ? new Map(s.queuedEdits).set(key, queuedEdit) : s.queuedEdits;
+      return { composers, queuedEdits };
+    });
+  };
+  pendingRestores.add(restore);
+  return { restore, settle };
 }
 
 /** Session tabs on screen; a task can be shown in more than one split. */
@@ -852,6 +917,7 @@ async function refreshProviderModels(
 /** Subscribes this window to the project's agents (again after the project changed). */
 export async function connect(): Promise<void> {
   if (!isTauri()) return;
+  for (const restore of [...pendingRestores]) restore();
   const gen = ++generation;
   clearChangeRefreshes();
   const channel = new Channel<AgentEvent>();
@@ -892,6 +958,7 @@ export async function connect(): Promise<void> {
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
     entries: new Map(),
+    pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
     groupedChanges: new Map(),
@@ -1069,6 +1136,7 @@ export function releaseClosedTaskCache(taskId: string) {
 }
 
 export function disconnect() {
+  for (const restore of [...pendingRestores]) restore();
   generation++;
   arrivedWhileLoading.clear();
   modelFlights.clear();
@@ -1081,6 +1149,7 @@ export function disconnect() {
     tasks: new Map(),
     unread: new Set(),
     entries: new Map(),
+    pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
     groupedChanges: new Map(),
@@ -1630,6 +1699,14 @@ export function openHome(prompt?: string) {
   void editorService().openInput({ kind: HOME_KIND, key: HOME_KEY, data: {} }, { focus: true });
 }
 
+function sessionChoices(options: AgentConfigOption[], serviceTier?: string): AgentConfigChoice[] {
+  return options.flatMap((o) => {
+    // An untouched Codex tier inherits the runtime's default; explicit Off must still be sent.
+    const value = o.id === "service_tier" ? (serviceTier ?? null) : o.current;
+    return value !== null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
+  });
+}
+
 /** `isolation` overrides the draft's (a project without git can only use the local checkout). */
 export async function startTask(
   isolation: Isolation = useAgents.getState().draft.isolation,
@@ -1656,14 +1733,10 @@ export async function startTask(
     return;
   const model = options.find((o) => o.category === "model")?.current;
   const defaults = providerDefaults(draft.provider);
-  const config = options.flatMap((o) => {
-    // An untouched Codex tier inherits the runtime's default; explicit Off must still be sent.
-    const value =
-      o.id === "service_tier"
-        ? ((model ? draft.thoughtLevels?.[model]?.[o.id] : undefined) ?? defaults[o.id] ?? null)
-        : o.current;
-    return value !== null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
-  });
+  const config = sessionChoices(
+    options,
+    (model ? draft.thoughtLevels?.[model]?.service_tier : undefined) ?? defaults.service_tier,
+  );
   const reusedWorktree =
     isolation === "worktree" ? (worktreePath !== undefined ? worktreePath : (draft.worktreePath ?? null)) : null;
   try {
@@ -1684,10 +1757,9 @@ export async function startTask(
       }),
     );
     if (generation !== started) return;
-    // Its events can arrive before this reply: keep the newer state they carried.
+    // Its first entry event can precede this reply. Let the session load its history on open.
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
-      entries: new Map(s.entries).set(task.id, s.entries.get(task.id) ?? []),
     }));
     updateDraft({ projectRoot, worktreePath: null });
     remember(composer.text.trim());
@@ -1863,10 +1935,34 @@ export function provideIdeContext(key: string, context: () => IdeContext | null)
   };
 }
 
+export function replySettings(task: AgentTask, composer: ComposerDraft) {
+  const queued = task.queue?.findLast((item) => item.prompt.targetProvider)?.prompt;
+  const target = composer.targetProvider ?? queued?.targetProvider;
+  const recipient = target ?? task.provider;
+  const handoff =
+    composer.targetConfig !== undefined ||
+    recipient !== task.provider ||
+    (!!queued?.targetProvider && queued.targetProvider !== recipient);
+  const choices =
+    composer.targetConfig ?? (queued && queued.targetProvider === recipient ? queued.targetConfig : undefined) ?? [];
+  return { target, recipient, handoff, choices };
+}
+
 /** The prompt of composer `key`, with the IDE context when it is on. */
-function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
+export function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
   const context = useAgents.getState().ideContext ? (ideContexts.get(key)?.() ?? null) : null;
-  return toPrompt(withIdeContext(composer, context));
+  const prompt = toPrompt(withIdeContext(composer, context));
+  const state = useAgents.getState();
+  const task = state.tasks.get(key);
+  if (!task) return prompt;
+  const { target, recipient, handoff, choices } = replySettings(task, composer);
+  if (!handoff) return target ? { ...prompt, targetProvider: target } : prompt;
+  const provider = state.providers.find((p) => p.id === recipient);
+  const options = draftConfig(provider, choices);
+  const tier =
+    choices.find((c: AgentConfigChoice) => c.id === "service_tier")?.value ?? providerDefaults(recipient).service_tier;
+  const targetConfig = sessionChoices(options, tier);
+  return { ...prompt, targetProvider: recipient, ...(targetConfig.length > 0 && { targetConfig }) };
 }
 
 function remember(text: string) {
@@ -2064,6 +2160,54 @@ export async function retrySubmittedDraft(task: string, draft: ComposerDraft): P
   await call(commands.agentPrompt(task, submitted?.draft === draft ? submitted.prompt : promptOf(task, draft), false));
 }
 
+/** Show an idle send while its command and the indexed conversation events travel independently. */
+function previewSubmittedPrompt(task: string, prompt: AgentPrompt) {
+  const state = useAgents.getState();
+  const current = state.tasks.get(task);
+  const index = state.entries.get(task)?.length;
+  if (
+    !current ||
+    isBusy(current.status) ||
+    current.status === "archived" ||
+    index === undefined ||
+    state.pendingPrompts.has(task)
+  )
+    return;
+  const entry = {
+    type: "user" as const,
+    text: prompt.text,
+    attachments: [...prompt.files.map(basename), ...prompt.images.map((image) => image.name ?? "image")],
+    images: prompt.images,
+    steered: false,
+  };
+  const clear = () => {
+    unsubscribe();
+    useAgents.setState((s) => {
+      if (s.pendingPrompts.get(task) !== entry) return s;
+      const pendingPrompts = new Map(s.pendingPrompts);
+      pendingPrompts.delete(task);
+      return { pendingPrompts };
+    });
+  };
+  const unsubscribe = useAgents.subscribe((s) => {
+    const updated = s.tasks.get(task);
+    const entries = s.entries.get(task);
+    if (
+      s.pendingPrompts.get(task) !== entry ||
+      !updated ||
+      !entries ||
+      entries.length < index ||
+      (entries.length > index && entries.slice(index).some((e) => e.type === "user" && e.text === entry.text)) ||
+      updated.queue.some((q) => q.prompt.text === entry.text) ||
+      updated.status === "archived" ||
+      (updated !== current && (updated.status === "failed" || updated.status === "limited"))
+    )
+      clear();
+  });
+  useAgents.setState({ pendingPrompts: new Map(state.pendingPrompts).set(task, entry) });
+  return clear;
+}
+
 /** Sends the session composer's message: queued while the agent works, or with `now` interrupting it. */
 export async function sendMessage(task: string, now: boolean): Promise<void> {
   const composer = composerDraft(task);
@@ -2072,9 +2216,18 @@ export async function sendMessage(task: string, now: boolean): Promise<void> {
   if (command !== null) return runShell(task, composer, command);
   const started = generation;
   const prompt = promptOf(task, composer);
-  await call(commands.agentPrompt(task, prompt, now));
+  const clearPreview = previewSubmittedPrompt(task, prompt);
+  const taken = takeSubmittedComposer(task, composer);
+  try {
+    await call(commands.agentPrompt(task, prompt, now));
+  } catch (error) {
+    clearPreview?.();
+    taken.restore();
+    throw error;
+  }
+  if (generation !== started) return taken.restore();
+  taken.settle();
   submittedDrafts.set(task, { draft: composer, prompt });
-  clearSubmittedComposer(task, composer, started);
 }
 
 /** Moves the caret to the end of composer `key`. */
@@ -2234,6 +2387,8 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     queuedEdits: new Map(s.queuedEdits).set(task, { original: item, stashed }),
   }));
   updateComposer(task, {
+    targetProvider: item.prompt.targetProvider ?? undefined,
+    targetConfig: item.prompt.targetConfig,
     text: item.prompt.text,
     files,
     images: item.prompt.images,
@@ -2256,7 +2411,7 @@ export async function cancelQueuedEdit(task: string): Promise<void> {
     queuedEdits.delete(task);
     return { queuedEdits };
   });
-  updateComposer(task, edit.stashed ?? emptyDraft());
+  updateComposer(task, { ...emptyDraft(), ...edit.stashed });
   focusComposer(task);
 }
 

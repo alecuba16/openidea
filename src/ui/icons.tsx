@@ -435,6 +435,8 @@ const ICONS = {
   bulb: "codeInsight/intentionBulb",
   "bulb-fix": "codeInsight/quickfixBulb",
   skills: "openidea/agents/skills",
+  memory: "openidea/agents/memory",
+  queue: "openidea/agents/queue",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",
