@@ -7240,7 +7240,9 @@ impl Render for EditorPane {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .text_size(px(IslandsTheme::TYPOGRAPHY.fs_ui))
-                        .text_color(theme.palette.fg_strong)
+                        // Database.module.css:872 --fg-editor: the banner's
+                        // bg is the editor scheme's wash, so is its ink.
+                        .text_color(theme.palette.fg_editor)
                         .child(message.clone()),
                 );
             if warning {
@@ -8497,5 +8499,17 @@ mod tests {
         assert_eq!(super::char_at(text, 8), ';');
         assert_eq!(super::char_at(text, 9), ' ');
         assert_eq!(super::char_at(text, 99), '\0');
+    }
+
+    /// Database.module.css:872: the execution banner's message takes the
+    /// editor scheme's ink, not the interface theme's --fg-strong, so a
+    /// dark editor scheme under a light theme stays readable.
+    #[test]
+    fn execution_banner_text_uses_the_editor_scheme_ink() {
+        let theme = crate::theme::IslandsTheme::light();
+        assert_ne!(theme.palette.fg_editor, theme.palette.fg_strong);
+        assert_ne!(theme.palette.fg_editor, theme.palette.fg);
+        let dark = crate::theme::IslandsTheme::dark();
+        assert_ne!(dark.palette.fg_editor, dark.palette.fg_strong);
     }
 }
