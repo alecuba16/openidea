@@ -55,10 +55,8 @@ function sessionTooltip(s: Row, translate: typeof tx): string {
   const lines = [s.title];
   if (s.cwd) lines.push(s.cwd);
   const localeTime = (ms: number) => new Date(ms).toLocaleString();
-  if (s.createdMs != null)
-    lines.push(formatMessage(translate("Created: {time}"), { time: localeTime(s.createdMs) }));
-  if (s.updatedMs > 0)
-    lines.push(formatMessage(translate("Last updated: {time}"), { time: localeTime(s.updatedMs) }));
+  if (s.createdMs != null) lines.push(formatMessage(translate("Created: {time}"), { time: localeTime(s.createdMs) }));
+  if (s.updatedMs > 0) lines.push(formatMessage(translate("Last updated: {time}"), { time: localeTime(s.updatedMs) }));
   return lines.join("\n");
 }
 

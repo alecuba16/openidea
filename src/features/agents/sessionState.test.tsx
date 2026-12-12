@@ -2960,10 +2960,17 @@ describe("sessions from other apps", () => {
     const created = Date.parse("2026-01-02T03:04:05Z");
     const updated = Date.parse("2026-02-03T06:07:08Z");
     backend.external = [
-      { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: updated, createdMs: created },
+      {
+        provider: "claude",
+        sessionId: "abc",
+        title: "Login fix",
+        cwd: "/work/app",
+        updatedMs: updated,
+        createdMs: created,
+      },
     ];
     await openHistory();
-    const row = screen.getByText("Login fix").closest('[title]')!;
+    const row = screen.getByText("Login fix").closest("[title]")!;
     expect(row.getAttribute("title")).toContain("Login fix");
     expect(row.getAttribute("title")).toContain("/work/app");
     expect(row.getAttribute("title")).toContain(new Date(created).toLocaleString());
