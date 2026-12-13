@@ -415,15 +415,42 @@ Blocked, with the reason each needs a prerequisite that is not here:
 other (`943d801a1` adds the agents master toggle, `f03a91937` reverts it;
 `git diff 943d801a1^ f03a91937` is empty).
 
-Lanes in flight:
+Lanes, all merged:
 
-- A shared Rust: `894015ea5` history flush, `6c45f3bff` rust-analyzer mise
-  fallback, `06018f5e5` China relay, `c7c2f0717` reuse live LSP.
-- B TS close/autosave: `aab1619ba` then `61bd8fc63`, ordered (the second edits
-  lines the first adds).
-- C TS vcs/cm/agents: `393f5edd1`, `82751ff8a` (carrying the three-file #9080
-  subset it imports), `152a9aaad`.
-- D TS database INSERT mappings: `5c8b88f76`.
+- B TS close/autosave (`dea2ce9d5`): `59d10159d` `aab1619ba`, `004c9d119`
+  `61bd8fc63`. Verifier PASS, all hunks byte-identical. The upstream path
+  `workbench/contributions/editor.ts` does not exist here, so the
+  `suspendAutoSave?()` row went into the `EditorService` interface in
+  `src/workbench/contributions.ts:920`.
+- C TS vcs/cm/agents (`2f9667d93`): `e555e8053` `393f5edd1`, `8c7ee4fde`
+  (the three-file #9080 subset: `repoBranches.ts`, `RepoColor.tsx`,
+  `common.module.css`), `aa68b471b` `82751ff8a`, `1605e9923` `152a9aaad`.
+  Verifier PASS. `RepoColor.tsx` and `FormCard.test.tsx` byte-identical to
+  upstream; the colours come from the existing `--project-color-<slot>`
+  tokens, no hex.
+- D TS database INSERT mappings (`e1ffbac71`): `c1dbcffb3` `5c8b88f76`,
+  9 files. Verifier PASS-WITH-NOTES: 8 of 9 patch-identical, the fork's
+  one-line guard survived at `console.tsx:1048`, the old local `valuesInfo`
+  is gone. The note is a pre-existing divergence (the fork's react-virtual
+  mock lacks upstream's `measure` line, from #8798 which is not ported).
+
+Lane checks on the merged tree: 190/190 tests across the seven lane test
+files, `typecheck` 0, `lint` 0, `knip` 0, `format:check` 0.
+
+Open follow-ups this wave:
+
+- Two copies of `RepoColor`/`RepoSwatch` now exist: the exported one in
+  `RepoColor.tsx` and the un-exported one in `PathsFilterPopup.tsx:13-35`.
+  The popup's copy also misses the `styles.repoColor` class. A follow-up
+  should point the popup at the shared component.
+- `06018f5e5` (lane A) adds a relay at a bare IP over HTTPS for every
+  pairing. Reversible via one constant, but whether the fork advertises it
+  is a product call, not a porting one.
+
+- A shared Rust, not started: `894015ea5` history flush, `6c45f3bff`
+  rust-analyzer mise fallback, `06018f5e5` China relay, `c7c2f0717` reuse
+  live LSP. It waits on the cargo-target wiring lane releasing the cargo
+  slot.
 
 Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
 `5c8b88f76` fix the Tauri CodeMirror surfaces and have no GPUI counterpart
