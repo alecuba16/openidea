@@ -2138,12 +2138,12 @@ impl AgentManager {
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
-        let (cwd, branch, base, base_commit, before) = match req.isolation {
+        let (cwd, branch, base, base_commit, snapshot) = match req.isolation {
             Isolation::Local if scratch => {
                 // A swarm scratch member's private folder (TS lib.rs:1991).
                 let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
                 tokio::fs::create_dir_all(&cwd).await?;
-                (cwd, None, None, None, BTreeMap::new())
+                (cwd, None, None, None, worktree::CheckoutSnapshot::default())
             }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
@@ -2170,7 +2170,7 @@ impl AgentManager {
                 if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
                     let (c, before) = vcs(&self.shared, move || {
                         let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
-                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        let before = worktree::snapshot_with_untracked(&c.cwd).unwrap_or_default();
                         Ok((c, before))
                     })
                     .await?;
@@ -2180,18 +2180,18 @@ impl AgentManager {
                     let c =
                         vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
                             .await?;
-                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), worktree::CheckoutSnapshot::default())
                 }
             }
             Isolation::Local => {
                 let r = root.clone();
                 let (head, before) = if git_enabled(&self.shared) {
                     vcs(&self.shared, move || {
-                        Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
+                        Ok((worktree::head_of(&r).ok(), worktree::snapshot_with_untracked(&r).unwrap_or_default()))
                     })
                     .await?
                 } else {
-                    (None, BTreeMap::new())
+                    (None, worktree::CheckoutSnapshot::default())
                 };
                 let (base, commit) = head.unzip();
                 (root, None, base, commit, before)
@@ -2261,11 +2261,11 @@ impl AgentManager {
         }
         let now = now_ms();
         // Copies of the files the user had changed already, for rolling back the task's changes to them.
-        let saved = if before.is_empty() {
+        let saved = if snapshot.before.is_empty() {
             None
         } else {
             let name = format!("{id}.before");
-            let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), before.clone());
+            let (dir, at, files) = (self.shared.paths.store_dir.join(&name), cwd.clone(), snapshot.clone());
             match vcs(&self.shared, move || worktree::save_before(&at, &files, &dir)).await {
                 Ok(saved) => saved.then_some(name),
                 Err(e) => {
@@ -2274,6 +2274,7 @@ impl AgentManager {
                 }
             }
         };
+        let before = snapshot.before;
         let task = AgentTask {
             expired_checkpoints: None,
             previous_agents: Box::default(),
@@ -2364,6 +2365,9 @@ impl AgentManager {
         }
         Ok(task)
     }
+
+    // ADAPTED (fd04b1dd8): the fork has no `create_batch` batch subsystem, so the
+    // snapshot/budget plumbing this commit adds there is not ported.
 
     /// Sends a message. While the agent works it is queued, or with `now` the current turn
     /// is cancelled and the message goes next.
@@ -4223,19 +4227,24 @@ impl AgentManager {
                 Some(rev) => worktree::rename_sources(at.cwd(), rev)?,
                 None => Default::default(),
             };
+            // A rename goes back to its old path too. Keep the new path first so a
+            // case-only rename on a case-insensitive disk ends at the old name.
+            let selected = changes
+                .iter()
+                .filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path)))
+                .flat_map(|change| std::iter::once(change).chain(sources.get(&change.rel_path)));
+            for change in selected.clone() {
+                worktree::check_restore_copy(&change.rel_path, &before, saved.as_deref())?;
+            }
             let mut restamped = Vec::new();
             let mut restored = Vec::new();
-            for change in changes.iter().filter(|c| rel_paths.as_ref().is_none_or(|p| p.contains(&c.rel_path))) {
-                // A rename goes back to its old path too; the new one is taken away first, so a
-                // case-only rename on a case-insensitive disk ends as the old file.
-                for change in std::iter::once(change).chain(sources.get(&change.rel_path)) {
-                    worktree::restore(at.cwd(), rev.as_deref(), change, &before, saved.as_deref())?;
-                    // Back to the user's own edits: not a change of the task any more.
-                    if before.contains_key(&change.rel_path) {
-                        restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
-                    }
-                    restored.push(change.rel_path.clone());
+            for change in selected {
+                worktree::restore(at.cwd(), rev.as_deref(), change, &before, saved.as_deref())?;
+                // Back to the user's own edits: not a change of the task any more.
+                if before.contains_key(&change.rel_path) {
+                    restamped.push((change.rel_path.clone(), worktree::stamp(&change.path.0)));
                 }
+                restored.push(change.rel_path.clone());
             }
             Ok((restamped, restored))
         })
