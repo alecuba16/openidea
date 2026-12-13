@@ -578,8 +578,17 @@ export class EditorController implements SlotHost {
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));
   }
 
+  private autoSaveHolds = 0;
+
+  suspendAutoSave(): () => void {
+    ++this.autoSaveHolds;
+    return () => {
+      --this.autoSaveHolds;
+    };
+  }
+
   autoSave(): boolean {
-    return this.manager.settings()?.files?.autoSave !== false;
+    return this.autoSaveHolds === 0 && this.manager.settings()?.files?.autoSave !== false;
   }
 
   // --- tab store reactions -------------------------------------------------
@@ -941,9 +950,14 @@ export class EditorController implements SlotHost {
 
   onBlur(slot: EditorSlot) {
     setContext("editorTextFocus", false);
-    if (!this.autoSave()) return;
-    const save = () => void slot.model.save("auto").catch(() => {});
-    saveOnBlur(() => !!slot.view?.hasFocus, save);
+    if (!this.autoSave() || this.closeSession || this.closeRequests) return;
+    saveOnBlur(
+      () => !!slot.view?.hasFocus,
+      () => {
+        // A close prompt may have taken focus while this blur was queued.
+        if (this.autoSave() && !this.closeSession && !this.closeRequests) void slot.model.save("auto").catch(() => {});
+      },
+    );
   }
 
   onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }) {
