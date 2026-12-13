@@ -314,6 +314,24 @@ describe("EditorController", () => {
     }
   });
 
+  it.each(["before", "during"])("skips a blur queued %s a close decision and resumes on cancel", async (when) => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    const slot = ctrl.activeSlot!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "two " }, userEvent: "input.type" });
+    const save = vi.spyOn(slot.model, "save");
+    if (when === "before") ctrl.onBlur(slot);
+    const session = await ctrl.prepareClose();
+    if (when === "during") ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).not.toHaveBeenCalled();
+    session.cancel();
+    ctrl.onBlur(slot);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenCalledWith("auto");
+  });
+
   it("gives the keyboard to the next tab when the focused one closes", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "a\n", "/p/b.ts": "b\n" }));
     ctrl.start();
