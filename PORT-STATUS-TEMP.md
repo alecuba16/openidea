@@ -254,12 +254,48 @@ exit 0 (29m49s, 317550560 bytes at 02:36). Launched in an empty temp dir under
 binary is `-p ide-gpui-shell` (bin name `openidea_rust`); `-p openidea` builds
 the Tauri app and produces no shell binary.
 
+## Wave-37 in flight (2026-12-13 02:00 UTC)
+
+Base `308ee6752`. Census of the 128 upstream commits since `8eaf8c9cc`:
+63 PORTABLE-NOW, 25 NEEDS-DECISION, 24 BLOCKED (20 of them mobile/phone),
+12 TRIVIAL, 4 ALREADY-LANDED. Report with per-commit port notes and file:line
+targets: ~/.jcode/scratch/census20/census20.md. Lane briefs, with the rules and
+the ownership split: ~/.jcode/scratch/w46/w37-briefs.md.
+
+| Lane                    | Branch              | Assigns | State                             |
+| ----------------------- | ------------------- | ------- | --------------------------------- |
+| L1 vcs                  | gpui-w37-vcs        | 7       | MERGED `1cad463ed`, verified PASS |
+| L2 build tools          | gpui-w37-buildtools | 8       | 4 commits                         |
+| L3 editor/structure/csv | gpui-w37-editor     | 4       | working tree, committing          |
+| L4 agents               | gpui-w37-agents     | 6       | 6 commits, verifier running       |
+| L5 plugins/run          | gpui-w37-plugins    | 9       | 7 commits                         |
+
+L1 evidence: verifier diffed all six crates halves against the origins with only
+`index` lines and `@@` markers normalised: zero differing lines, zero
+adaptations, so six byte-identical ports. `57ce180ad` NOT-APPLICABLE confirmed
+(a branch's menu in its own repository needs a multi-repository branch list; the
+shell serves one repository at a time and `Branch` has no repo field).
+`ide-vcs` 509/509. The four new test files are the origins' own, same line
+counts.
+
+Coordination notes from this wave:
+
+- The census sha `e19eb3f79` was a typo for `e19fb3f79`; the port is against the
+  real commit.
+- `ide-host/src/ops/build.rs` is shared by L2 (`9b3bdbf35` Maven discovery
+  exclusions, lines 123-150 and 326) and L5 (`6aa96d20c` exploded WAR, the
+  `load_synced` visibility at 128). Disjoint regions, both allowed, L2 ordered
+  to keep off the signature line.
+- L3 got a narrow window on `main.rs` (the one `A::ReorderLines` arm) and
+  `csv_view.rs` (the `csv_field` call site whose signature 208939927 changes),
+  because both are the origin's own call sites rather than new surface.
+- One lesson: a lane can hold 337 lines uncommitted while reporting no commits.
+  Ask for per-origin commits as each lands, not one batch at the end.
+
 ## Next steps (in order)
 
-1. Wave-37 five lanes in flight: vcs, build tools, editor/structure/CSV,
-   agents, plugins/run. Census of the 128 new upstream commits in
-   ~/.jcode/scratch/census20/census20.md, lane briefs in
-   ~/.jcode/scratch/w46/w37-briefs.md.
+1. Merge L2, L3, L4, L5 as each one verifies, in that order (L2 and L5 share
+   `ops/build.rs`; L3 owns `actions/mod.rs` alone this wave).
 2. Needs a decision: `csv.worker.ts` large-file parsing, DataView
    Aggregates surface, port-only `openidea-*` temp users, and the
    `settings.zip` half of the JetBrains import.
