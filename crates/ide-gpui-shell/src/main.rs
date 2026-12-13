@@ -778,6 +778,10 @@ struct Shell {
     _askpass_done_events: Option<ipc::Subscription>,
     /// The "plotAdded" subscription (W11-E); same Drop rule.
     _plots_events: Option<ipc::Subscription>,
+    /// The fsChanged / projectRootsChanged subscriptions behind the
+    /// cargo-targets refresh (upstream run/index.ts); same Drop rule.
+    _cargo_fs_events: Option<ipc::Subscription>,
+    _cargo_roots_events: Option<ipc::Subscription>,
     /// The "lspMessageRequest" / "lspMessageRequestDone" drains (W10-E);
     /// same Drop rule.
     _lsp_question_events: Option<ipc::Subscription>,
@@ -2500,16 +2504,67 @@ impl Shell {
         let run_pane = run.clone();
         cx.spawn(async move |this, cx| {
             let run_inner = run_host.clone();
-            let configs = run_host
-                .blocking(move || ide_host::ops::run::configs(&run_inner, WindowRegistry::MAIN))
-                .await
-                .ok()
-                .and_then(|configs| default_selection(&configs));
+            let configs =
+                run_host.blocking(move || ide_host::ops::run::configs(&run_inner, WindowRegistry::MAIN)).await.ok();
             let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
-                run_pane.update(cx, |run, cx| run.set_default_config(configs, cx));
+                // The gutter's producer snapshot takes the whole list
+                // (useRun.getState().configs), the pane its default pick.
+                if let Some(list) = &configs {
+                    ide_gpui_shell::run_gutter::set_run_configs(list);
+                }
+                run_pane
+                    .update(cx, |run, cx| run.set_default_config(configs.as_deref().and_then(default_selection), cx));
             });
         })
         .detach();
+        // The cargo-targets refresh (run/index.ts): Cargo.toml /
+        // rust-toolchain / .cargo config changes and Rust file creations
+        // or removals, plus project roots changes, invalidate the cached
+        // metadata with the libraries refresh's 500ms debounce.
+        if self._cargo_fs_events.is_none() && cx.has_global::<ipc::EventBus>() {
+            let notify = Arc::new(tokio::sync::Notify::new());
+            let fs_notify = notify.clone();
+            let bus = cx.global::<ipc::EventBus>();
+            self._cargo_fs_events = Some(bus.subscribe(
+                WindowRegistry::MAIN,
+                "fsChanged",
+                Arc::new(move |event: &IdeEvent| {
+                    if let IdeEvent::FsChanged { created, removed, .. } = event {
+                        let touches_cargo =
+                            created.iter().chain(removed.iter()).any(|p| {
+                                let p = p.to_string_lossy();
+                                let name = p.rsplit('/').next().unwrap_or(&p);
+                                matches!(
+                                    name,
+                                    "Cargo.toml" | "rust-toolchain" | "rust-toolchain.toml" | "config" | "config.toml"
+                                ) && (name == "Cargo.toml"
+                                    || name.starts_with("rust-toolchain")
+                                    || p.ends_with(".cargo/config")
+                                    || p.ends_with(".cargo/config.toml"))
+                            }) || created.iter().chain(removed.iter()).any(|p| p.to_string_lossy().ends_with(".rs"));
+                        if touches_cargo {
+                            fs_notify.notify_one();
+                        }
+                    }
+                }),
+            ));
+            let roots_notify = notify.clone();
+            self._cargo_roots_events = Some(bus.subscribe(
+                WindowRegistry::MAIN,
+                "projectRootsChanged",
+                Arc::new(move |_: &IdeEvent| roots_notify.notify_one()),
+            ));
+            cx.spawn(async move |this, cx| {
+                loop {
+                    notify.notified().await;
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
+                        ide_gpui_shell::run::cargo_targets::invalidate_cargo_targets(cx);
+                    });
+                }
+            })
+            .detach();
+        }
         let debug: Entity<debugger::pane::DebugPane> = cx.new(|cx| debugger::pane::DebugPane::new(window, cx));
         // F1: the toolbar's Mute Breakpoints toggle renders the store's
         // current state from boot (later flips push through
@@ -17439,6 +17494,7 @@ impl Shell {
             let configs = host.blocking(move || ide_host::ops::run::configs(&inner, WindowRegistry::MAIN)).await.ok();
             let _ = this.update_in(cx, |_shell: &mut Shell, _window, cx| {
                 let configs = configs.unwrap_or_default();
+                ide_gpui_shell::run_gutter::set_run_configs(&configs);
                 if let Some(run) = &run {
                     run.update(cx, |pane, cx| pane.replace_configs(configs.clone(), cx));
                 }
@@ -34110,6 +34166,8 @@ fn main() {
                         _askpass_events: None,
                         _askpass_done_events: None,
                         _plots_events: None,
+                        _cargo_fs_events: None,
+                        _cargo_roots_events: None,
                         _lsp_question_events: None,
                         _lsp_question_done_events: None,
                         _mcp_request_events: None,
@@ -35532,6 +35590,8 @@ mod tests {
             _askpass_events: None,
             _askpass_done_events: None,
             _plots_events: None,
+            _cargo_fs_events: None,
+            _cargo_roots_events: None,
         }
     }
 
