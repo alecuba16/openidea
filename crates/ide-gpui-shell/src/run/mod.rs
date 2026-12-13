@@ -3,6 +3,7 @@
 //! (ConsoleView.tsx, RunView.tsx, store.ts, console.ts).
 
 pub mod aspire;
+pub mod cargo_targets;
 pub mod chooser;
 pub mod config_types;
 pub mod console;
