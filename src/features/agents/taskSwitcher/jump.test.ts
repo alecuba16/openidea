@@ -73,17 +73,17 @@ describe("jumpToTask", () => {
     expect(exec.select).toHaveBeenCalledWith(commands.windowGroupSelect("win"));
   });
 
-  it("switches this window's project in project mode", () => {
+  it("switches this window's project in project mode", async () => {
     useProject.setState({ settings: { agents: { navigation: { click: "project" } } } as never });
     jumpToTask(row());
-    expect(exec.openProject).toHaveBeenCalledWith("/other/project");
+    await vi.waitFor(() => expect(exec.openProject).toHaveBeenCalledWith("/other/project"));
     expect(exec.action).not.toHaveBeenCalledWith("agents.openTaskInWorktreeWindow", "t1");
   });
 
-  it("prefers the original project root over the worktree in project mode", () => {
+  it("prefers the original project root over the worktree in project mode", async () => {
     useProject.setState({ settings: { agents: { navigation: { click: "project" } } } as never });
     jumpToTask(row({ task: task({ projectRoot: "/parent", cwd: "/parent/.worktrees/t1", isolation: "worktree" }) }));
-    expect(exec.openProject).toHaveBeenCalledWith("/parent");
+    await vi.waitFor(() => expect(exec.openProject).toHaveBeenCalledWith("/parent"));
   });
 
   it("an invalid navigation value falls back to window mode", () => {

@@ -14471,5 +14471,7 @@
   "Unfollow External Repository": "取消跟随外部仓库",
   "Open Folder…": "打开文件夹…",
   "Choose a folder for the task": "选择任务的文件夹",
-  "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取该项目的禁止命令。在其加载之前，编辑保持不可用。"
+  "Could not read this project's blocked commands. Editing stays off until it loads.": "无法读取该项目的禁止命令。在其加载之前，编辑保持不可用。",
+  "Could not open the task": "无法打开任务",
+  "The task's project opened, but its conversation is not available yet. Try opening it again.": "任务的项目已打开，但对话尚不可用。请重试。"
 }

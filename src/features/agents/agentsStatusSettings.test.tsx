@@ -13,6 +13,7 @@ const backend = vi.hoisted(() => ({
   showToolWindow: vi.fn(),
   allTasks: [] as AgentTask[],
   openInput: vi.fn(),
+  openProject: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
@@ -40,6 +41,10 @@ vi.mock("@/platform/ipc", async (original) => ({
       data: { host: { activeSchedules: 0, unreadRuns: 0, needsInputRuns: 0 } },
     }),
   },
+}));
+vi.mock("@/platform/project", async (original) => ({
+  ...(await original<typeof import("@/platform/project")>()),
+  openProject: backend.openProject,
 }));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
@@ -121,17 +126,15 @@ describe("agents status item settings", () => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: /1 needs input/ })).toBeInTheDocument());
   });
 
-  it("opens the most urgent task on click; without one it shows the tool window", () => {
+  it("opens the most urgent task on click; without one it shows the tool window", async () => {
     backend.allTasks = [task("remote", "needsInput")];
     setSettings({ statusBar: { scope: "all" } });
     render(<AgentsStatus />);
-    return vi
-      .waitFor(() => expect(screen.getByRole("button", { name: /1 needs input/ })).toBeInTheDocument())
-      .then(() => {
-        fireEvent.click(screen.getByRole("button", { name: /1 needs input/ }));
-        // The urgent task routes through the editor service, not the tool window.
-        expect(backend.openInput).toHaveBeenCalled();
-        expect(backend.showToolWindow).not.toHaveBeenCalled();
-      });
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: /1 needs input/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /1 needs input/ }));
+    // A mirrored task with no window to raise goes through the jump rules: this window
+    // switches to its project, and the Agents tool window follows with the conversation.
+    await vi.waitFor(() => expect(backend.openProject).toHaveBeenCalledWith("/project"));
+    expect(backend.showToolWindow).toHaveBeenCalledWith("agents", true);
   });
 });

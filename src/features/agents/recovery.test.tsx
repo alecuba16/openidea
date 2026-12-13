@@ -274,8 +274,9 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
         </>,
       );
 
-      expect(screen.getByText("Build watcher")).toBeInTheDocument();
-      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      // The task is listed in both the current project's rows and the cross-project section.
+      expect(screen.getAllByText("Build watcher").length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("img", { name: "Running in the background" }).length).toBeGreaterThan(0);
       expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
     } finally {
