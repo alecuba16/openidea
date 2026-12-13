@@ -2529,9 +2529,9 @@ impl Shell {
                 WindowRegistry::MAIN,
                 "fsChanged",
                 Arc::new(move |event: &IdeEvent| {
-                    if let IdeEvent::FsChanged { created, removed, .. } = event {
+                    if let IdeEvent::FsChanged { created, modified, removed, .. } = event {
                         let touches_cargo =
-                            created.iter().chain(removed.iter()).any(|p| {
+                            created.iter().chain(modified).chain(removed).any(|p| {
                                 let p = p.to_string_lossy();
                                 let name = p.rsplit('/').next().unwrap_or(&p);
                                 matches!(
@@ -2541,7 +2541,7 @@ impl Shell {
                                     || name.starts_with("rust-toolchain")
                                     || p.ends_with(".cargo/config")
                                     || p.ends_with(".cargo/config.toml"))
-                            }) || created.iter().chain(removed.iter()).any(|p| p.to_string_lossy().ends_with(".rs"));
+                            }) || created.iter().chain(removed).any(|p| p.to_string_lossy().ends_with(".rs"));
                         if touches_cargo {
                             fs_notify.notify_one();
                         }
