@@ -416,6 +416,7 @@ other (`943d801a1` adds the agents master toggle, `f03a91937` reverts it;
 `git diff 943d801a1^ f03a91937` is empty).
 
 Lanes in flight:
+
 - A shared Rust: `894015ea5` history flush, `6c45f3bff` rust-analyzer mise
   fallback, `06018f5e5` China relay, `c7c2f0717` reuse live LSP.
 - B TS close/autosave: `aab1619ba` then `61bd8fc63`, ordered (the second edits
