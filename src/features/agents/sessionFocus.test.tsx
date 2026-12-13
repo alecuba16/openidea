@@ -25,7 +25,8 @@ vi.mock("@/platform/ipc", async (original) => ({
     agentSchedules: () => ok([]),
     vcsBranchInfo: () => ok({ head: "main" }),
     vcsBranches: () => ok([]),
-    recentProjects: () => ok([]),
+    // Not an IdeResult command: it resolves the raw list.
+    recentProjects: () => Promise.resolve([]),
   },
 }));
 

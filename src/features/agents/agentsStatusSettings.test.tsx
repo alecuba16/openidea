@@ -131,10 +131,16 @@ describe("agents status item settings", () => {
     setSettings({ statusBar: { scope: "all" } });
     render(<AgentsStatus />);
     await vi.waitFor(() => expect(screen.getByRole("button", { name: /1 needs input/ })).toBeInTheDocument());
+    // Landing the switched project's tasks makes the conversation openable in this window.
+    backend.openProject.mockImplementation(async () => {
+      useAgents.setState((s) => ({ tasks: new Map(s.tasks).set("remote", backend.allTasks[0]!) }));
+      return {} as never;
+    });
     fireEvent.click(screen.getByRole("button", { name: /1 needs input/ }));
-    // A mirrored task with no window to raise goes through the jump rules: this window
-    // switches to its project, and the Agents tool window follows with the conversation.
+    // A mirrored task belongs to another project: the click switches this window to it and
+    // reveals the Agents tool window; the conversation opens once the store knows the task.
     await vi.waitFor(() => expect(backend.openProject).toHaveBeenCalledWith("/project"));
-    expect(backend.showToolWindow).toHaveBeenCalledWith("agents", true);
+    await vi.waitFor(() => expect(backend.showToolWindow).toHaveBeenCalledWith("agents", true));
+    await vi.waitFor(() => expect(backend.openInput).toHaveBeenCalled());
   });
 });
