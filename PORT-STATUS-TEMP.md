@@ -400,6 +400,34 @@ the gate closed:
    has a load-dependent flake carousel that must be adjudicated by
    isolation, not counted.
 
+## Wave-38 (2026-12-13 07:00 UTC)
+
+Census of `7b846e883..61bd8fc63` (16 commits, merge-base `03ce26744`):
+PORTABLE-NOW 10, BLOCKED 4, TRIVIAL 2, NEEDS-DECISION 0, ALREADY-LANDED 0
+(patch-id matched, none already in the fork). Deliverable:
+`~/.jcode/scratch/w48/census21.md`.
+
+Blocked, with the reason each needs a prerequisite that is not here:
+`ec7db5143` needs `aec29472f` (#9754, 553 lines, scoped Maven reload);
+`4644a6b7b` and `42601b029` are phone-only (`src/phone`, `src-tauri/src/mobile.rs`,
+`src/workbench/mobile` all absent); `570d6b1c9` needs `d48e8a41e`/`6df61e701`
+(`smoothScroll.ts` never existed here). The two TRIVIAL commits cancel each
+other (`943d801a1` adds the agents master toggle, `f03a91937` reverts it;
+`git diff 943d801a1^ f03a91937` is empty).
+
+Lanes in flight:
+- A shared Rust: `894015ea5` history flush, `6c45f3bff` rust-analyzer mise
+  fallback, `06018f5e5` China relay, `c7c2f0717` reuse live LSP.
+- B TS close/autosave: `aab1619ba` then `61bd8fc63`, ordered (the second edits
+  lines the first adds).
+- C TS vcs/cm/agents: `393f5edd1`, `82751ff8a` (carrying the three-file #9080
+  subset it imports), `152a9aaad`.
+- D TS database INSERT mappings: `5c8b88f76`.
+
+Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
+`5c8b88f76` fix the Tauri CodeMirror surfaces and have no GPUI counterpart
+(the shell's inlays are line-end only). Recorded, not silently dropped.
+
 ## Standing rules reminders
 
 - TS repo sole source of truth, blob reads only; never touch the TS tree.
