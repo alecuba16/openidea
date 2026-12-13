@@ -1109,6 +1109,12 @@ pub struct EditorPane {
     _settings_events: Option<ipc::Subscription>,
     /// Keeps the settings drain task alive.
     _settings_drain: Option<Task<()>>,
+    /// The run gutter's cargo-targets watch (runGutter.ts
+    /// `watchCargoTargets` + the `useRun` rescan subscription); None for
+    /// non-Rust documents.
+    _cargo_watch: Option<CargoWatchGuard>,
+    /// Keeps the cargo-targets rescan drain task alive.
+    _cargo_drain: Option<Task<()>>,
     /// semantic.rs: the shared HighlightingLevel gate the semantic provider
     /// reads (None suppresses the push), and the counter of the last
     /// completed push (expect_semantic_tokens).
@@ -1309,6 +1315,20 @@ enum PaneState {
     Ready { doc: DocHandle, editor: Entity<EditorState> },
 }
 
+/// The pane's `watchCargoTargets` token (runGutter.ts): dropping the pane
+/// unsubscribes, the last listener out dropping the cached entry too.
+struct CargoWatchGuard {
+    host: Option<Arc<ide_host::Host>>,
+    path: String,
+    token: u64,
+}
+
+impl Drop for CargoWatchGuard {
+    fn drop(&mut self) {
+        crate::run::cargo_targets::unwatch_cargo_targets_on(self.host.as_ref(), &self.path, self.token);
+    }
+}
+
 impl EditorPane {
     pub fn new(
         path: PathBuf,
@@ -1480,6 +1500,38 @@ impl EditorPane {
                 });
             }
         });
+        // runGutter.ts's watchCargoTargets: the gutter's Rust answers ride
+        // the cached cargo metadata, which loads after the editor and
+        // refreshes on Cargo.toml changes; the wake drain re-detects the
+        // marks then (and when the run configurations land, useRun's
+        // `s.configs !== prev.configs` arm).
+        let (cargo_watch, cargo_drain) = if path.to_string_lossy().ends_with(".rs") {
+            let cargo_notify = Arc::new(tokio::sync::Notify::new());
+            let watch_notify = cargo_notify.clone();
+            let watch_path = path.to_string_lossy().into_owned();
+            let token = crate::run::cargo_targets::watch_cargo_targets(
+                cx,
+                &watch_path,
+                Arc::new(move || {
+                    watch_notify.notify_one();
+                }),
+            );
+            let configs_wake = crate::run_gutter::run_configs_changed();
+            let drain = cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    tokio::select! {
+                        _ = cargo_notify.notified() => {},
+                        _ = configs_wake.notified() => {},
+                    }
+                    let _ = this.update_in(cx, |pane, _window, cx| {
+                        pane.refresh_run_target_marks(cx);
+                    });
+                }
+            });
+            (Some(CargoWatchGuard { host: Some(host.clone()), path: watch_path, token }), Some(drain))
+        } else {
+            (None, None)
+        };
         Self {
             host,
             breakpoints,
@@ -1558,6 +1610,8 @@ impl EditorPane {
             sticky_config: sticky::StickyConfig { enabled: true, max_lines: sticky::DEFAULT_MAX_LINES },
             _settings_events: Some(settings_events),
             _settings_drain: Some(settings_drain),
+            _cargo_watch: cargo_watch,
+            _cargo_drain: cargo_drain,
             semantic_gate: Arc::new(semantic::SemanticGate::new(highlighting_level::HighlightingLevel::Inspections)),
             semantic_token_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             signature: None,
@@ -2718,7 +2772,8 @@ impl EditorPane {
         let marks = match self.doc_text() {
             Some(text) => {
                 let rel = self.path.display().to_string();
-                crate::run_gutter::run_gutter_marks(&text, &rel)
+                let project_root = crate::analysis::root_of(&ipc::host(cx));
+                crate::run_gutter::run_gutter_marks(&text, &rel, &project_root)
             }
             None => Vec::new(),
         };
