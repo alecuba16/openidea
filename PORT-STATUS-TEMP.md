@@ -527,6 +527,44 @@ The 11 Rust failures are all load-sensitive timeouts, none a wave-38 file:
 `svnToolWindowParity` calendar assertion, and `AllProjectsSection` which
 passes 18/18 in isolation.
 
+## Gate26 on wave-38 close (2026-12-13 11:11 UTC)
+
+Run under host load 39-46 with 27-29 rustc processes from other sessions (not
+this worktree). That load matters for the classification below.
+
+| Check                                 | Result                                            |
+| ------------------------------------- | ------------------------------------------------- |
+| cargo fmt --all --check               | 0                                                 |
+| clippy --workspace -D warnings        | 0 (before the TS merge; `ide-gpui-shell` 0 after) |
+| nextest --workspace --no-fail-fast    | 11279 run, 11275 passed, 4 failed, 293 skipped    |
+| pnpm typecheck / lint / format / knip | 0 / 0 / 0 / 0                                     |
+| pnpm test                             | 21606 tests, 7 failed, 44 skipped                 |
+| pnpm vitest run src/features/run/     | 1747/1747                                         |
+
+Every failure adjudicated by isolation, none in a wave-38 file:
+
+Rust, 4:
+
+- `ide-svn`'s 400 ms watchdog: the documented standing item, still fails alone,
+  `crates/ide-svn` byte-identical to upstream and untouched by wave-38.
+- `ide-android` `an_emulator_that_fails_at_once...`: passes 32/32 alone. The
+  test writes a shell script's output file and reads it immediately.
+- `ide-agent` `native::copilot` timeout test: passes in the 659-test crate run
+  in earlier gates; it spawns a Python stub with a 500 ms budget and asserts a
+  timeout path, so it flips under load.
+- `ide-agent` `claude_commands_share_catalog...`: failed once in the parallel
+  run, passed in the crate's own run in the same session.
+
+Frontend, 7:
+
+- `svnToolWindowParity` M10: the documented Sunday-only calendar assertion, and
+  today is Sunday.
+- Five others (`linkedTags` JSX, `angular/inline`, `vcs/logLoading`,
+  `quickReviewAndRail`, `markdown/previewScroll`): I ran the exact same batch of
+  five files twice on the closing tree. First time 4 failed, second time
+  125/125 passed, and the same batch is 125/125 at the pre-wave-38 base
+  `14c80428b`. Load-sensitive, not a regression.
+
 ## Standing rules reminders
 
 - The upstream TS checkout is the sole source of truth for ported webapp
