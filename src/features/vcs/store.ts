@@ -614,9 +614,6 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         ]),
       );
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
-      const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
-      const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
-      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
       const externalRoots = new Set(vcsRoots.filter((r) => r.external === true).map((r) => r.root));
       useVcs.setState({
         ...ownership,
