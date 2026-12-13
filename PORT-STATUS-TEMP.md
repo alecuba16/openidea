@@ -325,19 +325,19 @@ pre-existing host-timing flake, not wave-37 work; recorded as a standing item.
 
 ## Gate24 on wave-37 (2026-12-13 06:00 UTC)
 
-| Check | Result |
-| --- | --- |
-| cargo fmt --all --check | 0 |
-| cargo clippy --workspace --all-targets -D warnings | 0 |
-| nextest --workspace --no-fail-fast | 11186 run, 11185 passed, 1 failed, 293 skipped |
-| pnpm typecheck | 0 |
-| pnpm lint | 0 |
-| pnpm format:check | 0 |
-| pnpm knip | 0 |
-| pnpm build | 0 (bundle + Safari 15.4 checks) |
-| pnpm test | 21580 tests, 1 failed, 44 skipped |
-| bindings | no diff on regeneration |
-| boot smoke | release build exit 0 (22m), `EXIT=124`, empty log |
+| Check                                              | Result                                            |
+| -------------------------------------------------- | ------------------------------------------------- |
+| cargo fmt --all --check                            | 0                                                 |
+| cargo clippy --workspace --all-targets -D warnings | 0                                                 |
+| nextest --workspace --no-fail-fast                 | 11186 run, 11185 passed, 1 failed, 293 skipped    |
+| pnpm typecheck                                     | 0                                                 |
+| pnpm lint                                          | 0                                                 |
+| pnpm format:check                                  | 0                                                 |
+| pnpm knip                                          | 0                                                 |
+| pnpm build                                         | 0 (bundle + Safari 15.4 checks)                   |
+| pnpm test                                          | 21580 tests, 1 failed, 44 skipped                 |
+| bindings                                           | no diff on regeneration                           |
+| boot smoke                                         | release build exit 0 (22m), `EXIT=124`, empty log |
 
 Both single failures are the documented standing items: `ide-svn`'s 400ms
 watchdog under load, and the Sunday-only `svnToolWindowParity` calendar
