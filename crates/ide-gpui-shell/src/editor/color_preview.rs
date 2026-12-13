@@ -471,10 +471,10 @@ mod tests {
         let wide = swatches("x = '#2B5797';", false);
         assert_eq!(rgba_of(found[0].color).b, rgba_of(wide[0].color).b);
         // An opaque six-digit literal carries argb too: adding alpha
-        // writes it first (#80112233, not #11223380).
+        // writes it first (#80123456, not #12345680).
         let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
-        assert_eq!(format_color(half, "#112233", true), "#80112233");
-        assert_eq!(format_color(half, "#112233", false), "#11223380");
+        assert_eq!(format_color(half, "#123456", true), "#80123456");
+        assert_eq!(format_color(half, "#123456", false), "#12345680");
         // Short shape survives: #ARGB stays four digits.
         let white = RgbaValue { r: 255.0, g: 255.0, b: 255.0, a: 136.0 / 255.0 };
         assert_eq!(format_color(white, "#8FFF", true), "#8FFF");
