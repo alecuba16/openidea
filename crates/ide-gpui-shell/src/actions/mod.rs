@@ -1373,6 +1373,10 @@ pub enum ShellAction {
     /// editor.swapSelectionBoundaries (actions.ts:1541): flip the active
     /// selection's direction.
     SwapSelectionBoundaries,
+    /// code.sortLines / code.reverseLines (actions.ts:1654/:1655, lines.ts
+    /// sortLines/reverseLines): the selected lines, or the whole file
+    /// without a selection, reordered.
+    ReorderLines(crate::editor::lines::Reorder),
     /// editor.matchBrace (actions.ts:1511): caret to the paired bracket.
     MoveToMatchingBrace,
     /// editor.toggleSoftWrap (actions.ts:1179): flip the kit editor's wrap.
@@ -3414,6 +3418,29 @@ fn install_editor_parity(cx: &App) {
     // actions (multi_cursor.rs's gesture model, key-driven arm).
     register(cx, motion("editor.cloneCaretAbove", "Clone Caret Above", KitMotion::AddCursorAbove));
     register(cx, motion("editor.cloneCaretBelow", "Clone Caret Below", KitMotion::AddCursorBelow));
+    // actions.ts:1654-1655, sortLines/reverseLines (lines.ts): the pane's
+    // reorder_lines arm runs the whole lines.ts rewrite, the 3909f3bd0
+    // backward-selection mapping inside.
+    register(
+        cx,
+        spec(
+            "code.sortLines",
+            "Sort Lines",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ReorderLines(crate::editor::lines::Reorder::Sort),
+        ),
+    );
+    register(
+        cx,
+        spec(
+            "code.reverseLines",
+            "Reverse Lines",
+            Some(EDITOR_WHEN),
+            None,
+            ShellAction::ReorderLines(crate::editor::lines::Reorder::Reverse),
+        ),
+    );
     // Scroll: actions.ts:1359-1387, 1416-1417. The pane arms compute off
     // the kit's line height and viewport (motions.rs's step constants).
     register(
@@ -7438,8 +7465,6 @@ fn install_app_chrome(cx: &App) {
         ("code.moveElementLeft", "Move Element Left", EDITOR_WHEN),
         ("code.moveElementRight", "Move Element Right", EDITOR_WHEN),
         ("code.autoIndentLines", "Auto-Indent Lines", EDITOR_WHEN),
-        ("code.sortLines", "Sort Lines", EDITOR_WHEN),
-        ("code.reverseLines", "Reverse Lines", EDITOR_WHEN),
         ("code.extendSelection", "Extend Selection", EDITOR_WHEN),
         ("code.shrinkSelection", "Shrink Selection", EDITOR_WHEN),
         ("code.cyclicExpandWord", "Cyclic Expand Word", EDITOR_WHEN),

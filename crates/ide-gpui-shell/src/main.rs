@@ -30655,6 +30655,11 @@ impl Shell {
                     pane.update(cx, |pane, cx| pane.swap_selection_boundaries(cx));
                 }
             }
+            A::ReorderLines(reorder) => {
+                if let Some(pane) = self.ready_editor() {
+                    pane.update(cx, |pane, cx| pane.reorder_lines(reorder, window, cx));
+                }
+            }
             A::MoveToMatchingBrace => {
                 if let Some(pane) = self.ready_editor() {
                     pane.update(cx, |pane, cx| pane.move_to_matching_brace(window, cx));

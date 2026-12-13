@@ -24,6 +24,7 @@ pub mod ime;
 pub mod jinja;
 pub mod large_file;
 pub mod lens;
+pub mod lines;
 pub mod merge;
 pub mod merge_imports;
 pub mod merge_toolbar;
@@ -6460,6 +6461,43 @@ impl EditorPane {
             let range = state.selected_range();
             let reversed = motions::swap_boundaries_next_reversed(state.is_selection_reversed(), range.clone());
             state.set_selected_range_with_direction(range, reversed, cx);
+        });
+    }
+
+    /// code.sortLines / code.reverseLines (lines.ts sortLines /
+    /// reverseLines): the selected lines, or the whole file without a
+    /// selection, reordered in one Atomic edit (lines.rs's spec, the
+    /// 3909f3bd0 selection mapping inside); a read-only editor does
+    /// nothing, like the TS's view.state.readOnly check.
+    pub fn reorder_lines(&mut self, reorder: lines::Reorder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kit) = self.kit_editor().cloned() else { return };
+        kit.update(cx, |state, cx| {
+            if state.presentation().is_readonly() {
+                return;
+            }
+            let selected = state.selected_range();
+            let reversed = state.is_selection_reversed();
+            let cursor = state.cursor();
+            let text = state.text().clone();
+            let Some(spec) = lines::reorder_spec(&text, &[selected], cursor, reversed, reorder) else {
+                return;
+            };
+            // The TS applies one transaction; back-to-front `replace`
+            // calls make one Atomic undo step each, same user-visible
+            // outcome for the disjoint block spans (multi_cursor.rs's
+            // bottom-up pattern).
+            for (range, next) in spec.changes.iter().rev() {
+                state.set_selected_range(range.clone(), cx);
+                state.replace(next.as_str(), window, cx);
+            }
+            match spec.selection {
+                Some((range, reversed)) => state.set_selected_range_with_direction(range, reversed, cx),
+                None => {
+                    if let Some(caret) = spec.caret {
+                        state.set_selected_range(caret..caret, cx);
+                    }
+                }
+            }
         });
     }
 
