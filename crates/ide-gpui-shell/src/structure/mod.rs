@@ -7,6 +7,7 @@
 
 use crate::search_everywhere::kind_label;
 use crate::theme::IslandsTheme;
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
@@ -22,7 +23,7 @@ use ide_gpui::platform::i18n;
 use ide_gpui::platform::ipc;
 use ide_gpui::platform::window::WindowRegistry;
 use ide_lsp::types::{HierarchyDirection, HierarchyItem};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -413,10 +414,10 @@ pub fn symbol_at_ranges(nodes_len: usize, ranges: &[IdeRange], line: u32, col: u
     best
 }
 
-/// Whether a flat row renders: no collapsed ancestor. The flatten keeps
+/// Whether a flat row renders: no folded ancestor. The flatten keeps
 /// source order, so the row's ancestors are the earlier rows on the path
-/// back to depth 0 (useCollapsedStructure's key set over the open tree).
-pub fn row_visible_by(depths: &[u32], collapsed: &HashSet<usize>, idx: usize) -> bool {
+/// back to depth 0 (useStructureExpansion's per-doc folds, 84a29b98a).
+pub fn row_visible_by(depths: &[u32], expanded_at: &dyn Fn(usize) -> bool, idx: usize) -> bool {
     let mut stack: Vec<usize> = Vec::new();
     for (at, d) in depths.iter().enumerate().take(idx) {
         while let Some(last) = stack.last() {
@@ -428,7 +429,7 @@ pub fn row_visible_by(depths: &[u32], collapsed: &HashSet<usize>, idx: usize) ->
         }
         stack.push(at);
     }
-    !stack.iter().any(|at| collapsed.contains(at))
+    stack.iter().all(|at| expanded_at(*at))
 }
 
 impl EventEmitter<StructureToolWindowEvent> for StructureToolWindow {}
@@ -442,6 +443,25 @@ pub struct OutlineDoc {
     pub language: String,
 }
 
+/// store.ts isMarkdownOutline: a Markdown file's outline is its heading
+/// hierarchy; it keeps document order (no sorters) and its controls hide
+/// (84a29b98a).
+pub fn is_markdown_outline(language: &str) -> bool {
+    language == "markdown" || language == "mdx"
+}
+
+/// store.ts setStructureExpansion: the explicit folds, kept per open
+/// document (`byDoc`; the shell keys them by path, the doc the outline
+/// tracks) until no editor is open. New symbols take the language's
+/// default expansion, not the previous file's folds.
+pub type StructureExpansion = HashMap<String, bool>;
+
+/// A row's fold key: its symbol's line:col plus depth, matching the
+/// outline.ts key's stability across sorts (same symbol, same key).
+fn fold_key(row: &SymbolNode) -> String {
+    format!("{}:{}:{}", row.line, row.col, row.depth)
+}
+
 pub struct StructureToolWindow {
     theme: IslandsTheme,
     state: StructureState,
@@ -450,9 +470,10 @@ pub struct StructureToolWindow {
     ranges: Vec<IdeRange>,
     /// Generation counter: a doc switch bumps it, stale folds drop.
     generation: u64,
-    /// Collapsed row indices (useCollapsedStructure's key set; the flatten
-    /// keeps the row tree by index).
-    collapsed: HashSet<usize>,
+    /// The explicit folds per open document (useStructureExpansion's
+    /// `byDoc`, keyed by path), `true` = expanded; a row with no entry
+    /// takes the language's default expansion (84a29b98a).
+    expansion: HashMap<PathBuf, StructureExpansion>,
     /// View options, StructureOptions defaults (store.ts:255-262).
     options: StructureOptions,
     /// The unfiltered outline of the shown doc, for menu gating and the
@@ -493,7 +514,7 @@ impl StructureToolWindow {
             selected: None,
             ranges: Vec::new(),
             generation: 0,
-            collapsed: HashSet::new(),
+            expansion: HashMap::new(),
             options: StructureOptions::default_on(),
             outline: OutlineDoc::default(),
             inherited: Vec::new(),
@@ -579,26 +600,77 @@ impl StructureToolWindow {
         }
     }
 
-    /// Expands every collapsed row (useCollapsedStructure set clear).
+    /// The rows' fold keys in tree order (allKeys, outline.ts:137).
+    fn fold_keys(&self) -> Vec<String> {
+        match &self.state {
+            StructureState::Loaded(_, rows) => rows.iter().filter(|r| r.expandable).map(fold_key).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Sets this doc's folds (store.ts setStructureExpansion: keys + the
+    /// expanded set, or one boolean for Expand/Collapse All).
+    fn set_expansion(&mut self, keys: &[String], expanded: impl Fn(&str) -> bool) {
+        if keys.is_empty() {
+            return;
+        }
+        let Some(path) = self.state.path().map(Path::to_path_buf) else { return };
+        self.expansion.insert(path, keys.iter().map(|key| (key.clone(), expanded(key))).collect());
+    }
+
+    /// Expands every fold (the header menu's Expand All, now per doc).
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        self.collapsed.clear();
+        let keys = self.fold_keys();
+        self.set_expansion(&keys, |_| true);
         cx.notify();
     }
 
     /// Collapses every expandable row (Expand All's inverse, expand_all/
     /// collapse_all, StructureView.tsx:225-227).
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        let StructureState::Loaded(_, rows) = &self.state else { return };
-        self.collapsed = rows.iter().enumerate().filter(|(_, row)| row.expandable).map(|(idx, _)| idx).collect();
+        let keys = self.fold_keys();
+        self.set_expansion(&keys, |_| false);
         cx.notify();
     }
 
     /// Toggles one row's expansion (setExpanded, StructureView.tsx:166).
     fn toggle_row(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&idx) {
-            self.collapsed.insert(idx);
+        let StructureState::Loaded(_, rows) = &self.state else { return };
+        let Some(row) = rows.get(idx) else { return };
+        if !row.expandable {
+            return;
         }
+        let key = fold_key(row);
+        let Some(path) = self.state.path().map(Path::to_path_buf) else { return };
+        let default = self.default_expanded(row);
+        let folds = self.expansion.entry(path).or_default();
+        let next = !folds.get(&key).copied().unwrap_or(default);
+        folds.insert(key, next);
         cx.notify();
+    }
+
+    /// A row with no explicit fold's expansion (StructureView's default:
+    /// everything for code; a Markdown outline opens two heading tiers,
+    /// 84a29b98a).
+    fn default_expanded(&self, row: &SymbolNode) -> bool {
+        if self.markdown() { row.depth < 1 } else { true }
+    }
+
+    /// Whether the shown doc is a Markdown outline (store.ts
+    /// isMarkdownOutline).
+    fn markdown(&self) -> bool {
+        is_markdown_outline(&self.outline.language)
+    }
+
+    /// Whether the row renders expanded: its explicit fold, else the
+    /// default (StructureView's `expansion?.get(key) ?? (!roots ||
+    /// roots.has(key))`).
+    fn row_expanded(&self, row: &SymbolNode) -> bool {
+        let Some(path) = self.state.path() else { return false };
+        self.expansion
+            .get(path)
+            .and_then(|folds| folds.get(&fold_key(row)).copied())
+            .unwrap_or_else(|| self.default_expanded(row))
     }
 
     /// Loads the inherited members of the shown doc's types when the toggle
@@ -656,7 +728,14 @@ impl StructureToolWindow {
         let path = path.clone();
         let mut filtered = Vec::new();
         apply_view_filter(&self.outline.items, self.options.show_fields, self.options.show_non_public, &mut filtered);
-        sort_outline(&mut filtered, self.options.alphabetical, self.options.sort_by_visibility);
+        // A Markdown outline keeps document order (store.ts outlineNodes
+        // passes !markdown to both sorters, 84a29b98a).
+        let markdown = self.markdown();
+        sort_outline(
+            &mut filtered,
+            !markdown && self.options.alphabetical,
+            !markdown && self.options.sort_by_visibility,
+        );
         let mut rows = Vec::new();
         let mut ranges = Vec::new();
         build_rows(self.options.show_inherited, &self.inherited, &filtered, 0, &mut rows, &mut ranges);
@@ -684,6 +763,9 @@ impl StructureToolWindow {
             self.outline = OutlineDoc::default();
             self.inherited.clear();
             self.inherited_supported = None;
+            // No editor open = every tracked doc is gone (store.ts drops
+            // a doc's folds on its docClosed).
+            self.expansion.clear();
             cx.notify();
             return;
         };
@@ -713,10 +795,16 @@ impl StructureToolWindow {
         self.state = StructureState::Loading(path.clone());
         self.selected = None;
         self.ranges.clear();
-        self.collapsed.clear();
         self.generation += 1;
         self.inherited.clear();
         self.inherited_supported = None;
+        // The View Options menu closes on a document change and does not
+        // reopen on its own (84a29b98a).
+        self.view_menu = None;
+        // A same-doc refresh keeps the doc's folds (84a29b98a: kept per
+        // open document until it is closed); a new file takes the
+        // language's default expansion.
+        self.expansion.retain(|shown, _| shown == &path);
         cx.notify();
 
         let host = ipc::host(cx);
@@ -737,9 +825,6 @@ impl StructureToolWindow {
                             structure.start_inherited_load(cx);
                         }
                         structure.reflatten(cx);
-                        // A fresh file starts open (useCollapsedStructure
-                        // keys are per-file, reset above).
-                        structure.collapsed.clear();
                         let _ = options;
                         cx.notify();
                     }
@@ -823,12 +908,12 @@ impl StructureToolWindow {
             }
             "enter" => self.activate_selected(cx),
             "right" => {
-                if let Some(at) = self.selected.filter(|at| self.collapsed.contains(at)) {
+                if let Some(at) = self.selected.filter(|at| !self.row_expanded_at(*at)) {
                     self.toggle_row(at, cx);
                 }
             }
             "left" => {
-                if let Some(at) = self.selected.filter(|at| !self.collapsed.contains(at) && self.row_expandable(*at)) {
+                if let Some(at) = self.selected.filter(|at| self.row_expanded_at(*at) && self.row_expandable(*at)) {
                     self.toggle_row(at, cx);
                 }
             }
@@ -843,11 +928,20 @@ impl StructureToolWindow {
         }
     }
 
-    /// Indices of the rows that render (no collapsed ancestor).
+    /// Whether the row at `at` renders expanded (its fold or the default).
+    fn row_expanded_at(&self, at: usize) -> bool {
+        match &self.state {
+            StructureState::Loaded(_, rows) => rows.get(at).is_some_and(|row| self.row_expanded(row)),
+            _ => false,
+        }
+    }
+
+    /// Indices of the rows that render (no folded ancestor).
     fn visible_indices(&self) -> Vec<usize> {
         let StructureState::Loaded(_, rows) = &self.state else { return Vec::new() };
         let depths: Vec<u32> = rows.iter().map(|r| r.depth).collect();
-        (0..rows.len()).filter(|idx| row_visible_by(&depths, &self.collapsed, *idx)).collect()
+        let expanded_at = |idx: usize| self.row_expanded_at(idx);
+        (0..rows.len()).filter(|idx| row_visible_by(&depths, &expanded_at, *idx)).collect()
     }
 
     /// The visible row `delta` steps from `at` (0 when none selected).
@@ -922,12 +1016,16 @@ impl StructureToolWindow {
 
     /// One toolbar button (IconButton size="small"), the problems pane's
     /// tool_button shape: a real tab stop, click + keyboard activation.
+    /// A disabled button keeps its look but ignores input (the View Options
+    /// control of a Markdown outline, 84a29b98a).
+    #[allow(clippy::too_many_arguments)]
     fn tool_button(
         &self,
         id: &'static str,
         label: String,
         focus: FocusHandle,
         pressed: bool,
+        disabled: bool,
         handler: impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
     ) -> impl IntoElement {
         let handler = std::rc::Rc::new(handler);
@@ -943,25 +1041,32 @@ impl StructureToolWindow {
             .items_center()
             .px(px(spacing.one + spacing.half))
             .rounded(px(radius))
-            .when(pressed, |el| el.bg(theme.palette.bg_toolbar_selected))
-            .when(!pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
+            .when(!disabled && pressed, |el| el.bg(theme.palette.bg_toolbar_selected))
+            .when(!disabled && !pressed, |el| el.hover(|s| s.bg(theme.palette.bg_toolbar_hover)))
             .role(Role::Button)
             .aria_label(label.clone())
             .track_focus(&focus)
             .tab_index(0)
             .focus_visible(|s| s.border_1().border_color(theme.focus_ring()))
-            .on_click(move |event: &ClickEvent, window, cx| handler(event, window, cx))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if key_activates(event) {
-                    key_handler(&ClickEvent::default(), window, cx);
-                }
+            .when(!disabled, |el| {
+                el.on_click(move |event: &ClickEvent, window, cx| handler(event, window, cx)).on_key_down(
+                    move |event: &KeyDownEvent, window, cx| {
+                        if key_activates(event) {
+                            key_handler(&ClickEvent::default(), window, cx);
+                        }
+                    },
+                )
             })
-            .child(
-                Label::new(label)
-                    .font_family(typography.font_ui)
-                    .text_size(px(typography.fs_small))
-                    .text_color(if pressed { theme.ink() } else { theme.ink_secondary() }),
-            )
+            .child(Label::new(label).font_family(typography.font_ui).text_size(px(typography.fs_small)).text_color(
+                if disabled {
+                    theme.ink_faint()
+                } else if pressed {
+                    theme.ink()
+                } else {
+                    theme.ink_secondary()
+                },
+            ))
+            .a11y_disabled(disabled)
     }
 
     fn body(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -1006,24 +1111,11 @@ impl StructureToolWindow {
                 )
             }
             StructureState::Loaded(path, rows) => {
-                // The file itself heads the tree, StructureView's FileRoot.
+                // The outline starts with the file's symbols, as in IntelliJ:
+                // no docked file root (84a29b98a dropped StructureView's
+                // FileRoot; the header toolbar carries the controls).
                 let row_h = row_height(&self.theme);
-                let basename = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let root = div()
-                    .id("structure-root")
-                    .h(px(row_h))
-                    .pl(px(spacing.two))
-                    .pr(px(spacing.two))
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                        Label::new(basename)
-                            .id("structure-root-name")
-                            .font_family(typography.font_mono)
-                            .text_size(px(typography.fs_small))
-                            .text_color(theme.ink_secondary()),
-                    );
+                let _ = path;
                 let depths: Vec<u32> = rows.iter().map(|r| r.depth).collect();
                 // Relative wrapper so the overlay scrollbar hangs off the
                 // rows box, not the panel: the overlay's layout bounds must
@@ -1047,13 +1139,13 @@ impl StructureToolWindow {
                             .track_scroll(&self.scroll_handle)
                             .flex()
                             .flex_col()
-                            .child(root)
                             .children(rows.iter().enumerate().filter_map(|(idx, row)| {
-                                if !row_visible_by(&depths, &self.collapsed, idx) {
+                                let expanded_here = self.row_expanded_at(idx);
+                                if !row_visible_by(&depths, &|at| self.row_expanded_at(at), idx) {
                                     return None;
                                 }
                                 let selected = self.selected == Some(idx);
-                                let collapsed_here = self.collapsed.contains(&idx);
+                                let collapsed_here = !expanded_here;
                                 let expandable = row.expandable;
                                 let mut el = div()
                                     .id(("structure-row", idx))
@@ -1311,6 +1403,11 @@ impl Render for StructureToolWindow {
         let tx = i18n::text_catalogs(cx);
         let options = self.options;
         let narrowed = options.narrowed();
+        // A Markdown outline keeps document order and its controls stay
+        // inert; an outline with no expandable rows has nothing to fold
+        // (84a29b98a: View Options hide for a symbol-less file).
+        let markdown = self.markdown();
+        let can_expand = self.fold_keys().len() > 0;
         let expand_label = tx.tx("Expand All", &[]).to_string();
         let collapse_label = tx.tx("Collapse All", &[]).to_string();
         let view_options_label = tx.tx("View Options", &[]).to_string();
@@ -1341,6 +1438,7 @@ impl Render for StructureToolWindow {
                 expand_label,
                 expand_focus,
                 false,
+                !can_expand,
                 cx.listener(|structure, _: &ClickEvent, _, cx| structure.expand_all(cx)),
             ))
             .child(self.tool_button(
@@ -1348,13 +1446,15 @@ impl Render for StructureToolWindow {
                 collapse_label,
                 collapse_focus,
                 false,
+                !can_expand,
                 cx.listener(|structure, _: &ClickEvent, _, cx| structure.collapse_all(cx)),
             ))
             .child(self.tool_button(
                 "structure-view-options",
                 view_options_label,
                 options_focus,
-                narrowed,
+                !markdown && narrowed,
+                markdown || !can_expand,
                 cx.listener(move |structure, event: &ClickEvent, window, cx| {
                     let position = Point::new(event.position().x, event.position().y);
                     structure.open_view_menu(position, window, cx);
@@ -1558,5 +1658,66 @@ mod tests {
         let mut m = outline("m", SymbolKind::Method, 2, 0, vec![]);
         m.visibility = Some(Visibility::Protected);
         assert!(has_visibility(&[m]));
+    }
+
+    #[test]
+    fn markdown_outline_detection_matches_the_reference() {
+        // store.ts isMarkdownOutline: markdown and mdx alone.
+        assert!(is_markdown_outline("markdown"));
+        assert!(is_markdown_outline("mdx"));
+        assert!(!is_markdown_outline("markdown-extra"));
+        assert!(!is_markdown_outline("typescript"));
+    }
+
+    #[test]
+    fn fold_keys_stay_stable_across_sorts_and_folds() {
+        // outline.ts keys a node by its position path: same symbol, same
+        // key whatever the sort; the fold key keeps the two-level shape
+        // (84a29b98a's per-doc folds).
+        let items =
+            vec![outline("Zebra", SymbolKind::Key, 0, 0, vec![]), outline("Apple", SymbolKind::Key, 10, 0, vec![])];
+        let mut rows = Vec::new();
+        flatten_outline(&items, 0, &mut rows);
+        let mut sorted = items.clone();
+        sort_outline(&mut sorted, true, false);
+        let mut sorted_rows = Vec::new();
+        flatten_outline(&sorted, 0, &mut sorted_rows);
+        assert_eq!(sorted_rows[0].name, "Apple");
+        fn keys(rows: &[SymbolNode]) -> Vec<(String, String)> {
+            rows.iter().map(|r| (r.name.clone(), super::fold_key(r))).collect()
+        }
+        let mut unsorted_keys = keys(&rows);
+        let mut sorted_keys = keys(&sorted_rows);
+        unsorted_keys.sort();
+        sorted_keys.sort();
+        assert_eq!(unsorted_keys, sorted_keys);
+    }
+
+    #[test]
+    fn row_visibility_follows_the_expanded_folds() {
+        // Title > Section > Subsection: a folded Section hides its child.
+        let depths = [0u32, 1, 2];
+        let expanded: Vec<bool> = vec![true, false, true];
+        assert!(row_visible_by(&depths, &|at| expanded[at], 0));
+        assert!(row_visible_by(&depths, &|at| expanded[at], 1));
+        assert!(!row_visible_by(&depths, &|at| expanded[at], 2));
+        // All open: every row renders.
+        assert!(row_visible_by(&depths, &|_| true, 2));
+    }
+
+    #[test]
+    fn markdown_keeps_document_order_despite_sorters() {
+        // store.ts outlineNodes: !markdown gates both sorters; a markdown
+        // outline with Sort Alphabetically on keeps document order
+        // (84a29b98a).
+        let items =
+            vec![outline("Zebra", SymbolKind::Key, 0, 0, vec![]), outline("Apple", SymbolKind::Key, 4, 0, vec![])];
+        let markdown = is_markdown_outline("markdown");
+        let mut nodes = items.clone();
+        sort_outline(&mut nodes, !markdown && true, !markdown && false);
+        assert_eq!(nodes[0].name, "Zebra");
+        let mut code = items;
+        sort_outline(&mut code, true, false);
+        assert_eq!(code[0].name, "Apple");
     }
 }
