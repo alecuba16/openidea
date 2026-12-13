@@ -76,6 +76,12 @@ pub fn watch_cargo_targets(cx: &gpui_kit::App, path: &str, refresh: Refresh) -> 
 /// watchCargoTargets's returned unsubscribe: the last listener out drops
 /// the path's entry (and its pending request) with it.
 pub fn unwatch_cargo_targets(cx: &gpui_kit::App, path: &str, token: u64) {
+    unwatch_cargo_targets_on(Some(&ipc::host(cx)), path, token);
+}
+
+/// unwatch's host half; the editor's watch guard drops into it without
+/// an `App` context.
+pub fn unwatch_cargo_targets_on(host: Option<&Arc<Host>>, path: &str, token: u64) {
     let mut watchers = WATCHERS.lock().unwrap();
     let empty = watchers.get_mut(path).is_some_and(|set| {
         set.remove(&token);
@@ -84,7 +90,7 @@ pub fn unwatch_cargo_targets(cx: &gpui_kit::App, path: &str, token: u64) {
     if empty {
         watchers.remove(path);
         drop(watchers);
-        drop_cargo_targets(Some(&ipc::host(cx)), path);
+        drop_cargo_targets(host, path);
     }
 }
 
@@ -220,5 +226,17 @@ mod tests {
         notify_watchers("/b/main.rs");
         assert_eq!(fired.load(std::sync::atomic::Ordering::Relaxed), 1, "other paths stay quiet");
         WATCHERS.lock().unwrap().remove("/a/main.rs");
+    }
+
+    #[test]
+    fn unwatch_without_a_host_removes_the_listener() {
+        WATCHERS.lock().unwrap().insert("/c/main.rs".into(), BTreeMap::from([(3, Arc::new(|| {}) as Refresh)]));
+        unwatch_cargo_targets_on(None, "/c/main.rs", 3);
+        assert!(!WATCHERS.lock().unwrap().contains_key("/c/main.rs"));
+        // A stale token leaves a co-watcher alone (the guard's second drop).
+        WATCHERS.lock().unwrap().insert("/d/main.rs".into(), BTreeMap::from([(4, Arc::new(|| {}) as Refresh)]));
+        unwatch_cargo_targets_on(None, "/d/main.rs", 9);
+        assert!(WATCHERS.lock().unwrap().contains_key("/d/main.rs"));
+        WATCHERS.lock().unwrap().remove("/d/main.rs");
     }
 }
