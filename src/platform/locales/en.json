@@ -431,6 +431,7 @@
   "menu.db.newDataSource": "New Data Source…",
   "menu.db.openConsole": "Open Query Console",
   "menu.vim.toggle": "Vim",
+  "menu.mobile.pair": "Pair Mobile Device…",
   "menu.window.new": "New Window",
   "menu.window.next": "Next Project Window",
   "menu.window.previous": "Previous Project Window",
