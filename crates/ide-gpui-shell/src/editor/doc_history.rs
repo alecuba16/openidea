@@ -421,6 +421,127 @@ fn hover_candidates(line_text: &str, col: u32) -> Vec<u32> {
     out
 }
 
+/// Kotlin LSP flattens the primary constructor, even when the source puts
+/// each property on its own line (src/editor/lsp/semantic/kotlin/
+/// documentation.ts formatDocSignature, upstream 171b87fbe). Rewrites a
+/// `data class` constructor one parameter per line, closing paren on its
+/// own line; anything ambiguous stays as received.
+//
+// ADAPTED: ported as a pure function taking the code block's text. The
+// caller locates the leading fenced block (upstream's markdown.ts picks
+// the first `pre > code` child); Kotlin's LS otherwise delivers the whole
+// signature on one line, which overflows the narrow doc panel.
+pub fn format_doc_signature(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    // >80 chars, no newline, raw strings and interpolation keep their
+    // source formatting (unescaped quotes and commas inside them).
+    if chars.len() <= 80 || text.contains('\n') || text.contains("\"\"\"") || text.contains("${") {
+        return text.to_string();
+    }
+    // Only reflow unambiguous constructor lists; `\p{L}` covers Kotlin's
+    // Unicode identifiers. No lookbehind needed: the `->` skip is handled
+    // in the walk below.
+    static HEADER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let header = HEADER.get_or_init(|| {
+        regex::Regex::new(
+            r"^(?:(?:\w|\p{L})+ )*data class [\p{L}\p{N}_]+(?:<[^()]+>)?(?: (?:(?:\w|\p{L})+ )*constructor)? *\(",
+        )
+        .expect("static pattern")
+    });
+    let Some(header) = header.find(text) else { return text.to_string() };
+    if header.start() != 0 {
+        return text.to_string();
+    }
+    let header_prefix: String = header.as_str().chars().collect();
+    let header_len = header_prefix.chars().count();
+
+    // Skip commas in strings, type arguments, function types and default
+    // expressions (nested parens: each opener pushes its closer).
+    let closer = |c: char| match c {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '<' => Some('>'),
+        _ => None,
+    };
+    let mut fields: Vec<String> = Vec::new();
+    let mut stack: Vec<char> = Vec::new();
+    let mut quote = '\0';
+    let mut start = header_len;
+    let mut i = header_len;
+    while i < chars.len() {
+        let ch = chars[i];
+        if quote != '\0' {
+            if ch == '\\' && quote != '`' {
+                i += 1;
+            } else if ch == quote {
+                quote = '\0';
+            }
+        } else if ch == '"' || ch == '\'' || ch == '`' {
+            quote = ch;
+        } else if ch == '/' && i + 1 < chars.len() && (chars[i + 1] == '/' || chars[i + 1] == '*') {
+            return text.to_string();
+        } else if let Some(open) = closer(ch) {
+            stack.push(open);
+        } else if ch == '>' && i > 0 && chars[i - 1] == '-' {
+            // Lambda `->`, not a type-argument closer.
+        } else if stack.is_empty() && (ch == ',' || ch == ')') {
+            let field: String = chars[start..i].iter().collect::<String>().trim().to_string();
+            if !field.is_empty() {
+                fields.push(format!("{field}{}", if ch == ',' { "," } else { "" }));
+            } else if ch == ',' {
+                return text.to_string();
+            }
+            if ch == ')' {
+                if fields.len() < 2 {
+                    return text.to_string();
+                }
+                let joined = fields.join("\n    ");
+                let tail: String = chars[i..].iter().collect();
+                return format!("{header_prefix}\n    {joined}\n{tail}");
+            }
+            start = i + 1;
+        } else if matches!(ch, ')' | ']' | '}' | '>') && stack.pop() != Some(ch) {
+            return text.to_string();
+        }
+        i += 1;
+    }
+    text.to_string()
+}
+
+/// docs.ts prepareDocSignature (171b87fbe): the leading fenced code block
+/// of a Kotlin hover reflows through [`format_doc_signature`]; other blocks
+/// (KDoc examples) stay as received. Returns the rewritten markup when
+/// anything changed.
+//
+// ADAPTED: upstream calls a per-language formatter from markdown.ts
+// (`code.parentElement === root.firstElementChild`); the shell's
+// TextView::markdown renders the value, so the reflow happens on the markup
+// string before it reaches the view. The `sourceLines` weakmap half (link
+// search line counting, docs.ts:231) has no counterpart here: the shell's
+// links are markdown links resolved from `entry.source`, no textContent
+// line search exists, and it is deliberately not ported.
+fn prepare_doc_signature(markup: &Markup, language: &str) -> Option<Markup> {
+    if markup.kind != "markdown" || language != "kotlin" {
+        return None;
+    }
+    let value = markup.value.as_str();
+    // The first fenced block, whichever info string it carries.
+    let after = value.strip_prefix("```")?;
+    let nl = after.find('\n')?;
+    let (info, rest) = (&after[..nl], &after[nl + 1..]);
+    if info.contains('`') {
+        return None;
+    }
+    let (body, tail) = rest.split_once("\n```")?;
+    let formatted = format_doc_signature(body);
+    if formatted == body {
+        return None;
+    }
+    let rewritten = format!("```{info}\n{formatted}\n```{tail}");
+    Some(Markup { kind: markup.kind.clone(), value: rewritten })
+}
+
 /// docs.ts docAt (170) with the source closure resolved: read the linked
 /// line (fs_read + the doc's synced text), ask lsp_hover at each candidate
 /// column, return the first non-empty answer plus the declaration
@@ -434,6 +555,10 @@ pub async fn doc_at(
     use ide_gpui::platform::window::WindowRegistry;
     // doc_open is idempotent for open files (main.rs:2743).
     let doc = ide_host::ops::doc::doc_open(host, WindowRegistry::MAIN, path.to_path_buf()).await?;
+    // DocView.tsx:215 renderMarkup's prepareDocSignature runs with the doc's
+    // language; the shell knows it from the document it just opened
+    // (upstream 171b87fbe).
+    let language = doc.language.as_str().to_string();
     let line_text = doc.text.lines().nth(line as usize).unwrap_or("").to_string();
     for candidate in hover_candidates(&line_text, col) {
         let pos = ide_core::Pos::new(line, candidate);
@@ -442,8 +567,9 @@ pub async fn doc_at(
         if let Some(hover) = hover
             && !hover.contents.value.trim().is_empty()
         {
+            let contents = prepare_doc_signature(&hover.contents, &language).unwrap_or_else(|| hover.contents.clone());
             let source = Some((path.to_path_buf(), line, candidate));
-            return Ok(Some((hover.contents, source)));
+            return Ok(Some((contents, source)));
         }
     }
     Ok(None)
@@ -500,5 +626,94 @@ mod tests {
         let c = hover_candidates("export class Foo", 0);
         assert_eq!(c, vec![0, 13]);
         assert_eq!(hover_candidates("fn foo", 3)[0], 3);
+    }
+
+    // Upstream docs.test.ts "Quick Documentation signatures" + the wrapped
+    // Popups.test.tsx case (171b87fbe).
+    const LONG_FIELDS: &str = "val id: String, val label: String, val options: Map<String, List<String>> = ...";
+
+    #[test]
+    fn short_kotlin_signature_is_untouched() {
+        assert_eq!(
+            format_doc_signature("data class Point(val x: Int, val y: Int)"),
+            "data class Point(val x: Int, val y: Int)"
+        );
+    }
+
+    #[test]
+    fn multiline_and_truncated_signatures_are_untouched() {
+        // Already multiline.
+        let already = format!("data class Record(\n  {LONG_FIELDS}\n)");
+        assert_eq!(format_doc_signature(&already), already);
+        // Unclosed constructor: not ambiguous, stays as received.
+        let open = format!("data class Record({LONG_FIELDS}");
+        assert_eq!(format_doc_signature(&open), open);
+        // Not a data class.
+        let other = format!("class Record({LONG_FIELDS})");
+        assert_eq!(format_doc_signature(&other), other);
+    }
+
+    #[test]
+    fn annotation_before_constructor_is_untouched() {
+        let annotated = format!("data class Record @Inject(a, b) constructor({LONG_FIELDS})");
+        assert_eq!(format_doc_signature(&annotated), annotated);
+    }
+
+    #[test]
+    fn raw_string_default_keeps_source_formatting() {
+        // A raw string contains unescaped quotes and commas: skipped whole.
+        let raw = "data class RawExample(val first: String = \"\"\"x\", y\"\"\", val second: String = \"\"\"p\", q\"\"\", val third: Int = 1)";
+        assert_eq!(format_doc_signature(raw), raw);
+    }
+
+    #[test]
+    fn interpolation_default_keeps_source_formatting() {
+        let template =
+            "data class Template(val first: String = \"${join(\"a, b\")}\", val second: String = \"example\")";
+        assert_eq!(format_doc_signature(template), template);
+    }
+
+    #[test]
+    fn long_constructor_wraps_one_parameter_per_line() {
+        // Popups.test.tsx: one property per line, closing paren alone.
+        let fields = [
+            "val region: String",
+            "val tags: Map<String, List<Pair<Int, String>>> = ...",
+            "val service: String? = \"door, to door\"",
+            "val onChange: (Int, String) -> Unit = ...",
+        ];
+        let signature = format!("data class DeliveryOptions({})", fields.join(", "));
+        let expected = format!("data class DeliveryOptions(\n    {}\n)", fields.join(",\n    "));
+        assert_eq!(format_doc_signature(&signature), expected);
+    }
+
+    #[test]
+    fn long_constructor_keeps_trailing_supertype() {
+        // docs.test.ts: `) : Container<T>` stays after the closing paren.
+        let fields = ["val label: String = join(\"a, b\", \"c\")", "val contents: List<Item> = emptyList()"];
+        let signature = format!("internal data class Box<T>({},) : Container<T>", fields.join(", "));
+        let expected = format!("internal data class Box<T>(\n    {},\n) : Container<T>", fields.join(",\n    "));
+        assert_eq!(format_doc_signature(&signature), expected);
+    }
+
+    #[test]
+    fn prepare_signature_reflows_only_the_leading_kotlin_fence() {
+        let fields = [
+            "val region: String",
+            "val tags: Map<String, List<Pair<Int, String>>> = ...",
+            "val service: String? = \"door, to door\"",
+            "val onChange: (Int, String) -> Unit = ...",
+        ];
+        let signature = format!("data class DeliveryOptions({})", fields.join(", "));
+        let fence = format!("```kotlin\n{signature}\n```");
+        let value = format!("{fence}\n\nExample\n\n{fence}");
+        let markup = Markup { kind: "markdown".into(), value };
+        let rewritten = prepare_doc_signature(&markup, "kotlin").expect("the leading fence reflows");
+        let wrapped = format!("data class DeliveryOptions(\n    {}\n)", fields.join(",\n    "));
+        let expected_fence = format!("```kotlin\n{wrapped}\n```");
+        assert_eq!(rewritten.value.as_str(), format!("{expected_fence}\n\nExample\n\n{fence}"));
+        // A non-kotlin doc never reflows.
+        let java = Markup { kind: "markdown".into(), value: fence };
+        assert!(prepare_doc_signature(&java, "java").is_none());
     }
 }
