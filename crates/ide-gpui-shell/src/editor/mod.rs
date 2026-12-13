@@ -3162,6 +3162,9 @@ impl EditorPane {
         let host = self.host.clone();
         let runtime = self.runtime.clone();
         let doc_id = doc.id;
+        // The lens row's line comes from the buffer text (declarationStart,
+        // upstream 3e4a68b1c); the fetch already holds the doc here.
+        let text = doc.text.clone();
         let _editor = editor.clone();
         let ink = ide_gpui::platform::theme::theme(cx).palette.fg_muted;
         self._lens_fetch = Some(cx.spawn(async move |this, cx| {
@@ -3173,7 +3176,7 @@ impl EditorPane {
                 .and_then(|result| result.ok())
                 .unwrap_or_default();
             let _ = this.update(cx, |pane: &mut EditorPane, cx| {
-                pane.usages_spacers = Some(lens::apply_lenses(&lenses, ink));
+                pane.usages_spacers = Some(lens::apply_lenses(&lenses, &text, ink));
                 pane.apply_lens_spacers(cx);
             });
         }));
@@ -3256,7 +3259,7 @@ impl EditorPane {
                 })
                 .unwrap_or_default();
             let _ = this.update(cx, |pane: &mut EditorPane, cx| {
-                let rows = lens::inheritors_spacers(&candidates, &counts, ink, &|key| {
+                let rows = lens::inheritors_spacers(&candidates, &counts, ink, &text, &|key| {
                     i18n::text_catalogs(cx).tx(key, &[]).to_string()
                 });
                 pane.inheritors_spacers =

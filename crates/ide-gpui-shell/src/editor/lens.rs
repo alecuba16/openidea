@@ -154,6 +154,34 @@ fn line_text(text: &str, line: usize) -> Option<&str> {
     text.lines().nth(line)
 }
 
+/// codeLens.ts PREFIX_LINE (upstream 3e4a68b1c): attribute / annotation /
+/// decorator lines that belong to the declaration below. Doc comments
+/// (`///`, `/**`) and regular comments are not prefix lines: the lens row
+/// stays below them, right above the code it describes.
+fn is_prefix_line(line: &str) -> bool {
+    static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PREFIX.get_or_init(|| regex::Regex::new(r"^\s*(#!?\[|@[\w.])").expect("static pattern")).is_match(line)
+}
+
+/// codeLens.ts declarationStart (upstream 3e4a68b1c): the line a
+/// declaration's lens row goes above - above its attributes and
+/// annotations (`#[test]`, `@Test`), but below its documentation comments.
+/// At most 50 prefix lines, like upstream.
+pub fn declaration_start(text: &str, line: usize) -> usize {
+    let mut n = line;
+    for _ in 0..50 {
+        if n == 0 {
+            break;
+        }
+        let Some(prev) = line_text(text, n - 1) else { break };
+        if !is_prefix_line(prev) {
+            break;
+        }
+        n -= 1;
+    }
+    n
+}
+
 /// Whether `word` appears as a modifier of the prefix (the ABSTRACT and
 /// DEFAULT word tests, lineMarkers.ts:84, :86).
 fn has_word(prefix: &str, word: &str) -> bool {
@@ -171,10 +199,13 @@ fn rust_bodyless(item: &OutlineItem, text: &str) -> bool {
 
 /// One spacer row per candidate that has inheritors (implementationLens.ts
 /// lensesOf): the caller resolved and counted each candidate's targets.
+/// The row goes above the candidate's attributes and annotations, below its
+/// doc comments (declarationStart, upstream 3e4a68b1c).
 pub fn inheritors_spacers(
     candidates: &[InheritorCandidate],
     counts: &[usize],
     ink: Hsla,
+    text: &str,
     tx: &dyn Fn(&str) -> String,
 ) -> Vec<Spacer> {
     candidates
@@ -182,7 +213,13 @@ pub fn inheritors_spacers(
         .zip(counts)
         .filter(|(_, n)| **n > 0)
         .map(|(candidate, n)| {
-            Spacer::above(candidate.line, 1).with_text(
+            // ADAPTED: upstream routes every Code Vision row through
+            // groupLenses' declarationStart (3e4a68b1c); the shell's
+            // inheritors row is placed here, so the walk runs where the
+            // row's line number comes from, not on the candidate's query
+            // position (lsp_implementations still asks at the name).
+            let line = declaration_start(text, candidate.line);
+            Spacer::above(line, 1).with_text(
                 tx(inheritors_label(candidate.kind, candidate.interface, candidate.abstract_method, *n))
                     .replace("{n}", &n.to_string()),
                 ink,
@@ -195,12 +232,15 @@ pub fn inheritors_spacers(
 /// (codeLens.ts's declarations): the server's command title is the label,
 /// the lens's range start names its buffer line. The ink is the caller's
 /// (the pane passes the muted foreground).
-pub fn lens_spacers(lenses: &[CodeLens], ink: Hsla) -> Vec<Spacer> {
+pub fn lens_spacers(lenses: &[CodeLens], text: &str, ink: Hsla) -> Vec<Spacer> {
     lenses
         .iter()
         .filter_map(|lens| {
             let title = lens.command.as_ref()?.title.clone();
-            let line = lens.range.start.line as usize;
+            // ADAPTED: upstream groups each lens through declarationStart
+            // (3e4a68b1c) so the row sits below doc comments, above
+            // attributes; the shell places the row here.
+            let line = declaration_start(text, lens.range.start.line as usize);
             Some(Spacer::above(line, 1).with_text(title, ink))
         })
         .collect()
@@ -236,8 +276,8 @@ impl SpacerProvider for FixedSpacers {
 
 /// Push the fetched lenses into the editor as spacer rows (the
 /// refresh_change_hunks shape: the pane owns the fetch, the kit paints).
-pub fn apply_lenses(lenses: &[CodeLens], ink: Hsla) -> Rc<FixedSpacers> {
-    Rc::new(FixedSpacers { spacers: lens_spacers(lenses, ink) })
+pub fn apply_lenses(lenses: &[CodeLens], text: &str, ink: Hsla) -> Rc<FixedSpacers> {
+    Rc::new(FixedSpacers { spacers: lens_spacers(lenses, text, ink) })
 }
 
 #[cfg(test)]
@@ -267,11 +307,53 @@ mod tests {
     #[test]
     fn lens_spacers_carry_the_title_above_the_line() {
         let lenses = vec![lens(10, "3 usages")];
-        let spacers = lens_spacers(&lenses, Hsla::default());
+        let spacers = lens_spacers(&lenses, "", Hsla::default());
         assert_eq!(spacers.len(), 1);
         assert!(spacers[0].is_above());
         assert_eq!(spacers[0].line(), 10);
         assert_eq!(spacers[0].text().unwrap().0, &SharedString::from("3 usages"));
+    }
+
+    // codeLens.test.ts (upstream 3e4a68b1c): the row lands above
+    // attributes and annotations, below doc comments.
+    #[test]
+    fn lens_rows_sit_below_doc_comments_above_attributes() {
+        let text = "mod a {\n    /// Docs\n    #[test]\n    #[ignore]\n    fn t() {}\n}\n@Test\nvoid x() {}\n/**\n * doc\n */\nfunction f() {}";
+        // `fn t()` at 0-based line 4: above both attributes (line 2),
+        // below the `///` doc comment (upstream expects 1-based 3).
+        assert_eq!(declaration_start(text, 4), 2);
+        // `void x()` at line 7: above `@Test`, line numbers unchanged.
+        assert_eq!(declaration_start(text, 7), 6);
+        // `function f()` at line 11: the doc block above is not skipped.
+        assert_eq!(declaration_start(text, 11), 11);
+        // `mod a` at line 0: nothing above.
+        assert_eq!(declaration_start(text, 0), 0);
+    }
+
+    #[test]
+    fn lens_rows_anchor_to_the_declaration_line() {
+        // A C#-style doc block above the declaration stays above the row.
+        let text =
+            "/// <summary>\n/// Processes the booking request.\n/// </summary>\npublic void ProcessBooking()\n{\n}\n";
+        assert_eq!(declaration_start(text, 3), 3);
+    }
+
+    #[test]
+    fn lens_rows_stay_below_regular_comments() {
+        let text = "/** Docs */\n@Test\nvoid x() {}\n// A regular comment\nprivate int _maxRetries = 3;\n";
+        assert_eq!(declaration_start(text, 2), 1);
+        assert_eq!(declaration_start(text, 4), 4);
+    }
+
+    #[test]
+    fn lens_spacers_walk_above_attributes() {
+        // The spacer row for a lens on `fn t()` lands above `#[test]`, not
+        // above the doc comment.
+        let text = "/// Docs\n#[test]\nfn t() {}\n";
+        let lenses = vec![lens(2, "3 usages")];
+        let spacers = lens_spacers(&lenses, text, Hsla::default());
+        assert_eq!(spacers.len(), 1);
+        assert_eq!(spacers[0].line(), 1);
     }
 
     fn outline_item(kind: SymbolKind, line: u32, col: u32, children: Vec<OutlineItem>) -> OutlineItem {
@@ -494,10 +576,28 @@ mod tests {
             InheritorCandidate { kind: SymbolKind::Class, interface: false, abstract_method: false, line: 8, col: 0 },
         ];
         let plain = |text: &str| text.to_string();
-        let spacers = inheritors_spacers(&candidates, &[0, 2], Hsla::default(), &plain);
+        let spacers = inheritors_spacers(&candidates, &[0, 2], Hsla::default(), "", &plain);
         assert_eq!(spacers.len(), 1);
         assert_eq!(spacers[0].line(), 8);
         assert_eq!(spacers[0].text().unwrap().0, &SharedString::from("2 inheritors"));
+    }
+
+    #[test]
+    fn inheritors_spacers_walk_above_attributes_below_docs() {
+        // The inheritors row for `#[test] fn t()` sits above the attribute,
+        // below the doc comment (declarationStart, 3e4a68b1c).
+        let text = "/// Docs\n#[test]\nfn t() {}\n";
+        let candidates = vec![InheritorCandidate {
+            kind: SymbolKind::Method,
+            interface: false,
+            abstract_method: false,
+            line: 2,
+            col: 3,
+        }];
+        let plain = |text: &str| text.to_string();
+        let spacers = inheritors_spacers(&candidates, &[1], Hsla::default(), text, &plain);
+        assert_eq!(spacers.len(), 1);
+        assert_eq!(spacers[0].line(), 1);
     }
 
     #[test]
