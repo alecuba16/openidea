@@ -1543,6 +1543,7 @@ impl ProjectTree {
                 "Reload Project Tree from Disk",
                 "Build Module",
                 "Recompile",
+                "Add as Maven Project",
                 "Build .NET Project",
                 "Clean .NET Project",
                 "Run dotnet format",
@@ -1598,6 +1599,19 @@ impl ProjectTree {
         let is_dotnet_project_row = row_path_lower.ends_with(".csproj")
             || row_path_lower.ends_with(".fsproj")
             || row_path_lower.ends_with(".vbproj");
+        // fcdddb1b9: a folder holding an unlinked `pom.xml` offers the same
+        // Add as Maven Project row a `pom.xml` file's menu has (one action,
+        // file and folder). The TS probe resolves the folder's pom and its
+        // aliases per menu (unlinkedPom.ts prepare); the port builds the
+        // menu synchronously, so the candidate is the row's pom on disk and
+        // the known-pom check runs in the handler (maven_add_file_as_project's
+        // unlinked guard, main.rs).
+        let maven_row_pom = {
+            let weak = weak.clone();
+            let pom = if is_dir { row.path.join("pom.xml") } else { row.path.clone() };
+            let in_project = weak.upgrade().map(|tree| pom.starts_with(tree.read(cx).model.root())).unwrap_or(false);
+            (in_project && pom.is_file()).then_some(pom)
+        };
         // Registered actions run through the shell (RunAction), so the live
         // context and the drain's inert handling decide what really happens.
         let run_id = {
@@ -1860,6 +1874,21 @@ impl ProjectTree {
             // recompile row (label carries the file name in TS; the registry
             // title is the row here until the arg plumbing lands).
             .item(PopupMenuItem::new(tx("Recompile")).on_click(run_id("build.compileFile")))
+            // fcdddb1b9: the unlinked pom's Add as Maven Project row
+            // (projectView order 30, unlinkedPom.ts): the pom is selected so
+            // the maven.addFileAsProject drain resolves it, then the registry
+            // action runs (one action, file and folder rows).
+            .when(maven_row_pom.is_some(), |menu| {
+                let weak = weak_menu.clone();
+                let Some(pom) = maven_row_pom.clone() else { unreachable!() };
+                menu.item(PopupMenuItem::new(tx("Add as Maven Project")).on_click(move |_, _, cx| {
+                    weak.update(cx, |tree, cx| {
+                        tree.set_selected(pom.clone(), cx);
+                        cx.emit(ProjectTreeEvent::RunAction("maven.addFileAsProject".to_string()));
+                    })
+                    .ok();
+                }))
+            })
             // dotnet.project (dotnet/index.ts:282, order 45): the .NET
             // build/restore/clean rows; only when the path is a .NET project
             // or solution.
