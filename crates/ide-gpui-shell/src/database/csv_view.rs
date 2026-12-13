@@ -627,7 +627,7 @@ fn csv_edit_change(
     // CsvEditor.tsx:124 (208939927): col 0 with no delimiter after the
     // field is the record's only field, so an emptied cell stays a
     // quoted empty record instead of a dropped line.
-    let only_field = col == 0 && text[to..].chars().next() != Some(delimiter);
+    let only_field = col == 0 && !text[to..].starts_with(delimiter);
     let field = csv_field(value, delimiter, only_field);
     let insert = format!("{}{}", delimiter.to_string().repeat(missing), field);
     if text[from..to] == insert {

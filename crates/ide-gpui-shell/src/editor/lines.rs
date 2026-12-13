@@ -34,7 +34,7 @@ pub fn blocks(text: &Rope, selections: &[Range<usize>]) -> Vec<Range<usize>> {
         let lines = text.lines_len();
         // doc.line(doc.lines) empty && doc.lines > 1: end at line(lines-1).
         let to = if lines > 1 && text.line_len(lines - 1) == 0 { text.line_end_offset(lines - 2) } else { text.len() };
-        return vec![0..to];
+        return std::iter::once(0..to).collect();
     }
     let mut out: Vec<Range<usize>> = Vec::new();
     for r in non_empty {
@@ -157,6 +157,9 @@ fn map_pos(pos: usize, changes: &[(Range<usize>, String)], assoc: bool) -> usize
 }
 
 #[cfg(test)]
+// A selection is a list of ranges, so a test that exercises one cursor or one
+// selection legitimately builds a one-element list of ranges.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -178,10 +181,11 @@ mod tests {
     /// lines.test.ts "sorts the whole file without a selection".
     #[test]
     fn sorts_the_whole_file_without_a_selection() {
-        assert_eq!(apply("c\na\nb", &[0..0], Reorder::Sort).as_deref(), Some("a\nb\nc"));
-        assert_eq!(apply("c\na\nb", &[0..0], Reorder::Reverse).as_deref(), Some("b\na\nc"));
-        assert_eq!(apply("c\nb\na\n", &[0..0], Reorder::Sort).as_deref(), Some("a\nb\nc\n"));
-        assert_eq!(apply("c\nb\na\n", &[0..0], Reorder::Reverse).as_deref(), Some("a\nb\nc\n"));
+        let cursor_only = [0..0];
+        assert_eq!(apply("c\na\nb", &cursor_only, Reorder::Sort).as_deref(), Some("a\nb\nc"));
+        assert_eq!(apply("c\na\nb", &cursor_only, Reorder::Reverse).as_deref(), Some("b\na\nc"));
+        assert_eq!(apply("c\nb\na\n", &cursor_only, Reorder::Sort).as_deref(), Some("a\nb\nc\n"));
+        assert_eq!(apply("c\nb\na\n", &cursor_only, Reorder::Reverse).as_deref(), Some("a\nb\nc\n"));
     }
 
     /// lines.test.ts "sorts only the selected lines (a selection ending
@@ -190,8 +194,9 @@ mod tests {
     fn sorts_only_the_selected_lines() {
         let doc = "z\nc\nb\na\ny";
         let text = rope(doc);
-        assert_eq!(blocks(&text, &[2..8]), vec![2..7]);
-        assert_eq!(apply(doc, &[2..8], Reorder::Sort).as_deref(), Some("z\na\nb\nc\ny"));
+        let selection = [2..8];
+        assert_eq!(blocks(&text, &selection), vec![2..7]);
+        assert_eq!(apply(doc, &selection, Reorder::Sort).as_deref(), Some("z\na\nb\nc\ny"));
     }
 
     /// lines.test.ts "%s keeps a backward selection across reordered
@@ -204,7 +209,8 @@ mod tests {
             let doc = "top\nccc\naaa\nend";
             let text = rope(doc);
             // EditorSelection.single(9, 4): anchor 9, head 4, backward.
-            let spec = reorder_spec(&text, &[4..9], 4, true, reorder).unwrap();
+            let backward = [4..9];
+            let spec = reorder_spec(&text, &backward, 4, true, reorder).unwrap();
             let (from, to, reversed) = match spec.selection {
                 Some((range, reversed)) => (range.start, range.end, reversed),
                 None => panic!("selection lost"),
@@ -218,7 +224,8 @@ mod tests {
             // The next Reverse Lines through the mapped backward selection
             // restores the document (the bug made it reorder the whole file).
             let after = rope(&out);
-            let spec = reorder_spec(&after, &[from..to], from, reversed, Reorder::Reverse).unwrap();
+            let mapped = [from..to];
+            let spec = reorder_spec(&after, &mapped, from, reversed, Reorder::Reverse).unwrap();
             let mut restored = out.clone();
             for (range, next) in spec.changes.iter().rev() {
                 restored.replace_range(range.start..range.end, next);

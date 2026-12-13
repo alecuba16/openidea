@@ -1407,7 +1407,7 @@ impl Render for StructureToolWindow {
         // inert; an outline with no expandable rows has nothing to fold
         // (84a29b98a: View Options hide for a symbol-less file).
         let markdown = self.markdown();
-        let can_expand = self.fold_keys().len() > 0;
+        let can_expand = !self.fold_keys().is_empty();
         let expand_label = tx.tx("Expand All", &[]).to_string();
         let collapse_label = tx.tx("Collapse All", &[]).to_string();
         let view_options_label = tx.tx("View Options", &[]).to_string();
