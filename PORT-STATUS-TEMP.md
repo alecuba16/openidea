@@ -431,7 +431,9 @@ Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
 
 ## Standing rules reminders
 
-- TS repo sole source of truth, blob reads only; never touch the TS tree.
+- The upstream TS checkout is the sole source of truth for ported webapp
+  code: read it as blobs (`git show <sha>:<path>`) and never edit it. Editing
+  the fork's own `src/` is normal port work.
 - Fresh-context verify before every merge; serial merges with
   merge-tree precheck AND --no-ff ("Merge commit '<sha>' into gpui").
 - Bindings are coordinator-owned; lanes report gen:bindings deltas only.
