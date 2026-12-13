@@ -331,10 +331,18 @@ pre-existing host-timing flake, not wave-37 work; recorded as a standing item.
 2. Standing item: `ide-svn` 400ms-watchdog test fails under this host's load
    even at the wave-36 base; it needs a wider budget or a deterministic clock, in
    its own change, not as a gate exception.
-3. Needs a decision: `csv.worker.ts` large-file parsing, DataView
+3. Standing item: `svnToolWindowParity` test "M10: follows the UI's language"
+   fails whenever the suite runs on a Sunday. It asserts that a revision
+   `Date.now() - 8*DAY` old groups as "Last Week", and `dateGroup`
+   (`src/features/vcs/svnIncoming.tsx:44-49`) compares Sunday-first week starts, so
+   eight days back is two week starts back on a Sunday. Measured directly:
+   2026-12-13 (Sunday) false, 2026-12-12 true, 2026-12-10 true, 2026-12-07 true.
+   The test and the function are byte-identical to upstream, so this is an upstream
+   latent bug plus a date-dependent assertion, not a port defect.
+4. Needs a decision: `csv.worker.ts` large-file parsing, DataView
    Aggregates surface, port-only `openidea-*` temp users, and the
    `settings.zip` half of the JetBrains import.
-4. Standing gate lesson from this wave: `CI=1` cannot be used for
+5. Standing gate lesson from this wave: `CI=1` cannot be used for
    nextest here (it demands svnserve/dotnet), and the workspace suite
    has a load-dependent flake carousel that must be adjudicated by
    isolation, not counted.
