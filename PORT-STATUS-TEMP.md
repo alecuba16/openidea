@@ -216,6 +216,37 @@ checkbox and its Alt+C/W/X/F3 arms stay that bar's own gaps; the
 JetBrains importer covers the settings folder only, not `settings.zip`
 (no zip dep in this shell), and not a main-window action.
 
+## Gate24 on wave-36 (2026-12-13 00:35 UTC, tip eba31f5d8)
+
+| Check                                              | Result                                                |
+| -------------------------------------------------- | ----------------------------------------------------- |
+| cargo fmt --all --check                            | 0                                                     |
+| cargo clippy --workspace --all-targets -D warnings | 0 (0 warnings)                                        |
+| nextest --workspace                                | 11105 run, 11104 passed, 1 failed, 293 skipped (365s) |
+| pnpm typecheck                                     | 0                                                     |
+| pnpm lint                                          | 0 (11 warnings, 0 errors)                             |
+| pnpm format:check                                  | 0                                                     |
+| pnpm knip                                          | 0, `{"issues":[]}`                                    |
+| pnpm build                                         | 0 (bundle + Safari 15.4 syntax checks)                |
+| pnpm test                                          | 23100 tests, 6 files failed, 4 tests failed           |
+
+Both red counts are load artifacts, and each was adjudicated by rerun:
+
+- nextest: the one failure is `ide-svn cli::tests::the_timeout_counts_silence_…`,
+  a 400ms watchdog over a shell loop that emits every 100ms. It passes 3/3
+  alone (`1 test run: 1 passed`). `ide-svn` has zero wave-36 diff
+  (`git diff a11ac5d07..HEAD` touches no `crates/ide-svn` file).
+- pnpm test: `quickReviewAndRail` (5206ms), `logLoading` (5791ms),
+  `previewScroll` (1113ms), `dogfood` (738ms) are timeout/IO assertions;
+  `lsp.test.ts` and `versionCatalog.test.ts` failed whole-file with mock
+  initialisation errors (`Cannot access 'tauri' before initialization`,
+  `No "isTauri" export defined on the @/platform/ipc mock`) which is
+  pooled-worker cache poisoning, not module state. All six pass together in
+  isolation: `2 passed (2) / 12 passed` and `4 passed (4) / 54 passed`.
+  Machine load at the time was 60.12 (rustc flood plus mediaanalysisd).
+
+Boot smoke and flake arbitration close this gate; see below.
+
 ## Next steps (in order)
 
 1. Gate24 on the wave-36 tree, then push.
