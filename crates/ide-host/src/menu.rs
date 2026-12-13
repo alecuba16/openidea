@@ -877,6 +877,10 @@ pub fn spec(os: Os) -> Vec<Entry> {
         ),
         SEP,
         act("vim.toggle", "Vim"),
+        // ADAPTED: upstream registers mobile.pair as a pluginTools slot item
+        // (mobile-pairing/index.ts, 192d8fb74); the port has no slot registry, so
+        // the row goes where the slot renders.
+        act("mobile.pair", "Pair Mobile Device…"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),
     ];
     if !mac {
