@@ -343,6 +343,22 @@ Both single failures are the documented standing items: `ide-svn`'s 400ms
 watchdog under load, and the Sunday-only `svnToolWindowParity` calendar
 assertion. Neither touches this wave's files.
 
+The gate then found three real wave-37 defects that the lane verifiers missed:
+
+1. `menu::tests::every_menu_item_has_a_catalog_label` fails: L5's port of
+   `192d8fb74` added the Tools row `mobile.pair` in `crates/ide-host/src/menu.rs:883`
+   without the `menu.mobile.pair` entry in `en.json`/`zh.json` that the test
+   asserts. Fixed in `gpui-w48-menu-label`.
+2. L2's port of `89521f312` (`run_cargo_targets`) committed neither the
+   regenerated `src/bindings.ts` nor `src-tauri/tests/commands.snap`. Both were
+   regenerated, confirmed idempotent, and committed as `22350dcb1`.
+3. The same port is a half-port: the backend op and the new
+   `crates/ide-gpui-shell/src/run/cargo_targets.rs` landed, but nothing in the
+   shell ever calls `watch_cargo_targets`/`cargo_targets_for_file`, so the run
+   gutter still cannot show an icon for a Cargo target declared by directory
+   layout or by a Cargo.toml path. The visible fix of the upstream commit is
+   absent. Being completed in `gpui-w48-cargo-wiring`.
+
 Five real defects were caught during this wave's integration, all fixed before
 the gate closed:
 
