@@ -262,13 +262,13 @@ Base `308ee6752`. Census of the 128 upstream commits since `8eaf8c9cc`:
 targets: ~/.jcode/scratch/census20/census20.md. Lane briefs, with the rules and
 the ownership split: ~/.jcode/scratch/w46/w37-briefs.md.
 
-| Lane                    | Branch              | Assigns | State                             |
-| ----------------------- | ------------------- | ------- | --------------------------------- |
-| L1 vcs                  | gpui-w37-vcs        | 7       | MERGED `1cad463ed`, verified PASS |
-| L2 build tools          | gpui-w37-buildtools | 8       | 4 commits                         |
-| L3 editor/structure/csv | gpui-w37-editor     | 4       | working tree, committing          |
-| L4 agents               | gpui-w37-agents     | 6       | 6 commits, verifier running       |
-| L5 plugins/run          | gpui-w37-plugins    | 9       | 7 commits                         |
+| Lane                    | Branch              | Assigns | State                                |
+| ----------------------- | ------------------- | ------- | ------------------------------------ |
+| L1 vcs                  | gpui-w37-vcs        | 7       | MERGED `1cad463ed`, verified PASS    |
+| L2 build tools          | gpui-w37-buildtools | 8       | 7 commits, last assign in flight     |
+| L3 editor/structure/csv | gpui-w37-editor     | 4       | MERGED `33777a9e8`, boundaries fixed |
+| L4 agents               | gpui-w37-agents     | 6       | MERGED `ff0db8653`, verified notes   |
+| L5 plugins/run          | gpui-w37-plugins    | 9       | MERGED `43f80e310`, verified notes   |
 
 L1 evidence: verifier diffed all six crates halves against the origins with only
 `index` lines and `@@` markers normalised: zero differing lines, zero
@@ -292,14 +292,49 @@ Coordination notes from this wave:
 - One lesson: a lane can hold 337 lines uncommitted while reporting no commits.
   Ask for per-origin commits as each lands, not one batch at the end.
 
+Coordination fixes the gate caught, all after the lanes reported:
+
+- L3's commits did not bisect. The repo's `lint-staged` has a `*` glob and
+  re-stages the whole index on every commit, so `9114559a2` carried the reorder
+  code (declaring `pub mod lines;` before `lines.rs` existed) and `a932759a3`
+  carried the AXAML call sites (calling a 2-arg `swatches` that did not exist yet).
+  A worker rebuilt the five commits with `--no-verify` boundaries, proved each one
+  compiles, and proved `git diff` against the old tip is empty. Lane rule now: use
+  `git commit --no-verify` when a commit boundary matters.
+- L4 left `installs_in` and `install_version` dead: 044adbf65 reads them from
+  `Provider::executables()`, which the fork does not have. `clippy -D warnings`
+  failed on them. Now `installs_in` is `cfg(test)` with the ported origin test that
+  exercises it; the unused `install_version` wrapper is gone.
+- L3's own proof was check + nextest, no clippy, so five lints reached the gate:
+  `chars_next_cmp`, `len_zero`, and `single_range_in_vec_init` on test fixtures.
+  Fixed; the range lint is allowed once on that test module with a reason.
+- L5 dropped origin work it should have carried: the `plugins/README.md` prose for
+  1.23 (now ported byte-identical) and the `plugin_release_package_preview`
+  command, without which a cancelled or failed install preview leaks its staging
+  folder. The command is now ported, registered, and the bindings and commands
+  snapshot regenerated.
+
+Rust battery at the wave tip (`73c42bc4d`): fmt 0, `clippy --workspace
+--all-targets -D warnings` 0, `nextest --workspace --no-fail-fast` 11186 run,
+11185 passed, 1 failed, 293 skipped. The one failure is
+`ide-svn cli::tests::the_timeout_counts_silence_and_lines_come_as_written`, which
+is the same test that failed at wave-36 and which fails roughly 4 in 5 runs at the
+wave-36 base too, with `crates/ide-svn` byte-identical to upstream and untouched
+by this wave (`git diff 308ee6752..HEAD -- crates/ide-svn` empty). It is a
+pre-existing host-timing flake, not wave-37 work; recorded as a standing item.
+
 ## Next steps (in order)
 
-1. Merge L2, L3, L4, L5 as each one verifies, in that order (L2 and L5 share
-   `ops/build.rs`; L3 owns `actions/mod.rs` alone this wave).
-2. Needs a decision: `csv.worker.ts` large-file parsing, DataView
+1. Merge L2 when it reports, then the wave-37 gate: frontend battery
+   (`typecheck`, `lint`, `format:check`, `knip`, `test`, `build`), bindings
+   idempotence, boot smoke on the shell binary, push.
+2. Standing item: `ide-svn` 400ms-watchdog test fails under this host's load
+   even at the wave-36 base; it needs a wider budget or a deterministic clock, in
+   its own change, not as a gate exception.
+3. Needs a decision: `csv.worker.ts` large-file parsing, DataView
    Aggregates surface, port-only `openidea-*` temp users, and the
    `settings.zip` half of the JetBrains import.
-3. Standing gate lesson from this wave: `CI=1` cannot be used for
+4. Standing gate lesson from this wave: `CI=1` cannot be used for
    nextest here (it demands svnserve/dotnet), and the workspace suite
    has a load-dependent flake carousel that must be adjudicated by
    isolation, not counted.
