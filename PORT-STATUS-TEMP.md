@@ -580,9 +580,19 @@ Decisions taken:
   `github/review.rs`), `doc_save_all` (`editor/save_all.rs:14`). Upstream could
   remove them because its callers are gone; here they are not. Nothing to do
   until those surfaces are dropped for their own reasons.
-- **`171b87fbe` and `3e4a68b1c`: ported** (lane `gpui-w39-decision-a`).
-  Kotlin data-class signature reflow in Quick Documentation, and Code Vision
-  rows anchored below doc comments but above attributes.
+- **`171b87fbe` and `3e4a68b1c`: ported and merged** (`64fe64c97`, lane
+  `gpui-w39-decision-a`): `f2d7ba2a4` Kotlin data-class signature reflow in
+  Quick Documentation, `67ece59e3` Code Vision rows below doc comments and
+  above attributes. `cargo test -p ide-gpui-shell` 2381/2381 on the merged
+  tree, clippy and fmt clean. Both ports deviate where the shell has no
+  counterpart, each marked `// ADAPTED`: the `sourceLines` link-scoping
+  weakmap (the shell resolves links from `entry.source`), the
+  `languageSemantics` hook table (one consumer here, so the gate is a direct
+  `doc.language == "kotlin"`), and the upstream `groupLenses` stage (no
+  grouping in the shell, so the walk runs at the two row-placement points).
+  The Rust regex also needed explicit `header.start() == 0` anchoring,
+  because `regex::find` returns the leftmost match where the JS `^` anchor
+  is exact.
 - The other 22 stay parked with a named missing subsystem each, in the triage
   file. The recurring ones are real subsystems rather than individual
   features: a multi-root vcs store, a package-chain compaction, an
