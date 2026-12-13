@@ -463,6 +463,36 @@ Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
 `5c8b88f76` fix the Tauri CodeMirror surfaces and have no GPUI counterpart
 (the shell's inlays are line-end only). Recorded, not silently dropped.
 
+## Gate25 on wave-38 (2026-12-13 08:20 UTC)
+
+| Check                                              | Result                                          |
+| -------------------------------------------------- | ----------------------------------------------- |
+| cargo fmt --all --check                            | 0                                               |
+| cargo clippy --workspace --all-targets -D warnings | 0                                               |
+| nextest --workspace --no-fail-fast                 | 11275 run, 11264 passed, 11 failed, 293 skipped |
+| pnpm typecheck / lint / knip / format:check        | 0 / 0 / 0 / 0                                   |
+| pnpm test                                          | 21595 tests, 2 failed, 44 skipped               |
+| boot smoke                                         | `EXIT=124`, empty log                           |
+
+The 11 Rust failures are all load-sensitive timeouts, none a wave-38 file:
+
+- Nine in `crates/ide-agent` (`native::tests`, `node_runtime::tests`,
+  `provider::tests`). `ide-agent` is untouched by wave-38
+  (`git diff --stat dcb5ee7c2..HEAD -- crates/ide-agent` is empty) and passes
+  659/659 alone on this tree, 639/639 at the wave-38 base `14c80428b`.
+  They fail only in the parallel workspace run: the assertion that fails is
+  `assert_eq!(newest_install_in(...), new.join("agent"))` returning the bare
+  command `"agent"`, which is exactly the fallback taken when the
+  `--version` probe of a shell-script fixture times out under load.
+- `ide-host` `plugin_data_tools`, a 250 ms plugin command budget. The test
+  file says so itself at `plugin_data_tools.rs:93`: "a slow runner's first
+  calls can exceed 250 ms".
+- `ide-svn`'s 400 ms watchdog, the documented standing item.
+
+`pnpm test`'s two failures are the documented pair: the Sunday-only
+`svnToolWindowParity` calendar assertion, and `AllProjectsSection` which
+passes 18/18 in isolation.
+
 ## Standing rules reminders
 
 - The upstream TS checkout is the sole source of truth for ported webapp
