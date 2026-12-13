@@ -323,11 +323,48 @@ wave-36 base too, with `crates/ide-svn` byte-identical to upstream and untouched
 by this wave (`git diff 308ee6752..HEAD -- crates/ide-svn` empty). It is a
 pre-existing host-timing flake, not wave-37 work; recorded as a standing item.
 
+## Gate24 on wave-37 (2026-12-13 06:00 UTC)
+
+| Check | Result |
+| --- | --- |
+| cargo fmt --all --check | 0 |
+| cargo clippy --workspace --all-targets -D warnings | 0 |
+| nextest --workspace --no-fail-fast | 11186 run, 11185 passed, 1 failed, 293 skipped |
+| pnpm typecheck | 0 |
+| pnpm lint | 0 |
+| pnpm format:check | 0 |
+| pnpm knip | 0 |
+| pnpm build | 0 (bundle + Safari 15.4 checks) |
+| pnpm test | 21580 tests, 1 failed, 44 skipped |
+| bindings | no diff on regeneration |
+| boot smoke | release build exit 0 (22m), `EXIT=124`, empty log |
+
+Both single failures are the documented standing items: `ide-svn`'s 400ms
+watchdog under load, and the Sunday-only `svnToolWindowParity` calendar
+assertion. Neither touches this wave's files.
+
+Five real defects were caught during this wave's integration, all fixed before
+the gate closed:
+
+1. L3's commits did not bisect (lint-staged `*` glob swept later content into
+   earlier commits); rebuilt with `--no-verify` boundaries and each commit proved
+   to compile, tree identical to the verified tip.
+2. L4 left two helpers dead because the fork lacks `Provider::executables()`;
+   `clippy -D warnings` failed. `installs_in` is now `cfg(test)` with the origin
+   test ported, the unused wrapper is gone.
+3. L3 skipped clippy, so five lints reached the gate (`chars_next_cmp`,
+   `len_zero`, `single_range_in_vec_init`); fixed, the range lint allowed once on
+   that test module with the reason.
+4. L4 added a required `createdMs` binding without updating the TS fixtures, so
+   `pnpm typecheck` failed; the origin's own fixture change is now ported.
+5. L5 dropped origin work: the 1.23 `plugins/README.md` prose (now byte-identical)
+   and `plugin_release_package_preview`, whose absence leaks a cancelled install's
+   staging folder. Command, registration, bindings and commands snapshot landed.
+
 ## Next steps (in order)
 
-1. Merge L2 when it reports, then the wave-37 gate: frontend battery
-   (`typecheck`, `lint`, `format:check`, `knip`, `test`, `build`), bindings
-   idempotence, boot smoke on the shell binary, push.
+1. Land the last wave-37 commit (the Gradle version catalog, a lane finisher is
+   on it), re-run fmt/clippy/nextest for that crate, then push origin/gpui.
 2. Standing item: `ide-svn` 400ms-watchdog test fails under this host's load
    even at the wave-36 base; it needs a wider budget or a deterministic clock, in
    its own change, not as a gate exception.
