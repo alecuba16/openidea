@@ -2912,7 +2912,10 @@ impl EditorPane {
         let marks = self
             .doc_text()
             .map(|text| {
-                let swatches = color_preview::swatches(&text);
+                // colors.ts findColors' language: AXAML writes its hex
+                // literals alpha first (bf1b4ce8d).
+                let alpha_first = self.doc_meta().is_some_and(|(language, ..)| language.as_str() == "axaml");
+                let swatches = color_preview::swatches(&text, alpha_first);
                 color_preview::row_marks(&text, &swatches)
             })
             .unwrap_or_default();
@@ -4689,7 +4692,7 @@ impl EditorPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let insert = color_preview::format_color(value, &swatch.text);
+        let insert = color_preview::format_color(value, &swatch.text, swatch.argb);
         if insert == swatch.text {
             return;
         }
@@ -4970,7 +4973,8 @@ impl EditorPane {
                 let bytes = text.as_bytes();
                 (before <= bytes.len()).then_some(before)
             })
-            && let Some(mut found) = color_preview::swatches(&line).into_iter().next()
+            && let alpha_first = self.doc_meta().is_some_and(|(language, ..)| language.as_str() == "axaml")
+            && let Some(mut found) = color_preview::swatches(&line, alpha_first).into_iter().next()
         {
             found.from += line_start;
             found.to += line_start;

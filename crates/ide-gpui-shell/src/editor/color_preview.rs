@@ -34,6 +34,10 @@ pub struct ColorSwatch {
     /// The literal as written (findColors' `text`), kept for the
     /// format-preserving write-back (formatColor's `original`).
     pub text: String,
+    /// bf1b4ce8d: a hex literal in a language that writes alpha first
+    /// (colors.ts `argb`, AXAML's `#AARRGGBB`/`#ARGB`), including when
+    /// adding alpha to an opaque color.
+    pub argb: bool,
 }
 
 /// The row-mapped mark the provider paints: the 0-based buffer line the
@@ -46,9 +50,11 @@ pub struct ColorRowMark {
 }
 
 /// colors.ts findColors: the color literals of `text`, scan order, at most
-/// MAX_SWATCHES per line and none on lines past MAX_LINE. Pure,
-/// unit-tested below.
-pub fn swatches(text: &str) -> Vec<ColorSwatch> {
+/// MAX_SWATCHES per line and none on lines past MAX_LINE. `alpha_first` is
+/// the document language's hex order (colors.ts ALPHA_FIRST, AXAML alone):
+/// its hex literals are `#AARRGGBB`/`#ARGB`, tagged `argb` whatever their
+/// length (bf1b4ce8d). Pure, unit-tested below.
+pub fn swatches(text: &str, alpha_first: bool) -> Vec<ColorSwatch> {
     let mut out = Vec::new();
     let mut line_start = 0usize;
     for line in text.split_inclusive('\n') {
@@ -56,9 +62,11 @@ pub fn swatches(text: &str) -> Vec<ColorSwatch> {
             let mut found = 0;
             let mut idx = 0usize;
             while found < MAX_SWATCHES {
-                let Some((at, len, color)) = literal_at(&line[idx..]) else { break };
+                let Some((at, len, color)) = literal_at(&line[idx..], alpha_first) else { break };
                 let from = line_start + idx + at;
-                out.push(ColorSwatch { from, to: from + len, color, text: line[idx + at..idx + at + len].to_string() });
+                let text = line[idx + at..idx + at + len].to_string();
+                let argb = alpha_first && text.starts_with('#');
+                out.push(ColorSwatch { from, to: from + len, color, text, argb });
                 found += 1;
                 idx += at + len;
             }
@@ -82,9 +90,9 @@ pub fn row_marks(text: &str, swatches: &[ColorSwatch]) -> Vec<ColorRowMark> {
 }
 
 /// The first color literal in `s`: hex, rgb()/rgba(), hsl()/hsla().
-fn literal_at(s: &str) -> Option<(usize, usize, Hsla)> {
+fn literal_at(s: &str, alpha_first: bool) -> Option<(usize, usize, Hsla)> {
     if let Some((i, _)) = s.char_indices().find(|(_, c)| *c == '#')
-        && let Some((len, color)) = hex_at(&s[i..])
+        && let Some((len, color)) = hex_at(&s[i..], alpha_first)
     {
         return Some((i, len, color));
     }
@@ -93,28 +101,49 @@ fn literal_at(s: &str) -> Option<(usize, usize, Hsla)> {
         .find_map(|f| s.find(f).and_then(|at| func_at(s, at).map(|(len, color)| (at, len, color))))
 }
 
-/// A `#rgb` / `#rrggbb` / `#rrggbbaa` literal at the start of `s`.
-fn hex_at(s: &str) -> Option<(usize, Hsla)> {
+/// A `#rgb` / `#rrggbb` / `#rrggbbaa` literal at the start of `s`, or
+/// with `alpha_first` AXAML's `#argb` / `#aarrggbb` (the alpha digit(s)
+/// first, colors.ts cssColor's rotation).
+fn hex_at(s: &str, alpha_first: bool) -> Option<(usize, Hsla)> {
     let digits: String = s[1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
     let channel = |from: usize, to: usize| u8::from_str_radix(&digits[from..to], 16).ok();
-    match digits.len() {
-        3 => {
-            let r = channel(0, 1)? * 17;
-            let g = channel(1, 2)? * 17;
-            let b = channel(2, 3)? * 17;
+    let expanded = |i: usize| channel(i, i + 1).map(|v| v * 17);
+    match (digits.len(), alpha_first) {
+        // A three-digit literal reads as CSS #rgb even in AXAML: colors.ts
+        // cssColor rotates only the alpha-first lengths (5/9).
+        (3, _) => {
+            let r = expanded(0)?;
+            let g = expanded(1)?;
+            let b = expanded(2)?;
             Some((4, rgba(r as f32, g as f32, b as f32, 1.0)))
         }
-        6 => {
+        (4, true) => {
+            // #ARGB: alpha, then the channels.
+            let a = expanded(0)?;
+            let r = expanded(1)?;
+            let g = expanded(2)?;
+            let b = expanded(3)?;
+            Some((5, rgba(r as f32, g as f32, b as f32, a as f32 / 255.0)))
+        }
+        (6, _) => {
             let r = channel(0, 2)?;
             let g = channel(2, 4)?;
             let b = channel(4, 6)?;
             Some((7, rgba(r as f32, g as f32, b as f32, 1.0)))
         }
-        8 => {
+        (8, false) => {
             let r = channel(0, 2)?;
             let g = channel(2, 4)?;
             let b = channel(4, 6)?;
             let a = channel(6, 8)?;
+            Some((9, rgba(r as f32, g as f32, b as f32, a as f32 / 255.0)))
+        }
+        (8, true) => {
+            // #AARRGGBB (bf1b4ce8d): alpha first, as AXAML writes it.
+            let a = channel(0, 2)?;
+            let r = channel(2, 4)?;
+            let g = channel(4, 6)?;
+            let b = channel(6, 8)?;
             Some((9, rgba(r as f32, g as f32, b as f32, a as f32 / 255.0)))
         }
         _ => None,
@@ -267,7 +296,7 @@ fn round(v: f32, digits: u32) -> String {
 /// swatches only cover hex, rgb()/rgba() and hsl()/hsla() (findColors'
 /// scanned forms), so those are the originals this handles; TS's int,
 /// name and modern-function originals have no swatch on the port side.
-pub fn format_color(rgba: RgbaValue, original: &str) -> String {
+pub fn format_color(rgba: RgbaValue, original: &str, argb: bool) -> String {
     let upper = original.chars().any(|c| c.is_ascii_uppercase());
     let alpha = rgba.a;
     let has_alpha = alpha < 1.0;
@@ -275,7 +304,9 @@ pub fn format_color(rgba: RgbaValue, original: &str) -> String {
         let short = original.len() == 4 || original.len() == 5;
         let had_alpha = original.len() == 5 || original.len() == 9;
         let a = if had_alpha || has_alpha { hex2(alpha * 255.0) } else { String::new() };
-        let mut hex = format!("{}{}", to_hex6(rgba), a);
+        // bf1b4ce8d: AXAML writes alpha first (#AARRGGBB), so the alpha
+        // rides ahead of the channels, not after them.
+        let mut hex = if argb { format!("#{}{}", a, &to_hex6(rgba)[1..]) } else { format!("{}{}", to_hex6(rgba), a) };
         if short && hex.len() >= 5 {
             let digits: Vec<char> = hex[1..].chars().collect();
             let pairs: Vec<&[char]> = digits.chunks(2).collect();
@@ -367,7 +398,7 @@ mod tests {
     fn finds_hex_rgb_and_hsl_literals() {
         let text =
             "body { color: #fff; }\ndiv { color: rgb(12, 34, 56) }\np { color: hsl(120, 50%, 40%) }\nno colors\n";
-        let found = swatches(text);
+        let found = swatches(text, false);
         assert_eq!(found.len(), 3);
         assert_eq!(&text[found[0].from..found[0].to], "#fff");
         assert_eq!(&text[found[1].from..found[1].to], "rgb(12, 34, 56)");
@@ -381,15 +412,15 @@ mod tests {
     #[test]
     fn caps_swatches_per_line_and_skips_long_lines() {
         let line = "a: #fff b: #000 c: #123 d: #456 e: #789";
-        assert_eq!(swatches(line).len(), MAX_SWATCHES);
+        assert_eq!(swatches(line, false).len(), MAX_SWATCHES);
         let long = format!("x: {:#<2300}", "");
-        assert!(swatches(&long).is_empty());
+        assert!(swatches(&long, false).is_empty());
     }
 
     #[test]
     fn row_marks_collapse_per_line() {
         let text = "a: #fff b: #000\nc: rgb(1, 2, 3)\n";
-        let found = swatches(text);
+        let found = swatches(text, false);
         let rows = row_marks(text, &found);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].row, 0);
@@ -401,7 +432,7 @@ mod tests {
     #[test]
     fn swatches_keep_the_literal_text() {
         let text = "a: #fff b: #000\nc: rgb(1, 2, 3)\n";
-        let found = swatches(text);
+        let found = swatches(text, false);
         assert_eq!(found[0].text, "#fff");
         assert_eq!(found[2].text, "rgb(1, 2, 3)");
     }
@@ -410,34 +441,65 @@ mod tests {
     fn hex_stays_hex_in_the_original_shape() {
         let next = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 1.0 };
         // colors.ts formatColor: case and length survive.
-        assert_eq!(format_color(next, "#1b766c"), "#123456");
-        assert_eq!(format_color(next, "#1B766C"), "#123456".to_uppercase());
-        assert_eq!(format_color(next, "#abc"), "#123456");
+        assert_eq!(format_color(next, "#1b766c", false), "#123456");
+        assert_eq!(format_color(next, "#1B766C", false), "#123456".to_uppercase());
+        assert_eq!(format_color(next, "#abc", false), "#123456");
         // A short literal stays short when the new color's channels double.
         let gray = RgbaValue { r: 34.0, g: 34.0, b: 34.0, a: 1.0 };
-        assert_eq!(format_color(gray, "#abc"), "#222");
+        assert_eq!(format_color(gray, "#abc", false), "#222");
         // Alpha: an opaque literal gains alpha only when the new color has one.
         let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
-        assert_eq!(format_color(half, "#1b766c"), "#12345680");
-        assert_eq!(format_color(half, "#1b766cdd"), "#12345680");
+        assert_eq!(format_color(half, "#1b766c", false), "#12345680");
+        assert_eq!(format_color(half, "#1b766cdd", false), "#12345680");
         // An alpha literal with an opaque new color keeps its alpha slot
         // with the new (opaque) alpha: colors.ts hex2(rgba[3] * 255).
-        assert_eq!(format_color(next, "#1b766cdd"), "#123456ff");
+        assert_eq!(format_color(next, "#1b766cdd", false), "#123456ff");
+    }
+
+    #[test]
+    fn axaml_hex_is_alpha_first() {
+        // bf1b4ce8d: AXAML literals read and write alpha first.
+        // #8F00 is #ARGB: alpha 0x8 over red.
+        let found = swatches("Fill=\"#8F00\"", true);
+        assert_eq!(found[0].text, "#8F00");
+        assert!(found[0].argb);
+        assert!((found[0].color.a - 136.0 / 255.0).abs() < 1e-6);
+        assert_eq!(rgba_of(found[0].color).r, 255.0);
+        // #FF2B5797 is #AARRGGBB: opaque, same color as CSS's #2B5797FF.
+        let found = swatches("Background=\"#FF2B5797\"", true);
+        assert!((found[0].color.a - 1.0).abs() < 1e-6);
+        let wide = swatches("x = '#2B5797';", false);
+        assert_eq!(rgba_of(found[0].color).b, rgba_of(wide[0].color).b);
+        // An opaque six-digit literal carries argb too: adding alpha
+        // writes it first (#80112233, not #11223380).
+        let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
+        assert_eq!(format_color(half, "#112233", true), "#80112233");
+        assert_eq!(format_color(half, "#112233", false), "#11223380");
+        // Short shape survives: #ARGB stays four digits.
+        let white = RgbaValue { r: 255.0, g: 255.0, b: 255.0, a: 136.0 / 255.0 };
+        assert_eq!(format_color(white, "#8FFF", true), "#8FFF");
+        // Uppercase and rotation together: alpha rides first, case kept.
+        let mauve = RgbaValue { r: 187.0, g: 119.0, b: 221.0, a: 0.5 };
+        assert_eq!(format_color(mauve, "#DD1122", true), "#80BB77DD");
+        // An opaque six-digit literal with an opaque new color is a plain
+        // rewrite, alpha never added (colors.ts hex2 only when had/has).
+        let next = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 1.0 };
+        assert_eq!(format_color(next, "#DD1B76", true), "#123456");
     }
 
     #[test]
     fn rgb_and_hsl_keep_their_function_shape() {
         let next = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 1.0 };
         // The name and separators survive; alpha rides the fourth slot.
-        assert_eq!(format_color(next, "rgb(12, 34, 56)"), "rgb(18, 52, 86)");
-        assert_eq!(format_color(next, "rgba(12, 34, 56, 0.5)"), "rgba(18, 52, 86, 1)");
+        assert_eq!(format_color(next, "rgb(12, 34, 56)", false), "rgb(18, 52, 86)");
+        assert_eq!(format_color(next, "rgba(12, 34, 56, 0.5)", false), "rgba(18, 52, 86, 1)");
         let half = RgbaValue { r: 18.0, g: 52.0, b: 86.0, a: 0.5 };
-        assert_eq!(format_color(half, "rgb(12, 34, 56)"), "rgb(18, 52, 86, 0.5)");
-        assert_eq!(format_color(next, "rgb(12 34 56)"), "rgb(18 52 86)");
-        assert_eq!(format_color(half, "rgb(12 34 56)"), "rgb(18 52 86 / 0.5)");
+        assert_eq!(format_color(half, "rgb(12, 34, 56)", false), "rgb(18, 52, 86, 0.5)");
+        assert_eq!(format_color(next, "rgb(12 34 56)", false), "rgb(18 52 86)");
+        assert_eq!(format_color(half, "rgb(12 34 56)", false), "rgb(18 52 86 / 0.5)");
         // hsl: hue and two percentages, round() digit counts.
-        assert_eq!(format_color(next, "hsl(120, 50%, 40%)"), "hsl(210, 65.4%, 20.4%)");
-        assert_eq!(format_color(half, "hsla(120, 50%, 40%, 0.5)"), "hsla(210, 65.4%, 20.4%, 0.5)");
+        assert_eq!(format_color(next, "hsl(120, 50%, 40%)", false), "hsl(210, 65.4%, 20.4%)");
+        assert_eq!(format_color(half, "hsla(120, 50%, 40%, 0.5)", false), "hsla(210, 65.4%, 20.4%, 0.5)");
     }
 
     #[test]
