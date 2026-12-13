@@ -59,6 +59,7 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    createdMs?: number | null;
     inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
@@ -2936,6 +2937,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   });
@@ -3071,6 +3073,7 @@ describe("import sessions dialog", () => {
     title: "Fix flaky test",
     cwd: "/work/api",
     updatedMs: 0,
+    createdMs: null,
     inUse: false,
     forkable: true,
   };
