@@ -99,16 +99,14 @@ pub(crate) fn newest_install_in(command: &str, dirs: impl IntoIterator<Item = Pa
 
 /// Every install of `command` in directory order with its `--version`. Links to the same
 /// file count once.
+///
+/// c14221ce7 reads this from `Provider::executables()`, the list the agent executable
+/// picker shows. The fork has no such listing yet, so only tests exercise it here.
+#[cfg(test)]
 pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, Option<Vec<u64>>)> {
     let candidates = path_installs(command, dirs);
     let versions = probe_versions(&candidates);
     candidates.into_iter().map(|(p, _)| p).zip(versions).collect()
-}
-
-/// `--version` of `program`, from the cache while it is fresh.
-pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
-    let real = dunce::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
-    cached_version_of(program, &real)
 }
 
 /// (c14221ce7) the first installation of `command` in `dirs`, for installed checks.
