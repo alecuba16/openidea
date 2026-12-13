@@ -1754,7 +1754,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
         let model = load(&root, &cache, &settings);
-        let libraries = library_roots(&root, &model, &settings);
+        let libraries = library_roots(&root, &model, &cache, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -1782,12 +1782,21 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
 
 /// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the
 /// Project Structure libraries, as External Libraries lists them.
-fn library_roots(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<PathBuf> {
-    library_groups(root, model, settings).into_iter().flat_map(|g| g.roots).map(|library| library.path.0).collect()
+fn library_roots(root: &Path, model: &BuildModel, build_cache: &Path, settings: &Settings) -> Vec<PathBuf> {
+    library_groups(root, model, build_cache, settings)
+        .into_iter()
+        .flat_map(|g| g.roots)
+        .map(|library| library.path.0)
+        .collect()
 }
 
-fn library_groups(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<ide_sdk::libraries::LibraryGroup> {
-    let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model)
+fn library_groups(
+    root: &Path,
+    model: &BuildModel,
+    build_cache: &Path,
+    settings: &Settings,
+) -> Vec<ide_sdk::libraries::LibraryGroup> {
+    let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model, build_cache)
         .into_iter()
         .map(|c| ide_sdk::libraries::BuildDependency {
             gradle: c.gradle,
