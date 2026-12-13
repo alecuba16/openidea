@@ -624,7 +624,11 @@ fn csv_edit_change(
 ) -> Option<Change> {
     let (from, to, missing) = csv_field_range(text, delimiter, row + usize::from(header), col)?;
     let value = value.unwrap_or("");
-    let field = csv_field(value, delimiter);
+    // CsvEditor.tsx:124 (208939927): col 0 with no delimiter after the
+    // field is the record's only field, so an emptied cell stays a
+    // quoted empty record instead of a dropped line.
+    let only_field = col == 0 && text[to..].chars().next() != Some(delimiter);
+    let field = csv_field(value, delimiter, only_field);
     let insert = format!("{}{}", delimiter.to_string().repeat(missing), field);
     if text[from..to] == insert {
         return None;

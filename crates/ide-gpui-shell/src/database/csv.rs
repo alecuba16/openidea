@@ -22,14 +22,17 @@ pub fn is_csv_path(path: &str) -> bool {
 
 /// model.ts:48 `parseDelimited`: RFC 4180 fields, quotes doubled inside a
 /// quoted field, CRLF and LF both end a record, a BOM skipped, a trailing
-/// field without a line break still a record.
-pub fn parse_delimited(text: &str, sep: char) -> Vec<Vec<String>> {
+/// field without a line break still a record; a blank line adds no row
+/// when `skip_blank_lines` is set (208939927: a record of only a quoted
+/// empty field is content, never blank).
+pub fn parse_delimited(text: &str, sep: char, skip_blank_lines: bool) -> Vec<Vec<String>> {
     let chars: Vec<char> = text.chars().collect();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
     let mut i = bom_of(&chars);
+    let mut record_start = i;
     while i < chars.len() {
         let ch = chars[i];
         if quoted {
@@ -46,17 +49,20 @@ pub fn parse_delimited(text: &str, sep: char) -> Vec<Vec<String>> {
         } else if ch == sep {
             row.push(std::mem::take(&mut field));
         } else if ch == '\n' || ch == '\r' {
+            if !skip_blank_lines || i > record_start {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
             if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
                 i += 1;
             }
-            row.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut row));
+            record_start = i + 1;
         } else {
             field.push(ch);
         }
         i += 1;
     }
-    if !field.is_empty() || !row.is_empty() {
+    if i > record_start {
         row.push(field);
         rows.push(row);
     }
@@ -126,7 +132,7 @@ pub fn detect_delimiter(text: &str, path: &str) -> char {
     };
     let mut best = (',', 0usize);
     for delimiter in DELIMITERS {
-        let parsed = parse_delimited(cut, delimiter);
+        let parsed = parse_delimited(cut, delimiter, false);
         let rows: Vec<&Vec<String>> = parsed.iter().filter(|r| r.len() > 1 || !r[0].is_empty()).collect();
         if rows.is_empty() {
             continue;
@@ -173,13 +179,13 @@ pub struct CsvTable {
     pub rows: Vec<Vec<String>>,
 }
 
-/// csv.ts:51 `parseCsv`: blank lines skipped, short rows padded so every
-/// row has every column; `header` overrides the guess; columns without a
-/// header name are numbered, repeated names get a suffix.
+/// csv.ts:51 `parseCsv`: blank lines skipped (208939927: quoted empty
+/// records kept as rows), short rows padded so every row has every
+/// column; `header` overrides the guess; columns without a header name
+/// are numbered, repeated names get a suffix.
 pub fn parse_csv(text: &str, path: &str, header: Option<bool>) -> CsvTable {
     let delimiter = detect_delimiter(text, path);
-    let mut rows: Vec<Vec<String>> =
-        parse_delimited(text, delimiter).into_iter().filter(|r| r.len() > 1 || !r[0].is_empty()).collect();
+    let mut rows: Vec<Vec<String>> = parse_delimited(text, delimiter, true);
     let named = header.unwrap_or_else(|| looks_like_header(&rows));
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let names = if named { rows.remove(0) } else { Vec::new() };
@@ -219,7 +225,8 @@ pub fn csv_cell_at(text: &str, delimiter: char, at: usize) -> Option<(usize, usi
     let mut col = 0;
     let mut length = 0;
     let mut quoted = false;
-    let mut i = bom_of(&chars);
+    let mut record_start = bom_of(&chars);
+    let mut i = record_start;
     while i < chars.len() && bytes_at_char[i] < at {
         let ch = chars[i];
         if quoted {
@@ -237,12 +244,15 @@ pub fn csv_cell_at(text: &str, delimiter: char, at: usize) -> Option<(usize, usi
             col += 1;
             length = 0;
         } else if ch == '\n' || ch == '\r' {
+            // 208939927: a record counts once its line has any content,
+            // a quoted empty record included; a blank line does not.
+            if i > record_start {
+                record += 1;
+            }
             if ch == '\r' && i + 1 < chars.len() && chars[i + 1] == '\n' {
                 i += 1;
             }
-            if col > 0 || length > 0 {
-                record += 1;
-            }
+            record_start = i + 1;
             col = 0;
             length = 0;
         } else {
@@ -251,10 +261,7 @@ pub fn csv_cell_at(text: &str, delimiter: char, at: usize) -> Option<(usize, usi
         i += 1;
     }
     let at_char = byte_to_char_index(text, at);
-    let blank = !quoted
-        && col == 0
-        && length == 0
-        && (at_char >= chars.len() || chars[at_char] == '\n' || chars[at_char] == '\r');
+    let blank = i == record_start && (at_char >= chars.len() || chars[at_char] == '\n' || chars[at_char] == '\r');
     if blank { None } else { Some((record, col)) }
 }
 
@@ -334,9 +341,11 @@ pub fn csv_field_range(text: &str, delimiter: char, record: usize, col: usize) -
 }
 
 /// csv.ts:155 `csvField`: `value` as one field of a `delimiter`-separated
-/// line: quoted when it holds the delimiter, a quote or a line break.
-pub fn csv_field(value: &str, delimiter: char) -> String {
-    if value.contains(delimiter) || value.contains(['"', '\r', '\n']) {
+/// line: quoted when it holds the delimiter, a quote or a line break, and
+/// an empty value quoted when it is the record's whole field (208939927:
+/// keeps a cleared single-column cell a record).
+pub fn csv_field(value: &str, delimiter: char, only_field: bool) -> String {
+    if (only_field && value.is_empty()) || value.contains(delimiter) || value.contains(['"', '\r', '\n']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_string()
@@ -502,7 +511,8 @@ pub fn csv_add_column(text: &str, delimiter: char, after: usize, name: Option<&s
         .enumerate()
         .filter_map(|(i, record)| {
             let field = record.fields.get(after)?;
-            let value = if i == 0 { name.map(|n| csv_field(n, delimiter)).unwrap_or_default() } else { String::new() };
+            let value =
+                if i == 0 { name.map(|n| csv_field(n, delimiter, false)).unwrap_or_default() } else { String::new() };
             Some(Change { from: field.1, to: None, insert: Some(format!("{delimiter}{value}")) })
         })
         .collect()
@@ -522,7 +532,9 @@ pub fn csv_delete_columns(text: &str, delimiter: char, cols: &[usize]) -> Vec<Ch
             if kept.len() == fields.len() {
                 return None;
             }
-            if kept.is_empty() {
+            // 208939927: a record left with nothing but an empty field
+            // keeps a quoted empty field, so it stays a record.
+            if kept.is_empty() || (kept.len() == 1 && fields[kept[0]].0 == fields[kept[0]].1) {
                 return Some(vec![Change {
                     from: fields[0].0,
                     to: Some(fields[fields.len() - 1].1),
@@ -663,11 +675,69 @@ mod tests {
     // csv.test.ts "quotes a value only when it needs to".
     #[test]
     fn field_quoting() {
-        assert_eq!(csv_field("plain", ','), "plain");
-        assert_eq!(csv_field("a,b", ','), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\"", ';'), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("two\nlines", '\t'), "\"two\nlines\"");
-        assert_eq!(csv_field("a,b", ';'), "a,b");
+        assert_eq!(csv_field("plain", ',', false), "plain");
+        assert_eq!(csv_field("a,b", ',', false), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\"", ';', false), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("two\nlines", '\t', false), "\"two\nlines\"");
+        assert_eq!(csv_field("a,b", ';', false), "a,b");
+        // 208939927: an empty value quotes when it is the record's only field.
+        assert_eq!(csv_field("", ',', false), "");
+        assert_eq!(csv_field("", ',', true), "\"\"");
+    }
+
+    // csv.test.ts "keeps quoted empty records aligned with cells" (both
+    // line breaks).
+    #[test]
+    fn keeps_quoted_empty_records_aligned_with_cells() {
+        for eol in ["\n", "\r\n"] {
+            let text = ["name", "", "\"\"", "Bob", "\"\""].join(eol);
+            let table = parse_csv(&text, "people.csv", None);
+            assert_eq!(table.rows, vec![vec![String::new()], vec!["Bob".to_string()], vec![String::new()]]);
+            let offset = text.find("Bob").unwrap();
+            assert_eq!(csv_cell_at(&text, table.delimiter, offset), Some((2, 0)));
+            assert_eq!(csv_cell_at(&text, table.delimiter, text.len()), Some((3, 0)));
+            let bob = table.rows.iter().position(|r| r[0] == "Bob").unwrap() + 1;
+            let (from, to, missing) = csv_field_range(&text, table.delimiter, bob, 0).unwrap();
+            assert_eq!(missing, 0);
+            assert_eq!(
+                apply_csv_change(&text, &[Change { from, to: Some(to), insert: Some("Bobby".into()) }]),
+                text.replace("Bob", "Bobby")
+            );
+            let added = apply_csv_change(&text, &[csv_add_row(&text, table.delimiter, 1, None)]);
+            assert_eq!(
+                parse_csv(&added, "people.csv", None).rows,
+                vec![vec![String::new()], vec!["Bob".to_string()], vec![String::new()], vec![String::new()]]
+            );
+        }
+    }
+
+    // csv.test.ts "detects the delimiter even when most records are quoted empty fields".
+    #[test]
+    fn detects_delimiter_with_mostly_quoted_empty_fields() {
+        let table = parse_csv("id;name\n1;Alice\n\"\"\n\"\"\n\"\"\n", "people.csv", None);
+        assert_eq!(table.delimiter, ';');
+        assert_eq!(
+            table.rows,
+            vec![
+                vec!["1".to_string(), "Alice".to_string()],
+                vec![String::new(), String::new()],
+                vec![String::new(), String::new()],
+                vec![String::new(), String::new()],
+            ]
+        );
+    }
+
+    // csv.test.ts "round-trips single-field CSV records with trailing CRLF"
+    // (the parse half; the port's grid copy path in data.rs is a different
+    // shape, so the toCsv half rides the literal text).
+    #[test]
+    fn parses_single_field_records_from_crlf_text() {
+        let rows = vec![vec![String::new()], vec!["line one\r\nline two, \"quoted\"".to_string()], vec![String::new()]];
+        let text = "name\r\n\"\"\r\n\"line one\r\nline two, \"\"quoted\"\"\"\r\n\"\"";
+        for trailing in [false, true] {
+            let full = format!("{text}{}", if trailing { "\r\n" } else { "" });
+            assert_eq!(parse_csv(&full, "x.csv", None).rows, rows);
+        }
     }
 
     // csv.test.ts describe(row and column edits).
@@ -707,6 +777,45 @@ mod tests {
         assert_eq!(apply_csv_change(EDIT_TEXT, &csv_delete_rows(EDIT_TEXT, ',', &[2, 0])), "1,\"x,y\",3\n\n");
     }
 
+    // csv.test.ts "inserts and deletes records around a quoted empty row"
+    // (both widths).
+    #[test]
+    fn inserts_and_deletes_around_a_quoted_empty_row() {
+        for width in [1usize, 2] {
+            let header = if width == 1 { "name" } else { "name,note" };
+            let multiline = if width == 1 { "\"two\r\nlines\"" } else { "\"two\r\nlines\",note" };
+            let last = if width == 1 { "last" } else { "last," };
+            let source = [header, "\"\"", "", multiline, last, ""].join("\r\n");
+            let table = parse_csv(&source, "x.csv", None);
+            assert_eq!(table.columns.len(), width);
+            assert_eq!(table.rows.len(), 3);
+            let inserted = apply_csv_change(&source, &[csv_add_row(&source, table.delimiter, width, Some(1))]);
+            let expected_insert = if width == 1 {
+                vec![table.rows[0].clone(), vec![String::new()], table.rows[1].clone(), table.rows[2].clone()]
+            } else {
+                vec![
+                    table.rows[0].clone(),
+                    vec![String::new(), String::new()],
+                    table.rows[1].clone(),
+                    table.rows[2].clone(),
+                ]
+            };
+            assert_eq!(parse_csv(&inserted, "x.csv", None).rows, expected_insert);
+            let removed = apply_csv_change(&inserted, &csv_delete_rows(&inserted, table.delimiter, &[2]));
+            assert_eq!(parse_csv(&removed, "x.csv", None).rows, table.rows);
+            assert_eq!(
+                apply_csv_change(&source, &csv_delete_rows(&source, table.delimiter, &[2])),
+                [header, "\"\"", "", last, ""].join("\r\n")
+            );
+            let (from, to, missing) = csv_field_range(&source, table.delimiter, 3, 0).unwrap();
+            assert_eq!(missing, 0);
+            assert_eq!(
+                apply_csv_change(&source, &[Change { from, to: Some(to), insert: Some("edited".into()) }]),
+                source.replace("last", "edited")
+            );
+        }
+    }
+
     #[test]
     fn add_column_after_another() {
         assert_eq!(
@@ -725,6 +834,16 @@ mod tests {
         assert_eq!(apply_csv_change(EDIT_TEXT, &csv_delete_columns(EDIT_TEXT, ',', &[1])), "a,c\n1,3\n\n4\n");
         assert_eq!(apply_csv_change(EDIT_TEXT, &csv_delete_columns(EDIT_TEXT, ',', &[0, 1])), "c\n3\n\n\"\"\n");
         assert_eq!(apply_csv_change(EDIT_TEXT, &csv_delete_columns(EDIT_TEXT, ',', &[0, 2])), "b\n\"x,y\"\n\n5\n");
+    }
+
+    // csv.test.ts "preserves a record when deleting columns leaves it with
+    // a single empty field" (208939927).
+    #[test]
+    fn delete_columns_preserves_single_empty_field_records() {
+        let text = "id,note\r\n1,\r\n2,Bob\r\n";
+        let edited = apply_csv_change(text, &csv_delete_columns(text, ',', &[0]));
+        assert_eq!(edited, "note\r\n\"\"\r\nBob\r\n");
+        assert_eq!(parse_csv(&edited, "x.csv", None).rows, vec![vec![String::new()], vec!["Bob".to_string()]]);
     }
 
     #[test]
