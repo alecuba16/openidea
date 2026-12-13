@@ -33,6 +33,8 @@ pub struct SessionRow {
     pub cwd: Option<String>,
     pub folder: String,
     pub updated_ms: f64,
+    /// When the session started, when the transcript names it; else unknown.
+    pub created_ms: Option<f64>,
     /// Open in another app, which would keep writing to it too.
     pub in_use: bool,
 }
@@ -52,6 +54,54 @@ pub struct Progress {
     pub done: usize,
     pub total: usize,
     pub fork: bool,
+}
+
+/// `sessionTooltip`, sessionTooltip.ts: the title, working directory and
+/// times as one multiline tooltip, shared by the history popup's rows and
+/// this dialog. `localeTime` there is the browser's `toLocaleString`; the
+/// shell formats UTC fields at minute precision (format_time's shape,
+/// diff/directory_compare.rs:262).
+pub fn session_tooltip(
+    title: &str,
+    cwd: Option<&str>,
+    created_ms: Option<f64>,
+    updated_ms: Option<f64>,
+    tx: &i18n::TextCatalogs,
+) -> String {
+    let mut lines = vec![title.to_string()];
+    if let Some(cwd) = cwd {
+        lines.push(cwd.to_string());
+    }
+    let locale_time = |ms: f64| {
+        let secs = (ms / 1000.0) as i64;
+        let days = secs / 86_400;
+        let time = secs % 86_400;
+        let (h, m) = (time / 3600, (time % 3600) / 60);
+        let (y, mo, d) = civil_from_days(days);
+        format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}")
+    };
+    if let Some(created) = created_ms {
+        lines.push(tx.tx("Created: {time}", &[("time", &locale_time(created))]));
+    }
+    if let Some(updated) = updated_ms.filter(|ms| *ms > 0.0) {
+        lines.push(tx.tx("Last updated: {time}", &[("time", &locale_time(updated))]));
+    }
+    lines.join("\n")
+}
+
+/// days-since-epoch to civil date (Howard Hinnant's algorithm), as in
+/// diff/directory_compare.rs.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 /// `folderOf`, ImportSessionsDialog.tsx:47: `cwd` shown relative to the
@@ -271,6 +321,7 @@ impl ImportSessionsDialog {
                 folder: folder_of(s.cwd.as_deref(), root.as_deref()),
                 cwd: s.cwd,
                 updated_ms: s.updated_ms,
+                created_ms: s.created_ms,
                 in_use: s.in_use,
             })
             .collect();
@@ -482,10 +533,17 @@ impl Render for ImportSessionsDialog {
                 let folder = row.folder.clone();
                 let title_text = row.title.clone();
                 let in_use = row.in_use;
+                // The shared multiline tooltip (sessionTooltip.ts), on the
+                // whole row: title, cwd, created and last-updated times.
+                let tip = session_tooltip(&row.title, row.cwd.as_deref(), row.created_ms, Some(row.updated_ms), tx);
                 list = list.child(
                     div()
                         .id(("import-row", index))
                         .role(Role::ListBoxOption)
+                        .tooltip(move |_, cx| {
+                            let tip = tip.clone();
+                            cx.new(move |_| gpui_kit::component::tooltip::Tooltip::new(tip)).into()
+                        })
                         .aria_selected(is_selected)
                         .w_full()
                         .h(px(ROW))
@@ -788,6 +846,7 @@ mod tests {
             cwd: None,
             folder: String::new(),
             updated_ms: 0.0,
+            created_ms: None,
             in_use,
         }
     }
@@ -812,6 +871,31 @@ mod tests {
         assert_eq!(age(now - 60_000.0, now), "1m");
         assert_eq!(age(now - 3_600_000.0, now), "1h");
         assert_eq!(age(now - 86_400_000.0, now), "1d");
+    }
+
+    /// `sessionTooltip` (sessionTooltip.ts) through `for_tests_with`, the
+    /// same rows the origin's sessionState.test asserts.
+    #[test]
+    fn session_tooltip_names_where_and_when() {
+        let tx = i18n::TextCatalogs::for_tests();
+        let created = 1_768_910_400_000.0; // 2026-01-20 12:00 UTC
+        let updated = created + 3_600_000.0;
+        assert_eq!(
+            session_tooltip("Fix tests", Some("/work/app"), Some(created), Some(updated), &tx),
+            "Fix tests\n/work/app\nCreated: 2026-01-20 12:00\nLast updated: 2026-01-20 13:00"
+        );
+        // No cwd and no created time: title and last-updated only; an
+        // unknown updated time (0) is left out.
+        assert_eq!(session_tooltip("Fix", None, None, Some(0.0), &tx), "Fix");
+        // Translated template rows, as the zh catalog has them.
+        let zh = i18n::TextCatalogs::for_tests_with(&[
+            ("Created: {time}", "创建于 {time}"),
+            ("Last updated: {time}", "更新于 {time}"),
+        ]);
+        assert_eq!(
+            session_tooltip("Fix", None, Some(created), Some(updated), &zh),
+            "Fix\n创建于 2026-01-20 12:00\n更新于 2026-01-20 13:00"
+        );
     }
 
     #[test]
