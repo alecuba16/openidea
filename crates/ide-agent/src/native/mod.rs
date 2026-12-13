@@ -287,6 +287,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn installs_lists_each_file_once_in_path_order_with_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, link) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("link"));
+        for (path, version) in [(&a, "2.10.0"), (&b, "garbled")] {
+            std::fs::create_dir_all(path).unwrap();
+            let executable = path.join("agent");
+            std::fs::write(&executable, format!("#!/bin/sh\necho {version}\n")).unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(a.join("agent"), link.join("agent")).unwrap();
+        let dirs = [b.clone(), link.clone(), a.clone()];
+        assert_eq!(
+            installs_in("agent", dirs.iter().cloned()),
+            [(b.join("agent"), None), (link.join("agent"), Some(vec![2, 10, 0]))],
+            "the link and its target are one install"
+        );
+        assert_eq!(installs_in("nope", dirs.iter().cloned()), []);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn newest_install_caches_versions_and_invalidates_on_change() {
         use std::os::unix::fs::PermissionsExt;
 
