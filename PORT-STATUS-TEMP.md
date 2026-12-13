@@ -565,6 +565,43 @@ Frontend, 7:
   125/125 passed, and the same batch is 125/125 at the pre-wave-38 base
   `14c80428b`. Load-sensitive, not a regression.
 
+## census20 NEEDS-DECISION triage (2026-12-13 12:00 UTC)
+
+The 25 commits census20 parked for a decision were re-triaged against the
+current tree instead of being left as they were: `~/.jcode/scratch/w48/needs-decision-triage.md`.
+Result: **2 portable now, 22 blocked on a missing subsystem, 1 product call.**
+
+Decisions taken:
+
+- **`747e29f89` (remove 19 unused desktop commands): skipped.** The shell calls
+  eight of them for working surfaces, so taking the commit deletes features
+  that work today: `gh_pr_create` (`github/create.rs:39`),
+  `gh_pr_view`/`gh_pr_review_comments`/`gh_pr_comment` (`github/timeline.rs`,
+  `github/review.rs`), `doc_save_all` (`editor/save_all.rs:14`). Upstream could
+  remove them because its callers are gone; here they are not. Nothing to do
+  until those surfaces are dropped for their own reasons.
+- **`171b87fbe` and `3e4a68b1c`: ported** (lane `gpui-w39-decision-a`).
+  Kotlin data-class signature reflow in Quick Documentation, and Code Vision
+  rows anchored below doc comments but above attributes.
+- The other 22 stay parked with a named missing subsystem each, in the triage
+  file. The recurring ones are real subsystems rather than individual
+  features: a multi-root vcs store, a package-chain compaction, an
+  inheritance graph, symbol links in agent replies, a placeable panel model,
+  editor windows, a vcs refresh scheduler, and an icls parser.
+
+Three corrections to census20 that came out of the triage, worth remembering
+because the census reasons were read as authoritative for two waves:
+
+- `1767a6d3f`'s bug does not exist here at all: the shell's `join!` applies
+  status regardless of a branch failure (`vcs/mod.rs:871-884`), so there is
+  nothing to fix until the multi-root store lands.
+- `8662686e0` is missing UI only, not backend: `PluginHost::secrets` exists
+  (`ide-host/src/plugins/mod.rs:2114-2135`) and there are zero "secret" hits
+  in `settings/plugins_page.rs`.
+- `b92ba9220` has both the backend and the setting; what is missing is the
+  tree's decoration seam (`tree/mod.rs:239-246` Row has no secondary text),
+  so flipping the default renders nothing.
+
 ## Standing rules reminders
 
 - The upstream TS checkout is the sole source of truth for ported webapp
