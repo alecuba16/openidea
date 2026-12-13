@@ -165,6 +165,14 @@ pub fn next_token() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Seeds `path`'s entry with a completed lookup (tests stand in for the
+/// backend's metadata answer; cargoTargets.ts is exercised through the
+/// watcher paths above).
+#[cfg(test)]
+pub(crate) fn seed_entry(path: &str, targets: Vec<CargoTarget>) {
+    ENTRIES.lock().unwrap().insert(path.to_owned(), Entry { targets: Some(targets), complete: true, pending: None });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

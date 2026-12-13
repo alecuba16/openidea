@@ -2718,7 +2718,8 @@ impl EditorPane {
         let marks = match self.doc_text() {
             Some(text) => {
                 let rel = self.path.display().to_string();
-                crate::run_gutter::run_gutter_marks(&text, &rel)
+                let project_root = crate::analysis::root_of(&ipc::host(cx));
+                crate::run_gutter::run_gutter_marks(&text, &rel, &project_root)
             }
             None => Vec::new(),
         };

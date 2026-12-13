@@ -15,8 +15,33 @@
 
 use crate::theme::IslandsTheme;
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
+#[cfg(test)]
+use ide_sdk::libraries::CargoTarget;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{LazyLock, Mutex};
+
+/// The run configurations the gutter reads (the useRun store upstream
+/// subscribes to): replaced wholesale by `set_run_configs`, compared by
+/// id so identical reloads do not churn the refresh.
+static RUN_CONFIGS: LazyLock<Mutex<Vec<ide_run::RunConfig>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Swaps the configuration snapshot (runConfigsChanged's data half).
+/// `true` when the ids changed and the gutter marks may need a rescan.
+pub fn set_run_configs(configs: &[ide_run::RunConfig]) -> bool {
+    let mut store = RUN_CONFIGS.lock().unwrap();
+    let changed =
+        store.len() != configs.len() || store.iter().zip(configs).any(|(a, b)| a.id != b.id || a.kind != b.kind);
+    if changed {
+        *store = configs.to_vec();
+    }
+    changed
+}
+
+/// The snapshot at scan time (useRun.getState().configs).
+pub fn run_configs() -> Vec<ide_run::RunConfig> {
+    RUN_CONFIGS.lock().unwrap().clone()
+}
 
 /// Above this size detection is skipped (targets.ts MAX_SCAN: generated
 /// and minified files never carry honest declarations).
@@ -638,7 +663,7 @@ fn c_targets(lines: &[&str]) -> Vec<RunTarget> {
 
 /// Run targets of a file (targets.ts detectRunTargets; the relative
 /// path picks the language and the per-language file-name gates).
-pub fn detect_run_targets(text: &str, rel_path: &str) -> Vec<RunTarget> {
+pub fn detect_run_targets(text: &str, rel_path: &str, _project_root: &str) -> Vec<RunTarget> {
     if text.len() > MAX_SCAN {
         return Vec::new();
     }
@@ -885,11 +910,11 @@ impl LineDecorationProvider for RunGutterLineDecorations {
 
 /// The marks the pane swaps in for a document (runGutter.ts's detector:
 /// one pass, no debounce needed - the npm provider re-parses on edit too).
-pub fn run_gutter_marks(text: &str, rel_path: &str) -> Vec<RunGutterMark> {
+pub fn run_gutter_marks(text: &str, rel_path: &str, project_root: &str) -> Vec<RunGutterMark> {
     if !has_gutter_targets(rel_path) {
         return Vec::new();
     }
-    detect_run_targets(text, rel_path)
+    detect_run_targets(text, rel_path, project_root)
         .into_iter()
         .map(|t| RunGutterMark { row: t.line, name: target_label(&t), kind: t.kind, last: t.last })
         .collect()
@@ -899,7 +924,7 @@ pub fn run_gutter_marks(text: &str, rel_path: &str) -> Vec<RunGutterMark> {
 /// whose family the file's language tests with, keyed like the TS
 /// produceContextChoices' first choice. The name is the target's label
 /// (choiceItems' `p.name`), the detail the template's kind chip.
-pub fn context_config_template(path: &str, target: &RunTarget) -> Option<ide_run::RunConfig> {
+pub fn context_config_template(path: &str, _project_root: &str, target: &RunTarget) -> Option<ide_run::RunConfig> {
     let p = path.to_ascii_lowercase();
     if p.ends_with(".yaml") || p.ends_with(".yml") {
         return None;
@@ -1236,13 +1261,13 @@ mod tests {
     use super::*;
 
     fn marks(text: &str, path: &str) -> Vec<RunGutterMark> {
-        run_gutter_marks(text, path)
+        run_gutter_marks(text, path, "")
     }
 
     #[test]
     fn dockerfile_targets_and_stages() {
         let text = "FROM golang:1.22 AS build\nRUN go build\nFROM alpine\nCOPY --from=build /app /app\n";
-        let out = detect_run_targets(text, "Dockerfile");
+        let out = detect_run_targets(text, "Dockerfile", "");
         assert_eq!(out.len(), 2);
         assert!(matches!(out[0].kind, TargetKind::DockerBuild { stage: Some(ref s) } if s == "build"));
         assert!(!out[0].last);
@@ -1254,7 +1279,7 @@ mod tests {
     fn compose_targets_services() {
         let text =
             "version: \"3\"\nservices:\n  web:\n    image: nginx\n  db:\n    image: postgres\nnetworks:\n  default:\n";
-        let out = detect_run_targets(text, "docker-compose.yml");
+        let out = detect_run_targets(text, "docker-compose.yml", "");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].kind, TargetKind::DockerComposeAll);
         assert!(matches!(&out[1].kind, TargetKind::DockerComposeService if out[1].name == "web"));
@@ -1264,12 +1289,12 @@ mod tests {
     #[test]
     fn plain_yaml_gets_no_targets() {
         let text = "services:\n  web:\n    image: nginx\n";
-        assert!(detect_run_targets(text, "ci.yml").is_empty());
+        assert!(detect_run_targets(text, "ci.yml", "").is_empty());
     }
 
     #[test]
     fn docker_gutter_actions_build_and_run() {
-        let t = detect_run_targets("FROM alpine\n", "app/Dockerfile").remove(0);
+        let t = detect_run_targets("FROM alpine\n", "app/Dockerfile", "").remove(0);
         let actions = docker_gutter_actions(&t, "app/Dockerfile");
         assert_eq!(actions.len(), 2);
         assert_eq!(actions[0].title_key, "Run '{name}'");
@@ -1291,7 +1316,7 @@ mod tests {
     #[test]
     fn rust_test_and_main_and_suite() {
         let text = "mod tests {\n    #[test]\n    fn adds() {}\n}\nfn main() {}\nfn helper() {}\n";
-        let out = detect_run_targets(text, "src/main.rs");
+        let out = detect_run_targets(text, "src/main.rs", "");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0], RunTarget { line: 0, kind: TargetKind::Suite, name: "tests".into(), last: false });
         assert_eq!(out[1], RunTarget { line: 2, kind: TargetKind::Test, name: "adds".into(), last: false });
@@ -1301,21 +1326,21 @@ mod tests {
     #[test]
     fn rust_ignored_test_macro() {
         let text = "#[test]\nfn a() {}\n#[tokio::test]\nasync fn b() {}\n";
-        let out = detect_run_targets(text, "src/lib.rs");
+        let out = detect_run_targets(text, "src/lib.rs", "");
         assert_eq!(out.len(), 2);
         assert!(out.iter().all(|t| t.kind == TargetKind::Test));
     }
 
     #[test]
     fn rust_lib_has_no_main_target() {
-        let out = detect_run_targets("fn main() {}\n", "src/lib.rs");
+        let out = detect_run_targets("fn main() {}\n", "src/lib.rs", "");
         assert!(out.is_empty(), "main outside bin paths stays unpainted");
     }
 
     #[test]
     fn js_describe_chain() {
         let text = "describe('math', () => {\n  it('adds', () => {});\n  test.only('subs', () => {});\n});\n";
-        let out = detect_run_targets(text, "src/math.test.ts");
+        let out = detect_run_targets(text, "src/math.test.ts", "");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name, "math");
         assert_eq!(out[1].name, "math > adds");
@@ -1325,13 +1350,13 @@ mod tests {
 
     #[test]
     fn js_non_test_file_has_no_targets() {
-        assert!(detect_run_targets("test('a', () => {})\n", "src/app.ts").is_empty());
+        assert!(detect_run_targets("test('a', () => {})\n", "src/app.ts", "").is_empty());
     }
 
     #[test]
     fn python_classes_and_main() {
         let text = "class TestMath:\n    def test_adds(self):\n        pass\n\ndef helper():\n    pass\n\nif __name__ == '__main__':\n    pass\n";
-        let out = detect_run_targets(text, "tests/test_math.py");
+        let out = detect_run_targets(text, "tests/test_math.py", "");
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].name, "TestMath");
         assert_eq!(out[1].name, "test_adds");
@@ -1340,25 +1365,25 @@ mod tests {
 
     #[test]
     fn python_non_test_file_keeps_main_only() {
-        let out = detect_run_targets("def test_a():\n    pass\n", "run.py");
+        let out = detect_run_targets("def test_a():\n    pass\n", "run.py", "");
         assert!(out.is_empty());
     }
 
     #[test]
     fn go_tests_and_generate() {
         let text = "func TestAdd(t *testing.T) {}\nfunc main() {}\n//go:generate stringer\n";
-        let out = detect_run_targets(text, "main.go");
+        let out = detect_run_targets(text, "main.go", "");
         // The test drops out of a non-_test.go file; main and generate stay.
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].kind, TargetKind::Main);
         assert_eq!(out[1].kind, TargetKind::Generate);
-        let test_file = detect_run_targets(text, "main_test.go");
+        let test_file = detect_run_targets(text, "main_test.go", "");
         assert_eq!(test_file[0].kind, TargetKind::Test);
     }
 
     #[test]
     fn jvm_kotlin_annotated_test() {
-        let out = detect_run_targets("@Test\nfun `adds numbers`() {}\n", "CalcTest.kt");
+        let out = detect_run_targets("@Test\nfun `adds numbers`() {}\n", "CalcTest.kt", "");
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "adds numbers");
     }
@@ -1366,7 +1391,7 @@ mod tests {
     #[test]
     fn php_test_class_and_methods() {
         let text = "class CalcTest extends TestCase {\n    public function testAdds() {}\n    public function helper() {}\n}\n";
-        let out = detect_run_targets(text, "tests/CalcTest.php");
+        let out = detect_run_targets(text, "tests/CalcTest.php", "");
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].name, "CalcTest::testAdds");
     }
@@ -1374,16 +1399,16 @@ mod tests {
     #[test]
     fn ruby_minitest() {
         let text = "class CalcTest < Minitest::Test\n  def test_adds\n  end\nend\n";
-        let out = detect_run_targets(text, "test/calc_test.rb");
+        let out = detect_run_targets(text, "test/calc_test.rb", "");
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].name, "CalcTest#test_adds");
     }
 
     #[test]
     fn zig_and_c_and_swift() {
-        assert_eq!(detect_run_targets("pub fn main() {}\ntest \"adds\" {}\n", "main.zig").len(), 2);
-        assert_eq!(detect_run_targets("int main() { return 0; }\n", "main.c").len(), 1);
-        assert_eq!(detect_run_targets("@Test\nfunc adds() {}\n", "CalcTest.swift").len(), 1);
+        assert_eq!(detect_run_targets("pub fn main() {}\ntest \"adds\" {}\n", "main.zig", "").len(), 2);
+        assert_eq!(detect_run_targets("int main() { return 0; }\n", "main.c", "").len(), 1);
+        assert_eq!(detect_run_targets("@Test\nfunc adds() {}\n", "CalcTest.swift", "").len(), 1);
     }
 
     #[test]
@@ -1406,15 +1431,15 @@ mod tests {
     #[test]
     fn context_template_maps_language_and_kind() {
         let t = RunTarget { line: 0, kind: TargetKind::Test, name: "adds".into(), last: false };
-        let cfg = context_config_template("src/lib.rs", &t).unwrap();
+        let cfg = context_config_template("src/lib.rs", "", &t).unwrap();
         assert_eq!(cfg.kind, "cargo");
         assert_eq!(cfg.args, ["test".to_string()]);
         assert!(cfg.is_test);
         let main = RunTarget { line: 0, kind: TargetKind::Main, name: "main".into(), last: false };
-        let cfg = context_config_template("src/main.rs", &main).unwrap();
+        let cfg = context_config_template("src/main.rs", "", &main).unwrap();
         assert_eq!(cfg.args, ["run".to_string()]);
         assert!(!cfg.is_test);
-        assert!(context_config_template("readme.md", &t).is_none());
+        assert!(context_config_template("readme.md", "", &t).is_none());
     }
 
     #[test]
@@ -1428,5 +1453,300 @@ mod tests {
             target_title(&RunTarget { line: 0, kind: TargetKind::Generate, name: "g".into(), last: false }),
             "Run Go Generate"
         );
+    }
+
+    // Cargo's <name>/main.rs binaries, examples and integration tests
+    // (upstream 89521f312; targets.ts + context.ts + producers.ts).
+
+    /// The three tests below share the RUN_CONFIGS snapshot and the cargo
+    /// metadata cache; one at a time keeps the globals deterministic.
+    static CARGO_PORT_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The `cfg` helper of the upstream tests: an id + kind is a whole
+    /// configuration, everything else defaulted.
+    fn cfg(id: &str, kind: &str, args: &[&str]) -> ide_run::RunConfig {
+        ide_run::RunConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+            command: kind.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: None,
+            env: BTreeMap::new(),
+            detected: true,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        }
+    }
+
+    fn cfg_module(id: &str, kind: &str, args: &[&str], module: &str, is_test: bool) -> ide_run::RunConfig {
+        let mut c = cfg(id, kind, args);
+        c.name = id.into();
+        c.is_test = is_test;
+        c.extras.module = Some(module.into());
+        c
+    }
+
+    fn set_configs(configs: &[ide_run::RunConfig]) {
+        set_run_configs(configs);
+    }
+
+    fn targets_at(text: &str, path: &str, root: &str) -> Vec<RunTarget> {
+        detect_run_targets(text, path, root)
+    }
+
+    fn config_at(
+        text: &str,
+        path: &str,
+        root: &str,
+        configs: &[ide_run::RunConfig],
+        line: usize,
+    ) -> Option<ide_run::RunConfig> {
+        set_configs(configs);
+        let targets = detect_run_targets(text, path, root);
+        let target = target_at(&targets, line)?;
+        context_config_template(path, root, target)
+    }
+
+    fn mains_at(path: &str, root: &str, configs: &[ide_run::RunConfig]) -> Vec<RunGutterMark> {
+        set_configs(configs);
+        run_gutter_marks("fn main() {}\n", path, root)
+    }
+
+    #[test]
+    fn cargo_dir_targets_detection() {
+        let _guard = CARGO_PORT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let main = "fn main() {}\n";
+        // targets.test.ts: with roots [""] (a detected cargo config at the
+        // project scope) the directory forms carry the main target.
+        let tool = cfg("cargo:run:tool", "cargo", &["run", "--bin", "tool"]);
+        set_configs(&[tool.clone()]);
+        let at = |path: &str, root: &str| targets_at(main, path, root);
+        assert_eq!(targets_at(main, "/work/app/src/bin/tool/main.rs", "/work/app").len(), 1);
+        assert!(matches!(at("/work/app/src/bin/tool/main.rs", "/work/app").remove(0).kind, TargetKind::Main));
+        assert!(matches!(at("/work/app/examples/demo/main.rs", "/work/app").remove(0).kind, TargetKind::Main));
+        // configs.test.ts: without a package root the same paths are plain
+        // modules; their other files always are.
+        set_configs(&[]);
+        assert!(at("examples/demo/main.rs", "").is_empty(), "no package roots, no directory target");
+        set_configs(&[tool.clone()]);
+        assert!(at("examples/demo/util.rs", "").is_empty());
+        assert!(at("src/examples/demo/main.rs", "").is_empty());
+
+        // configs.test.ts fileRole battery: the single-file forms keep
+        // their roles ahead of the directory form.
+        let test_src = "#[test]\nfn works() {}\n";
+        // tests/<n>/main.rs is a test file, so its `fn main` is no program.
+        assert!(at("tests/api/main.rs", "").iter().all(|t| !matches!(t.kind, TargetKind::Main)));
+        // tests/<n>/common.rs is a module (a null role upstream).
+        assert!(targets_at(test_src, "tests/api/common.rs", "").iter().all(|t| !matches!(t.kind, TargetKind::Main)));
+        // src/tests/<n>/main.rs is not a target directory.
+        assert!(at("src/tests/api/main.rs", "").is_empty());
+        // src/bin/tests.rs stays a single-file binary path; src/bin/tests/main.rs's
+        // `tests` name arm fires first (a test file of the package at "").
+        let t = targets_at(test_src, "src/bin/tests/main.rs", "");
+        assert!(t.iter().any(|t| matches!(t.kind, TargetKind::Test)));
+        // crates/a/tests/api/main.rs belongs to the innermost package.
+        let lib = cfg_module("cargo:test:alib", "cargo", &["test", "-p", "alib"], "crates/a", true);
+        set_configs(&[lib]);
+        assert!(
+            targets_at(test_src, "crates/a/tests/api/main.rs", "").iter().all(|t| !matches!(t.kind, TargetKind::Main))
+        );
+        set_configs(&[]);
+
+        // producers.test.ts "Rust directory targets belong to the innermost
+        // detected package": member(pkg, module) + workspace configs.
+        let member = |pkg: &str, module: &str| {
+            vec![
+                cfg_module(&format!("cargo:run:{pkg}"), "cargo", &["run", "-p", pkg, "--bin", pkg], module, false),
+                cfg_module(&format!("cargo:test:{pkg}"), "cargo", &["test", "-p", pkg], module, true),
+            ]
+        };
+        let workspace = vec![
+            cfg("cargo:test", "cargo", &["test", "--workspace"]),
+            cfg("cargo:build", "cargo", &["build", "--workspace"]),
+        ];
+        let args_of = |text: &str, path: &str, root: &str, configs: &[ide_run::RunConfig], line: usize| {
+            config_at(text, path, root, configs, line).map(|c| c.args)
+        };
+        // A package under src/bin/: its tests/ and examples/ are its own.
+        let nested = [member("tool", "src/bin/tool"), workspace.clone()].concat();
+        assert_eq!(
+            args_of("#[test]\nfn works() {}\n", "/work/app/src/bin/tool/tests/api.rs", "/work/app", &nested, 1),
+            Some(vec!["test".into(), "-p".into(), "tool".into(), "--test".into(), "api".into()])
+        );
+        assert_eq!(
+            args_of("fn main() {}\n", "/work/app/src/bin/tool/examples/api.rs", "/work/app", &nested, 0),
+            Some(vec!["run".into(), "-p".into(), "tool".into(), "--example".into(), "api".into()])
+        );
+        assert_eq!(
+            args_of("fn main() {}\n", "/work/app/src/bin/tool/examples/demo/main.rs", "/work/app", &nested, 0),
+            Some(vec!["run".into(), "-p".into(), "tool".into(), "--example".into(), "demo".into()])
+        );
+        // A package at examples/api/: its main.rs is not the root's example.
+        let in_examples = [member("app", ""), member("api", "examples/api"), workspace.clone()].concat();
+        assert_eq!(args_of("fn main() {}\n", "/work/app/examples/api/main.rs", "/work/app", &in_examples, 0), None);
+        assert_eq!(
+            args_of("fn main() {}\n", "/work/app/examples/demo/main.rs", "/work/app", &in_examples, 0),
+            Some(vec!["run".into(), "-p".into(), "app".into(), "--example".into(), "demo".into()])
+        );
+        // Not at a package root: src/src/bin/tool/main.rs is a module.
+        assert_eq!(args_of("fn main() {}\n", "/work/app/src/src/bin/tool/main.rs", "/work/app", &nested, 0), None);
+        // A virtual workspace root: its examples get nothing; a member's do.
+        let virtual_ws = [member("a", "crates/a"), workspace.clone()].concat();
+        assert_eq!(args_of("fn main() {}\n", "/work/app/examples/x/main.rs", "/work/app", &virtual_ws, 0), None);
+        assert_eq!(
+            args_of("fn main() {}\n", "/work/app/crates/a/examples/x/main.rs", "/work/app", &virtual_ws, 0),
+            Some(vec!["run".into(), "-p".into(), "a".into(), "--example".into(), "x".into()])
+        );
+        // A package folder named examples: hello/main.rs in it is no example.
+        let examples_pkg = [member("examples", "crates/examples"), workspace.clone()].concat();
+        assert_eq!(
+            args_of("fn main() {}\n", "/work/app/crates/examples/hello/main.rs", "/work/app", &examples_pkg, 0),
+            None
+        );
+
+        // runGutter.test.ts "rescans when the run configurations load after
+        // the editor opened": the icon appears only once the config lands.
+        let path = "/work/app/src/bin/tool/main.rs";
+        set_configs(&[]);
+        assert!(mains_at(path, "/work/app", &[]).is_empty());
+        let tool = cfg("cargo:run:tool", "cargo", &["run", "--bin", "tool"]);
+        let marks = mains_at(path, "/work/app", &[tool]);
+        assert_eq!(marks.len(), 1, "the binary's own config makes the icon appear");
+    }
+
+    #[test]
+    fn declared_cargo_targets_metadata() {
+        let _guard = CARGO_PORT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let example_src = "fn main() {\n    println!(\"declared example\");\n}\n";
+        let target = CargoTarget {
+            kind: ide_sdk::libraries::CargoTargetKind::Example,
+            name: "bb".into(),
+            package_name: "cargo-targets".into(),
+            manifest_path: "/work/app/Cargo.toml".into(),
+        };
+        crate::run::cargo_targets::seed_entry("/work/app/examples/aa/bb.rs", vec![target.clone()]);
+        let targets = targets_at(example_src, "/work/app/examples/aa/bb.rs", "/work/app");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].line, 0);
+        let config = config_at(example_src, "/work/app/examples/aa/bb.rs", "/work/app", &[], 0).unwrap();
+        assert_eq!(config.command, "cargo");
+        assert_eq!(
+            config.args,
+            vec!["run".to_string(), "--package".into(), "cargo-targets".into(), "--example".into(), "bb".into()]
+        );
+        // A file with no Cargo target: no icons at all.
+        crate::run::cargo_targets::seed_entry("/work/app/examples/disabled.rs", vec![]);
+        assert!(targets_at(example_src, "/work/app/examples/disabled.rs", "/work/app").is_empty());
+
+        // The declared integration test scopes to its actual target and
+        // test name.
+        let declared_src = "#[test]\nfn declared_test() {}\n";
+        let test_target = CargoTarget {
+            kind: ide_sdk::libraries::CargoTargetKind::Test,
+            name: "declared-test".into(),
+            package_name: "cargo-targets".into(),
+            manifest_path: "/work/app/Cargo.toml".into(),
+        };
+        crate::run::cargo_targets::seed_entry("/work/app/tests/declared/case.rs", vec![test_target]);
+        let targets = targets_at(declared_src, "/work/app/tests/declared/case.rs", "/work/app");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].line, 1);
+        assert!(matches!(targets[0].kind, TargetKind::Test));
+        let config = config_at(declared_src, "/work/app/tests/declared/case.rs", "/work/app", &[], 1).unwrap();
+        assert_eq!(
+            config.args,
+            vec![
+                "test".to_string(),
+                "--package".into(),
+                "cargo-targets".into(),
+                "--test".into(),
+                "declared-test".into(),
+                "--".into(),
+                "declared_test".into(),
+                "--exact".into()
+            ]
+        );
+        // tests/disabled.rs is not declared: cargo answers [] and the test
+        // icon goes too.
+        let disabled_src = "#[test]\nfn disabled_test() {}\n";
+        crate::run::cargo_targets::seed_entry("/work/app/tests/disabled.rs", vec![]);
+        assert!(targets_at(disabled_src, "/work/app/tests/disabled.rs", "/work/app").is_empty());
+    }
+
+    #[test]
+    fn main_config_own_selection() {
+        let _guard = CARGO_PORT_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // producers.test.ts's with_/at/mains battery over the same file.
+        let cargo =
+            [cfg("cargo:run:server", "cargo", &["run", "--bin", "server"]), cfg("cargo:test", "cargo", &["test"])];
+        let with_ = |configs: &[ide_run::RunConfig], path: &str| {
+            config_at("fn main() {}\n", &format!("/work/app/{path}"), "/work/app", configs, 0)
+        };
+        let mains =
+            |configs: &[ide_run::RunConfig], path: &str| mains_at(&format!("/work/app/{path}"), "/work/app", configs);
+        // The binary's own configuration, by id.
+        assert_eq!(with_(&cargo, "src/bin/server/main.rs").unwrap().id, "cargo:run:server");
+        assert_eq!(mains(&cargo, "src/bin/server/main.rs").len(), 1);
+        // Only through the binary's own configuration: without one, no icon.
+        assert!(with_(&cargo, "src/bin/other/main.rs").is_none());
+        assert!(mains(&cargo, "src/bin/other/main.rs").is_empty());
+        // A same-package config with the binary named in its arguments.
+        let pkg = [
+            cfg("cargo:run:aaa", "cargo", &["run", "-p", "tool", "--bin", "aaa"]),
+            cfg("cargo:run:tool:tool", "cargo", &["run", "-p", "tool", "--bin", "tool"]),
+        ];
+        assert_eq!(with_(&pkg, "src/bin/tool/main.rs").unwrap().id, "cargo:run:tool:tool");
+        // Program arguments after `--` don't select the binary.
+        let passing = [cfg("cargo:run:other", "cargo", &["run", "--bin", "other", "--", "--bin", "tool"])];
+        assert!(with_(&passing, "src/bin/tool/main.rs").is_none());
+        assert!(mains(&passing, "src/bin/tool/main.rs").is_empty());
+        // An id left over on an edited configuration selects nothing.
+        for args in [
+            ["run", "--bin", "other"].as_slice(),
+            ["run", "--bin=other"].as_slice(),
+            ["run", "--example", "demo"].as_slice(),
+            ["run", "--example=demo"].as_slice(),
+        ] {
+            let run_cfg = [cfg("cargo:run:tool", "cargo", args)];
+            assert!(with_(&run_cfg, "src/bin/tool/main.rs").is_none(), "leftover id does not select");
+            assert!(mains(&run_cfg, "src/bin/tool/main.rs").is_empty());
+        }
+        // Without a named target the id counts: run() selects the binary.
+        let plain = [cfg("cargo:run:tool", "cargo", &["run"])];
+        assert_eq!(with_(&plain, "src/bin/tool/main.rs").unwrap().id, "cargo:run:tool");
+        // And `--` before another --bin does not unselect it.
+        let after_dashdash = [cfg("cargo:run:tool", "cargo", &["run", "--", "--bin", "other"])];
+        assert_eq!(with_(&after_dashdash, "src/bin/tool/main.rs").unwrap().id, "cargo:run:tool");
+        // A package nested in the project: detection appends its directory.
+        let nested = [cfg_module("cargo:run:tool:tools/helper", "cargo", &["run"], "tools/helper", false)];
+        assert_eq!(with_(&nested, "tools/helper/src/bin/tool/main.rs").unwrap().id, "cargo:run:tool:tools/helper");
+        assert_eq!(mains(&nested, "tools/helper/src/bin/tool/main.rs").len(), 1);
+        assert!(with_(&nested, "tools/helper/src/bin/helper/main.rs").is_none());
+        // An outer package's binary of the same name is not this file's.
+        let outer = [
+            cfg("cargo:run:tool", "cargo", &["run", "-p", "app", "--bin", "tool"]),
+            cfg_module("cargo:test:lib", "cargo", &["test", "-p", "lib"], "crates/lib", true),
+        ];
+        assert!(with_(&outer, "crates/lib/src/bin/tool/main.rs").is_none());
+        assert!(mains(&outer, "crates/lib/src/bin/tool/main.rs").is_empty());
+        let example = with_(&outer, "crates/lib/examples/x/main.rs").unwrap();
+        assert_eq!(example.args, vec!["run".to_string(), "-p".into(), "lib".into(), "--example".into(), "x".into()]);
+        let demo = with_(&cargo, "examples/demo/main.rs").unwrap();
+        assert_eq!(demo.args, vec!["run".to_string(), "--example".into(), "demo".into()]);
+        assert_eq!(demo.name, "Run demo");
+        // The test icon of a tests/it/main.rs runs cargo test unnarrowed.
+        let test_config =
+            config_at("#[test]\nfn works() {}\n", "/work/app/tests/it/main.rs", "/work/app", &cargo, 1).unwrap();
+        assert_eq!(test_config.args, vec!["test".to_string()]);
+        // Other files of the directory are modules, not targets.
+        assert!(with_(&cargo, "examples/demo/util.rs").is_none());
+        let util = config_at("#[test]\nfn works() {}\n", "/work/app/tests/it/util.rs", "/work/app", &cargo, 1);
+        assert!(util.map_or(true, |c| !c.args.contains(&"--test".to_string())));
+        // src/lib.rs keeps its no-config null (a library is not runnable).
+        assert!(config_at("pub fn x() {}\n", "/work/app/src/lib.rs", "/work/app", &cargo, 0).is_none());
     }
 }

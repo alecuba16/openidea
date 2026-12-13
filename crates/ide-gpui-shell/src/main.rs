@@ -4910,7 +4910,12 @@ impl Shell {
                         .next()
                         .map(|action| action.config)
                 } else {
-                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
+                    let root = project.root.display().to_string();
+                    ide_gpui_shell::run_gutter::context_config_template(
+                        &pane_path.display().to_string(),
+                        &root,
+                        &target,
+                    )
                 };
                 let Some(config) = config else { return };
                 if *debug {
@@ -4935,6 +4940,7 @@ impl Shell {
             // Run/Debug popup at the press position, the npm menu's shape
             // over the same template resolution.
             EditorPaneEvent::RunTargetMenuRequested { kind, name, line, last, at } => {
+                let Ok(project) = ipc::host(cx).project(WindowRegistry::MAIN) else { return };
                 let pane_path = pane.read(cx).path().to_path_buf();
                 let target = ide_gpui_shell::run_gutter::RunTarget {
                     line: *line,
@@ -4955,9 +4961,12 @@ impl Shell {
                     shell.open_docker_gutter_menu(actions, *at, window, cx);
                     return;
                 }
-                let Some(config) =
-                    ide_gpui_shell::run_gutter::context_config_template(&pane_path.display().to_string(), &target)
-                else {
+                let root = project.root.display().to_string();
+                let Some(config) = ide_gpui_shell::run_gutter::context_config_template(
+                    &pane_path.display().to_string(),
+                    &root,
+                    &target,
+                ) else {
                     return;
                 };
                 let label = ide_gpui_shell::run_gutter::target_label(&target);
@@ -17233,9 +17242,10 @@ impl Shell {
         let path = pane.path().display().to_string();
         let text = pane.doc_text()?;
         let line = pane.cursor_position_for_dialog(cx).map(|(l, _)| l).unwrap_or(0);
-        let targets = ide_gpui_shell::run_gutter::detect_run_targets(&text, &path);
+        let root = ide_gpui_shell::analysis::root_of(&ipc::host(cx));
+        let targets = ide_gpui_shell::run_gutter::detect_run_targets(&text, &path, &root);
         let target = ide_gpui_shell::run_gutter::target_at(&targets, line)?;
-        ide_gpui_shell::run_gutter::context_config_template(&path, target)
+        ide_gpui_shell::run_gutter::context_config_template(&path, &root, target)
     }
 
     fn open_edit_configs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -27410,7 +27420,8 @@ impl Shell {
                     return;
                 }
                 let line = pane.read(cx).cursor_position_for_dialog(cx).map(|(l, _)| l as u32).unwrap_or(0);
-                let targets = ide_gpui_shell::run_gutter::detect_run_targets(&doc, &path.display().to_string());
+                let root = ide_gpui_shell::analysis::root_of(&ipc::host(cx));
+                let targets = ide_gpui_shell::run_gutter::detect_run_targets(&doc, &path.display().to_string(), &root);
                 let target = targets
                     .into_iter()
                     .find(|t| {
