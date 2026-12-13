@@ -200,14 +200,29 @@ port a feature whole must port the complete coherent part and report the
 rest as blocked. The db import lane carries that instruction explicitly
 because it maps a foreign IDE's format into the port's model.
 
+## Wave-36 merged (2026-12-13 00:55 UTC)
+
+Four lanes from a11ac5d07, all `--no-ff`, all clean prechecks:
+
+| Lane         | Commit      | What landed                                                                                                                                                                                                                                                                                           |
+| ------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| grid colours | `f40b982f5` | ports 7cbd61965: the db execution banner's ink takes the editor scheme's `fg_editor`, because its background is the editor wash. f7975431c proven NOT APPLICABLE (no TS selector re-filter exists in the port; output is already per-console with no filter). Proof: check/clippy/fmt 0, database 248 |
+| grid font    | `fcac265e9` | ports 5129c45c0: `grid_row_height` = `max(24, round(fontSize*1.6))`, formula identical to the origin, live via a `settingsChanged` watcher. Proof: check/clippy/fmt 0, database 249                                                                                                                   |
+| csv search   | `9b95eff2e` | ports aad1588d5 + f25ea998b + 1db5da346 (all one feature) as a find bar over the CSV table, reusing the shared `console_find` bar; per-file remembered search. Proof: check/clippy/fmt 0, csv 30/30, locale 48/9                                                                                      |
+| db import    | `5fec5f4df` | ports 122ddb349: `options/dataSources.xml` + `.local.xml` parsed with a hand-rolled XML reader (no new deps), mapped to the port's data source model, plus the tool-window flow. Proof: check/clippy/fmt 0, database 255/255                                                                          |
+
+Stated gaps, left as gaps by design: the shared find bar's Filter-rows
+checkbox and its Alt+C/W/X/F3 arms stay that bar's own gaps; the
+JetBrains importer covers the settings folder only, not `settings.zip`
+(no zip dep in this shell), and not a main-window action.
+
 ## Next steps (in order)
 
-1. Wave-36 lane reports -> verify -> serial `--no-ff` merges.
-2. Gate24 on the merged tree (runbook: ~/.jcode/scratch/w45/gate24-runbook.md;
-   two port-specific steps: `pnpm build` and the 124-vs-134 boot smoke).
-3. Needs a decision: `csv.worker.ts` large-file parsing, DataView
-   Aggregates surface, port-only `openidea-*` temp users.
-4. Standing gate lesson from this wave: `CI=1` cannot be used for
+1. Gate24 on the wave-36 tree, then push.
+2. Needs a decision: `csv.worker.ts` large-file parsing, DataView
+   Aggregates surface, port-only `openidea-*` temp users, and the
+   `settings.zip` half of the JetBrains import.
+3. Standing gate lesson from this wave: `CI=1` cannot be used for
    nextest here (it demands svnserve/dotnet), and the workspace suite
    has a load-dependent flake carousel that must be adjudicated by
    isolation, not counted.
