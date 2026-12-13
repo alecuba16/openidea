@@ -463,6 +463,40 @@ Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
 `5c8b88f76` fix the Tauri CodeMirror surfaces and have no GPUI counterpart
 (the shell's inlays are line-end only). Recorded, not silently dropped.
 
+## Wave-38 close (2026-12-13 10:15 UTC)
+
+The cargo-target feature of upstream `89521f312` needed two more pieces after
+the wave-37 half-port, both now in:
+
+- GPUI shell consumer (`9499d324d`, lane `gpui-w48-cargo-wiring`, three
+  commits): `641313c40` pins the missing behaviour with three tests that I
+  reproduced as failing at that commit (`FAILED. 21 passed; 3 failed`),
+  `d31948c20` ports `cargoDirTarget`/`cargoRoots`/`mainConfigFor` and the
+  metadata-driven marks, `e55c2138b` feeds the run-configuration snapshot and
+  wires the fs/roots invalidation plus the per-pane watch. Verifier
+  PASS-WITH-NOTES, whole crate 2368/0 and clippy clean.
+- Tauri webapp half (`e24211ddc`, lane `gpui-w38-cargots`, one commit):
+  `8c25c0632` ports the 13 TS files of the same upstream commit, including
+  `src/features/run/cargoTargets.ts` byte-identical to upstream. `pnpm
+  vitest run src/features/run/` 1747/0 against a 1736/0 baseline, typecheck,
+  lint, format and knip all 0.
+- One defect the verifier caught and I fixed myself in `2d3643948`: the fs
+  watcher ignored `FsChanged.modified`, while upstream watches
+  `created + modified + removed` for Cargo files, so editing an existing
+  `Cargo.toml` never refreshed the marks. `.rs` stays create/remove only, as
+  upstream has it.
+
+Parity notes that remain, all deliberate and recorded:
+
+- The shell gutter draws one icon per row where upstream lists every target a
+  file belongs to (`producers.test.ts` "offers Cargo targets from both
+  packages that own the same source file" has no shell equivalent: the shell
+  has no per-row multi-target picker).
+- The shell keeps its synthetic cargo run/test template where upstream returns
+  null (pre-existing simplification, kept to avoid breaking existing marks).
+- The Tauri half does get the full multi-target choice list, because that is
+  the webapp UI upstream built.
+
 ## Gate25 on wave-38 (2026-12-13 08:20 UTC)
 
 | Check                                              | Result                                          |
