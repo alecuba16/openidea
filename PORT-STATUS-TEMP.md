@@ -447,10 +447,17 @@ Open follow-ups this wave:
   pairing. Reversible via one constant, but whether the fork advertises it
   is a product call, not a porting one.
 
-- A shared Rust, not started: `894015ea5` history flush, `6c45f3bff`
-  rust-analyzer mise fallback, `06018f5e5` China relay, `c7c2f0717` reuse
-  live LSP. It waits on the cargo-target wiring lane releasing the cargo
-  slot.
+- A shared Rust, merged `c0176a686`: `91338d908` `894015ea5` history flush
+  window, `b0dc31ab3` `6c45f3bff` rust-analyzer mise fallback, `e85045611`
+  `06018f5e5` China relay, `e90968af2` `c7c2f0717` reuse a live server for
+  library sources. Verifier PASS-WITH-NOTES; the adaptations are the fork's
+  import style, the fork's `server_for` fallback (no
+  `java_workspace_folders` here) and the dropped `mobile/` files. On the
+  merged tree: 526 unit tests across `ide-workspace`/`ide-lsp`/`ide-pair`
+  and 283 `mock_server` integration tests, all green.
+  Two notes: the ported desktop-restart port-release wait sits inside a test
+  a pre-existing commit already `#[ignore]`d, so it never runs; and the relay
+  is a bare HTTPS IP added to every pairing's relay map via one `const`.
 
 Expected shell-side gaps the TS lanes cannot cover: `393f5edd1` and
 `5c8b88f76` fix the Tauri CodeMirror surfaces and have no GPUI counterpart
