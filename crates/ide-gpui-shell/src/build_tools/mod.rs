@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 pub mod execute;
 pub mod sbt;
+pub mod version_catalog;
 pub use execute::ExecutePopup;
 
 /// Phases under "Lifecycle" (IDEA's default list, ide-build maven.rs LIFECYCLE).
