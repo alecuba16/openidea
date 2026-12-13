@@ -247,9 +247,19 @@ Both red counts are load artifacts, and each was adjudicated by rerun:
 
 Boot smoke and flake arbitration close this gate; see below.
 
+**BOOT SMOKE GREEN at 308ee6752.** `cargo build -p ide-gpui-shell --release`
+exit 0 (29m49s, 317550560 bytes at 02:36). Launched in an empty temp dir under
+`timeout 12`: `EXIT=124`, 9-byte log (the exit line only, no panic). Log:
+~/.jcode/scratch/w46/bootsmoke-308ee6752.log. Note for future gates: the shell
+binary is `-p ide-gpui-shell` (bin name `openidea_rust`); `-p openidea` builds
+the Tauri app and produces no shell binary.
+
 ## Next steps (in order)
 
-1. Gate24 on the wave-36 tree, then push.
+1. Wave-37 five lanes in flight: vcs, build tools, editor/structure/CSV,
+   agents, plugins/run. Census of the 128 new upstream commits in
+   ~/.jcode/scratch/census20/census20.md, lane briefs in
+   ~/.jcode/scratch/w46/w37-briefs.md.
 2. Needs a decision: `csv.worker.ts` large-file parsing, DataView
    Aggregates surface, port-only `openidea-*` temp users, and the
    `settings.zip` half of the JetBrains import.
