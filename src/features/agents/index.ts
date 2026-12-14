@@ -154,7 +154,6 @@ export function activate(): () => void {
         if (phoneServes("agent_subscribe") || phoneServes("agent_subscribe_mobile")) await connect(signal);
       },
     }),
-    installReadAloud(),
     registerRunningAgentTasksProvider({
       running: activeAgentTasks,
       setAutoResumeOnce,

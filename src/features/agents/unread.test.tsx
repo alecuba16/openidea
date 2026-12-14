@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
@@ -155,8 +155,11 @@ it("keeps a prompt rewrite off the task list and status bar while awaiting the r
       </>,
     );
     expect(useAgents.getState().tasks.get("one")?.status).toBe("running");
-    expect(screen.getByText("two")).toBeVisible();
-    expect(screen.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
+    // The panel and the all-projects section both list this project's tasks, so the panel's
+    // own tree is what this asserts on.
+    const tree = within(screen.getByRole("tree", { name: "Agent tasks" }));
+    expect(tree.getByText("two")).toBeVisible();
+    expect(tree.queryByText("Rewrite the prompt")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "1 running" })).not.toBeInTheDocument();
   } finally {
     act(release);
