@@ -12,7 +12,7 @@ import { tx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { notifications, toolWindowService } from "@/workbench/contributions";
-import { useAgents } from "../store";
+import { useAgents, projectGeneration } from "../store";
 import { TOOL_WINDOW } from "../model";
 import { resolveAgentSettings } from "@/platform/agentSettings";
 import { useProject } from "@/platform/project";
@@ -57,6 +57,7 @@ async function switchToTaskProject(row: SwitcherTask): Promise<void> {
   // budget. A stale generation (another switch meanwhile) drops this silently; a load that
   // fails or never lands surfaces a retryable error: the project is already switched, so
   // clicking the task again only has to open the conversation.
+  const startedGeneration = projectGeneration();
   const taskKnown = new Promise<boolean>((resolve) => {
     const check = (s: { loaded: boolean; error: string | null; tasks: Map<string, AgentTask> }) => {
       if (s.tasks.has(row.task.id)) return true;
@@ -70,6 +71,13 @@ async function switchToTaskProject(row: SwitcherTask): Promise<void> {
       return;
     }
     const unsubscribe = useAgents.subscribe((s, prev) => {
+      // Another switch (or any project change) reset the store: this navigation is abandoned.
+      if (projectGeneration() !== startedGeneration) {
+        unsubscribe();
+        clearTimeout(timer);
+        resolve(false);
+        return;
+      }
       const outcome = check(s);
       if (outcome === null || outcome === check(prev)) return;
       unsubscribe();
@@ -81,6 +89,7 @@ async function switchToTaskProject(row: SwitcherTask): Promise<void> {
       resolve(false);
     }, 30000);
   });
+  if (projectGeneration() !== startedGeneration) return;
   if (await taskKnown) void executeAction("agents.openTask", row.task.id);
   else
     notifications().notify({

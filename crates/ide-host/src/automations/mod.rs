@@ -282,7 +282,7 @@ impl AutomationService {
         });
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self, reason: ide_agent::AgentShutdownReason) {
         self.shutdown.cancel();
         self.notify.notify_waiters();
         self.owner.stop(&self.dir);
@@ -297,7 +297,7 @@ impl AutomationService {
                 continue;
             }
             seen.push(Arc::as_ptr(&mgr));
-            mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
+            mgr.shutdown_with(reason);
         }
         if let Some(file) = self.lease_file.lock().take() {
             let _ = file.unlock();
@@ -2972,13 +2972,22 @@ impl AutomationService {
 
     /// A project closed: every cross-project subscription that knew the manager hears
     /// `Unsubscribed` for the root on its own sink, and the manager leaves the sets that no
-    /// longer reference it. A shared owner-root manager (another window's worktree project
-    /// still uses it) stays subscribed, so its live task events keep flowing instead of the
-    /// sink dying with the project that happened to close. Sinks run after the lock is released.
-    pub fn project_closed_for_all(&self, root: &Path, agents: &Arc<AgentManager>) {
+    /// longer reference it. A shared owner-root manager stays subscribed only while another
+    /// open project still uses it (another window on a worktree of the same owner root), so
+    /// its live task events keep flowing; when the last one closes, the subscription's sink
+    /// detaches from it like any other manager. Sinks run after the lock is released.
+    pub fn project_closed_for_all(&self, host: &Host, root: &Path, agents: &Arc<AgentManager>) {
         let root_str = canonical(root).to_string_lossy().into_owned();
-        let shared = self.is_shared_owner_manager(root, agents);
+        // The closing project is already out of `host.projects()`, so this counts only the
+        // other open projects (a worktree window, say) that share this manager.
+        let in_registry = self.is_shared_owner_manager(root, agents);
+        let still_used = host.projects().iter().any(|p| !p.light && Arc::ptr_eq(&p.agents, agents));
+        let shared = in_registry && still_used;
         let mut deliver: Vec<ide_agent::AgentSink> = Vec::new();
+        // The shared manager outlives this project as long as it sits in the shared registry
+        // (the shutdown path leaves registry members alive), so its registered sinks must be
+        // detached here; a manager about to be shut down detaches its own sinks.
+        let mut detach: Vec<String> = Vec::new();
         {
             let mut all = self.all_subscriptions.lock();
             for sub in all.values_mut() {
@@ -2988,11 +2997,17 @@ impl AutomationService {
                     }
                     deliver.push(sub.sink.clone());
                     sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+                    if in_registry {
+                        detach.push(sub.sub_key.clone());
+                    }
                 }
             }
         }
         for sink in deliver {
             sink(ide_agent::AgentEvent::Unsubscribed { root: root_str.clone() });
+        }
+        for sub_key in detach {
+            agents.detach_sink(&sub_key);
         }
     }
 

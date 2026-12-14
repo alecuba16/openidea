@@ -184,3 +184,76 @@ async fn closing_the_subscribing_window_detaches_its_cross_project_subscription(
         "no events from any project after the subscribing window closed"
     );
 }
+
+fn unsubscribed_roots(events: &Received) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Unsubscribed { root } => Some(root.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_the_last_window_on_a_shared_manager_detaches_the_subscription() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "init"]] {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?}");
+    }
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("owner", &root).unwrap();
+    // A worktree task shares the owner project's manager, and a project opened on the
+    // worktree uses the same manager through the shared-owner registry.
+    let task = NewAgentTask {
+        project_root: None,
+        prompt: AgentPrompt {
+            target_provider: None,
+            target_config: Vec::new(),
+            text: "worktree task".to_owned(),
+            files: Vec::new(),
+            images: Vec::new(),
+        },
+        provider: "claude".to_owned(),
+        config: Vec::new(),
+        isolation: Isolation::Worktree,
+        base: None,
+        worktree_path: None,
+        mcp_overrides: Default::default(),
+        skill_overrides: Default::default(),
+        memory_overrides: None,
+        swarm: false,
+        idle: true,
+        ephemeral: false,
+    };
+    let task = ops::agent::agent_create(&host, "owner", task).await.unwrap();
+    host.open_project("wt", &task.cwd).unwrap();
+    let shared = Arc::ptr_eq(&host.project("owner").unwrap().agents, &host.project("wt").unwrap().agents);
+    assert!(shared, "the worktree project shares the owner project's manager");
+
+    let (received, _snapshot) = subscribe(&host, "panel");
+    // While another project still uses the shared manager, closing one announces nothing
+    // for it: the events keep flowing.
+    host.close_project("wt");
+    assert_eq!(unsubscribed_roots(&received).len(), 0, "the shared manager stays subscribed");
+
+    // The last project on the shared manager closes: the root is announced and the
+    // subscription's sink no longer receives its events.
+    host.close_project("owner");
+    let roots = unsubscribed_roots(&received);
+    assert_eq!(roots.len(), 1, "the last project on the shared manager is announced");
+    assert!(roots[0].contains("repo"), "announced root is the owner root: {roots:?}");
+}

@@ -39,7 +39,7 @@ import { defaultTaskProject } from "./project";
 import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { editorContext } from "./composerContext";
 import { editorService, notifications, notifyTabTitlesChanged, toolWindowService } from "@/workbench/contributions";
-import { tx } from "@/platform/i18n";
+import { t, tx } from "@/platform/i18n";
 import { confirm, showError } from "@/workbench/messages";
 import {
   approvalDefaults,
@@ -524,6 +524,13 @@ export function markVisible(task: string): () => void {
 }
 
 let generation = 0;
+
+/** The current project's subscription generation: every `disconnect`/`connect` pair bumps
+ * it, so an in-flight wait can tell that its project's store was reset meanwhile. */
+export function projectGeneration(): number {
+  return generation;
+}
+
 let draftGeneration = 0;
 const modelFlights = new Map<string, { launch: string; generation: number; draftGeneration: number | null }>();
 
@@ -1784,6 +1791,36 @@ export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
   // Two or more carried targets are a comparison: dispatch it like Compare Models does.
   if ((spec.compareTargets?.length ?? 0) >= 2) {
     const started = generation;
+    // The same overrides and choice resolution a local Compare start applies: the carried
+    // draft is only the spec, so it seeds a synthetic draft `buildTargetRequest` maps from
+    // (it replaces `provider`/`config` with each slot's own).
+    const carriedDraft: Draft = {
+      provider: "",
+      config: {},
+      isolation: spec.isolation,
+      base: null,
+      mcpOverrides: spec.mcpOverrides,
+      skillOverrides: spec.skillOverrides,
+      memoryOverrides: spec.memoryOverrides ?? undefined,
+    };
+    const builtTargets: NewAgentBatchTarget[] = [];
+    // A slot whose model choice this window no longer offers refuses to start; say so rather
+    // than returning silently, the carried prompt stays in the home composer either way.
+    for (const slot of spec.compareTargets ?? []) {
+      const req = buildTargetRequest(slot.provider, slot.config, carriedDraft);
+      if (!req) {
+        notifications().notify({ level: "error", title: t("app.window.compareSlotUnavailable") });
+        return;
+      }
+      builtTargets.push(req);
+    }
+    const builtJudge = spec.compareJudge
+      ? buildTargetRequest(spec.compareJudge.provider, spec.compareJudge.config, carriedDraft)
+      : null;
+    if (builtJudge === null && spec.compareJudge) {
+      notifications().notify({ level: "error", title: t("app.window.compareJudgeUnavailable") });
+      return;
+    }
     try {
       const created = await call(
         commands.agentCreateBatch({
@@ -1791,16 +1828,8 @@ export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
           prompt: spec.prompt,
           isolation: spec.isolation,
           base: spec.isolation === "worktree" ? spec.base : null,
-          targets: (spec.compareTargets ?? []).map((slot) => ({
-            provider: slot.provider,
-            config: Object.entries(slot.config).map(([id, value]) => ({ id, value })),
-          })),
-          judge: spec.compareJudge
-            ? {
-                provider: spec.compareJudge.provider,
-                config: Object.entries(spec.compareJudge.config).map(([id, value]) => ({ id, value })),
-              }
-            : null,
+          targets: builtTargets,
+          judge: builtJudge,
           idle: spec.idle,
         }),
       );
@@ -1812,10 +1841,17 @@ export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
         }
         return { tasks: next };
       });
-      if (created.tasks.length > 1 || spec.compareJudge) {
+      if (created.tasks.length > 1 || builtJudge) {
         openComparison(created.batchId, { title: created.tasks[0]?.title });
       } else if (created.tasks[0]) {
         openTask(created.tasks[0].id);
+      }
+      if (created.failures.length > 0) {
+        notifications().notify({
+          level: "warning",
+          title: tx("Some comparison attempts could not start"),
+          body: created.failures.map((f) => `${f.provider}: ${f.error}`).join("\n"),
+        });
       }
     } catch (e) {
       if (generation === started) throw e;

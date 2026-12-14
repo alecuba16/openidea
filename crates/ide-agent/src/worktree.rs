@@ -399,9 +399,21 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
         return Ok(None);
     }
     let project_root = match marker.project_root {
-        // A stored project root must lie inside the recorded repository; a forged one
-        // naming an unrelated directory must not redirect the task store.
-        Some(p) if repo_member(&p, &marker.repo_root) => p,
+        // A stored project root must belong to the recorded repository: a forged one naming
+        // a sibling repository (or any checkout sharing only a path prefix) must not redirect
+        // the task store. Path membership is not enough, so the git metadata of the directory
+        // the marker names is matched against the owner repository's, the same way the
+        // worktree's own metadata was above.
+        Some(p) => {
+            let member = Repo::discover(&p).ok().flatten().and_then(|proj_repo| {
+                let Ok([git, common]) = proj_repo.metadata_dirs() else { return None };
+                member_of(&git).or_else(|| member_of(&common))
+            });
+            if member.is_none() {
+                return Ok(None);
+            }
+            p
+        }
         _ => marker.repo_root.clone(),
     };
     let branch = repo.head().ok().and_then(|(b, _)| b);
@@ -412,14 +424,6 @@ pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
         project_root,
         branch,
     }))
-}
-
-/// Whether `path` is the repository root `repo_root` or inside it (both canonicalized).
-fn repo_member(path: &Path, repo_root: &Path) -> bool {
-    match (dunce::canonicalize(path), dunce::canonicalize(repo_root)) {
-        (Ok(p), Ok(r)) => p == r || p.starts_with(&r),
-        _ => false,
-    }
 }
 
 /// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
@@ -2448,6 +2452,21 @@ pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> I
     }
 }
 
+/// Whether `rel` existed as the turn `start` began, without reading its content: files a
+/// summary cannot afford to diff still need the right `Added` / `Modified` kind.
+fn existed_at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart) -> IdeResult<bool> {
+    match start.before.get(rel) {
+        Some(stamp) => Ok(stamp.is_some()),
+        None => {
+            let path = at.base.join(rel);
+            match at.owner(&path).and_then(|repo| Some((repo, at.head_then(start, repo)?))) {
+                Some((repo, head)) => Ok(repo.file_mode_at(&path, Some(head)).is_ok_and(|m| m.is_some())),
+                None => Ok(false),
+            }
+        }
+    }
+}
+
 /// Added and removed lines from `old` to `new`; none for binary content. Files above
 /// [`MAX_SUMMARY_BYTES`] skip the count: an unbounded diff of a huge generated file would
 /// delay the turn's completion for numbers nobody asked for.
@@ -2535,7 +2554,9 @@ pub(crate) fn turn_changes(
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
     let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
-    let mut out = compare_turn(&at.base, changed, |rel| at_turn_start(&at, rel, start, dir));
+    let mut out = compare_turn(&at.base, changed, |rel| at_turn_start(&at, rel, start, dir), |rel| {
+        existed_at_turn_start(&at, rel, start).unwrap_or(true)
+    });
     if at.nested {
         for change in &mut out {
             change.repo = at.owner(&change.path.0).map(|r| IpcPath(r.root().to_path_buf()));
@@ -2545,22 +2566,29 @@ pub(crate) fn turn_changes(
 }
 
 /// The files among `changed`, named from `base`, that differ from what `then` says they were.
+/// `existed` answers, for files whose start snapshot was skipped as too large, whether they
+/// already existed at the turn's start; `then` returns `Err` for them so they list as `Modified`.
 pub(crate) fn compare_turn(
     base: &Path,
     changed: &BTreeSet<String>,
     then: impl Fn(&str) -> IdeResult<Option<Entry>>,
+    existed: impl Fn(&str) -> bool,
 ) -> Vec<AgentChange> {
     let mut out = Vec::new();
     for rel in changed {
         let path = base.join(rel);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let Some(now) = on_disk(&path, rel) else { continue };
-        // The start snapshot is only read for files a summary can afford to diff.
-        let then = if now.as_ref().is_some_and(|e| e.bytes.len() > MAX_SUMMARY_BYTES) {
-            None
+        // The start snapshot is only read for files a summary can afford to diff; a larger
+        // file keeps an existence-only baseline so it is still `Modified`, not mistaken for
+        // `Added` when it already existed at the turn's start.
+        let large = now.as_ref().is_some_and(|e| e.bytes.len() > MAX_SUMMARY_BYTES);
+        let (was_there, then_entry) = if large {
+            (existed(rel), None)
         } else {
             match then(rel) {
-                Ok(t) => t,
+                Ok(None) => (false, None),
+                Ok(t) => (true, t),
                 Err(_) => {
                     out.push(AgentChange {
                         rel_path: rel.clone(),
@@ -2575,15 +2603,17 @@ pub(crate) fn compare_turn(
                 }
             }
         };
-        if then == now {
+        if then_entry == now {
             continue;
         }
-        let kind = match (&then, &now) {
-            (None, _) => ChangeKind::Added,
-            (_, None) => ChangeKind::Deleted,
-            _ => ChangeKind::Modified,
+        let kind = if !was_there {
+            ChangeKind::Added
+        } else if now.is_none() {
+            ChangeKind::Deleted
+        } else {
+            ChangeKind::Modified
         };
-        let (old, new) = (then.as_ref(), now.as_ref());
+        let (old, new) = (then_entry.as_ref(), now.as_ref());
         let (added, removed) = line_stats(old.map(|e| e.bytes.as_slice()), new.map(|e| e.bytes.as_slice()));
         out.push(AgentChange {
             rel_path: rel.clone(),
@@ -2871,6 +2901,62 @@ mod tests {
         std::fs::write(git_dir.join("openidea-worktree.json"), "{}").unwrap();
         assert!(ownership_of(&repo).unwrap().is_none(), "main repo dir shares common dir");
         let _ = common_dir;
+    }
+
+    #[test]
+    fn ownership_of_rejects_a_project_root_outside_the_owner_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let worktrees = tmp.path().join("wt");
+        let created = create_for_task(&repo, &worktrees, "task-1", "Fix Lexer", None).unwrap();
+        let git_dir = Repo::discover(&created.cwd).unwrap().unwrap().metadata_dirs().unwrap()[0].clone();
+
+        let write_marker = |project_root: Option<PathBuf>| {
+            std::fs::write(
+                git_dir.join("openidea-worktree.json"),
+                serde_json::json!({
+                    "owner": "openidea-agent",
+                    "taskId": "task-1",
+                    "worktreeRoot": dunce::canonicalize(&created.cwd).unwrap(),
+                    "repoRoot": dunce::canonicalize(&repo).unwrap(),
+                    "projectRoot": project_root,
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        // The recorded subfolder is accepted: it is inside the owner repository.
+        let sub = repo.join("packages").join("app");
+        std::fs::create_dir_all(&sub).unwrap();
+        write_marker(Some(sub.clone()));
+        let owned = ownership_of(&created.cwd).unwrap().expect("subfolder project root accepted");
+        assert_eq!(owned.project_root, sub);
+
+        // A nested repository inside the recorded repository is rejected: the path-prefix
+        // check used to accept it, but its git metadata belongs to another repository, so a
+        // forged marker could redirect the task store to it.
+        let nested = repo.join("nested-repo");
+        std::fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        write_marker(Some(nested));
+        assert!(
+            ownership_of(&created.cwd).unwrap().is_none(),
+            "project root naming a nested repository inside the owner is ignored"
+        );
+
+        // A directory outside the owner repository has no git metadata linking it to the
+        // owner, so it is rejected (the old prefix check already refused it).
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        write_marker(Some(plain));
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "project root without git metadata is ignored");
     }
 
     #[cfg(windows)]

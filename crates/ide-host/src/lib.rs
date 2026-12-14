@@ -679,7 +679,7 @@ impl Host {
         if !project.light {
             // While the manager's sinks (each cross-project subscription's stream) are still
             // attached: the `Unsubscribed` event for this root reaches every subscribed window.
-            self.automations.project_closed_for_all(&project.root, &project.agents);
+            self.automations.project_closed_for_all(self, &project.root, &project.agents);
         }
         let shared_with_other_window = self.automations.is_shared_owner_manager(&project.root, &project.agents);
         let shutdown_agents = if !project.light && shared_with_other_window {
@@ -869,7 +869,7 @@ impl Host {
     }
 
     pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
-        self.automations.stop();
+        self.automations.stop(agent_reason);
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {
