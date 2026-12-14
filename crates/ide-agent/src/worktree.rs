@@ -2554,9 +2554,12 @@ pub(crate) fn turn_changes(
     changed: &BTreeSet<String>,
 ) -> IdeResult<Vec<AgentChange>> {
     let Some(at) = TurnRepos::of(cwd)? else { return Ok(Vec::new()) };
-    let mut out = compare_turn(&at.base, changed, |rel| at_turn_start(&at, rel, start, dir), |rel| {
-        existed_at_turn_start(&at, rel, start).unwrap_or(true)
-    });
+    let mut out = compare_turn(
+        &at.base,
+        changed,
+        |rel| at_turn_start(&at, rel, start, dir),
+        |rel| existed_at_turn_start(&at, rel, start).unwrap_or(true),
+    );
     if at.nested {
         for change in &mut out {
             change.repo = at.owner(&change.path.0).map(|r| IpcPath(r.root().to_path_buf()));

@@ -45,6 +45,7 @@ async fn idle_task(host: &Arc<Host>, window: &str, title: &str) -> ide_agent::Ag
             swarm: false,
             idle: true,
             ephemeral: false,
+            prompt_optimization: false,
         },
     )
     .await
@@ -238,6 +239,7 @@ async fn closing_the_last_window_on_a_shared_manager_detaches_the_subscription()
         swarm: false,
         idle: true,
         ephemeral: false,
+        prompt_optimization: false,
     };
     let task = ops::agent::agent_create(&host, "owner", task).await.unwrap();
     host.open_project("wt", &task.cwd).unwrap();
@@ -245,15 +247,23 @@ async fn closing_the_last_window_on_a_shared_manager_detaches_the_subscription()
     assert!(shared, "the worktree project shares the owner project's manager");
 
     let (received, _snapshot) = subscribe(&host, "panel");
-    // While another project still uses the shared manager, closing one announces nothing
-    // for it: the events keep flowing.
+    // While another project still uses the shared manager, closing one still announces its
+    // root, so a view stops showing a project that is gone; the manager itself stays attached,
+    // so the tasks of the project still open keep flowing.
     host.close_project("wt");
-    assert_eq!(unsubscribed_roots(&received).len(), 0, "the shared manager stays subscribed");
+    let closed = unsubscribed_roots(&received);
+    assert_eq!(closed.len(), 1, "closing a project on a shared manager announces its root");
+    assert!(closed[0].contains("worktrees"), "announced root is the worktree: {closed:?}");
+    let later = idle_task(&host, "owner", "a task after the worktree closed").await;
+    assert!(
+        task_events_for(&received, &later.id) > 0,
+        "the shared manager stays attached, so the tasks of the open project keep flowing"
+    );
 
     // The last project on the shared manager closes: the root is announced and the
     // subscription's sink no longer receives its events.
     host.close_project("owner");
     let roots = unsubscribed_roots(&received);
-    assert_eq!(roots.len(), 1, "the last project on the shared manager is announced");
-    assert!(roots[0].contains("repo"), "announced root is the owner root: {roots:?}");
+    assert_eq!(roots.len(), 2, "the last project on the shared manager is announced too");
+    assert!(roots[1].contains("repo"), "announced root is the owner root: {roots:?}");
 }

@@ -2971,11 +2971,12 @@ impl AutomationService {
     }
 
     /// A project closed: every cross-project subscription that knew the manager hears
-    /// `Unsubscribed` for the root on its own sink, and the manager leaves the sets that no
-    /// longer reference it. A shared owner-root manager stays subscribed only while another
-    /// open project still uses it (another window on a worktree of the same owner root), so
-    /// its live task events keep flowing; when the last one closes, the subscription's sink
-    /// detaches from it like any other manager. Sinks run after the lock is released.
+    /// `Unsubscribed` for the closed root on its own sink, whether or not the manager stays
+    /// attached. A shared owner-root manager keeps its live task events flowing while another
+    /// open project still uses it (another window on a worktree of the same owner root), so it
+    /// leaves the subscriptions' sets only when the last one closes: a view that dropped the
+    /// root would otherwise stop hearing tasks that are still running. Sinks run after the
+    /// lock is released.
     pub fn project_closed_for_all(&self, host: &Host, root: &Path, agents: &Arc<AgentManager>) {
         let root_str = canonical(root).to_string_lossy().into_owned();
         // The closing project is already out of `host.projects()`, so this counts only the
@@ -2992,13 +2993,14 @@ impl AutomationService {
             let mut all = self.all_subscriptions.lock();
             for sub in all.values_mut() {
                 if sub.managers.iter().any(|m| Arc::ptr_eq(m, agents)) {
-                    if shared {
-                        continue;
-                    }
+                    // Every subscriber drops the closed root, shared manager or not: the
+                    // announcement and the set update are one operation.
                     deliver.push(sub.sink.clone());
-                    sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
-                    if in_registry {
-                        detach.push(sub.sub_key.clone());
+                    if !shared {
+                        sub.managers.retain(|m| !Arc::ptr_eq(m, agents));
+                        if in_registry {
+                            detach.push(sub.sub_key.clone());
+                        }
                     }
                 }
             }

@@ -47,7 +47,12 @@ Implementation sketch (backend, `ide-host`):
 1. `worktree.rs`: expose `pub fn ownership_of(cwd: &Path) -> IdeResult<Option<OwnedWorktree>>` reading the marker from the worktree's git metadata dir. Pure fs + `Repo::discover`, no manager state.
 2. `automations/mod.rs`: `take_or_build_project_agents` gains an owner resolution: if `ownership_of(root)` names an owner root, look up `self.headless_agents` / an `owner_agents: Mutex<HashMap<PathBuf, Arc<AgentManager>>>` registry for the canonical owner root and return that manager instead of building one; else fall back to normal construction (the owner project may not be open; its manager is built lazily on first worktree-window open and cached by root).
 3. The worktree window's `Project` keeps its own root (explorer/git/run scope to the worktree), but its `agents` field points at the shared manager. Hooks already read `project_root` from `AgentPaths` at manager construction; a shared manager keeps the owner's root, which is what prompts/changes want (`AgentTask.cwd` carries the worktree path already).
-4. Trust: owned agent worktrees are auto-trusted via the ownership marker (the owner root is trusted when the task ran; the marker is in the worktree's private git dir, attacker-controlled roots cannot forge it since a fresh `git worktree` has no marker).
+4. Trust: owning a worktree grants no trust of its own. `ownership_of` reads the marker, then checks
+   every field it carries against real git metadata: `repo_root` must be the worktree's own common
+   dir owner, `worktree_root` must match the discovered root, and `project_root` must name a
+   directory whose git metadata belongs to that owner repository. A marker that fails any check
+   yields `None`, so a forged one selects no manager and unlocks nothing (asserted by
+   `a_forged_marker_does_not_attach_another_projects_agent_manager`).
 
 Detail handled in implementation: `take_or_build_project_agents` may run while the owner project is not open anywhere. The registry keyed by canonical owner root constructs the owner manager eagerly in that case (tasks persist under the owner's `project_key`, so both windows converge on the same task files), and does not require the owner project window to be open.
 

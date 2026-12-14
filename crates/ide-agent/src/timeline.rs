@@ -1060,6 +1060,7 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
         });

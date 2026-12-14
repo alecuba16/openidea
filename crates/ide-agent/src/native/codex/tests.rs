@@ -293,7 +293,7 @@ fn enterprise_requirements_hide_forbidden_modes() {
     s.fit_mode(&enterprise);
     assert_eq!(s.mode, Mode::Auto, "a forbidden mode falls back to the closest allowed one");
     let options = config_options_allowed(&models, &s, Some(&enterprise));
-    assert_eq!(modes_of(&options), ["read-only", "ask", "auto"], "Full Access is hidden");
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review"], "Full Access is hidden");
     assert_eq!(options.as_array().unwrap().iter().find(|o| o["id"] == MODE).unwrap()["currentValue"], "auto");
 }
 
@@ -314,7 +314,7 @@ fn missing_or_null_requirements_leave_modes_unrestricted() {
         s.fit_mode(&r);
         assert_eq!(s.mode, Mode::FullAccess, "{reply}");
         let options = config_options_allowed(&models, &s, Some(&r));
-        assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "full-access"], "{reply}");
+        assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review", "full-access"], "{reply}");
         assert!(!s.set_allowed(&models, MODE, "full-access", Some(&r)).is_err(), "{reply}");
     }
 }
@@ -345,7 +345,7 @@ fn an_allowed_set_without_modes_keeps_the_picker_full() {
     s.fit_mode(&none);
     assert_eq!(s.mode, Mode::Auto, "nothing allowed keeps the current mode");
     let options = config_options_allowed(&models, &s, Some(&none));
-    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "full-access"]);
+    assert_eq!(modes_of(&options), ["read-only", "ask", "auto", "auto-review", "full-access"]);
     // Unknown wire values are ignored: only modes named by the lists are offered.
     let unknown = Requirements::of(&json!({"requirements": {
         "allowedSandboxModes": ["read-only", "made-up"],
@@ -1822,7 +1822,7 @@ fn status_names_the_reviewer_codex_is_told_about() {
     // An app-server that never reported a reviewer is told none, and keeps its own default.
     assert!(!status(&thread(None)).contains("Reviewer"));
     let mut review = thread(None);
-    review.set(&models, MODE, "auto-review").unwrap();
+    review.set_allowed(&models, MODE, "auto-review", None).unwrap();
     assert!(status(&review).contains("**Reviewer:** auto_review"));
 }
 

@@ -208,15 +208,6 @@ export const commands = {
 	pinned: string[],
 	order: { [key in string]: string[] },
 } | null) => typedError<[boolean, number, AgentTaskOrganization], IdeError>(__TAURI_INVOKE("agent_organize", { root, revision, organization })),
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**  Reads or updates the project's pins, groups and manual task order. */
-	agentOrganize: (root: IpcPath, revision: number, organization: {
-	groups: AgentTaskGroup[],
-	groupOf: { [key in string]: string },
-	pinned: string[],
-	order: { [key in string]: string[] },
-} | null) => typedError<[boolean, number, AgentTaskOrganization], IdeError>(__TAURI_INVOKE("agent_organize", { root, revision, organization })),
 	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
 	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
 	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
@@ -422,6 +413,8 @@ export const commands = {
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
 	/**  Stops the events of a window that closed. */
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
+	/**  Stops a window's cross-project agent events (its view closed, or the window did). */
+	agentUnsubscribeAll: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe_all", { subscriber })),
 	/**
 	 *  Returns the cross-task workspace observability rollup (Dead-Weight Context Report,
 	 *  Reliability & Latency Hotspots, and Unified Plugin Impact).
@@ -429,9 +422,6 @@ export const commands = {
 	 *  `updated_ms` and the live `catalog_fingerprint` match, snapshotting only stale tasks.
 	 */
 	agentWorkspaceObservability: (filter: WorkspaceObservabilityFilter_Deserialize) => typedError<WorkspaceObservabilityReport_Serialize, IdeError>(__TAURI_INVOKE("agent_workspace_observability", { filter })),
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**  Stops a window's cross-project agent events (its view closed, or the window did). */
-	agentUnsubscribeAll: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe_all", { subscriber })),
 	/**  Locate Duplicates over the files of `scope`. */
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**
@@ -486,18 +476,6 @@ export const commands = {
 	 *  confirmed, when the installed app's signature or version blocks the install.
 	 */
 	androidUninstall: (serial: string, applicationId: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_uninstall", { serial, applicationId })),
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**
-	 *  The Android modules of the last Gradle sync with their build variants, for the Build Variant
-	 *  chooser and the Android run / test configurations. Reading the sync's cache runs nothing.
-	 */
-	androidModules: () => typedError<AndroidModule[], IdeError>(__TAURI_INVOKE("android_modules")),
-	/**
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
-	 *  The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
-	 *  Only reads files.
-	 */
-	androidSdkStatus: () => typedError<AndroidSdkStatus, IdeError>(__TAURI_INVOKE("android_sdk_status")),
 	appBuildInfo: () => __TAURI_INVOKE<BuildInfo>("app_build_info"),
 	/**  A window vetoed the quit (user cancelled its unsaved-changes prompt). */
 	appCancelQuit: () => __TAURI_INVOKE<void>("app_cancel_quit"),
@@ -1171,27 +1149,6 @@ export const commands = {
 	 *  View Undo.
 	 */
 	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**
-	 *  Moves an item to the Trash; `permanently` skips it. Without a Trash the item stays and the error
-	 *  carries `ErrorData::TrashUnavailable`. Moving to the trash can take a while (large trees): kept
-	 *  off the main thread.
-	 */
-	fsDelete: (path: string, permanently: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path, permanently })),
-	/**
-	 *  Moves an item to the Trash (`permanently`: deletes it) and returns the snapshot for Project
-	 *  View Undo.
-	 */
-	fsDeleteWithUndo: (path: string, permanently: boolean | null) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path, permanently })),
-	/**  Moving to the trash can take a while (large trees): kept off the main thread. */
-	fsDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path })),
-	/**  Moves an item to the Trash and returns the snapshot for Project View Undo. */
-	fsDeleteWithUndo: (path: string) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path })),
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**  Moving to the trash can take a while (large trees): kept off the main thread. */
-	fsDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_delete", { path })),
-	/**  Moves an item to the Trash and returns the snapshot for Project View Undo. */
-	fsDeleteWithUndo: (path: string) => typedError<DeletionUndo, IdeError>(__TAURI_INVOKE("fs_delete_with_undo", { path })),
 	fsEntryKind: (path: string) => typedError<EntryKind, IdeError>(__TAURI_INVOKE("fs_entry_kind", { path })),
 	/**  Whether this host, where the window's file commands run, has a Trash for [`fs_delete`]. */
 	fsHasTrash: () => __TAURI_INVOKE<boolean>("fs_has_trash"),
@@ -3186,6 +3143,8 @@ export const commands = {
 	vcsApplyProjectPatch: (base: string, patch: string, paths: string[] | null) => typedError<ProjectPatchOutcome, IdeError>(__TAURI_INVOKE("vcs_apply_project_patch", { base, patch, paths })),
 	/**  Creates a changelist of the working copy at `repo`; returns its id. */
 	vcsBackendChangelistCreate: (repo: string | null, name: string, comment: string) => typedError<string, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_create", { repo, name, comment })),
+	vcsBackendChangelistDelete: (repo: string | null, id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_delete", { repo, id })),
+	vcsBackendChangelistEdit: (repo: string | null, id: string, name: string, comment: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_edit", { repo, id, name, comment })),
 	/**  Moves `paths` to changelist `id` of the working copy each belongs to. */
 	vcsBackendChangelistMove: (paths: string[], id: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_backend_changelist_move", { paths, id })),
 	/**
@@ -4296,20 +4255,18 @@ recovery?: InterruptionReason | null;
 /**  One-based automatic retry number for this continuation. */
 retryAttempt?: number | null; 
 /**  Token counts reported for the turn this message started, when available. */
-turnTokens?: AgentTokens | null } | { type: "agent"; text: string } | 
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-retryAttempt?: number | null } | { type: "agent"; text: string } | 
+turnTokens?: AgentTokens | null; 
 /**
  *  What the turn this message started changed; recorded when it ended, `None` when
  *  it touched no files (and in tasks saved before this was kept).
  */
-turnSummary?: AgentTurnSummary | null }) & { activity?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; reply?: never; severity?: never; startedMs?: never; status?: never; title?: never; tools?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | 
+turnSummary?: AgentTurnSummary | null }) & { activity?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; reply?: never; severity?: never; startedMs?: never; status?: never; title?: never; tools?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 ({ type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
-chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "thought"; text: string; 
+chosen: string | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "thought"; text: string; 
 /**  When the reasoning started (ms since the epoch); `None` in tasks saved before. */
-startedMs?: number | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | ({ type: "tool"; id: string; title: string; 
+startedMs?: number | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "tool"; id: string; title: string; 
 /**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
 kind: string; status: AgentToolStatus; locations: IpcPath[]; 
 /**  Images returned by the tool, kept separately from its truncated text. */
@@ -4323,10 +4280,7 @@ command?: string | null;
 /**  The purpose the agent supplied for this command. */
 description?: string | null; 
 /**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
-attribution?: AgentToolAttribution | null } | { type: "plan"; items: AgentPlanItem[] } | 
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-description?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
-description?: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; meta?: never; options?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never } | 
+attribution?: AgentToolAttribution | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; meta?: never; options?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 ({ type: "subagent"; 
 /**  The subagent's session id. */
@@ -4342,9 +4296,9 @@ activity: string | null; startedMs: number | null;
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
-cancellable: boolean }) & { attachments?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; turnSummary?: never } | 
+cancellable: boolean }) & { attachments?: never; attribution?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A message between sessions in a subagent's conversation: its task (`incoming`) or its report. */
-({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | ({ type: "permission"; id: number; title: string; 
+({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "permission"; id: number; title: string; 
 /**
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
@@ -4361,13 +4315,13 @@ questions?: AgentQuestion[];
  */
 form?: AgentForm | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | 
+chosen: string | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  An informational notice from the agent (ACP `notice` update), shown as a muted row. */
 ({ type: "notice"; title: string; description: string; 
 /**  `info` today; `warning`/`error` if an agent sends them. */
 severity: string; 
 /**  Extension payloads the agent attached (e.g. jcode's cache and memory notices). */
-meta?: unknown | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never };
+meta?: unknown | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never };
 
 /**  One item of a task's conversation. */
 export type AgentEntry_Serialize = ({ type: "user"; text: string; 
@@ -4385,17 +4339,19 @@ steered: boolean;
 recovery: InterruptionReason | null; 
 /**  One-based automatic retry number for this continuation. */
 retryAttempt: number | null; 
+/**  Token counts reported for the turn this message started, when available. */
+turnTokens: AgentTokens | null; 
 /**
  *  What the turn this message started changed; recorded when it ended, `None` when
  *  it touched no files (and in tasks saved before this was kept).
  */
-turnSummary?: AgentTurnSummary | null }) & { activity?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; reply?: never; severity?: never; startedMs?: never; status?: never; title?: never; tools?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | 
+turnSummary?: AgentTurnSummary | null }) & { activity?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; endedMs?: never; error?: never; form?: never; id?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; reply?: never; severity?: never; startedMs?: never; status?: never; title?: never; tools?: never } | ({ type: "agent"; text: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 ({ type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
-chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "thought"; text: string; 
+chosen: string | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "thought"; text: string; 
 /**  When the reasoning started (ms since the epoch); `None` in tasks saved before. */
-startedMs: number | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | ({ type: "tool"; id: string; title: string; 
+startedMs: number | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "tool"; id: string; title: string; 
 /**  ACP tool kind: `read`, `edit`, `execute`, `search`, `fetch`, `think`… */
 kind: string; status: AgentToolStatus; locations: IpcPath[]; 
 /**  Images returned by the tool, kept separately from its truncated text. */
@@ -4407,7 +4363,9 @@ startedMs: number | null; endedMs: number | null;
 /**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
 command: string | null; 
 /**  The purpose the agent supplied for this command. */
-description: string | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; meta?: never; options?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never } | 
+description: string | null; 
+/**  Structured provenance (MCP server/tool, skill, memory, plugin, confidence, permission wait). */
+attribution: AgentToolAttribution | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; doneMs?: never; error?: never; form?: never; incoming?: never; items?: never; message?: never; meta?: never; options?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "plan"; items: AgentPlanItem[] }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 ({ type: "subagent"; 
 /**  The subagent's session id. */
@@ -4423,9 +4381,9 @@ activity: string | null; startedMs: number | null;
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
-cancellable: boolean }) & { attachments?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; turnSummary?: never } | 
+cancellable: boolean }) & { attachments?: never; attribution?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; form?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; questions?: never; recovery?: never; retryAttempt?: never; sentMs?: never; severity?: never; steered?: never; text?: never; turnSummary?: never; turnTokens?: never } | 
 /**  A message between sessions in a subagent's conversation: its task (`incoming`) or its report. */
-({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never } | ({ type: "permission"; id: number; title: string; 
+({ type: "message"; incoming: boolean; text: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "permission"; id: number; title: string; 
 /**
  *  The shell command the request asks to run, from its structured input; `None` for
  *  any other request, whatever its title says.
@@ -4442,13 +4400,13 @@ questions: AgentQuestion[];
  */
 form: AgentForm | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null }) & { activity?: never; attachments?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | 
+chosen: string | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; meta?: never; output?: never; prompt?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | 
 /**  An informational notice from the agent (ACP `notice` update), shown as a muted row. */
 ({ type: "notice"; title: string; description: string; 
 /**  `info` today; `warning`/`error` if an agent sends them. */
 severity: string; 
 /**  Extension payloads the agent attached (e.g. jcode's cache and memory notices). */
-meta?: unknown | null }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never };
+meta?: unknown | null }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; message?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; startedMs?: never; status?: never; steered?: never; text?: never; tools?: never; turnSummary?: never; turnTokens?: never } | ({ type: "error"; message: string }) & { activity?: never; attachments?: never; attribution?: never; cancellable?: never; chosen?: never; command?: never; description?: never; diffs?: never; doneMs?: never; endedMs?: never; error?: never; form?: never; id?: never; images?: never; incoming?: never; items?: never; kind?: never; locations?: never; meta?: never; options?: never; output?: never; prompt?: never; questions?: never; recovery?: never; reply?: never; retryAttempt?: never; sentMs?: never; severity?: never; startedMs?: never; status?: never; steered?: never; text?: never; title?: never; tools?: never; turnSummary?: never; turnTokens?: never };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
@@ -4960,6 +4918,30 @@ export type AgentModelPricing = {
 	tiers?: { [key in string]: AgentTokenPricing },
 };
 
+/**  What clicking another project's task does. */
+export type AgentNavigationClick = 
+/**  Focus (or open) the window bound to the task's project. */
+"window" | 
+/**  Switch this window's project to the task's. */
+"project";
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentNavigationSettings_Deserialize;
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Deserialize = {
+	click?: AgentNavigationClick,
+	/**  Move the Projects view and Git views to the active worktree task's folder. */
+	followWorktree?: boolean,
+};
+
+/**  Clicking a task of another project (`[agents.navigation]`). */
+export type AgentNavigationSettings_Serialize = {
+	click: AgentNavigationClick,
+	/**  Move the Projects view and Git views to the active worktree task's folder. */
+	followWorktree: boolean,
+};
+
 /**
  *  Settings › Agents › Observability: local ledger indexing, dead-weight reporting thresholds,
  *  and opt-in OpenTelemetry (OTLP/HTTP JSON) trace export.
@@ -5008,36 +4990,23 @@ export type AgentObservabilitySettings_Serialize = {
 	 *  load and refused if passed to `push_otlp_traces`.
 	 */
 	otlpHeaders: { [key in string]: string },
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-/**  What clicking another project's task does. */
-export type AgentNavigationClick = 
-/**  Focus (or open) the window bound to the task's project. */
-"window" | 
-/**  Switch this window's project to the task's. */
-"project";
-/**  Clicking a task of another project (`[agents.navigation]`). */
-export type AgentNavigationSettings = AgentNavigationSettings_Serialize | AgentNavigationSettings_Deserialize;
-/**  Clicking a task of another project (`[agents.navigation]`). */
-export type AgentNavigationSettings_Deserialize = {
-	click?: AgentNavigationClick,
-	/**  Move the Projects view and Git views to the active worktree task's folder. */
-	followWorktree?: boolean,
-/**  Clicking a task of another project (`[agents.navigation]`). */
-export type AgentNavigationSettings_Serialize = {
-	click: AgentNavigationClick,
-	/**  Move the Projects view and Git views to the active worktree task's folder. */
-	followWorktree: boolean,
+};
+
 /**  Which projects the Agents panel lists. */
 export type AgentPanelScope = 
 /**  Only the current project's tasks. */
 "current" | 
 /**  Every open project's tasks. */
 "all";
+
 /**  Which projects the Agents panel lists (`[agents.panel]`). */
 export type AgentPanelSettings = AgentPanelSettings_Serialize | AgentPanelSettings_Deserialize;
+
 /**  Which projects the Agents panel lists (`[agents.panel]`). */
 export type AgentPanelSettings_Deserialize = {
 	scope?: AgentPanelScope,
+};
+
 /**  Which projects the Agents panel lists (`[agents.panel]`). */
 export type AgentPanelSettings_Serialize = {
 	scope: AgentPanelScope,
@@ -5795,7 +5764,6 @@ export type AgentSettings_Deserialize = {
 	swarm?: AgentSwarmSettings_Deserialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability?: AgentObservabilitySettings_Deserialize,
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
 	/**  Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts. */
 	statusBar?: AgentStatusBarSettings_Deserialize,
 	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
@@ -5909,7 +5877,6 @@ export type AgentSettings_Serialize = {
 	swarm: AgentSwarmSettings_Serialize,
 	/**  Agent execution observability, dead-weight thresholds, and opt-in OTLP export (`[agents.observability]`). */
 	observability: AgentObservabilitySettings_Serialize,
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
 	/**  Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts. */
 	statusBar: AgentStatusBarSettings_Serialize,
 	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
@@ -6542,6 +6509,20 @@ export type AgentUsage = {
 	cost?: AgentCost | null,
 };
 
+/**  Where the agents panel is docked. */
+export type AgentsPanelSide = 
+/**  Docked on the left. */
+"left" | 
+/**  Docked on the right, as before. */
+"current";
+
+/**  Where the agents menu sits in the top bar. */
+export type AgentsTopMenuPlacement = 
+/**  Left side, before the project selector. */
+"left-before-project" | 
+/**  Today's right-side new task button. */
+"current";
+
 export type AiCatalog = {
 	revision: string,
 	services: AiService[],
@@ -6580,19 +6561,6 @@ export type AiService = {
 	apiKey: string | null,
 	hasKey: boolean,
 };
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-/**  Where the agents panel is docked. */
-export type AgentsPanelSide = 
-/**  Docked on the left. */
-"left" | 
-/**  Docked on the right, as before. */
-"current";
-/**  Where the agents menu sits in the top bar. */
-export type AgentsTopMenuPlacement = 
-/**  Left side, before the project selector. */
-"left-before-project" | 
-/**  Today's right-side new task button. */
-"current";
 
 export type AmendTarget = {
 	commit: string,
@@ -6660,78 +6628,6 @@ export type AndroidRunTargets = {
 	devices: AndroidDevice[],
 	avds: Avd[],
 	avdError: string | null,
-};
-
-/**  Settings › Languages & Frameworks › Android: the SDK the project resolves to and what it lacks. */
-export type AndroidSdkStatus = {
-	/**  The SDK folder, `None` when none was found. */
-	path: string | null,
-	/**  `setting`, `localProperties`, `environment` or `default`. */
-	source: string | null,
-	/**  The variable of an `environment` source: `ANDROID_HOME` or `ANDROID_SDK_ROOT`. */
-	variable: string | null,
-	/**
-	 *  Whether the project's children get it: a trusted Android project's do, from the next sync
-	 *  when `local.properties` changed.
-	 */
-	applied: boolean,
-	/**  The SDK Gradle uses instead of `path`, when `sdk.dir` of `local.properties` names another one. */
-	gradlePath: string | null,
-	/**  `sdkmanager` packages Gradle's SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`). */
-	missing: string[],
-	/**  The command installing `missing`. */
-	installCommand: string | null,
-};
-
-/**  Android Studio's "Android SDK Location" and build variants. */
-export type AndroidSettings = {
-	/**
-	 *  Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
-	 *  of the project's `local.properties`, then `ANDROID_HOME` / `ANDROID_SDK_ROOT`, then the
-	 *  default folder.
-	 */
-	sdk?: string,
-	/**
-	 *  The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
-	 *  module missing here uses its first `debug` variant.
-	 */
-	buildVariants?: { [key in string]: string },
-};
-
-/**  A build variant: `freeDebug` is the `free` flavor built with the `debug` build type. */
-export type AndroidVariant = {
-	name: string,
-	buildType: string,
-	/**  One flavor per dimension, in dimension order. */
-	flavors: string[],
-};
-
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-/**  An Android module of the last Gradle sync, with its selected variant. */
-export type AndroidModule = {
-	/**  Gradle path (`:app`); the key of `languages.android.buildVariants`. */
-	path: string,
-	/**  Absolute module folder. */
-	dir: string,
-	kind: string,
-	namespace: string | null,
-	compileSdk: string | null,
-	minSdk: number | null,
-	targetSdk: number | null,
-	variants: AndroidVariant[],
-	/**  The chosen variant, else the first `debug` one; empty when the module has no variants. */
-	selected: string,
-	/**  `applicationId` of the selected variant (applications and dynamic features). */
-	applicationId: string | null,
-	/**  `:app:assembleFreeDebug`. */
-	assembleTask: string | null,
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
-	/**  `:app:testFreeDebugUnitTest`. */
-	unitTestTask: string | null,
-	/**  `:app:connectedFreeDebugAndroidTest`, for the test build type only. */
-	androidTestTask: string | null,
-	/**  The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified. */
-	launcherActivity: string | null,
 };
 
 /**  Settings › Languages & Frameworks › Android: the SDK the project resolves to and what it lacks. */
@@ -9780,15 +9676,6 @@ export type DbTableSize = {
 	dataBytes: number,
 	/**  Some MySQL-compatible engines report NULL for INDEX_LENGTH. */
 	indexBytes: number | null,
-	totalBytes: number,
-};
-
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-export type DbTableSize = {
-	name: string,
-	dataBytes: number,
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
-	indexBytes: number,
 	totalBytes: number,
 };
 
@@ -14702,10 +14589,6 @@ export type LanguagesSettings_Deserialize = {
 	unity?: UnitySettings,
 	/**  Build Tools › sbt. */
 	sbt?: SbtSettings,
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-	android?: AndroidSettings,
-	unity?: UnitySettings,
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
 };
 
 export type LanguagesSettings_Serialize = {
@@ -14735,10 +14618,6 @@ export type LanguagesSettings_Serialize = {
 	unity: UnitySettings,
 	/**  Build Tools › sbt. */
 	sbt: SbtSettings,
-||||||| parent of a91b2df45 (chore: regenerate bindings and command snapshot after rebase onto main)
-	android: AndroidSettings,
-	unity: UnitySettings,
-||||||| parent of fc8befae7 (chore: regenerate bindings and command snapshot after rebase onto main)
 };
 
 export type LargeCommitFile = {
