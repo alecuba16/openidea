@@ -921,7 +921,7 @@ pub enum AgentEntry {
         turn_diffs: Vec<AgentToolDiff>,
         /// What the turn this message started changed; recorded when it ended, `None` when
         /// it touched no files (and in tasks saved before this was kept).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         turn_summary: Option<AgentTurnSummary>,
     },
     Agent {
@@ -1025,7 +1025,7 @@ pub enum AgentEntry {
         /// `info` today; `warning`/`error` if an agent sends them.
         severity: String,
         /// Extension payloads the agent attached (e.g. jcode's cache and memory notices).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         #[specta(optional, type = Option<specta_typescript::Unknown>)]
         meta: Option<serde_json::Value>,
     },
