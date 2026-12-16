@@ -1511,8 +1511,9 @@ export async function refreshProviders() {
     return { providers, modelCatalogs, modelRequestTargets };
   });
   // Heal the draft's provider once the real list is in: settings pin > last used > installed.
+  // An empty list is discovery still pending, not evidence the chosen provider is gone.
   const { draft } = useAgents.getState();
-  if (!providers.some((p) => p.id === draft.provider && p.installed)) {
+  if (providers.length && !providers.some((p) => p.id === draft.provider && p.installed)) {
     updateDraft({
       provider: resolveDefaultProvider(providers, draft.provider, useProject.getState().settings?.agents?.defaultAgent),
     });
