@@ -1003,14 +1003,14 @@ function logRepositoryScope(state: LogState) {
   const projectRepo = currentRepoRoot();
   const projectRoots = projectRegistered.length ? projectRegistered : projectRepo ? [projectRepo] : [];
   const ownerRoots = tabRoots.length ? tabRoots : projectRoots;
+  // A Paths filter can outlive a removed worktree. Intersect it with the live roots
+  // below, so a removed path never becomes an external log request.
   const candidates = tabRoots.length
     ? tabRoots
-    : f.repositories?.length
-      ? unavailableRoots.length
-        ? f.repositories.filter((r) => !unavailableRoots.includes(r))
-        : f.repositories
-      : projectRegistered.length
-        ? projectRegistered
+    : projectRegistered.length
+      ? projectRegistered
+      : f.repositories?.length
+        ? projectRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];
   const repositories = scopedLogRepositories(candidates, f, ownerRoots);
   const { branchTargets } = f;
