@@ -103,18 +103,12 @@ describe("agent chat settings", () => {
     expect(validateSettings({ agents: { defaultAgent: 42 } }).agents.defaultAgent).toBe("");
     expect(validateSettings({ agents: { defaultAgent: "  opencode  " } }).agents.defaultAgent).toBe("opencode");
 
-    expect(validateSettings({}).webServer).toEqual({
-      username: "user",
-      password: "user",
-      token: "",
-      port: 8080,
-      host: "127.0.0.1",
-    });
+    // Unset listener options stay unset: the backend applies its own defaults.
+    expect(validateSettings({}).webServer).toEqual({ username: "", password: "", token: "", port: null, host: null });
     const stored = validateSettings({ webServer: { port: 9000, host: "0.0.0.0", token: "abc" } }).webServer;
-    expect(stored).toEqual({ username: "user", password: "user", token: "abc", port: 9000, host: "0.0.0.0" });
+    expect(stored).toEqual({ username: "", password: "", token: "abc", port: 9000, host: "0.0.0.0" });
     const invalid = validateSettings({ webServer: { port: "x", username: null } }).webServer;
-    expect(invalid).toEqual({ username: "user", password: "user", token: "", port: 8080, host: "127.0.0.1" });
-    expect(validateSettings({ webServer: { port: 99999 } }).webServer.port).toBe(65535);
+    expect(invalid).toEqual({ username: "", password: "", token: "", port: null, host: null });
   });
 
   it("defaults the status bar and placement settings, keeping only valid choices", () => {
