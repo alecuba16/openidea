@@ -2,7 +2,7 @@ use crate::{Host, OpenedProject, Project};
 use ide_command::command;
 use ide_core::settings::Settings;
 use ide_core::{IdeEvent, IdeResult, RequestId, TaskId};
-use ide_workspace::settings::SettingsScope;
+use ide_workspace::settings::{SettingsScope, SettingsWarning};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
@@ -162,6 +162,18 @@ pub async fn remote_idle_timeout_minutes(host: &Arc<Host>) -> IdeResult<u16> {
         .await
 }
 
+/// Claim the warnings for this window, once per settings file across all windows of this host.
+#[command(trust = always)]
+pub fn settings_take_warnings(host: &Host, window: &str) -> IdeResult<Vec<SettingsWarning>> {
+    let mut warnings = match host.project(window) {
+        Ok(p) => p.settings.warnings(),
+        Err(_) => host.global_settings.warnings(),
+    };
+    let mut seen = host.warned_settings_files.lock();
+    warnings.retain(|warning| seen.insert(warning.file.clone()));
+    Ok(warnings)
+}
+
 /// The removed built-in theme id a settings file of this window still names, if any:
 /// `settings_get` reports the built-in that stands in for it, so the notice about
 /// a theme that moved to a plugin can address the installs it concerns.
@@ -193,6 +205,11 @@ pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
         && let Some(watch) = host.project(window).ok().and_then(|p| p.tsc_watch.clone())
     {
         watch.apply(&host.runtime);
+    }
+    if key == "files" || key.starts_with("files.localHistory") {
+        for p in host.projects() {
+            p.history.set_retention(crate::project::history_retention(&p.settings.effective()));
+        }
     }
 }
 
@@ -379,10 +396,10 @@ fn create_workspace(
         if open || !replace {
             return Ok(WorkspaceCreated::Exists { root: root.clone().into(), workspace: workspace.clone(), open });
         }
-        // Its folder may already be trusted, so the projects it gains are checked here.
-        for project in projects.iter().filter(|p| !workspace.projects.contains(p)) {
-            require_attachment_trust(host, project)?;
-        }
+    }
+    // Trusting the workspace's folder lets its projects run code, so each one it gains needs trust.
+    for project in projects.iter().filter(|p| !existing.as_ref().is_some_and(|w| w.projects.contains(p))) {
+        require_attachment_trust(host, project)?;
     }
     ide_workspace::workspace::Workspace::save(path, name, projects, existing.is_none())?;
     let root = dunce::canonicalize(path)?;
@@ -652,6 +669,9 @@ pub fn set_settings(
     if is_proxy {
         host.apply_proxy();
     }
+    if !project_scope && (key == "agents" || key == "agents.idleReleaseMinutes") {
+        host.notify_agent_idle_release_changed();
+    }
     if key == "agents" || key == "agents.mcpServers" || key.starts_with("agents.mcpServers.") {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
@@ -908,8 +928,96 @@ ide_command::domain!(
     settings_get_layer,
     settings_removed_theme,
     settings_set,
+    settings_take_warnings,
     workspace_attach,
     workspace_create,
     workspace_discover_projects,
     workspace_update,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_warnings_are_claimed_once_across_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::HostConfig::for_test(tmp.path());
+        std::fs::create_dir_all(&config.config_dir).unwrap();
+        std::fs::write(config.config_dir.join("settings.toml"), "terminal.maxFps = 30").unwrap();
+        let host = Arc::new(Host::new(config));
+        assert_eq!(settings_take_warnings(&host, "main").unwrap().len(), 1);
+        assert!(settings_take_warnings(&host, "other").unwrap().is_empty());
+        for name in ["one", "two"] {
+            let root = tmp.path().join(name);
+            std::fs::create_dir_all(root.join(".openidea")).unwrap();
+            std::fs::write(root.join(".openidea/settings.toml"), "editor.tabSize = false").unwrap();
+            open_project(&host, "main", root).await.unwrap();
+            let warnings = settings_take_warnings(&host, "main").unwrap();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].scope, SettingsScope::Project);
+            assert!(settings_take_warnings(&host, "main").unwrap().is_empty());
+            close_project(&host, "main");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agent_idle_release_setting_updates_project_agents_and_is_global_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::HostConfig::for_test(tmp.path());
+        std::fs::create_dir_all(&config.config_dir).unwrap();
+        let root1 = tmp.path().join("proj1");
+        let root2 = tmp.path().join("proj2");
+        std::fs::create_dir_all(&root1).unwrap();
+        std::fs::create_dir_all(&root2).unwrap();
+        let host = Arc::new(Host::new(config));
+        open_project(&host, "main", root1.clone()).await.unwrap();
+        open_project(&host, "second", root2).await.unwrap();
+
+        let project1 = host.project("main").unwrap();
+        let project2 = host.project("second").unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+
+        // Project scope is rejected (USER_ONLY).
+        assert!(
+            settings_set(&host, "main", SettingsScope::Project, "agents.idleReleaseMinutes".into(), "0".into())
+                .is_err()
+        );
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(5 * 60)));
+
+        // Global scope updates every open project window immediately, including 0 (off) and clamping.
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), None);
+        assert_eq!(project2.agents.idle_release_delay(), None);
+
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "30".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(30 * 60)));
+
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "5000".into()).unwrap();
+        assert_eq!(project1.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        assert_eq!(project2.agents.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+
+        // Headless and chat automation managers also pick up global changes and survive adoption into a window.
+        let headless_root = tmp.path().join("headless");
+        std::fs::create_dir_all(&headless_root).unwrap();
+        let headless_mgr = host.automations.test_headless_agents(&host, &headless_root).unwrap();
+        let chat_mgr = host.automations.test_chat_agents(&host).unwrap();
+        assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(1440 * 60)));
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "15".into()).unwrap();
+        assert_eq!(headless_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+        assert_eq!(chat_mgr.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+
+        open_project(&host, "third", headless_root).await.unwrap();
+        let project3 = host.project("third").unwrap();
+        assert_eq!(project3.agents.idle_release_delay(), Some(std::time::Duration::from_secs(15 * 60)));
+        settings_set(&host, "main", SettingsScope::Global, "agents.idleReleaseMinutes".into(), "0".into()).unwrap();
+        assert_eq!(project3.agents.idle_release_delay(), None);
+
+        close_project(&host, "third");
+        close_project(&host, "second");
+        close_project(&host, "main");
+    }
+}

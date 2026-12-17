@@ -173,8 +173,7 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     if (typeof result === "string") return { root: result, open: false };
     const choice = await askExisting(result);
     if (choice === "open") return result;
-    if (choice !== "replace" || !(await confirmAdded(included, result.workspace.projects))) return null;
-    return createWorkspace(included, true);
+    return choice === "replace" ? createWorkspace(included, true) : null;
   };
   const save = async () => {
     if (disabled || discovery) return;
@@ -183,17 +182,19 @@ function WorkspaceDialog({ mode, onClose }: { mode: "create" | "manage"; onClose
     try {
       const included = adding.trim() ? [...new Set([...projects, adding.trim()])] : projects;
       if (mode === "create") {
-        const chosen = await createWorkspace(included);
-        if (!chosen) {
-          returnToLocation.current = true;
-          return;
-        }
+        // Unless the dialog closes: the prompts about trust and an existing workspace took the focus.
+        returnToLocation.current = true;
+        const chosen = (await confirmAdded(included, [])) ? await createWorkspace(included) : null;
+        if (!chosen) return;
         const { root, open } = chosen;
         // Created on this window's host: a remote window opens it there too.
         const remote = useRemote.getState().session;
         if (remote) await openRemoteProject(remote.target, root);
         // Its window comes to the front without the question where to open it.
-        else if (!open || (await call(commands.windowOpenProject(root, false, [], false, null, null))).kind !== "focused")
+        else if (
+          !open ||
+          (await call(commands.windowOpenProject(root, false, [], false, null, null))).kind !== "focused"
+        )
           await openProjectWithPolicy(root);
       } else {
         if (!(await confirmAdded(included, workspace?.projects ?? []))) return;

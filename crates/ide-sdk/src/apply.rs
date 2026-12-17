@@ -18,6 +18,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod terminal;
+pub use terminal::apply_terminal_sdks;
+
 fn non_empty(s: &str) -> Option<&str> {
     let s = s.trim();
     (!s.is_empty()).then_some(s)
@@ -340,18 +343,23 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
             None => tracing::warn!("Maven daemon is enabled but mvnd was not found; building with mvn"),
         }
     }
-    let name = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
     let Some(p) = setting_path(root, &s.languages.java.maven.home) else {
         if root.join("mvnw").is_file() || root.join("mvnw.cmd").is_file() {
             return None;
         }
         let (dir, _) = pinned::pinned_install(root, Tool::Maven)?;
         let homes = std::iter::once(dir.clone()).chain(std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()));
-        return homes.map(|h| h.join("bin").join(name)).find(|c| c.is_file());
+        return homes.map(|h| h.join("bin").join(MVN)).find(|c| c.is_file());
     };
-    let found = [p.clone(), p.join("bin").join(name), p.join(name)].into_iter().find(|c| c.is_file());
+    configured_maven(p)
+}
+
+const MVN: &str = if cfg!(windows) { "mvn.cmd" } else { "mvn" };
+
+fn configured_maven(p: PathBuf) -> Option<PathBuf> {
+    let found = [p.clone(), p.join("bin").join(MVN), p.join(MVN)].into_iter().find(|c| c.is_file());
     if found.is_none() {
-        tracing::warn!("Maven home {} has no {name}", p.display());
+        tracing::warn!("Maven home {} has no {MVN}", p.display());
     }
     found
 }
@@ -793,6 +801,13 @@ pub fn maven_local_repository(root: &Path, s: &Settings) -> Option<PathBuf> {
         let home = crate::home_dir().unwrap_or_default();
         settings_local_repository(&setting_path(root, &m.user_settings)?, &home)
     })
+}
+
+/// The Gradle user home from settings, else GRADLE_USER_HOME, else ~/.gradle.
+pub fn gradle_user_home(root: &Path, s: &Settings) -> Option<PathBuf> {
+    setting_path(root, &s.languages.java.gradle.user_home)
+        .or_else(|| std::env::var_os("GRADLE_USER_HOME").map(PathBuf::from))
+        .or_else(|| Some(crate::home_dir()?.join(".gradle")))
 }
 
 /// The local repository a plain `mvn` uses when nothing is configured: `<localRepository>` of
@@ -1570,12 +1585,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     let vue_command = s.tool_path(vue::SERVER).and_then(|p| setting_path(root, p));
     let vue_command = vue_command.as_deref().map_or(vue::SERVER.into(), Path::to_string_lossy);
     let vue_pkg = vue::server_package(&vue_command, &search_path());
+    // Walks the project, so only for the server whose Vue support it decides.
+    let is_vue = name == "vtsls" && vue_pkg.is_some() && vue::used(server_root, root);
     // TypeScript 7 serves LSP itself: it replaces the tsserver-based server, whose plugin
     // host goes away with it. The Vue language server's `@vue/typescript-plugin` loads into
     // that host, so a Vue project that has the server keeps the vtsls route and its `.vue`
     // support; elsewhere the native server still wins.
     if matches!(name, "vtsls" | "typescript-language-server")
-        && !(name == "vtsls" && vue_pkg.is_some() && (vue::vue_project(server_root) || vue::vue_project(root)))
+        && !is_vue
         && let Some(native) = native_tsdk(server_root, s).or_else(|| native_tsdk(root, s))
     {
         cfg.command = native.to_string_lossy().into_owned();
@@ -1589,9 +1606,7 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
         cfg.tsserver_project = false;
         return;
     }
-    if name == "vtsls"
-        && let Some(vue) = vue_pkg
-    {
+    if is_vue && let Some(vue) = vue_pkg {
         let plugin = vue::tsserver_plugin(&vue);
         merge_init_options(cfg, json!({ "vtsls": { "tsserver": { "globalPlugins": [plugin] } } }));
         cfg.tsserver_project_extras.extensions = vec![vue::EXTENSION.into()];
@@ -1602,11 +1617,13 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
             cfg,
             json!({ "typescript": { "tsserver": { "useSyntaxServer": "never", "maxTsServerMemory": 8192 } } }),
         );
+    }
+    if name == "vtsls"
+        && server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
+    {
         // A configured project resolves its own types; the typings installer only
         // serves inferred projects and keeps scanning npm in the background.
-        if server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file()) {
-            merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
-        }
+        merge_init_options(cfg, json!({ "typescript": { "disableAutomaticTypeAcquisition": true } }));
     }
     let memory = s.languages.typescript.tsserver_max_memory;
     if name == "vtsls" && memory > 0 {
@@ -2923,6 +2940,7 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
@@ -3058,7 +3076,20 @@ mod maven_linkage_tests {
         let mut s = Settings::default();
         s.tools
             .insert(vue::SERVER.into(), ide_core::settings::ToolSettings { path: bin.to_string_lossy().into_owned() });
-        // No tsconfig/jsconfig anywhere: inferred projects still want the typings installer.
+        // Non-Vue projects do not receive Vue plugins or the 8 GB hybrid heap cap even when
+        // vue-language-server is installed.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
+        let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+        configure_server(&mut cfg, root, root, &s);
+        let options = serde_json::to_value(cfg.initialization_options).unwrap();
+        assert!(options.pointer("/vtsls/tsserver/globalPlugins").is_none());
+        assert!(options.pointer("/typescript/tsserver/useSyntaxServer").is_none());
+        assert!(options.pointer("/typescript/tsserver/maxTsServerMemory").is_none());
+        assert!(cfg.tsserver_project_extras.extensions.is_empty());
+
+        // Vue project without tsconfig/jsconfig: hybrid mode applies, and inferred projects
+        // still keep automatic type acquisition.
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#).unwrap();
         let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
         configure_server(&mut cfg, root, root, &s);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();

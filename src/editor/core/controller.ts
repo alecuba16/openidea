@@ -7,7 +7,7 @@ import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { isSameOrInside } from "@/platform/paths";
+import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -139,7 +139,9 @@ import {
 } from "./splitSizes";
 import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
-export const fileKey = (path: string) => `file:${path}`;
+// A native Windows spelling of the same file must not mint a second tab: the UI's canonical
+// paths are `/`-separated, so use that form for tab identity as well.
+export const fileKey = (path: string) => `file:${ipcPath(path)}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
 
 /** `data` of a `virtual` editor input: what the tab and its notice show. */
@@ -1522,6 +1524,16 @@ export class EditorController implements SlotHost {
     this.checkOpening(generation);
     await this.closingDocuments.get(input.key);
     this.checkOpening(generation);
+    // Replacing a preview bypasses close confirmation. Preserve busy inputs
+    // (e.g. an unsent review comment) before reusing the slot.
+    const previous = o.preview && useTabs.getState().panes[generation.pane]?.tabs.find((tab) => tab.preview);
+    let keepPreviewId: string | undefined;
+    if (previous && previous.input.key !== input.key) {
+      const kinds = useContributions.getState().editorKinds;
+      if (kinds.get(previous.input.kind)?.isBusy && (await inputBusy(previous.input, kinds)))
+        keepPreviewId = previous.id;
+      this.checkOpening(generation);
+    }
     this.navSuppress++;
     try {
       const before = useTabs.getState();
@@ -1665,6 +1677,7 @@ export class EditorController implements SlotHost {
               activate,
             }).state;
         } else {
+          if (preview && keepPreviewId) s = promoteTab(s, paneId, keepPreviewId);
           const tabs = editorPrefs().tabs;
           const r = openTab(s, paneId, input, {
             preview,
@@ -1914,8 +1927,17 @@ export class EditorController implements SlotHost {
         if (!remaining.has(tab.input.key) && kinds.get(tab.input.kind)?.isBusy) closing.set(tab.input.key, tab.input);
     // Tabs whose ending was confirmed earlier in this close aren't asked about again.
     const busy: EditorInput[] = [];
-    for (const input of closing.values())
-      if (!confirmed.has(input.key) && (await inputBusy(input, kinds))) busy.push(input);
+    for (const input of closing.values()) {
+      // oxlint-disable-next-line no-await-in-loop -- check each input after the preceding close prompt
+      if (confirmed.has(input.key) || !(await inputBusy(input, kinds))) continue;
+      const askEditor = kinds.get(input.kind)?.confirmBusyClose;
+      if (!askEditor) busy.push(input);
+      else {
+        // oxlint-disable-next-line no-await-in-loop -- present one close prompt at a time
+        if (!(await askEditor(input))) return false;
+        confirmed.add(input.key);
+      }
+    }
     if (!busy.length) return true;
     const name = busy.map((input) => tabTitle(input, kinds)).join(", ");
     const ok = await confirm({

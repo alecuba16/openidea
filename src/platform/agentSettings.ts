@@ -7,6 +7,10 @@ export type ResolvedAgentSettings = Required<AgentSettings> & {
   navigation: Required<Required<AgentSettings>["navigation"]> & { followWorktree: boolean };
 };
 
+/** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
+export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
+export const AGENT_IDLE_RELEASE_LIMITS = { min: 0, max: 1440 };
+
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
@@ -35,6 +39,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   networkRetryWindow: "1h",
   resumeInterrupted: "ask",
   confirmTerminateOnClose: true,
+  idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
   defaults: {},
   mcpServers: {},
   mcpRegistryUrl: "",

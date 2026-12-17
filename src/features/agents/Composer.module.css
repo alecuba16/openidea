@@ -237,7 +237,6 @@
   color: var(--fg-strong);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .stashPreview {
   display: -webkit-box;
@@ -278,7 +277,7 @@
   flex: none;
 }
 @container agent-composer (max-width: 420px) {
-  .actions [data-composer-meters] {
+  .actions [data-composer-meters]:not([data-has-limits]) {
     display: none;
   }
 }

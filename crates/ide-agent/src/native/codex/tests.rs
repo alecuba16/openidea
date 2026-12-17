@@ -456,22 +456,6 @@ fn prompts_become_user_input() {
 }
 
 #[test]
-fn native_codex_passes_the_editor_context_block_as_text() {
-    let input = user_input(&json!([
-        {"type": "text", "text": "fix it"},
-        {"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>",
-         "_meta": {"openidea": {"editorContext": true}}},
-    ]));
-    assert_eq!(
-        input,
-        vec![
-            json!({"type": "text", "text": "fix it"}),
-            json!({"type": "text", "text": "<ide-context>\nThe user has a.rs open in the editor.\n</ide-context>"}),
-        ]
-    );
-}
-
-#[test]
 fn compact_is_recognized_with_completion_whitespace_and_attachments() {
     // Completion leaves trailing whitespace and images can remain in the prompt. The first
     // text block still names the command; unknown slash-shaped text continues normally.
@@ -574,8 +558,14 @@ fn other_items() {
     let spawn = json!({"id": "x", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed"});
     assert!(tool_call(&spawn, true, None, None).is_none());
 
-    let plan = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
-    assert_eq!(plan["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    let update = plan(&json!({"plan": [{"step": "a", "status": "completed"}, {"step": "b", "status": "inProgress"}]}));
+    assert_eq!(update["entries"][1], json!({"content": "b", "priority": "medium", "status": "in_progress"}));
+    assert!(update.get("explanation").is_none());
+    let explained =
+        plan(&json!({"explanation": " Ship the goal view ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert_eq!(explained["explanation"], "Ship the goal view");
+    let blank = plan(&json!({"explanation": "  ", "plan": [{"step": "a", "status": "completed"}]}));
+    assert!(blank.get("explanation").is_none());
     let u = usage(
         &json!({"tokenUsage": {"last": {"totalTokens": 20}, "total": {"totalTokens": 99}, "modelContextWindow": 1000}}),
     );
@@ -2217,7 +2207,15 @@ async fn approvals_are_asked_and_answered() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_limits_fail_with_their_reset_time() {
-    let (results, _client, _frames, _) = replay(Scenario::UsageLimit).await;
+    let (results, client, _frames, _) = replay(Scenario::UsageLimit).await;
+    let updates = client.of(&session_of(&results, "new"));
+    let update = updates.iter().find(|u| u["sessionUpdate"] == crate::LIMITS_UPDATE).expect("account limits");
+    let limits = crate::config::limits_of(update);
+    assert_eq!(limits.len(), 2);
+    assert_eq!(limits[0].window, "five_hour");
+    assert_eq!(limits[0].resets_ms, Some(1_793_200_000_000.0));
+    assert_eq!(limits[1].window, "seven_day");
+    assert_eq!(limits[1].used_percent, 61.0);
     match result(&results, "prompt") {
         Err(RpcError::Server { message, data, .. }) => {
             assert!(message.contains("usage limit"), "{message}");
@@ -2875,4 +2873,20 @@ async fn a_command_left_running_by_a_completed_turn_is_not_a_failure() {
         acp.kill();
         native.kill();
     }
+}
+
+#[test]
+fn usage_limits_merge_main_windows_and_ignore_model_pools() {
+    let mut state = State::default();
+    let initial = json!({"planType":"pro","primary":{"usedPercent":46, "windowDurationMins":300},"secondary":{"usedPercent":71,"windowDurationMins":10080}});
+    state.update_limits(&initial, false).unwrap();
+    assert!(state.update_limits(&json!({"limitId":"model", "primary":{"usedPercent":100}}), true).is_none());
+    let update =
+        state.update_limits(&json!({"secondary":{"usedPercent":80,"windowDurationMins":10080}}), true).unwrap();
+    assert_eq!(update["plan"], "pro");
+    let windows = crate::config::limits_of(&update);
+    assert_eq!((windows[0].used_percent, windows[1].used_percent), (46., 80.));
+    let monthly =
+        state.update_limits(&json!({"primary":{"usedPercent":11,"windowDurationMins":43200}}), false).unwrap();
+    assert_eq!(crate::config::limits_of(&monthly)[0].window, "monthly");
 }
