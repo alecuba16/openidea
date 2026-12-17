@@ -8333,5 +8333,13 @@
   "Install package {pkg}": "Install package {pkg}",
   "Installing package {pkg}": "Installing package {pkg}",
   "Package {pkg} installed": "Package {pkg} installed",
-  "Cannot install package {pkg}": "Cannot install package {pkg}"
+  "Cannot install package {pkg}": "Cannot install package {pkg}",
+  "Agent": "Agent",
+  "Cannot load session preview": "Cannot load session preview",
+  "No messages in this session": "No messages in this session",
+  "Preview": "Preview",
+  "Session preview": "Session preview",
+  "Session Preview Lines": "Session Preview Lines",
+  "The tail of a past session a list row's preview shows.": "The tail of a past session a list row's preview shows.",
+  "Tool": "Tool"
 }

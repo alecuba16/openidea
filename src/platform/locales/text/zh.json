@@ -15138,5 +15138,11 @@
   "Install package {pkg}": "安装软件包 {pkg}",
   "Installing package {pkg}": "正在安装软件包 {pkg}",
   "Package {pkg} installed": "已安装软件包 {pkg}",
-  "Cannot install package {pkg}": "无法安装软件包 {pkg}"
+  "Cannot install package {pkg}": "无法安装软件包 {pkg}",
+  "Cannot load session preview": "无法加载会话预览",
+  "No messages in this session": "此会话中没有消息",
+  "Session preview": "会话预览",
+  "Session Preview Lines": "会话预览行数",
+  "The tail of a past session a list row's preview shows.": "列表行的预览显示过往会话的最后几行。",
+  "Tool": "工具"
 }
