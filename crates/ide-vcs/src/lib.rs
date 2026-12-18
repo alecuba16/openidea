@@ -1044,6 +1044,7 @@ mod cherry_pick_plan;
 mod cli;
 mod commit_message;
 mod commit_rewrite;
+pub mod favorites;
 pub use commit_message::{
     ApplyCommitOptions, ApplyCommitReview, CommitApplyKind, CommitApplySource, CommitMessageWatch, CommitMessages,
     PendingCommitApply,
@@ -1104,7 +1105,9 @@ pub use patch::{
     MappedPatch, PatchDirectoryMatches, PatchDirectoryScope, PatchPathMapping, PatchPlacement, ProjectPatch,
     discover_patch_directories, rebase_patch,
 };
-pub use push_preview::{DefaultPushTarget, PushInspection, PushSelection, PushTargetChoices, PushTargetState};
+pub use push_preview::{
+    CommitPushTarget, DefaultPushTarget, PushInspection, PushSelection, PushTargetChoices, PushTargetState,
+};
 pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };

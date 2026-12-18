@@ -363,6 +363,7 @@ doc_rearrange                                always             project_host bin
 doc_reload_from_disk                         always             project_host bindings async
 doc_remember_encoding                        always             project_host bindings async
 doc_save                                     always             project_host bindings async
+doc_save_all                                 always             project_host bindings async
 doc_save_as                                  always             project_host bindings async
 doc_selection_ranges                         always             project_host bindings async
 doc_set_bom                                  always             project_host bindings async
@@ -412,6 +413,7 @@ flutter_widget_preview_url                   trusted            project_host bin
 fs_canonicalize                              always             project_host bindings async
 fs_compare_directories                       always             project_host bindings async
 fs_copy                                      always             project_host bindings async
+fs_copy_merge                                always             project_host bindings async
 fs_create_dir                                always             project_host bindings sync
 fs_create_file                               always             project_host bindings async
 fs_create_file_bytes                         always             project_host bindings async
@@ -435,6 +437,7 @@ fs_scratches_dir                             always             project_host bin
 fs_set_writable                              always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
 fs_undo_delete                               always             project_host bindings async
+fs_write_text                                always             project_host bindings async
 gh_account_repos                             outside_restricted project_host bindings async
 gh_api                                       trusted            project_host bindings async
 gh_availability                              trusted            project_host bindings async
@@ -764,7 +767,7 @@ project_current                              always             project_host bin
 project_rename                               always             desktop      bindings sync
 project_roots                                always             project_host bindings spawn
 project_shared                               always             project_host bindings sync
-project_trust_add_location                   always             desktop      bindings async
+project_trust_add_location                   always             project_host bindings async
 project_trust_list                           always             project_host bindings sync
 project_trust_remove_location                always             project_host bindings async
 project_trust_set                            always             project_host bindings async
@@ -781,6 +784,7 @@ recent_import_jetbrains                      always             desktop      bin
 recent_project_groups                        always             desktop      bindings sync
 recent_projects                              always             desktop      bindings async
 redo_workspace_edit                          always             project_host bindings async
+refactor_can_undo_file_move                  always             project_host bindings sync
 refactor_file_move_edits                     always             project_host bindings async
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
@@ -947,6 +951,8 @@ svn_item_url                                 trusted            project_host bin
 svn_list_url                                 outside_restricted project_host bindings async
 svn_lock                                     trusted            project_host bindings async
 svn_merge                                    trusted            project_host bindings async
+svn_merge_sources                            trusted            project_host bindings async
+svn_properties                               trusted            project_host bindings async
 svn_properties_diff                          trusted            project_host bindings async
 svn_relocate                                 trusted            project_host bindings async
 svn_remote_copy                              trusted            project_host bindings async
@@ -957,6 +963,7 @@ svn_repository_file_at                       trusted            project_host bin
 svn_repository_info                          trusted            project_host bindings async
 svn_revert_revision                          trusted            project_host bindings async
 svn_revisions_between                        trusted            project_host bindings async
+svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
 svn_source_revisions                         trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
@@ -1033,6 +1040,7 @@ vcs_commit_crlf_paths                        trusted            project_host bin
 vcs_commit_file_change                       always             project_host bindings async
 vcs_commit_files                             always             project_host bindings async
 vcs_commit_large_files                       trusted            project_host bindings async
+vcs_commit_push_target                       always             project_host bindings async
 vcs_commit_selection_changes                 always             project_host bindings async
 vcs_commits_changes                          always             project_host bindings async
 vcs_compare_paths                            always             project_host bindings async
@@ -1061,6 +1069,8 @@ vcs_discard                                  trusted            project_host bin
 vcs_edit_remote                              trusted            project_host bindings async
 vcs_edit_signing                             trusted            project_host bindings async
 vcs_extract_commit_changes                   trusted            project_host bindings async
+vcs_favorite_branches_load                   always             project_host bindings async
+vcs_favorite_branches_save                   trusted            project_host bindings sync
 vcs_file_at                                  always             project_host bindings async
 vcs_file_mode                                trusted            project_host bindings async
 vcs_finish_shelf_batch                       trusted            project_host bindings async
@@ -1137,6 +1147,7 @@ vcs_ssh_signing_keys                         trusted            project_host bin
 vcs_stage                                    trusted            project_host bindings async
 vcs_stage_formatted_text                     trusted            project_host bindings async
 vcs_stage_hunks                              trusted            project_host bindings async
+vcs_stage_patch                              trusted            project_host bindings async
 vcs_stage_without_content                    trusted            project_host bindings async
 vcs_staged_text                              trusted            project_host bindings async
 vcs_staging_line_hunks                       always             project_host bindings async

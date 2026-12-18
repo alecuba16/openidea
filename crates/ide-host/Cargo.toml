@@ -58,6 +58,7 @@ ide-ssh.workspace = true
 ide-remote.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true
+ide-pair.workspace = true
 ide-ai.workspace = true
 ide-agent.workspace = true
 ide-notebook.workspace = true
@@ -92,8 +93,10 @@ tempfile.workspace = true
 zip.workspace = true
 quick-xml = "0.42"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+whoami = { version = "2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# `bind_local`: loopback endpoints without relays, for the pairing tests.
 ide-pair = { workspace = true, features = ["testing"] }
 ide-heap = { workspace = true, features = ["testing"] }
 ide-ssh = { workspace = true, features = ["testing"] }
@@ -101,7 +104,6 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 criterion = { version = "0.5", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-ide-pair.workspace = true
 rustix = { version = "1.1", features = ["event", "fs", "process", "system"] }
 rustls.workspace = true
 

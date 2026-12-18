@@ -13,6 +13,7 @@ pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod desktop_web_server;
 pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
@@ -171,6 +172,8 @@ pub struct Host {
     /// The built-in web server (Open In › Browser, the editor's browser bar). On a remote host the
     /// client forwards its ports.
     pub web: ide_web::WebServer,
+    /// The embedded web IDE server the desktop starts and stops (Settings › Tools › Web Server).
+    pub web_server: crate::desktop_web_server::DesktopWebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
     /// Settings Sync's WebDAV password (see `ops::settings_sync`).
@@ -183,10 +186,13 @@ pub struct Host {
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
     pub agent_secrets: Arc<agent_secrets::AgentSecrets>,
-    pub(crate) sink_for: SinkFactory,
+    pub(crate) sink_for: parking_lot::Mutex<SinkFactory>,
     /// A window's own sink, without the diagnostics recording [`Self::sink_for`] adds: a project
     /// records once for all its windows ([`ProjectViews`]).
     window_sink_for: Arc<dyn Fn(&str) -> SharedSink + Send + Sync>,
+    /// Phones paired with this desktop ([`ops::mobile`]), replaced once by
+    /// [`Self::install_mobile`].
+    mobile: RwLock<Arc<ops::mobile::Mobile>>,
     owner: fn(&str) -> &str,
     pub runtime: tokio::runtime::Handle,
     /// The project of each window, keyed by window label. Windows that opened the same folder
@@ -335,6 +341,7 @@ impl Host {
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let global_sink = (sink_for)("main");
         let host = Self {
+            web_server: Default::default(),
             plugin_host: Arc::default(),
             local_desktop: false,
             local_database_tunnels: false,
@@ -389,11 +396,12 @@ impl Host {
             metrics_sampler: Default::default(),
             languages,
             syntax,
+            mobile: RwLock::new(ops::mobile::Mobile::new(&config_dir, &data_dir)),
             config_dir,
             data_dir,
             local_data_dir,
             home_dir: dirs::home_dir(),
-            sink_for,
+            sink_for: parking_lot::Mutex::new(sink_for),
             window_sink_for,
             owner,
             runtime,
@@ -537,8 +545,36 @@ impl Host {
     pub fn window_sink(&self, window: &str) -> SharedSink {
         match self.project(window) {
             Ok(p) => p.sink.clone(),
-            Err(_) => (self.sink_for)((self.owner)(window)),
+            Err(_) => self.sink_of((self.owner)(window)),
         }
+    }
+
+    /// The sink of `window` as `HostConfig.sink_for` builds it (a phone window's events go over
+    /// its connection once phones are served).
+    pub fn sink_of(&self, window: &str) -> SharedSink {
+        (self.sink_for.lock())(window)
+    }
+
+    /// The host's `sink_for` factory, swapped out for a new one ([`Self::install_mobile`] chains
+    /// through [`ops::mobile::Mobile::sink`]).
+    pub fn take_sink_for(&self) -> SinkFactory {
+        let null: SinkFactory = Box::new(|_| Arc::new(ide_core::NullSink));
+        std::mem::replace(&mut *self.sink_for.lock(), null)
+    }
+
+    /// Serves phones ([`ops::mobile`]) with this host: the `sink_for` chain [`Self::take_sink_for`]
+    /// handed out, wrapped so a phone window's events go over its connection first. Returns the
+    /// `main` sink.
+    pub fn install_mobile(&self, mobile: Arc<ops::mobile::Mobile>, sink_for: SinkFactory) -> SharedSink {
+        *self.mobile.write() = mobile;
+        *self.sink_for.lock() = sink_for;
+        self.sink_of("main")
+    }
+
+    /// The phones paired with this desktop: the one a shell installed, else this host's own (a
+    /// server, or a shell that never serves them).
+    pub fn mobile(&self) -> Arc<ops::mobile::Mobile> {
+        self.mobile.read().clone()
     }
 
     /// Records the shutdown reason reported on interrupted agent turns when [`Self::shutdown`] runs.

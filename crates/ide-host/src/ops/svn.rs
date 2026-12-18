@@ -36,6 +36,15 @@ fn with_working_copy<T>(
     }
 }
 
+/// Subversion branch/line URL resolved for a working copy (preserving any subtree subpath).
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnMergeSource {
+    pub name: String,
+    pub url: String,
+    pub current: bool,
+}
+
 /// An eligible source revision returned to the Merge From… dialog.
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +273,14 @@ pub async fn svn_accept_incoming_delete(host: &Host, window: &str, path: PathBuf
     .await
 }
 
+/// One versioned property (`svn:ignore`, `svn:needs-lock`, or the user's own).
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnProperty {
+    pub name: String,
+    pub value: String,
+}
+
 /// Working copy vs `BASE` comparison of one Subversion property.
 #[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -309,6 +326,57 @@ pub struct SvnUpdateResult {
     pub merged: u32,
     pub conflicted: u32,
     pub output: Vec<String>,
+}
+
+/// VCS › Subversion › Properties: the properties of a file or folder.
+#[command(trust = trusted)]
+pub async fn svn_properties(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<SvnProperty>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| {
+            Ok(wc.properties(&path)?.into_iter().map(|(name, value)| SvnProperty { name, value }).collect())
+        })
+    })
+    .await
+}
+
+/// Sets property `name` of `path`, or deletes it when `value` is `None`.
+#[command(trust = trusted)]
+pub async fn svn_set_property(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    name: String,
+    value: Option<String>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| wc.set_property(&path, &name, value.as_deref()))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// VCS › Subversion › Merge From…: candidate branch URLs preserving any subtree subpath.
+#[command(trust = trusted)]
+pub async fn svn_merge_sources(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<SvnMergeSource>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            let mut out = Vec::new();
+            for branch in wc.branches()? {
+                if branch.remote {
+                    continue;
+                }
+                if let Ok(url) = wc.line_url(&branch.name) {
+                    out.push(SvnMergeSource { name: branch.name, url, current: branch.current });
+                }
+            }
+            Ok(out)
+        })
+    })
+    .await
 }
 
 /// Settings › Version Control › Subversion: the svn found on `PATH` or in a usual
@@ -387,7 +455,7 @@ fn svn_context_for_window(host: &Host, window: &str) -> Arc<ide_svn::SvnContext>
         }
         None => {
             // No project yet: the global settings, and prompts in the window that asked.
-            let ctx = crate::svn::context(&(host.sink_for)(window), host.subversion == Some(true));
+            let ctx = crate::svn::context(&host.sink_of(window), host.subversion == Some(true));
             ctx.set_settings(crate::svn::settings(&host.global_settings.read_effective(|s| s.vcs.svn.clone())));
             ctx
         }
@@ -1323,6 +1391,8 @@ ide_command::domain!(
     svn_item_url,
     svn_lock,
     svn_merge,
+    svn_merge_sources,
+    svn_properties,
     svn_properties_diff,
     svn_relocate,
     svn_remote_copy,
@@ -1332,6 +1402,7 @@ ide_command::domain!(
     svn_repository_file_at,
     svn_repository_info,
     svn_revert_revision,
+    svn_set_property,
     svn_set_property_options,
     svn_switch_url,
     svn_unlock,

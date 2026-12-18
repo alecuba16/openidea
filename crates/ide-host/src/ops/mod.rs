@@ -30,6 +30,7 @@ pub mod java;
 pub mod jvm_icons;
 pub mod lsp;
 pub mod maven_placeholder;
+pub mod mobile;
 pub mod nav;
 pub mod notebook;
 pub mod plots;

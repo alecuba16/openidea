@@ -526,12 +526,14 @@ pub(crate) async fn project_trust_set(window: Window, path: PathBuf, trusted: bo
     Ok(())
 }
 
-#[desktop_command(trust = always)]
-#[tauri::command]
-#[specta::specta]
-pub async fn project_trust_add_location(state: State<'_, AppState>, path: PathBuf) -> IdeResult<()> {
+pub(crate) async fn project_trust_add_location(window: Window, path: PathBuf) -> IdeResult<()> {
+    let state = window.state::<AppState>();
     state.trust.add_location(&path)?;
-    state.host.refresh_project_trust().await
+    state.host.refresh_project_trust().await?;
+    for project in state.host.projects().into_iter().filter(|p| !p.is_trusted()) {
+        state.plugins.restrict_project(&project.root);
+    }
+    Ok(())
 }
 
 pub(crate) async fn project_trust_remove_location(window: Window, path: PathBuf) -> IdeResult<()> {
@@ -560,7 +562,6 @@ ide_command::desktop_domain!(
     light_edit_open_untitled,
     log_frontend,
     project_rename,
-    project_trust_add_location,
     recent_import_jetbrains,
     recent_project_groups,
     recent_projects,

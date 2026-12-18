@@ -170,6 +170,14 @@ impl Clients {
         self.transitions.lock()
     }
 
+    /// Runs the cleanup after client `kind` left or was replaced, for a caller that already
+    /// removed it ([`Self::remove`]), serialized with the others.
+    pub fn left(&self, host: &Host, kind: &ClientKind) {
+        let _one = self.transitions.lock();
+        let last = self.is_empty();
+        host.clients_left(&|w| kind.own_window(w).is_some(), &|w| self.connected(w), last);
+    }
+
     /// Like [`Self::leave`] for a caller already holding [`Self::transition`]: `kind` is being
     /// replaced by a connection of the same name, which has opened nothing yet.
     pub fn left_during_transition(&self, host: &Host, kind: &ClientKind) {

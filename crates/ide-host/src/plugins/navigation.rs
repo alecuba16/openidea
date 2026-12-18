@@ -227,6 +227,11 @@ impl PluginHost {
         files
     }
 
+    /// Extensions an active, permissioned navigation provider indexes for this root.
+    pub fn navigation_extensions(&self, root: &Path) -> Vec<String> {
+        self.navigation_files(root).extensions
+    }
+
     /// Remove stale contributions before scheduling replacement work. `None`
     /// disposes the project, including reverse-index entries, on project close.
     pub fn invalidate_navigation(&self, root: &Path, paths: Option<&[PathBuf]>) {

@@ -117,3 +117,33 @@ mod tests {
 }
 
 ide_command::domain!(web: web_url);
+
+/// Whether the embedded web IDE server runs, and where (Settings › Tools › Web Server's status
+/// row; src-tauri `web_server_status`, which owns the desktop's server).
+pub fn web_server_status(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
+    Ok(host.web_server.status())
+}
+
+/// Starts the embedded web IDE server from this host's own state (Settings › Tools › Web
+/// Server's Start button). Only the GPUI shell calls this: on the desktop src-tauri's
+/// `web_server_start` runs instead, because it unpacks the frontend assets first.
+///
+/// Not `#[command]`: the desktop body needs an `AppHandle`, which the adapter cannot inject, so
+/// declaring it would replace the desktop's implementation with this one.
+pub async fn web_server_start(host: &Host) -> IdeResult<ide_core::settings::WebServerStatus> {
+    let settings = host.global_settings.effective().web_server;
+    // The standalone server reads the app identifier's config and data dirs; the host already
+    // sits under their shared parent.
+    let base = host.config_dir.parent().unwrap_or(&host.config_dir).to_owned();
+    let status = host.web_server.start(&settings, &base).await?;
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    Ok(status)
+}
+
+/// Stops the embedded web IDE server (Settings › Tools › Web Server's Stop button). Called by
+/// the GPUI shell; the desktop's `web_server_stop` also syncs its tray icon.
+pub async fn web_server_stop(host: &Host) -> IdeResult<()> {
+    host.web_server.stop().await?;
+    host.sink_of("main").emit(ide_core::IdeEvent::WebServerStatusChanged);
+    Ok(())
+}

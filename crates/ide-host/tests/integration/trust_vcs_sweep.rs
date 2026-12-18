@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 11] = [
+const NOT_THE_PROJECT_REPOSITORY: [&str; 12] = [
     "vcs_clone",            // clones a URL the user gives into a new folder
     "vcs_clone_background", // moves a running clone or checkout to the background
     "svn_checkout",         // checks a URL the user gives out into a new folder
@@ -22,8 +22,9 @@ const NOT_THE_PROJECT_REPOSITORY: [&str; 11] = [
     "vcs_shelves",          // the shelf and the changelists are files of the IDE
     "vcs_shelf_patch",
     "vcs_changelists_load",
-    "vcs_write_patch", // writes a patch the UI already holds
-    "vcs_read_patch",  // reads patch text without running Git
+    "vcs_favorite_branches_load", // the favorite branches are a file of the IDE
+    "vcs_write_patch",            // writes a patch the UI already holds
+    "vcs_read_patch",             // reads patch text without running Git
 ];
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -326,6 +327,11 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
             vcs::vcs_commit_selection_changes(host, w, root(), vec![project.head.clone()], RequestId(5))
         ),
         call!("vcs_default_push_target", "", vcs::vcs_default_push_target(host, w, root(), None)),
+        call!(
+            "vcs_commit_push_target",
+            "",
+            vcs::vcs_commit_push_target(host, w, root(), RequestId(6), project.head.clone())
+        ),
         call!(
             "vcs_push_target_choices",
             "commit",

@@ -1500,6 +1500,13 @@ pub async fn vcs_unstage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeR
 }
 
 #[command(trust = trusted)]
+pub async fn vcs_stage_patch(host: &Host, window: &str, patch: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || project.with_repo(|r| r.stage_patch(&patch, &|path| project.vcs_encoding(path, Some(":0"))))).await
+}
+
+#[command(trust = trusted)]
 pub async fn vcs_stage_formatted_text(
     host: &Host,
     window: &str,
@@ -2045,6 +2052,23 @@ pub async fn vcs_default_push_target(
 ) -> IdeResult<Option<DefaultPushTarget>> {
     let project = host.project(window)?;
     blocking(move || project.with_repo_at(repo.as_deref(), |r| r.default_push_target(branch.as_deref()))).await
+}
+
+/// Chooses the source branch and configured destination for a single Git Log commit.
+#[command(trust = always)]
+pub async fn vcs_commit_push_target(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    request: RequestId,
+    revision: String,
+) -> IdeResult<CommitPushTarget> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result =
+        blocking(move || project.with_repo_at(repo.as_deref(), |r| r.commit_push_target(&revision, &cancel))).await;
+    host.end_request(request);
+    result
 }
 
 /// Resolves the push source and the configured destination for each remote.
@@ -3811,6 +3835,28 @@ pub fn vcs_changelists_save(host: &Host, window: &str, changelists: ChangelistSt
     ide_vcs::changelists::save(&ide_core::project_dir::path(&project.root, "changelists.json"), &changelists)
 }
 
+/// The branches pane's favorite branches, per repository (the localStorage list of
+/// branchOps.ts, moved onto the host so the shell shares it).
+#[command(trust = always)]
+pub async fn vcs_favorite_branches_load(host: &Host, window: &str) -> IdeResult<ide_vcs::favorites::FavoriteBranches> {
+    let project = host.project(window)?;
+    blocking(move || {
+        Ok(ide_vcs::favorites::load(&ide_core::project_dir::path(&project.root, "favorite_branches.json")))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub fn vcs_favorite_branches_save(
+    host: &Host,
+    window: &str,
+    favorites: ide_vcs::favorites::FavoriteBranches,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    keep_private(&project.root);
+    ide_vcs::favorites::save(&ide_core::project_dir::path(&project.root, "favorite_branches.json"), &favorites)
+}
+
 /// Create Patch › Save to file.
 #[command(trust = always)]
 pub async fn vcs_write_patch(
@@ -3885,6 +3931,8 @@ ide_command::domain!(
     vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
+    vcs_favorite_branches_load,
+    vcs_favorite_branches_save,
     vcs_checkout,
     vcs_checkout_affected_files,
     vcs_clone,
@@ -3968,6 +4016,7 @@ ide_command::domain!(
     vcs_has_commit,
     vcs_remote,
     vcs_default_push_target,
+    vcs_commit_push_target,
     vcs_project_update_plan,
     vcs_push_target_choices,
     vcs_inspect_push,
@@ -3995,6 +4044,7 @@ ide_command::domain!(
     vcs_stage,
     vcs_stage_without_content,
     vcs_stage_formatted_text,
+    vcs_stage_patch,
     vcs_staged_text,
     vcs_save_staged_text,
     vcs_stage_hunks,

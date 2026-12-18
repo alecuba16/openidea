@@ -352,6 +352,12 @@ pub async fn project_trust_set(host: &Host, path: PathBuf, trusted: bool, folder
 }
 
 #[command(trust = always, desktop_body = async)]
+pub async fn project_trust_add_location(host: &Host, path: PathBuf) -> IdeResult<()> {
+    host.trust.add_location(&path)?;
+    host.refresh_project_trust().await
+}
+
+#[command(trust = always, desktop_body = async)]
 pub async fn project_trust_remove_location(host: &Host, path: PathBuf) -> IdeResult<()> {
     host.trust.remove_location(&path)?;
     host.refresh_project_trust().await
@@ -916,6 +922,7 @@ ide_command::domain!(
     project_current,
     project_roots,
     project_shared,
+    project_trust_add_location,
     project_trust_list,
     project_trust_remove_location,
     project_trust_set,
