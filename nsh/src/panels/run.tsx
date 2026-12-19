@@ -180,8 +180,6 @@ function RunPanel() {
       <List
         each={lines()}
         keyExtractor={(line) => String(line.key)}
-        estimatedItemSize={metrics.row}
-        initialScrollAtEnd
         class="flex-1 bg-bg-editor"
         contentClass="p-1"
         accessibilityLabel="Run console"

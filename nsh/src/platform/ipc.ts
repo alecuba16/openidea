@@ -30,12 +30,20 @@ export const serverOs = signal("");
 
 type Pending = {
   resolve: (value: Result<unknown>) => void;
-  channels: Map<number, (value: unknown) => void>;
+  /** Channel ids this command opened, so a failed command can close them. */
+  channels: number[];
 };
 
 let socket: WebSocket | null = null;
 let nextId = 1;
 const pending = new Map<number, Pending>();
+/**
+ * Channel receivers by channel id, outside `pending` on purpose: a command may
+ * answer before it finishes streaming (`run_start` returns the session, then
+ * keeps sending its output), so the receiver must outlive the response and end
+ * only when the server says `channelEnd`.
+ */
+const channels = new Map<number, (value: unknown) => void>();
 const handlers = new Map<string, Set<(event: unknown) => void>>();
 
 /**
@@ -147,10 +155,11 @@ function receive(raw: string) {
       break;
     case "channel": {
       if (typeof message.id !== "number") break;
-      for (const entry of pending.values()) entry.channels.get(message.id)?.(message.data);
+      channels.get(message.id)?.(message.data);
       break;
     }
     case "channelEnd":
+      if (typeof message.id === "number") channels.delete(message.id);
       break;
     case "event":
       if (message.event) dispatch(message.event);
@@ -199,10 +208,7 @@ export function invoke<T>(cmd: string, args: unknown = {}): Promise<Result<T>> {
   }
   const id = nextId++;
   return new Promise((resolve) => {
-    pending.set(id, {
-      resolve: resolve as (value: Result<unknown>) => void,
-      channels: new Map(),
-    });
+    pending.set(id, { resolve: resolve as (value: Result<unknown>) => void, channels: [] });
     ws.send(JSON.stringify({ type: "invoke", id, cmd, args }));
   });
 }
@@ -231,10 +237,18 @@ export function invokeStream<T>(
   }
   const id = nextId++;
   const channelId = nextId++;
+  channels.set(channelId, onData);
   return new Promise((resolve) => {
     pending.set(id, {
-      resolve: resolve as (value: Result<unknown>) => void,
-      channels: new Map([[channelId, onData]]),
+      resolve: ((value: Result<unknown>) => {
+        // A failed command sends no `channelEnd`, so drop its receiver here.
+        if (value.status === "error") {
+          channels.delete(channelId);
+          pending.delete(id);
+        }
+        resolve(value as Result<T>);
+      }) as (value: Result<unknown>) => void,
+      channels: [channelId],
     });
     ws.send(
       JSON.stringify({
