@@ -187,17 +187,6 @@ describe("summarizeWork excludes notices", () => {
   });
 });
 
-describe("summarizeWork excludes notices", () => {
-  it("counts no notice as work", () => {
-    const s = summarizeWork([
-      { type: "thought", text: "hm" },
-      { type: "notice", title: "Memory injected", description: "", severity: "info" },
-      tool("r1", "read"),
-    ]);
-    expect([s.thoughts, s.read, s.run, s.other]).toEqual([1, 1, 0, 0]);
-  });
-});
-
 it("refreshes simultaneous appends in a folded run and a reply without replacing other rows", () => {
   const entries = [user("ask"), tool("a"), tool("b"), agent("initial")];
   const rows = conversationRows(entries, 0);

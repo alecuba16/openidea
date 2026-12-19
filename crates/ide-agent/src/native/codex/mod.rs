@@ -263,6 +263,8 @@ struct State {
     requirements: Requirements,
     /// Account updates can arrive before the thread/start reply has been processed.
     pending_limits: Option<Value>,
+    /// What the codex baseline allows, read once after `initialize`.
+    requirements: Requirements,
     /// Project trust has been checked (and, when needed, asked about) on this connection.
     trust_checked: HashSet<String>,
     /// Codex exited.
