@@ -58,6 +58,14 @@ notifications, native editor over `doc_open`/`doc_edit`/`doc_save`, compact
 layout, and 4 of 49 tool windows (Project, Problems, Terminal, Git). A panel that
 is not ported says so; it does not draw an empty shell that looks finished.
 
+Both targets are checked against a real `openidea-server`, not mocks: the web
+bundle served on port 8940 (project tree, `Cargo.toml` in the editor, Terminal
+with a live PTY, one WebSocket) and the native window on `--target macos`.
+
+Every panel shares one connection (`platform/ipc.ts`'s `invokeStream` for
+`Channel<T>` commands); a panel never opens its own socket, because the server
+seals a window to its first connection.
+
 ## Why the linter skips this directory
 
 `nsh/` is not React. A component runs once and state lives in signals; mutable
