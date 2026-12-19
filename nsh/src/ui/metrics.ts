@@ -8,8 +8,8 @@
 export const metrics = {
   titlebar: 40,
   statusbar: 24,
-  stripe: 44,
-  stripeButton: 32,
+  stripe: 40,
+  stripeButton: 30,
   tabStrip: 34,
   toolwindowHeader: 32,
   row: 22,

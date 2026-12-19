@@ -6,10 +6,12 @@
  * resolves from the theme's tokens; only sizes the user drags are inline.
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
-import { signal, Text, View } from "nsh";
+import { Image, signal, Text, token, View } from "nsh";
+import { Tooltip } from "nsh/base";
 import { EditorArea } from "../editor/EditorArea";
 import { panelFor } from "../panels/registry";
 import { metrics } from "../ui/metrics";
+import { iconFor } from "./icons";
 import { stripe, type Anchor, type ToolWindow } from "./toolWindows";
 
 /** Which tool window is active per anchor, and whether the panel is shown. */
@@ -41,17 +43,40 @@ export function toggleWindow(window: ToolWindow) {
   shown.update((s) => ({ ...s, [anchor]: true }));
 }
 
+/**
+ * A stripe entry: the reference's 16px icon, tinted by the theme's stripe ink
+ * and by the accent when its panel is showing. A window without an icon asset
+ * falls back to the first letter, which is still better than a gap.
+ */
 function StripeButton(props: { window: ToolWindow }) {
   const selected = () => active()[props.window.anchor] === props.window.id && shown()[props.window.anchor];
+  const icon = () => iconFor(props.window.id);
   return (
     <View
       role="button"
       accessibilityLabel={props.window.title}
       accessibilityState={{ selected: selected() }}
       onPress={() => toggleWindow(props.window)}
-      class="h-8 w-8 items-center justify-center rounded-md hover:bg-bg-stripe-hover selected:bg-bg-stripe-selected"
+      tooltip={
+        <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+          <Text class="text-[11px] text-fg-secondary">{props.window.title}</Text>
+        </Tooltip>
+      }
+      class="items-center justify-center rounded-md hover:bg-bg-stripe-hover selected:bg-bg-stripe-selected"
+      style={{ width: metrics.stripeButton, height: metrics.stripeButton }}
     >
-      <Text class="text-[11px] text-fg-stripe-label selected:text-accent">{props.window.title.slice(0, 2)}</Text>
+      {icon() ? (
+        <Image
+          src={icon()}
+          style={{
+            width: 16,
+            height: 16,
+            tintColor: selected() ? token("accent") : token("fg-stripe-label"),
+          }}
+        />
+      ) : (
+        <Text class="text-[11px] text-fg-stripe-label selected:text-accent">{props.window.title.slice(0, 1)}</Text>
+      )}
     </View>
   );
 }
