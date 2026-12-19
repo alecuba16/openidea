@@ -1,0 +1,118 @@
+# OpenIDEA on Native Shell (nsh): port plan
+
+Status: plan, evidence-backed. Written before any product code change.
+Branch: `feat/nsh-shell`. Inventory: `~/.jcode/scratch/nsh-port/inventory-ui.md`,
+`~/.jcode/scratch/nsh-port/inventory-ipc.md`.
+
+## Goal
+
+Serve the OpenIDEA UI from a backend to a browser, and run the _same_ UI code natively on macOS
+(GPUI or AppKit family), with mobile-friendly layout on the web. One UI codebase, several
+render targets.
+
+## What was measured, not assumed
+
+| Claim                                                      | Evidence                                                                                                                                                                                                                                                             |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The backend already accepts a non-Tauri UI                 | `src/platform/webBridge.ts` shims `window.__TAURI_INTERNALS__` over the `api/ws` WebSocket; `openidea-server --web` implements `hello/ready`, `invoke/response`, `channel/channelEnd`, `event`, `superseded`. 1015 project commands + 74 web shims are served today. |
+| The current web UI really runs over that transport         | Started `openidea-server --web --port 8931 --web-dir ./dist --project ./fixtures/rust-app`; `?token=` sign-in returns 302 + cookie; page loads.                                                                                                                      |
+| An nsh macOS window runs real OpenIDEA                     | Probe app (`~/.jcode/scratch/nsh-study/probe/webhost`): native nsh title band + a `<WebView>` with `flex: 1` shows the full workbench (tool-window stripes, toolbar, empty-editor hints, status bar) inside a native AppKit window. Screenshot `/tmp/nsh-oi.png`.    |
+| The same TSX runs on the web and GPUI targets              | `nsh test App.tsx --target web` and `--target gpui` both pass with the identical `App.tsx`.                                                                                                                                                                          |
+| A WebView must be given its own size                       | 900x600 parent + unsized `<WebView>` painted nothing; `style={{ flex: 1 }}` painted the page. nsh's own gallery always sets a height on `<WebView>`.                                                                                                                 |
+| Native editor exists                                       | `nsh/base` `Editor`: rope buffer, multi-caret, folding, soft wrap, find/replace, diagnostics, decorations, completions, hover/definition/code-action hooks, semantic-token decorations, 56 built-in languages.                                                       |
+| Native terminal exists                                     | `nsh/base` `Terminal`: own VTE emulator, virtualized rows, `write`/`onData`; app connects it to a PTY.                                                                                                                                                               |
+| Native primitives that replace DOM geometry                | `onLayout`, `Scroll`/`List` (virtualized), `DataTable`, `Tree`, `DockArea`/`ResizablePanelGroup` with the gpui-base persisted format, `Dialog`/`Overlay`, `Command` palette, `MenuBar`, `TitleBar`, `StatusLine`, `Tooltip`, `Popover`, `Toast`, `SplitView`.        |
+| A GPUI port of OpenIDEA already exists in another worktree | `worktrees/openidea/gpui`: `crates/ide-gpui` (8k LOC) + `crates/ide-gpui-shell` (332k LOC) covering editor, agents, database, debugger, git, diff, settings, menus.                                                                                                  |
+
+## Decision: three layers, one UI source
+
+1. **Backend** (unchanged): `ide-*` crates behind `openidea-server`. Already serves the whole
+   command surface over one WebSocket. This is the web server _and_ the native client's engine.
+2. **UI**: OpenIDEA's screens written once in nsh TSX (or Rust components where hot paths demand
+   it), rendering to native views on macOS and to the DOM on web. Layout adapts per idiom
+   (`idiom()`): desktop workbench, phone tabbed shell.
+3. **Surfaces nsh cannot draw natively**: web-only content (plugin webviews, MDX sandbox, Flutter
+   DevTools, web preview) stays a `<WebView>`; on the web target it is an `<iframe>`.
+
+The Tauri app is not touched. The nsh app is a second client of the same backend, so both can run
+side by side and be compared screen by screen.
+
+## Why not "wrap the existing React UI and ship it everywhere"
+
+That is what the probe does today and it works, but it fails the goal: one wrapped webview per
+window cannot be mobile-friendly, cannot use native menus/scroll/inertia/IME per platform, and
+keeps 1.1M LOC of DOM-dependent code (CodeMirror, xterm, portals, `getBoundingClientRect` 363x,
+`ResizeObserver` 149x) as the load-bearing layer. It is the fallback, not the target.
+
+## Phases
+
+Each phase is independently shippable and verifiable.
+
+### Phase 0 - shell (done as a probe, now productised)
+
+Scaffold `nsh/` in the repo: `nsh.json` (capabilities, `singleInstance`), `App.tsx` root,
+`src/ui/` token layer generated from `src/styles/tokens.css`, `src/platform/` transport that speaks
+the `api/ws` protocol natively (WebSocket + QuickJS, no `window.__TAURI_INTERNALS__`).
+Exit: `nsh run --target macos` shows chrome and talks to the backend; `nsh package --target web`
+serves the same tree.
+
+### Phase 1 - chrome and frame
+
+Title bar (traffic-light inset, drag region, toolbar groups), window group tabs, status bar with
+overflow, tool-window stripes with docking and layout persistence (`DockArea`), notifications,
+overlay host, dialogs, quick switch, command palette, keymap with `when` clauses.
+Menus: port `crates/ide-host/src/menu.rs` (13 menus, 373 items) to `set_application_menu` for the
+macOS menu bar and `MenuBar` for Win/Linux-style bars.
+Exit: a workbench that opens, docks, resizes, and quits like the reference, no panel content yet.
+
+### Phase 2 - text surfaces
+
+Editor on nsh `Editor` with the LSP hooks wired to the existing backend commands (completion,
+hover, definition, code actions, diagnostics, semantic tokens, inlay hints as decorations,
+code lens as blocks, folding ranges, breadcrumbs as decoration labels).
+Terminal on nsh `Terminal` + `term_spawn`/`term_attach`.
+Diff and merge on `DiffView`.
+Exit: open a file, edit with completion and diagnostics, run a command in a terminal, review a diff.
+
+### Phase 3 - panels
+
+Project tree (`Tree`), search (`Command` + `List`), problems, todo, VCS log, run/build consoles,
+database grid (`DataTable`), http client, coverage, services, dependencies.
+Parallelisable per panel: each panel is one nsh module with no shared file.
+Exit: every tool window in the inventory list has a native implementation or is explicitly deferred.
+
+### Phase 4 - rich surfaces
+
+Markdown on `TextView`, math on its built-in math, rich editor on `RichEditor`, plots on the plot
+components, profiler flame graph on `Canvas`, ER diagram on `Canvas`, notebook, agents transcript.
+Web-dependent content (plugin views, MDX, DevTools) via `<WebView>`.
+Exit: feature parity list in the inventory with an owner per row.
+
+### Phase 5 - mobile
+
+`Idiom::Phone` layout: tab shell, sheets for dialogs, touch targets, safe areas, the phone pairing
+flow the repo already has. Same screens, different composition.
+Exit: `nsh run --target ios` on the phone client.
+
+## Risks
+
+- **Editor depth**: CM6 carries 135 files of custom extensions (inlays, lanes, sticky scroll,
+  merge panes, vim). nsh's editor is capable but not identical; some features need new primitives
+  in nsh itself (upstream, by its own rules), some are deferrable.
+- **Divergence with the GPUI worktree**: `ide-gpui-shell` already encodes these screens in Rust.
+  Decide per screen whether the nsh TSX version replaces it or the Rust one is reused through
+  `nshm`. Decision needed before Phase 2.
+- **Web bundle weight**: nsh's web runtime is ~3.4 MB Brotli before app code, against the current
+  ~39 MB `dist`, so it is not a regression, but it is a new dependency to trust.
+- **nsh maturity**: 0.10.1, daily nightlies, breaking changes documented per release. Pin a version
+  and follow `nsh.dev/releases/upgrade`.
+- **macOS only at first**: Windows/Linux backends exist but are unverified by this plan.
+
+## Open decisions
+
+1. Where the nsh app lives: `nsh/` subdirectory of this repo (one repo, one backend) vs separate
+   repo. Recommend in-repo.
+2. TSX-first vs Rust-first for screens: TSX for screens, Rust (`nshm`) for hot paths.
+   Recommend TSX-first.
+3. Relationship to `ide-gpui-shell`: replace screen by screen, or keep both targets.
+   Needs a maintainer call.

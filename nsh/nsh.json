@@ -1,0 +1,19 @@
+{
+  "name": "OpenIDEA",
+  "id": "dev.openidea.nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "singleInstance": true,
+  "theme": "openidea-theme.json",
+  "capabilities": {
+    "network": { "hosts": ["127.0.0.1", "localhost"] },
+    "webview": { "hosts": ["127.0.0.1", "localhost"] },
+    "fs": { "read": ["${homeDir}"], "write": ["${homeDir}"] },
+    "clipboard": true,
+    "notifications": true,
+    "process": {
+      "execute": ["git", "sh", "bash", "zsh", "node", "pnpm", "cargo"],
+      "env": ["OPENIDEA_TOKEN", "OPENIDEA_SERVER"]
+    }
+  }
+}
