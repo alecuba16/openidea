@@ -6,10 +6,10 @@
  * to `openidea-server` starts on mount; the shell renders before the command
  * answers, as the Tauri window does.
  */
-import { computed, effect, mount, signal, Text, View } from "nsh";
+import { computed, effect, keymap, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
-import { registerBackendActions } from "./src/platform/actions";
+import { registerBackendActions, registerEditorActions, runAction } from "./src/platform/actions";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
 import { projectRoot } from "./src/panels/project";
@@ -25,6 +25,11 @@ type Launch = { project?: string | null };
 async function boot() {
   try {
     registerBackendActions();
+    registerEditorActions();
+    // A focused text field keeps its own keys, so a shell-level `onKeyDown` never
+    // sees Save while the editor has the focus. `mod+s` is the reference's
+    // `Meta+S` / `Ctrl+S` for `file.save`.
+    keymap.bind("mod+s", () => void runAction("file.save"));
     await connect("main");
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {

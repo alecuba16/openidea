@@ -82,3 +82,20 @@ export function registerBackendActions(): () => void {
     })),
   );
 }
+
+/**
+ * Saves the open buffer. Separate from the table above because it carries the
+ * editor's live text: `doc_edit` needs the version it applies to, which only the
+ * editor knows. Imported lazily so this module stays free of editor state.
+ */
+export function registerEditorActions(): () => void {
+  return registerAction({
+    id: "file.save",
+    title: "Save",
+    run: async () => {
+      const { openDocument, saveFile } = await import("../editor/EditorArea");
+      const doc = openDocument();
+      if (doc) await saveFile(doc.text);
+    },
+  });
+}

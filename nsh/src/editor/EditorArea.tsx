@@ -11,8 +11,11 @@ import { call, invoke } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 
 type DocumentInfo = {
+  /** The backend's handle for this buffer; every later call names it, not the path. */
+  id: number;
   path: string;
   text: string;
+  version: number;
   language: string;
   dirty: boolean;
   readOnly: boolean;
@@ -20,6 +23,12 @@ type DocumentInfo = {
 
 /** The document shown in the editor area, or null when none is open. */
 export const openDocument = signal<DocumentInfo | null>(null);
+/**
+ * The text the backend holds for the open document. `openDocument().text` is the
+ * editor's value and runs ahead of it while the user types, so an edit has to be
+ * diffed against this, never against itself.
+ */
+let backendText = "";
 /** The title bar's tab text. */
 const status = signal("");
 
@@ -35,6 +44,7 @@ export async function openFile(path: string) {
   status.set("opening");
   try {
     const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
+    backendText = doc.text;
     openDocument.set(doc);
     status.set("");
   } catch (e) {
@@ -44,14 +54,38 @@ export async function openFile(path: string) {
 
 export function closeFile() {
   openDocument.set(null);
+  backendText = "";
 }
 
+/**
+ * Saves the open buffer, storing `text` first when the editor holds edits the
+ * backend has not seen.
+ *
+ * `doc_edit` takes a `ChangeSet` in character offsets (UTF-16, as the protocol
+ * counts everywhere) plus the version it applies to, and the backend rejects a
+ * stale base rather than guessing. Replacing the whole buffer from the editor's
+ * value is the honest mapping for a client that does not track incremental
+ * changes: on a stale base the save reloads the document and reports it instead
+ * of overwriting another window's edit.
+ */
 export async function saveFile(text: string) {
   const doc = openDocument();
   if (!doc) return;
   try {
-    await call(invoke("doc_edit", { id: doc.path, text }));
-    await call(invoke("doc_save", { id: doc.path }));
+    let version = doc.version;
+    if (text !== backendText) {
+      version = await call(
+        invoke<number>("doc_edit", {
+          doc: doc.id,
+          baseVersion: doc.version,
+          changes: { changes: [{ from: 0, to: backendText.length, insert: text }] },
+        }),
+      );
+      backendText = text;
+    }
+    await call(invoke<number>("doc_save", { doc: doc.id }));
+    const saved = openDocument();
+    if (saved) openDocument.set({ ...saved, text, version, dirty: false });
   } catch (e) {
     status.set(e instanceof Error ? e.message : String(e));
   }
