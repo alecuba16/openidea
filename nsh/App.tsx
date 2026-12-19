@@ -8,6 +8,10 @@
  */
 import { computed, effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
+import { NotificationStack } from "./src/platform/notifications";
+import { registerBackendActions } from "./src/platform/actions";
+import { installMenu } from "./src/workbench/MenuBar";
+import "./src/panels";
 import { Workbench } from "./src/workbench/Workbench";
 
 const project = signal<string | null>(null);
@@ -19,12 +23,14 @@ type Launch = { project?: string | null };
 
 async function boot() {
   try {
+    registerBackendActions();
     await connect("main");
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {
       project.set(launch.project);
       await call(invoke("open_project", { path: launch.project }));
     }
+    await installMenu();
     ready.set(true);
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
@@ -61,6 +67,7 @@ function App() {
       <If when={!!project()} else={<Welcome />}>
         <Workbench project={projectName()} branch={branch() || "main"} info={status()} />
       </If>
+      <NotificationStack />
     </View>
   );
 }

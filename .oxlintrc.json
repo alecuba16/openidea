@@ -20,7 +20,8 @@
     "plugins",
     "test-results",
     "playwright-report",
-    ".claude"
+    ".claude",
+    "nsh"
   ],
   "rules": {
     "constructor-super": "error",
