@@ -55,8 +55,11 @@ OPENIDEA_TOKEN=<token from the server output> nsh run . --target macos
 
 WIP, on `feat/nsh-shell`. Ported so far: workbench frame, application menu,
 notifications, native editor over `doc_open`/`doc_edit`/`doc_save`, compact
-layout, and 4 of 49 tool windows (Project, Problems, Terminal, Git). A panel that
+layout, and 7 of 49 tool windows (Project, Problems, Terminal, Git, Find, TODO,
+Structure), each checked against its `src/features/<x>/` reference. A panel that
 is not ported says so; it does not draw an empty shell that looks finished.
+Bookmarks and Services are deferred with a reason: the first has no backend
+commands (it is frontend state in the reference), the second is a plugin tree.
 
 Both targets are checked against a real `openidea-server`, not mocks: the web
 bundle served on port 8940 (project tree, `Cargo.toml` in the editor, Terminal
