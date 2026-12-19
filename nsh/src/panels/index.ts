@@ -8,6 +8,7 @@ import { addPanel } from "./registry";
 import { panel as bookmarks } from "./bookmarks";
 import { panel as compare } from "./compare";
 import { panel as coverage } from "./coverage";
+import { panel as documentation } from "./documentation";
 import { panel as find } from "./find";
 import { panel as git } from "./git";
 import { panel as hierarchy } from "./hierarchy";
@@ -34,5 +35,6 @@ addPanel(coverage);
 addPanel(compare);
 addPanel(hierarchy);
 addPanel(inspection);
+addPanel(documentation);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
