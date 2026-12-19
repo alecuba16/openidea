@@ -29,6 +29,9 @@ type Hover = { contents: Markup; range: { start: Pos; end: Pos } | null };
 
 /** How often the caret's line is re-read while the panel is open. */
 const POLL_MS = 700;
+/** A slower re-check while the server has nothing for the caret yet (still
+ * indexing, or no symbol on the line): `lastKey` alone would never retry it. */
+const EMPTY_POLL_MS = 2500;
 
 const contents = signal<Markup | null>(null);
 const loading = signal(false);
@@ -77,7 +80,7 @@ async function load() {
   if (seq !== runSeq) return;
   const lineText = doc.text.split("\n")[line] ?? "";
   const key = `${doc.id}:${line}:${lineText}`;
-  if (key === lastKey) return;
+  if (key === lastKey && contents()) return;
   lastKey = key;
   failure.set("");
   loading.set(true);
@@ -97,7 +100,10 @@ async function load() {
         return;
       }
     }
+    // No documentation: keep the answer provisional, so the next poll re-asks
+    // while the language server is still warming up.
     contents.set(null);
+    lastKey = "";
   } finally {
     if (seq === runSeq) loading.set(false);
   }
@@ -204,7 +210,7 @@ function DocumentationPanel() {
     void load();
   });
   effect(() => {
-    const timer = setInterval(() => void load(), POLL_MS);
+    const timer = setInterval(() => void load(), contents() ? POLL_MS : EMPTY_POLL_MS);
     cleanup(() => clearInterval(timer));
   });
   const shown = () => (contents() && !failure() ? blocks(contents()!.value) : []);
