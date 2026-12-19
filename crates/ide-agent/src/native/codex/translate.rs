@@ -365,19 +365,6 @@ impl Settings {
         self.effort = None;
     }
 
-    /// The first allowed mode of the preference order Auto > ReadOnly > Ask > FullAccess.
-    /// The current mode survives when it is allowed, and when the requirements allow no mode
-    /// at all (an empty picker would be worse than a rejected turn).
-    pub fn fit_mode(&mut self, requirements: &Requirements) {
-        if requirements.allows(self.mode) {
-            return;
-        }
-        let preference = [Mode::Auto, Mode::ReadOnly, Mode::Ask, Mode::FullAccess];
-        if let Some(mode) = preference.into_iter().find(|m| requirements.allows(*m)) {
-            self.mode = mode;
-        }
-    }
-
     /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
     pub fn service_tier_override<'a>(&self, models: &'a [ModelInfo]) -> Option<&'a str> {
         match self.fast_override {
