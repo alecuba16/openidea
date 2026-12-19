@@ -7,6 +7,8 @@
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
 import { signal, Text, View } from "nsh";
+import { EditorArea } from "../editor/EditorArea";
+import { panelFor } from "../panels/registry";
 import { metrics } from "../ui/metrics";
 import { stripe, type Anchor, type ToolWindow } from "./toolWindows";
 
@@ -87,37 +89,35 @@ function StatusBar(props: { branch: string; info: string }) {
   );
 }
 
-/** The editor area's placeholder; the editor port replaces it. */
-function EmptyEditor() {
-  return (
-    <View class="flex-1 items-center justify-center bg-card rounded-lg">
-      <Text class="text-[13px] text-fg-secondary">No file open</Text>
-    </View>
-  );
-}
-
-/** Draws the active tool window of one anchor. Panels register themselves. */
-const panels = signal<Record<string, unknown>>({});
-
-export function registerPanel(id: string, panel: unknown) {
-  panels.update((p) => ({ ...p, [id]: panel }));
-}
-
-function PanelHost(props: { anchor: Anchor }) {
-  const id = () => active()[props.anchor];
+/** The active tool window of one anchor, with its title row. */
+function ToolWindowPanel(props: { anchor: Anchor }) {
+  const id = () => active()[props.anchor] ?? "";
+  const title = () => stripe(props.anchor).find((w) => w.id === id())?.title ?? id();
   return (
     <View class="flex-1">
-      <If when={!!panels()[id() ?? ""]} else={<PlaceholderPanel id={id()} />}>
-        <Text class="p-2 text-[12px] text-fg-secondary">{id()}</Text>
-      </If>
+      <View class="flex-row items-center px-2" style={{ height: metrics.toolwindowHeader }}>
+        <Text class="text-[12px] font-semibold text-fg">{title()}</Text>
+      </View>
+      <View class="flex-1">
+        <Each of={[id()]} key={(value) => value}>
+          {(value) => <PanelBody id={value()} />}
+        </Each>
+      </View>
     </View>
   );
 }
 
-function PlaceholderPanel(props: { id: string | null }) {
+/** Draws one panel, or says it is not ported yet. */
+function PanelBody(props: { id: string }) {
+  const panel = panelFor(props.id);
+  if (!panel) return <MissingPanel id={props.id} />;
+  return <>{panel.render()}</>;
+}
+
+function MissingPanel(props: { id: string }) {
   return (
     <View class="flex-1 p-2">
-      <Text class="text-[12px] text-fg-secondary">{props.id ?? "no tool window"}</Text>
+      <Text class="text-[12px] text-fg-secondary">{`${props.id} is not ported yet`}</Text>
     </View>
   );
 }
@@ -131,20 +131,20 @@ export function Workbench(props: { project: string; branch: string; info: string
         <View class="flex-1 flex-row gap-1">
           <If when={shown().left}>
             <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
-              <PanelHost anchor="left" />
+              <ToolWindowPanel anchor="left" />
             </View>
           </If>
           <View class="flex-1 gap-1">
-            <EmptyEditor />
+            <EditorArea />
             <If when={shown().bottom}>
               <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
-                <PanelHost anchor="bottom" />
+                <ToolWindowPanel anchor="bottom" />
               </View>
             </If>
           </View>
           <If when={shown().right}>
             <View class="bg-card rounded-lg" style={{ width: sizes().right }}>
-              <PanelHost anchor="right" />
+              <ToolWindowPanel anchor="right" />
             </View>
           </If>
         </View>
