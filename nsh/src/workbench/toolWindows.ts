@@ -53,7 +53,19 @@ export const toolWindows: ToolWindow[] = [
 
 export const byId = (id: string) => toolWindows.find((w) => w.id === id);
 
-/** Windows of one anchor, in stripe order (primary before the split group). */
-export function stripe(anchor: Anchor): ToolWindow[] {
-  return toolWindows.filter((w) => w.anchor === anchor);
+/**
+ * The buttons one vertical stripe carries, in the reference's two groups.
+ *
+ * IDEA's New UI has no horizontal stripe: a bottom window's button lives at the
+ * foot of BOTH vertical stripes (`lowerSlot`, below the spacer), and a
+ * `secondary` bottom window is the right stripe's half of that group. So the
+ * left stripe is the left windows then the bottom ones, and the right stripe is
+ * the right windows then the secondary bottom ones.
+ */
+export function stripe(side: "left" | "right"): ToolWindow[] {
+  const primary = (anchor: Anchor, secondary = false) =>
+    toolWindows.filter((w) => w.anchor === anchor && !w.secondary === !secondary);
+  return side === "left"
+    ? [...primary("left"), ...primary("bottom")]
+    : [...primary("right"), ...primary("bottom", true)];
 }

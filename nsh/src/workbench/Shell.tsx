@@ -9,7 +9,7 @@ import { horizontalSizeClass, platform, signal, Text, View } from "nsh";
 import { EditorArea } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import { PanelBody, toggleWindow, Workbench } from "./Workbench";
-import { stripe, type ToolWindow } from "./toolWindows";
+import { byId, stripe, type ToolWindow } from "./toolWindows";
 
 /**
  * Whether this device gets the compact composition: a phone, or a window too
@@ -35,9 +35,9 @@ function windowOfTab(id: string): ToolWindow | undefined {
     case "project":
       return stripe("left").find((w) => w.id === "project");
     case "search":
-      return stripe("bottom").find((w) => w.id === "find");
+      return byId("find");
     case "git":
-      return stripe("bottom").find((w) => w.id === "git");
+      return byId("git");
     default:
       return undefined;
   }

@@ -63,15 +63,30 @@ function params(): { server?: string; token?: string } {
 
 function webOrigin(): string | undefined {
   if (platform.os !== "web") return undefined;
-  const location = (globalThis as { location?: { origin?: string } }).location;
-  return location?.origin;
+  // The app runs in a sandboxed `about:blank` iframe, whose own `location` is an
+  // opaque origin that reads as the string "null". `document.baseURI` is
+  // inherited from the page that embedded it, so it still names the server.
+  const doc = (globalThis as { document?: { baseURI?: string } }).document;
+  if (doc?.baseURI) {
+    try {
+      return new URL(doc.baseURI).origin;
+    } catch {
+      // fall through to the fixed port below
+    }
+  }
+  return undefined;
 }
 
 /** The `?token=` the server prints, read from the page's own URL. */
 function webToken(): string | undefined {
   if (platform.os !== "web") return undefined;
-  const location = (globalThis as { location?: { search?: string } }).location;
-  return new URLSearchParams(location?.search ?? "").get("token") ?? undefined;
+  const doc = (globalThis as { document?: { baseURI?: string } }).document;
+  if (!doc?.baseURI) return undefined;
+  try {
+    return new URL(doc.baseURI).searchParams.get("token") ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function endpoint(): string {
@@ -189,6 +204,46 @@ export function invoke<T>(cmd: string, args: unknown = {}): Promise<Result<T>> {
       channels: new Map(),
     });
     ws.send(JSON.stringify({ type: "invoke", id, cmd, args }));
+  });
+}
+
+/**
+ * Runs a command whose streaming argument arrives as `channel` frames.
+ *
+ * A `Channel<T>` parameter is a `{ "$channel": id }` in the args and its values
+ * come back as `{ type: "channel", id, data }` on this same connection, so a
+ * panel streams over the shared socket instead of opening one of its own: the
+ * server seals each window to its first connection and a second socket is both
+ * a wasted handshake and a second window the server seeds separately.
+ */
+export function invokeStream<T>(
+  cmd: string,
+  args: Record<string, unknown>,
+  channelArg: string,
+  onData: (value: unknown) => void,
+): Promise<Result<T>> {
+  const ws = socket;
+  if (!ws) {
+    return Promise.resolve({
+      status: "error",
+      error: { kind: "unavailable", message: "not connected to openidea-server" },
+    } as Result<T>);
+  }
+  const id = nextId++;
+  const channelId = nextId++;
+  return new Promise((resolve) => {
+    pending.set(id, {
+      resolve: resolve as (value: Result<unknown>) => void,
+      channels: new Map([[channelId, onData]]),
+    });
+    ws.send(
+      JSON.stringify({
+        type: "invoke",
+        id,
+        cmd,
+        args: { ...args, [channelArg]: { $channel: channelId } },
+      }),
+    );
   });
 }
 

@@ -12,7 +12,7 @@ import { EditorArea } from "../editor/EditorArea";
 import { panelFor } from "../panels/registry";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
-import { stripe, type Anchor, type ToolWindow } from "./toolWindows";
+import { byId, stripe, type Anchor, type ToolWindow } from "./toolWindows";
 
 /** Which tool window is active per anchor, and whether the panel is shown. */
 export const active = signal<Record<Anchor, string | null>>({
@@ -81,10 +81,16 @@ function StripeButton(props: { window: ToolWindow }) {
   );
 }
 
-function VerticalStripe(props: { anchor: "left" | "right" }) {
+function VerticalStripe(props: { side: "left" | "right" }) {
+  const upper = () => stripe(props.side).filter((w) => w.anchor !== "bottom");
+  const lower = () => stripe(props.side).filter((w) => w.anchor === "bottom");
   return (
     <View class="items-center gap-1 py-1 bg-background" style={{ width: metrics.stripe }}>
-      <Each of={stripe(props.anchor)} key={(w) => w.id}>
+      <Each of={upper()} key={(w) => w.id}>
+        {(w) => <StripeButton window={w()} />}
+      </Each>
+      <View class="flex-1" />
+      <Each of={lower()} key={(w) => w.id}>
         {(w) => <StripeButton window={w()} />}
       </Each>
     </View>
@@ -117,7 +123,7 @@ function StatusBar(props: { branch: string; info: string }) {
 /** The active tool window of one anchor, with its title row. */
 function ToolWindowPanel(props: { anchor: Anchor }) {
   const id = () => active()[props.anchor] ?? "";
-  const title = () => stripe(props.anchor).find((w) => w.id === id())?.title ?? id();
+  const title = () => byId(id())?.title ?? id();
   return (
     <View class="flex-1">
       <View class="flex-row items-center px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -152,7 +158,7 @@ export function Workbench(props: { project: string; branch: string; info: string
     <View class="flex-1 bg-background">
       <TitleBar project={props.project} branch={props.branch} />
       <View class="flex-1 flex-row gap-1 p-1">
-        <VerticalStripe anchor="left" />
+        <VerticalStripe side="left" />
         <View class="flex-1 flex-row gap-1">
           <If when={shown().left}>
             <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
@@ -173,7 +179,7 @@ export function Workbench(props: { project: string; branch: string; info: string
             </View>
           </If>
         </View>
-        <VerticalStripe anchor="right" />
+        <VerticalStripe side="right" />
       </View>
       <StatusBar branch={props.branch} info={props.info} />
     </View>
