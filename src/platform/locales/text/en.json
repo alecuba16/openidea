@@ -7609,7 +7609,6 @@
   "Could not read this project's blocked commands. Editing stays off until it loads.": "Could not read this project's blocked commands. Editing stays off until it loads.",
   "Could not open the task": "Could not open the task",
   "The task's project opened, but its conversation is not available yet. Try opening it again.": "The task's project opened, but its conversation is not available yet. Try opening it again.",
-  "{index} of {total}": "{index} of {total}",
   "Check for language server updates": "Check for language server updates",
   "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.": "Once a day, for the language servers and debuggers OpenIDEA installed. Each new version is announced once.",
   "Download updates automatically": "Download updates automatically",
