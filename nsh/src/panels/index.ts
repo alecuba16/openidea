@@ -6,6 +6,7 @@
  */
 import { addPanel } from "./registry";
 import { panel as bookmarks } from "./bookmarks";
+import { panel as coverage } from "./coverage";
 import { panel as find } from "./find";
 import { panel as git } from "./git";
 import { panel as terminal } from "./terminal";
@@ -26,5 +27,6 @@ addPanel(structure);
 addPanel(bookmarks);
 addPanel(run);
 addPanel(pullRequests);
+addPanel(coverage);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
