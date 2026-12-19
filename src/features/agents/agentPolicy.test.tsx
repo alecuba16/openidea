@@ -1,8 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { buildPageTree } from "@/features/settings/model/pages";
+import { stage, useSettingsDialog } from "@/features/settings/model/staging";
+import { validateSettings } from "@/features/settings/model/schema";
 import { SettingsFormContext, useSettingsPages, type SettingsForm } from "@/workbench/contributions";
 import { AgentPolicyPage } from "./AgentPolicyPage";
 import { activateSettingsPages } from "./index";
@@ -42,6 +44,15 @@ const useFormStore = create<{
   approvals: "bypass",
   staged: [],
 }));
+
+beforeEach(() => {
+  useSettingsDialog.setState({
+    base: validateSettings(undefined),
+    globalBase: validateSettings(undefined),
+    staged: {},
+    error: null,
+  });
+});
 
 function FormWrapper({ children }: { children: ReactNode }) {
   const form = useMemo<SettingsForm>(
@@ -94,16 +105,22 @@ function ProjectFormWrapper({ children }: { children: ReactNode }) {
     () => ({
       scope: "project",
       apply: async () => true,
-      useValue: (key) => {
-        const value = useFormStore((s) => (key === "agentSecurity.blockedCommands" ? s.blocked : undefined));
-        return value;
-      },
+      // The real form's `useValue` falls back to the merged effective settings when nothing
+      // is staged; a user-level block must not reach the project's own list through it.
+      useValue: (key) =>
+        useFormStore((s) =>
+          key === "agentSecurity.blockedCommands"
+            ? (s.blocked ?? ["rm -rf *", "shutdown*", "npm publish*"])
+            : undefined,
+        ),
       set: (key, value) => {
         if (key === "agentSecurity.blockedCommands") {
           useFormStore.setState((s) => ({
             blocked: value as string[],
             staged: [...s.staged, [key, value]],
           }));
+          // The real form stages into the dialog store; the component reads its edits there.
+          stage(POLICY_PAGE, "project", key, value);
         }
       },
       setMapEntry: () => undefined,

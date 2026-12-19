@@ -23503,12 +23503,12 @@ export type VcsRoot = {
 	resolvedConflicts?: IpcPath[],
 	/**  The repository's worktree or git directory is missing or on an unmounted volume. */
 	unavailable?: boolean,
-	/**  An agent worktree opened read-only through an external log, not a project repository. */
-	external?: boolean,
 	/**  Monotonic token advancing when this repository's refs, HEAD, or branch config change. */
 	refsVersion?: number | null,
 	/**  Whether this Git repository has at least one tag, so tag lists can load lazily on expand. */
 	hasTags?: boolean | null,
+	/**  An agent worktree opened read-only through an external log, not a project repository. */
+	external?: boolean,
 };
 
 /**  Version Control (main page) and its sub-pages. */

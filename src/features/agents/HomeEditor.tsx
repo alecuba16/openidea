@@ -503,7 +503,12 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     const where = parseWhereValue(value, members);
     if (!where.path) return;
     setSelected(where.path);
-    updateDraft({ chosenRoot: where.external ? where.path : null, base: null, worktreePath: null });
+    updateDraft({
+      chosenRoot: where.external ? where.path : null,
+      ...(where.external ? {} : { projectRoot: where.path }),
+      base: null,
+      worktreePath: null,
+    });
   };
 
   const start = () => {
@@ -847,7 +852,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               />
             </span>
           )}
-          {projectLabel || members.length > 1 ? (
+          {(projectLabel || members.length > 1) && !phone && (
             <Select
               variant="ghost"
               aria-label={tx("Project")}
@@ -856,12 +861,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               options={whereOptions}
               onChange={(value) => void pickWhere(value)}
             />
-          ) : projectLabel && !phone ? (
-            <span className={styles.project} title={root}>
-              <Icon name="folder" size={14} />
-              <span className={styles.label}>{projectLabel}</span>
-            </span>
-          ) : null}
+          )}
           {isGit && (
             <Select
               variant="ghost"

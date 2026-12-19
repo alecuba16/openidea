@@ -1083,10 +1083,12 @@ function logRepositoryScope(state: LogState) {
   // below, so a removed path never becomes an external log request.
   const candidates = tabRoots.length
     ? tabRoots
-    : projectRegistered.length
+    : registeredRoots.length
       ? projectRegistered
       : f.repositories?.length
-        ? projectRoots
+        ? unavailableRoots.length
+          ? f.repositories.filter((r) => !unavailableRoots.includes(r))
+          : projectRoots
         : [f.path || f.paths?.length ? projectRepo : currentRepo()];
   const repositories = scopedLogRepositories(candidates, f, ownerRoots);
   const { branchTargets } = f;

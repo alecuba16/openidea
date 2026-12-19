@@ -113,9 +113,6 @@ pub(crate) async fn discover(
         let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        // What the user configured, as `config/read` reports it, so the options show it
-        // instead of catalog defaults. Old app-servers without the method, or a slow one,
-        // keep the defaults; the IDE's model service overrides the configured model.
         let configured = tokio::time::timeout(
             Duration::from_secs(3),
             peer.request::<Value, Value>("config/read", json!({ "cwd": &cwd }), None),

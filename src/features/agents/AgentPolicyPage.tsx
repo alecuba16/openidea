@@ -11,6 +11,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, validateAgentSecurity } from "@/platform/workflowSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select } from "@/features/settings/components/Form";
+import { useSettingsDialog, stagedOnly } from "@/features/settings/model/staging";
 import { Icon, T, type SelectOption } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
 import { IDE_MCP_SETTINGS_PAGE } from "./mcpModel";
@@ -167,7 +168,12 @@ export function AgentPolicyPage() {
  */
 function ProjectBlockedCommands({ form }: { form: ReturnType<typeof useSettingsForm> }) {
   const canReadLayers = isTauri();
-  const staged = form.useValue("agentSecurity.blockedCommands");
+  // Only an edit this dialog actually staged counts: `form.useValue` falls back to the
+  // effective settings, which fold the user's and built-in blocks in and must not be
+  // mistaken for a project edit.
+  const staged = useSettingsDialog((s) => stagedOnly(s, "project", "agentSecurity.blockedCommands")) as
+    | string[]
+    | undefined;
   const [disk, setDisk] = useState<string[] | null | "error">(null);
   useEffect(() => {
     let live = true;

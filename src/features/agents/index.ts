@@ -175,9 +175,9 @@ export function activate(): () => void {
   sync(useProject.getState().project?.root);
   const disposers = [
     activateTaskWindows(),
-    activateWorkspaceFollow(),
     trackAutomationPromptDirty(),
     trackUnsentImages(),
+    activateWorkspaceFollow(),
     trackPromptHistory(),
     trackRemovedElsewhere(),
     trackNetworkOnline(),
@@ -242,7 +242,7 @@ export function activate(): () => void {
         }
       }
       // What new tasks start with comes from the agents' list.
-      else if (
+      if (
         (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals ||
           s.settings?.agents?.defaultAgent !== prev.settings?.agents?.defaultAgent) &&
         s.project?.root
@@ -668,8 +668,7 @@ export function activate(): () => void {
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
         run: ({ arg }) => {
           const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
-          startNewTask(typeof arg === "string" ? arg : undefined);
-          if (typeof group === "string") useAgents.setState({ homeGroup: { id: group } });
+          startNewTask(typeof arg === "string" ? arg : undefined, typeof group === "string" ? group : undefined);
         },
       },
       {

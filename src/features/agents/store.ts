@@ -1690,6 +1690,9 @@ export async function refreshProviders() {
     }
     return { providers, modelCatalogs, modelRequestTargets };
   });
+  // Session tabs show their agent's logo.
+  if ([...before, ...providers].some(({ id }) => agentIcon(id, before) !== agentIcon(id, providers)))
+    notifyTabTitlesChanged();
   // Heal the draft's provider once the real list is in: settings pin > last used > installed.
   // An empty list is discovery still pending, not evidence the chosen provider is gone.
   const { draft } = useAgents.getState();
@@ -1698,9 +1701,6 @@ export async function refreshProviders() {
       provider: resolveDefaultProvider(providers, draft.provider, useProject.getState().settings?.agents?.defaultAgent),
     });
   }
-  // Session tabs show their agent's logo.
-  if ([...before, ...providers].some(({ id }) => agentIcon(id, before) !== agentIcon(id, providers)))
-    notifyTabTitlesChanged();
 }
 
 export const NO_COMMANDS: readonly AgentCommand[] = [];
@@ -1884,13 +1884,13 @@ export async function closeAndNewTask() {
  * overrides the last-used agent when it is installed and differs. Explicit picks (the
  * chevron menu, mid-composition relocation via `openHome`) never pass through here.
  */
-export function startNewTask(prompt?: string) {
+export function startNewTask(prompt?: string, group?: string) {
   const pin = useProject.getState().settings?.agents?.defaultAgent;
   const { providers, draft } = useAgents.getState();
   if (pin && pin !== draft.provider && providers.some((p) => p.id === pin && p.installed)) {
     updateDraft({ provider: pin, config: {} });
   }
-  openHome(prompt);
+  openHome(prompt, group);
 }
 
 /** Opens the New Task page; `prompt` pre-fills it, and its task starts in the user's `group`. */
@@ -1904,7 +1904,7 @@ export function openHome(prompt?: string, group?: string) {
     // An externally chosen root survives: the picker owns it until the user picks elsewhere.
     if (!external) {
       const projectRoot = defaultTaskProject(project, editorService().activePath(), previous);
-      if (projectRoot !== previous) updateDraft({ projectRoot });
+      if (projectRoot !== previous) updateDraft({ projectRoot, base: null });
     }
   }
   if (prompt !== undefined) updateComposer(HOME, { text: prompt });
@@ -1955,7 +1955,6 @@ export async function startTask(
   const composer = composerDraft(HOME);
   if (!canSend(composer)) return;
   const started = generation;
-  const group = useAgents.getState().homeGroup;
   const command = shellCommand(composer);
   // The agent the composer shows: a draft naming a removed agent falls back to the first one.
   const provider = selectedProvider();
@@ -2000,8 +1999,6 @@ export async function startTask(
     },
     started,
     sent,
-    HOME,
-    group,
   ).then((task) => {
     if (command !== null && task && generation === started)
       void execShell(task.id, command).catch((e: unknown) =>
@@ -2036,6 +2033,11 @@ export async function startCarriedTask(spec: NewTaskSpec): Promise<void> {
   // Two or more carried targets are a comparison: dispatch it like Compare Models does.
   if ((spec.compareTargets?.length ?? 0) >= 2) {
     const started = generation;
+    // A launch is consumed as soon as the project opens, which can be before the host's provider
+    // discovery lands. An empty list is discovery still pending, not evidence the slots are gone:
+    // building from it would refuse every carried comparison, so wait for the real list first.
+    if (useAgents.getState().providers.length === 0) await refreshProviders();
+    if (generation !== started) return;
     // The same overrides and choice resolution a local Compare start applies: the carried
     // draft is only the spec, so it seeds a synthetic draft `buildTargetRequest` maps from
     // (it replaces `provider`/`config` with each slot's own).
@@ -2123,8 +2125,9 @@ async function createNewTask(
   started: number,
   composer: ComposerDraft,
   composerKey: string = HOME,
-  group: { id: string } | null = null,
 ): Promise<AgentTask | null> {
+  // What the New Task page was opened from: the new task joins that group.
+  const group = useAgents.getState().homeGroup;
   try {
     const task = await call(commands.agentCreate(request));
     if (generation !== started) return null;

@@ -1335,9 +1335,6 @@ struct TaskState {
     /// Shell commands the user ran with `!` since the last prompt, as the text block that
     /// goes ahead of the next one.
     shell_context: Vec<String>,
-    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
-    /// the `usage_update`s of the running turn.
-    turn_stats: HashMap<String, turn_stats::TurnStats>,
     /// When the live session entered idle with no background tasks running, so live changes
     /// to the idle-release timeout measure elapsed idle time accurately.
     idle_since: Option<std::time::Instant>,
@@ -1348,6 +1345,9 @@ struct TaskState {
     steers_unconfirmed: HashSet<String>,
     /// The waiting message the user asked to send now when the agent couldn't take it at once.
     steer_sent_now: Option<String>,
+    /// Turn stats (tokens per second, cache hit ratio, context usage) per session, from
+    /// the `usage_update`s of the running turn.
+    turn_stats: HashMap<String, turn_stats::TurnStats>,
 }
 
 impl TaskState {
@@ -6318,11 +6318,11 @@ impl Task {
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
-                turn_stats: HashMap::new(),
                 idle_since: None,
                 steers_requeued: Vec::new(),
                 steers_unconfirmed: HashSet::new(),
                 steer_sent_now: None,
+                turn_stats: HashMap::new(),
             }),
             live: Mutex::new(None),
             connecting_peer: Mutex::new(None),

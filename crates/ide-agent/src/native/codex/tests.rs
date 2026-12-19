@@ -112,6 +112,9 @@ for line in sys.stdin:
     elif method == 'config/read':
         result = {'config': {'model': 'one', 'model_reasoning_effort': 'high',
             'approval_policy': 'never', 'sandbox_mode': 'danger-full-access'}}
+    elif method == 'configRequirements/read':
+        result = {'requirements': {'allowedSandboxModes': ['workspace-write', 'read-only'],
+            'allowedApprovalPolicies': ['on-request', 'untrusted']}}
     elif method == 'model/list':
         cursor = request['params']['cursor']
         model = 'one' if cursor is None else 'two'
@@ -165,7 +168,9 @@ for line in sys.stdin:
     };
     assert_eq!(current("model"), "one");
     assert_eq!(current(EFFORT), "high");
-    assert_eq!(current(MODE), "full-access");
+    // `config/read` spells full access, but the managed baseline does not allow it: the
+    // mode falls back to the closest one the requirements permit.
+    assert_eq!(current(MODE), "auto");
     assert!(found.config.iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["one"].iter().any(|o| o.id == SERVICE_TIER));
     assert!(found.levels["two"].iter().all(|o| o.id != SERVICE_TIER));

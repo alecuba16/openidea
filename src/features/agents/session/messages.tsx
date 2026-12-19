@@ -56,9 +56,9 @@ import {
   useAgentCommands,
   useAgents,
 } from "../store";
+import { isHiddenPermission } from "../permission";
 import { openTaskChanges } from "./ChangesTab";
 import { setChangesOptions } from "../changesOptions";
-import { isHiddenPermission } from "../permission";
 import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } from "./QuestionForm";
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { PlanEntry, SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";

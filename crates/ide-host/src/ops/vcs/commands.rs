@@ -262,10 +262,6 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
-    /// An agent worktree opened read-only through an external log, not a project repository.
-    #[serde(default)]
-    #[specta(optional)]
-    pub external: bool,
     /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
     #[serde(default)]
     #[specta(optional)]
@@ -274,6 +270,10 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub has_tags: Option<bool>,
+    /// An agent worktree opened read-only through an external log, not a project repository.
+    #[serde(default)]
+    #[specta(optional)]
+    pub external: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -704,9 +704,9 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
-        external: false,
         refs_version: None,
         has_tags: None,
+        external: false,
     }
 }
 
@@ -799,9 +799,9 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
-                    external: false,
                     refs_version,
                     has_tags,
+                    external: false,
                 }
             })
             .collect();
@@ -832,6 +832,10 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                 .collect();
             let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
             let shallow = r.is_shallow().unwrap_or(false);
+            let (refs_version, has_tags) = match r.refs_state() {
+                Ok((version, has_tags)) => (Some(version), Some(has_tags)),
+                Err(_) => (None, None),
+            };
             roots.push(VcsRoot {
                 root: r.root().into(),
                 branch_root: r.root().into(),
@@ -851,9 +855,9 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                 has_remotes,
                 resolved_conflicts,
                 unavailable: false,
+                refs_version,
+                has_tags,
                 external: true,
-                refs_version: None,
-                has_tags: None,
             });
         }
         Ok(roots)
