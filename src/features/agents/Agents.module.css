@@ -454,7 +454,6 @@
   color: inherit;
   font: inherit;
   text-align: start;
-  cursor: pointer;
 }
 .allProjectsRow:hover {
   background: var(--bg-hover);

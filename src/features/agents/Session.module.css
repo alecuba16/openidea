@@ -1990,7 +1990,6 @@
   font: inherit;
   font-size: 0.85em;
   color: var(--fg-muted);
-  cursor: pointer;
 }
 .turnDiff:hover {
   color: var(--fg-secondary);
