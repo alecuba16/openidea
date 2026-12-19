@@ -5969,8 +5969,9 @@ mod internal_exclude_tests {
         assert_eq!(
             tsdk.as_deref(),
             Some(
-                dunce::canonicalize(ext_trusted.join("node_modules/typescript/lib"))
+                dunce::canonicalize(&ext_trusted)
                     .unwrap()
+                    .join("node_modules/typescript/lib")
                     .to_string_lossy()
                     .as_ref()
             )
@@ -5981,8 +5982,9 @@ mod internal_exclude_tests {
         assert_eq!(
             tsdk.as_deref(),
             Some(
-                dunce::canonicalize(ext_trusted_local.join("node_modules/typescript/lib"))
+                dunce::canonicalize(&ext_trusted_local)
                     .unwrap()
+                    .join("node_modules/typescript/lib")
                     .to_string_lossy()
                     .as_ref()
             )
