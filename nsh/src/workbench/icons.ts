@@ -5,6 +5,9 @@
  * the rest and the selected state.
  */
 import type { ImageAsset } from "nsh";
+import duplicates from "../../assets/icons/duplicates.svg";
+import inspection from "../../assets/icons/inspection.svg";
+import remote_ports from "../../assets/icons/remote.ports.svg";
 import compare from "../../assets/icons/compare.svg";
 import databaseOutput from "../../assets/icons/databaseOutput.svg";
 import documentation from "../../assets/icons/documentation.svg";
@@ -40,6 +43,9 @@ import todo from "../../assets/icons/todo.svg";
 import unitTests from "../../assets/icons/unitTests.svg";
 
 const icons: Record<string, ImageAsset> = {
+  duplicates,
+  inspection,
+  "remote.ports": remote_ports,
   compare,
   databaseOutput,
   documentation,

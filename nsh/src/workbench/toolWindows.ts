@@ -48,6 +48,13 @@ export const toolWindows: ToolWindow[] = [
   { id: "services", title: "Services", anchor: "bottom" },
   { id: "databaseOutput", title: "Database Output", anchor: "bottom" },
   { id: "profiler", title: "Profiler", anchor: "bottom" },
+  { id: "inspection", title: "Inspection Results", anchor: "bottom" },
+  { id: "duplicates", title: "Duplicates", anchor: "bottom" },
+  { id: "remote.ports", title: "Ports", anchor: "bottom" },
+  { id: "maven", title: "Maven", anchor: "right" },
+  { id: "gradle", title: "Gradle", anchor: "right" },
+  { id: "sbt", title: "sbt", anchor: "right" },
+  { id: "unityProject", title: "Unity Project", anchor: "right" },
   { id: "logcat", title: "Logcat", anchor: "bottom" },
 ];
 
