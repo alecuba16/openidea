@@ -7,14 +7,24 @@
   "theme": "openidea-theme.json",
   "capabilities": {
     "application": true,
-    "network": { "hosts": ["127.0.0.1", "localhost"] },
-    "webview": { "hosts": ["127.0.0.1", "localhost"] },
-    "fs": { "read": ["${homeDir}"], "write": ["${homeDir}"] },
+    "network": {
+      "hosts": ["127.0.0.1", "localhost"]
+    },
+    "webview": {
+      "hosts": ["127.0.0.1", "localhost"]
+    },
+    "fs": {
+      "read": ["${homeDir}"],
+      "write": ["${homeDir}"]
+    },
     "clipboard": true,
     "notifications": true,
     "process": {
       "execute": ["git", "sh", "bash", "zsh", "node", "pnpm", "cargo"],
       "env": ["OPENIDEA_TOKEN", "OPENIDEA_SERVER"]
+    },
+    "openUrl": {
+      "schemes": ["https"]
     }
   }
 }

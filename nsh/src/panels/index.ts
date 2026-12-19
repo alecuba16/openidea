@@ -11,6 +11,7 @@ import { panel as git } from "./git";
 import { panel as terminal } from "./terminal";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
+import { panel as pullRequests } from "./pullRequests";
 import { panel as run } from "./run";
 import { panel as structure } from "./structure";
 import { panel as todo } from "./todo";
@@ -24,5 +25,6 @@ addPanel(todo);
 addPanel(structure);
 addPanel(bookmarks);
 addPanel(run);
+addPanel(pullRequests);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
