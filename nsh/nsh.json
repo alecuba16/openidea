@@ -6,6 +6,7 @@
   "singleInstance": true,
   "theme": "openidea-theme.json",
   "capabilities": {
+    "application": true,
     "network": { "hosts": ["127.0.0.1", "localhost"] },
     "webview": { "hosts": ["127.0.0.1", "localhost"] },
     "fs": { "read": ["${homeDir}"], "write": ["${homeDir}"] },

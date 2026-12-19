@@ -108,7 +108,7 @@ function ToolWindowPanel(props: { anchor: Anchor }) {
 }
 
 /** Draws one panel, or says it is not ported yet. */
-function PanelBody(props: { id: string }) {
+export function PanelBody(props: { id: string }) {
   const panel = panelFor(props.id);
   if (!panel) return <MissingPanel id={props.id} />;
   return <>{panel.render()}</>;

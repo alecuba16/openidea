@@ -78,13 +78,13 @@ const items = computed((): TreeItem[] =>
   })),
 );
 
-type RowEntry = { file?: FileProblems; d?: Diagnostic };
+type RowEntry = { file: FileProblems; d?: Diagnostic };
 
 const byId = computed(() => {
   const rows = new Map<string, RowEntry>();
   for (const file of files()) {
     rows.set(file.path, { file });
-    file.items.forEach((d, i) => rows.set(`${file.path}#${i}`, { d }));
+    file.items.forEach((d, i) => rows.set(`${file.path}#${i}`, { file, d }));
   }
   return rows;
 });
@@ -173,7 +173,10 @@ function ProblemsPanel() {
       }
       // EditorArea keeps its editor ref private, so the caret cannot be placed
       // from here; opening the file is all the panel can do.
-      onAction={(e) => void openFile(e.id.split("#")[0])}
+      onAction={(e) => {
+        const entry = byId().get(e.id);
+        if (entry) void openFile(entry.file.path);
+      }}
       accessibilityLabel="Problems"
       itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
       renderItem={(row) => <Row row={row} />}

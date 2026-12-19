@@ -12,7 +12,8 @@ import { NotificationStack } from "./src/platform/notifications";
 import { registerBackendActions } from "./src/platform/actions";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
-import { Workbench } from "./src/workbench/Workbench";
+import { projectRoot } from "./src/panels/project";
+import { Shell } from "./src/workbench/Shell";
 
 const project = signal<string | null>(null);
 const branch = signal("");
@@ -28,6 +29,7 @@ async function boot() {
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {
       project.set(launch.project);
+      projectRoot.set(launch.project);
       await call(invoke("open_project", { path: launch.project }));
     }
     await installMenu();
@@ -65,7 +67,7 @@ function App() {
   return (
     <View class="flex-1 bg-background">
       <If when={!!project()} else={<Welcome />}>
-        <Workbench project={projectName()} branch={branch() || "main"} info={status()} />
+        <Shell project={projectName()} branch={branch() || "main"} info={status()} />
       </If>
       <NotificationStack />
     </View>
