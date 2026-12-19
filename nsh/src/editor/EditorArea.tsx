@@ -40,11 +40,16 @@ export function revealLine(line: number) {
   editor()?.goToLine(line);
 }
 
-/** The line the caret is on, 0-based, or 0 while the editor has no selection. */
-export async function caretLine(): Promise<number> {
+/** The caret, 0-based line and column, or the top-left of the buffer with no selection. */
+export async function caretPosition(): Promise<{ line: number; col: number }> {
   const selections = await editor()?.selections();
   const primary = selections?.[selections.length - 1];
-  return primary?.head.line ?? 0;
+  return { line: primary?.head.line ?? 0, col: primary?.head.column ?? 0 };
+}
+
+/** The line the caret is on, 0-based. */
+export async function caretLine(): Promise<number> {
+  return (await caretPosition()).line;
 }
 
 export async function openFile(path: string) {

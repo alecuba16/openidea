@@ -10,6 +10,7 @@ import { panel as compare } from "./compare";
 import { panel as coverage } from "./coverage";
 import { panel as find } from "./find";
 import { panel as git } from "./git";
+import { panel as hierarchy } from "./hierarchy";
 import { panel as terminal } from "./terminal";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
@@ -30,5 +31,6 @@ addPanel(run);
 addPanel(pullRequests);
 addPanel(coverage);
 addPanel(compare);
+addPanel(hierarchy);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
