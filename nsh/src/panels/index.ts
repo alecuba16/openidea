@@ -5,6 +5,7 @@
  * owns its state and draws itself. Adding one is a line here plus its file.
  */
 import { addPanel } from "./registry";
+import { panel as bookmarks } from "./bookmarks";
 import { panel as find } from "./find";
 import { panel as git } from "./git";
 import { panel as terminal } from "./terminal";
@@ -20,5 +21,6 @@ addPanel(git);
 addPanel(find);
 addPanel(todo);
 addPanel(structure);
+addPanel(bookmarks);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";

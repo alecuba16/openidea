@@ -40,6 +40,13 @@ export function revealLine(line: number) {
   editor()?.goToLine(line);
 }
 
+/** The line the caret is on, 0-based, or 0 while the editor has no selection. */
+export async function caretLine(): Promise<number> {
+  const selections = await editor()?.selections();
+  const primary = selections?.[selections.length - 1];
+  return primary?.head.line ?? 0;
+}
+
 export async function openFile(path: string) {
   status.set("opening");
   try {
