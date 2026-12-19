@@ -113,7 +113,23 @@ pub(crate) async fn discover(
         let requirements = requirements_of(&peer).await;
         let mut models = list_models(&peer).await.map_err(|e| e.message)?;
         models.retain(|model| !model.hidden);
-        let mut settings = Settings::of(&json!({ "model": service_model }), &models);
+        // What the user configured, as `config/read` reports it, so the options show it
+        // instead of catalog defaults. Old app-servers without the method, or a slow one,
+        // keep the defaults; the IDE's model service overrides the configured model.
+        let configured = tokio::time::timeout(
+            Duration::from_secs(3),
+            peer.request::<Value, Value>("config/read", json!({ "cwd": &cwd }), None),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|result| result.get("config").cloned())
+        .unwrap_or(Value::Null);
+        let mut result = translate::config_as_thread_result(&configured);
+        if let Some(model) = &service_model {
+            result["model"] = json!(model);
+        }
+        let mut settings = Settings::of(&result, &models);
         settings.fit_mode(&requirements);
         if settings.model.is_empty()
             && let Some(model) = models.first()
@@ -726,7 +742,14 @@ impl CodexShim {
             .get_mut(session)
             .and_then(|t| t.settings.as_mut())
             .ok_or_else(|| invalid(format!("no session {session}")))?;
-        settings.set_allowed(&models, option, value, Some(&requirements)).map_err(invalid)?;
+        if option == translate::MODEL
+            && crate::config::asks_for_unlisted_model(params)
+            && !models.iter().any(|m| m.id == value)
+        {
+            settings.set_unlisted_model(value);
+        } else {
+            settings.set_allowed(&models, option, value, Some(&requirements)).map_err(invalid)?;
+        }
         Ok(json!({ "configOptions": translate::config_options_allowed(&models, settings, Some(&requirements)) }))
     }
 

@@ -305,6 +305,7 @@ mod tests {
                 name: "Pixel".into(),
                 paired_at: 1_700_000_000,
                 role: ide_pair::PeerRole::Mobile,
+                pairing_id: "pair".into(),
             },
             true,
         );
@@ -313,7 +314,13 @@ mod tests {
         assert_eq!(online.paired_at_ms, 1_700_000_000_000.0);
         assert!(online.online);
         let offline = row(
-            ide_pair::Device { id: "abc".into(), name: "Pixel".into(), paired_at: 0, role: ide_pair::PeerRole::Mobile },
+            ide_pair::Device {
+                id: "abc".into(),
+                name: "Pixel".into(),
+                paired_at: 0,
+                role: ide_pair::PeerRole::Mobile,
+                pairing_id: "pair".into(),
+            },
             false,
         );
         assert!(!offline.online);

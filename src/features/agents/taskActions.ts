@@ -43,6 +43,7 @@ import {
   setSessionLocation,
   setTasksUnread,
   showImportSessions,
+  stopTask,
   undockTask,
   useAgents,
   updateComposer,
@@ -303,9 +304,35 @@ function groupSubmenu(ids: string[], groups: OrganizeGroup[], current: Array<str
   ];
 }
 
-/** A user group's row menu. */
-export function groupMenu(group: OrganizeGroup): MenuItem[] {
+/** A user group's row menu. `tasks` are the ones its row counts; `expand` opens the row. */
+export function groupMenu(group: OrganizeGroup, tasks: readonly AgentTask[], expand: () => void): MenuItem[] {
+  const archivable = tasks.filter(canArchive);
+  // Items, not actions: their shortcuts don't act on a group.
   return [
+    {
+      kind: "item",
+      id: "group:new-task",
+      label: "New Task",
+      icon: "plus",
+      run: () => {
+        expand();
+        void executeActionFrom("menu", "agents.newTask", { group: group.id });
+      },
+    },
+    {
+      kind: "item",
+      id: "group:archive",
+      label: archivable.length > 1 ? tx`Archive (${archivable.length})` : "Archive",
+      icon: "archive",
+      disabled: !archivable.length,
+      run: () =>
+        void executeActionFrom(
+          "menu",
+          "agents.archiveTasks",
+          archivable.map((t) => t.id),
+        ),
+    },
+    { kind: "separator" },
     { kind: "action", action: "agents.renameTaskGroup", label: "Rename Group…", icon: "edit", arg: group.id },
     { kind: "action", action: "agents.removeTaskGroup", label: "Remove Group", icon: "close", arg: group.id },
   ];
@@ -326,6 +353,20 @@ export function automationsGroupMenu(): MenuItem[] {
 }
 
 export const taskActions: Action[] = [
+  {
+    id: "agents.stopThisTurn",
+    title: "Stop This Turn",
+    category: "Agents",
+    hidden: true,
+    run: async ({ arg }) => {
+      if (typeof arg !== "string" || !useAgents.getState().tasks.has(arg)) return;
+      try {
+        await stopTask(arg);
+      } catch (error) {
+        showError(tx("Couldn't stop the turn"), String(error));
+      }
+    },
+  },
   {
     id: "agents.chooseReplyAgent",
     title: "Choose Agent for Next Message",
@@ -736,7 +777,7 @@ export function trackComparisonAvailability(): () => void {
 export function taskMenu(
   tasks: AgentTask[],
   below: AgentTask[] = [],
-  options?: { comparisonBatchId?: string },
+  options?: { comparisonBatchId?: string; phoneActions?: MenuItem[] },
 ): MenuItem[] {
   if (!tasks.length) return [];
   const ids = tasks.map((task) => task.id);
@@ -841,6 +882,7 @@ export function taskMenu(
         ] satisfies MenuItem[])
       : []),
     groupMenuItem(ids),
+    ...(options?.phoneActions ?? []),
     { kind: "separator" },
     ...(archived
       ? ([
@@ -852,14 +894,18 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    {
-      kind: "action",
-      action: "agents.archiveTasks",
-      label: multiple ? tx`Archive (${archivable})` : "Archive",
-      icon: "archive",
-      arg: ids,
-      disabled: !archivable,
-    },
+    ...(!options?.phoneActions || archivable
+      ? ([
+          {
+            kind: "action",
+            action: "agents.archiveTasks",
+            label: multiple ? tx`Archive (${archivable})` : "Archive",
+            icon: "archive",
+            arg: ids,
+            disabled: !archivable,
+          },
+        ] satisfies MenuItem[])
+      : []),
     ...(archivableBelow.length
       ? ([
           {
@@ -876,11 +922,15 @@ export function taskMenu(
           },
         ] satisfies MenuItem[])
       : []),
-    {
-      kind: "action",
-      action: "agents.deleteTasks",
-      label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
-      arg: ids,
-    },
+    ...(!options?.phoneActions || archived
+      ? ([
+          {
+            kind: "action",
+            action: "agents.deleteTasks",
+            label: multiple ? tx`Delete (${tasks.length})…` : "Delete…",
+            arg: ids,
+          },
+        ] satisfies MenuItem[])
+      : []),
   ];
 }

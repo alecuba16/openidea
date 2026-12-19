@@ -138,6 +138,30 @@ describe("conversationRows", () => {
     expect(rows.map((row) => row.kind)).toEqual(["entry", "entry", "entry", "entry"]);
     expect(rows[2]!.kind === "entry" && rows[2]!.entry).toBe(notice);
   });
+  it("drops settled allowed and pending plain permissions without splitting grouped tool runs", () => {
+    const options = [
+      { id: "once", name: "Allow Once", kind: "allow_once" },
+      { id: "no", name: "Decline", kind: "reject_once" },
+    ];
+    const entries: AgentEntry[] = [
+      user("a"),
+      tool("cmd1", "execute"),
+      { type: "permission", id: 1, title: "rg foo src/", options, chosen: "Allow Once" },
+      tool("r1", "read"),
+      { type: "permission", id: 2, title: "cargo test", options, chosen: "Allow Once (whitelisted)" },
+      tool("cmd2", "execute"),
+      { type: "permission", id: 3, title: "rm -rf /tmp/x", options, chosen: "Decline" },
+      tool("r2", "read"),
+      { type: "permission", id: 4, title: "rg bar src/", options, chosen: null },
+      tool("r3", "read"),
+      agent("done"),
+    ];
+    const rows = conversationRows(entries, 0);
+    expect(rows.map((row) => row.kind)).toEqual(["entry", "process", "entry", "process", "entry"]);
+    expect(rows[1]!.kind === "process" ? rows[1]!.entries.map((e) => e.index) : []).toEqual([1, 3, 5]);
+    expect(rows[2]!.kind === "entry" ? rows[2]!.index : -1).toBe(6);
+    expect(rows[3]!.kind === "process" ? rows[3]!.entries.map((e) => e.index) : []).toEqual([7, 9]);
+  });
 });
 
 describe("summarizeWork excludes notices", () => {
