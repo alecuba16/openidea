@@ -84,11 +84,15 @@ function StripeButton(props: { window: ToolWindow }) {
 function VerticalStripe(props: { side: "left" | "right" }) {
   const upper = () => stripe(props.side).filter((w) => w.anchor !== "bottom");
   const lower = () => stripe(props.side).filter((w) => w.anchor === "bottom");
+  const split = () => upper().filter((w) => w.secondary);
   return (
     <View class="items-center gap-1 py-1 bg-background" style={{ width: metrics.stripe }}>
       <Each of={upper()} key={(w) => w.id}>
         {(w) => <StripeButton window={w()} />}
       </Each>
+      <If when={split().length > 0}>
+        <View class="bg-border" style={{ height: 1, width: 20 }} />
+      </If>
       <View class="flex-1" />
       <Each of={lower()} key={(w) => w.id}>
         {(w) => <StripeButton window={w()} />}

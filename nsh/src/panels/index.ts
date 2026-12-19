@@ -10,6 +10,7 @@ import { panel as git } from "./git";
 import { panel as terminal } from "./terminal";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
+import { panel as structure } from "./structure";
 import { panel as todo } from "./todo";
 
 addPanel(project);
@@ -18,5 +19,6 @@ addPanel(terminal);
 addPanel(git);
 addPanel(find);
 addPanel(todo);
+addPanel(structure);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";

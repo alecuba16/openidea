@@ -63,9 +63,13 @@ export const byId = (id: string) => toolWindows.find((w) => w.id === id);
  * the right windows then the secondary bottom ones.
  */
 export function stripe(side: "left" | "right"): ToolWindow[] {
-  const primary = (anchor: Anchor, secondary = false) =>
-    toolWindows.filter((w) => w.anchor === anchor && !w.secondary === !secondary);
+  // The reference's three slots per stripe: the side's own windows, the split
+  // group (its `secondary` ones) and the bottom windows (`bottom`, or
+  // `bottom-split` on the right stripe). Dropping the split group loses real
+  // entry points (Structure, Bookmarks, Documentation), so it is not optional.
+  const at = (anchor: Anchor, secondary: boolean) =>
+    toolWindows.filter((w) => w.anchor === anchor && !!w.secondary === secondary);
   return side === "left"
-    ? [...primary("left"), ...primary("bottom")]
-    : [...primary("right"), ...primary("bottom", true)];
+    ? [...at("left", false), ...at("left", true), ...at("bottom", false)]
+    : [...at("right", false), ...at("right", true), ...at("bottom", true)];
 }
