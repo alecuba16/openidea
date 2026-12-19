@@ -10,6 +10,47 @@ Serve the OpenIDEA UI from a backend to a browser, and run the _same_ UI code na
 (GPUI or AppKit family), with mobile-friendly layout on the web. One UI codebase, several
 render targets.
 
+It replaces **both** UIs, not just the desktop one: the React UI inside the Tauri window and the
+UI `openidea-server --web` serves today. After the port there is one UI codebase and two ways to run
+it, not two codebases.
+
+## Who runs what: three pieces, three artefacts
+
+The pieces are the same pieces as today. Only the UI code changes.
+
+| Piece  | What it is                                                      | Where it runs               | Changed by this port      |
+| ------ | --------------------------------------------------------------- | --------------------------- | ------------------------- |
+| UI     | nsh TSX, one source                                             | native window, or a browser | new code, replaces `src/` |
+| Server | `openidea-server` (same `ide-*` crates, same `api/ws`)          | a process next to the UI    | no                        |
+| Engine | the crates behind the server: LSP, DAP, terminals, git, plugins | in that process             | no                        |
+
+Three artefacts come out of it:
+
+1. **Web, nothing installed on the client.** `nsh package --target web` writes a static bundle;
+   `openidea-server --web --web-dir <that bundle>` serves it. A browser, a phone, a tablet or a
+   remote machine reaches it over HTTP. Verified here: port 8940 serves the nsh bundle and the page
+   is titled OpenIDEA with `nsh.*.js` assets.
+2. **Desktop, remote backend.** `nsh package --target macos` (or `windows`, `linux`, `gpui`) writes
+   a native `.app`; it connects to an `openidea-server` elsewhere, with `OPENIDEA_SERVER` /
+   `OPENIDEA_TOKEN` or the launch parameters. This is the current remote-development shape.
+3. **Desktop, self-contained.** The same `.app` with an `openidea-server` next to it, started by the
+   app itself. Today `pnpm dogfood:local` does exactly this with the Tauri app: it builds the
+   `openidea-server` binary and the UI, and ships both. The nsh version of that task builds
+   `openidea-server` and `nsh package --target macos` instead of `pnpm tauri build`, and runs both
+   from one folder.
+
+What nsh does **not** do today, checked in its docs, so it is not a plan assumption: it has no
+sidecar mechanism for putting a second binary inside a packaged `.app` (`nsh package` writes the app
+and its assets, `docs/dev/tooling.md`). The two open routes for artefact 3, both inexpensive:
+place `openidea-server` beside the `.app` in the same distribution folder and have the app start it
+through the `process` capability nsh already grants (`process.execute`, desktops only,
+`docs/dev/sandbox.md`), or link the server crates into the nsh Rust app (`nsh init --template rust`,
+`nsh.json` `"dependencies"`) and start it in-process. Which one is a Phase 4 decision, not a
+blocker: artefacts 1 and 2 need neither.
+
+The backend is never rewritten in TSX. It is Rust and it stays Rust: the port moves the UI off the
+webview, not the code intelligence off the crates.
+
 ## What was measured, not assumed
 
 | Claim                                                      | Evidence                                                                                                                                                                                                                                                             |
@@ -36,6 +77,10 @@ render targets.
 
 The Tauri app is not touched. The nsh app is a second client of the same backend, so both can run
 side by side and be compared screen by screen.
+
+The same sentence, said precisely, because it decides the whole plan: the nsh app is a second
+_implementation_ of the UI, and the only client of the backend once the port lands. It is directly
+the two production targets: the native desktop app and the UI the web server serves.
 
 ## Why not "wrap the existing React UI and ship it everywhere"
 

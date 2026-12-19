@@ -15,7 +15,7 @@
  *   <- { type: "superseded" }               another tab took this window
  */
 import process from "process";
-import { signal } from "nsh";
+import { platform, signal } from "nsh";
 
 export type IdeError = { kind: string; message: string; data?: unknown };
 
@@ -46,14 +46,32 @@ const handlers = new Map<string, Set<(event: unknown) => void>>();
  * `openidea-server --web` print), so a local launch needs no wiring:
  *   OPENIDEA_TOKEN=… nsh run . --target macos
  * The server address too: `host.params.server`, else `OPENIDEA_SERVER`.
+ *
+ * On the web the server is the page's own origin: `openidea-server --web`
+ * serves this bundle and its `api/ws` from one port, so a bundle moved to
+ * another port or host follows it instead of reaching for a fixed dev port.
+ * The token for that case is the `?token=` the server prints on start-up.
  */
 function params(): { server?: string; token?: string } {
   const host = (globalThis as { host?: { params?: { server?: string; token?: string } } }).host;
   const env: Record<string, string> = process.env ?? {};
   return {
-    server: host?.params?.server ?? env.OPENIDEA_SERVER,
-    token: host?.params?.token ?? env.OPENIDEA_TOKEN,
+    server: host?.params?.server ?? env.OPENIDEA_SERVER ?? webOrigin(),
+    token: host?.params?.token ?? env.OPENIDEA_TOKEN ?? webToken(),
   };
+}
+
+function webOrigin(): string | undefined {
+  if (platform.os !== "web") return undefined;
+  const location = (globalThis as { location?: { origin?: string } }).location;
+  return location?.origin;
+}
+
+/** The `?token=` the server prints, read from the page's own URL. */
+function webToken(): string | undefined {
+  if (platform.os !== "web") return undefined;
+  const location = (globalThis as { location?: { search?: string } }).location;
+  return new URLSearchParams(location?.search ?? "").get("token") ?? undefined;
 }
 
 function endpoint(): string {
