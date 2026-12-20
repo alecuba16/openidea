@@ -6,6 +6,7 @@
  */
 import { addPanel } from "./registry";
 import { panel as bookmarks } from "./bookmarks";
+import { panel as build } from "./build";
 import { panel as compare } from "./compare";
 import { panel as coverage } from "./coverage";
 import { panel as documentation } from "./documentation";
@@ -35,6 +36,7 @@ addPanel(usages);
 addPanel(structure);
 addPanel(bookmarks);
 addPanel(run);
+addPanel(build);
 addPanel(pullRequests);
 addPanel(coverage);
 addPanel(compare);
