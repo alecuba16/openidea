@@ -65,8 +65,6 @@ export const toolWindows: ToolWindow[] = [
   { id: "nuget", title: "NuGet Packages", anchor: "bottom" },
   { id: "logcat", title: "Logcat", anchor: "bottom" },
   { id: "githubActions", title: "GitHub Actions", anchor: "bottom" },
-  { id: "pythonConsole", title: "Python Console", anchor: "bottom" },
-  { id: "pythonPackages", title: "Python Packages", anchor: "bottom" },
   { id: "notebook", title: "Notebook", anchor: "right" },
 ];
 
