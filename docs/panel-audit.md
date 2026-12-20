@@ -11,3 +11,38 @@
   times left the Git panel's rendered text identical (1085 chars before and after), so handlers
   do not accumulate.
 - No `setInterval` anywhere in panel code.
+
+## Review round (two independent reviewers, findings carried out)
+
+Everything below was verified in the code or on the wire before being changed; four reviewer
+claims turned out to be my own harness errors and are noted at the end.
+
+Fixed:
+
+- `agents.tsx`: a failed `agent_subscribe` left `subscribed = true`, disabling the panel for the
+  session; the subscription also survived the window. It now resets on error and calls
+  `agent_unsubscribe` from the effect teardown (seen on the wire when the window is replaced).
+- `endpoints.tsx`: the `finally` cleared the sending flag unconditionally, so a Stop-then-Send let a
+  stale request re-enable the button; the owning request clears it now.
+- `database.tsx`: leaving the panel left an in-flight query running and a server-side cursor open;
+  unmount now stops the query, cancels the page and releases the result.
+- `databaseOutput.tsx`: a console run kept executing after the panel closed; unmount cancels it.
+- `terminal.tsx`: `cleanup(close)` no-oped while `term_spawn` was in flight, so the PTY spawned and
+  was never killed; a `closing` flag kills it on resolve (verified: `term_kill` sent on replacement).
+- `notebook.tsx`: a running cell was not cancelled on unmount; it is now.
+- **Request ids were per panel.** `ide-host/src/requests.rs` keeps one map and `begin` cancels an
+  existing id, so seventeen panels counting from 1 could cancel each other's work. All panels now
+  take ids from `nextRequestId()` in `platform/ipc.ts` (22 call sites); on the wire a Duplicates run
+  sends id 5, not 1.
+- `sbt.tsx`: `sbt_sync` was called with `request: null` and the channel key `on_progress`; the Rust
+  signature takes a `RequestId` and `onProgress`, so progress line and cancellation never worked.
+- `services.tsx`: `void containerOp(...)` had no `catch`, so a failed start/stop was an unhandled
+  rejection with no message; it now reports through the connection's own error field.
+- `find.tsx`, `todo.tsx`, `inspection.tsx`: the error path set `failure` (and `scanning`) without
+  checking the request id, so a superseded run could overwrite the live one's state.
+
+Not defects (checked, not changed): the `effect(() => onEvent(...))` idiom and its `return` /
+`cleanup(...)` variants all tear down correctly; Database Output appearing closed on alternate
+stripe clicks is `toggleWindow`, which hides the active window, not a panel bug; my earlier
+"empty panel" readings were the same toggle; `docker_compose_op` and `"incoming"` were false
+positives from my grep, not missing commands.
