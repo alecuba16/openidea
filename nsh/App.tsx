@@ -10,6 +10,7 @@ import { computed, effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
+import { SettingsDialog } from "./src/ui/settingsDialog";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
 import { registerShellMenuActions } from "./src/actions/shell";
@@ -91,6 +92,7 @@ function App() {
       </If>
       <NotificationStack />
       <PickDialog />
+      <SettingsDialog />
     </View>
   );
 }

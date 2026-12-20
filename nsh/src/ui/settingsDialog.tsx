@@ -1,0 +1,266 @@
+/**
+ * Settings: the dialog the reference opens at Settings… (⌘,), reduced to a
+ * schema-driven editor over the settings tree the backend already has.
+ *
+ * The port has no hand-written page per settings group, and writing 27 of them
+ * by hand would be 27 chances to drift from the backend's own defaults. Instead
+ * the tree from `settings_get` is the schema: every leaf renders as a control
+ * suited to its value, and a change goes back through `settings_set` with the
+ * dotted key the backend resolves. A group is a page, a leaf is a field, which
+ * is the same shape the reference uses, generated rather than copied.
+ *
+ * What this cannot do, said plainly: a leaf whose value is a list of objects
+ * (servers, mappings, deployment targets, toolchains) has no generic control and
+ * is shown read-only with a note. Those pages are the ones the reference writes
+ * by hand, and they stay unported until each gets a real editor.
+ *
+ * The dialog also draws no dimmed backdrop: `nsh/base`'s Dialog has
+ * `backdropClass`, but no dialog in this host renders one (an AlertDialog does
+ * not either), so the frame is the only thing that says it is modal.
+ */
+import { computed, signal, Text, Scroll, View } from "nsh";
+import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
+import { call, invoke } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+
+export type SettingsScope = "global" | "project";
+
+type Group = { name: string; leaves: SettingField[]; opaque: string[] };
+
+const open = signal(false);
+
+const scope = signal<SettingsScope>("project");
+const settings = signal<Record<string, unknown> | null>(null);
+const page = signal<string>("");
+const filter = signal("");
+const failure = signal("");
+
+/** A dotted path into the settings tree, as the backend resolves a key. */
+export function at(tree: Record<string, unknown>, path: string): unknown {
+  let node: unknown = tree;
+  for (const part of path.split(".")) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[part];
+  }
+  return node;
+}
+
+/** How a leaf is edited, which decides its control and its JSON literal. */
+export type SettingField = {
+  path: string;
+  value: unknown;
+  kind: "boolean" | "number" | "text" | "list";
+  /** The JSON the backend parses for this value, from the text the user typed. */
+  literal: (raw: string) => string;
+};
+
+/** The control and the literal for one leaf, from its value's type. */
+export function describeField(leaf: { path: string; value: unknown }): SettingField {
+  const value = leaf.value;
+  const list = Array.isArray(value);
+  const kind: SettingField["kind"] =
+    typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : list ? "list" : "text";
+  return {
+    ...leaf,
+    kind,
+    literal: (raw: string) => {
+      if (kind === "number") return raw.trim() || "0";
+      if (kind === "boolean") return raw === "false" ? "false" : "true";
+      if (kind === "list") {
+        return JSON.stringify(
+          raw
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean),
+        );
+      }
+      return JSON.stringify(raw);
+    },
+  };
+}
+
+/**
+ * A group's leaves, flattened to the keys this dialog can edit, plus the names
+ * of the values it cannot (a list of objects, a nested object with no page).
+ */
+export function flatLeaves(
+  _prefix: string,
+  node: Record<string, unknown>,
+): { leaves: SettingField[]; opaque: string[] } {
+  const leaves: SettingField[] = [];
+  const opaque: string[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
+      leaves.push(describeField({ path: key, value }));
+    } else if (Array.isArray(value)) {
+      // A list of scalars edits as text; a list of objects has no generic control.
+      if (value.every((v) => typeof v !== "object" || v === null)) leaves.push(describeField({ path: key, value }));
+      else opaque.push(`${key} (${value.length} entries)`);
+    } else if (typeof value === "object") {
+      opaque.push(`${key} (nested)`);
+    }
+  }
+  return { leaves, opaque };
+}
+
+const pages = computed<Group[]>(() => {
+  const tree = settings();
+  if (!tree) return [];
+  const needle = filter().trim().toLowerCase();
+  const out: Group[] = [];
+  for (const [name, value] of Object.entries(tree)) {
+    if (name === "keymapOverrides" || name === "customKeymaps") continue;
+    const g =
+      typeof value === "object" && value !== null && !Array.isArray(value)
+        ? { name, ...flatLeaves(name, value as Record<string, unknown>) }
+        : { name, ...flatLeaves(name, { [name]: value }) };
+    if (!needle) out.push(g);
+    else {
+      const leaves = g.leaves.filter((l) => l.path.toLowerCase().includes(needle));
+      if (leaves.length || g.name.toLowerCase().includes(needle)) out.push({ ...g, leaves });
+    }
+  }
+  return out;
+});
+
+const current = computed(
+  () => pages().find((g) => g.name === page()) ?? pages()[0] ?? { name: "", leaves: [], opaque: [] },
+);
+
+const label = (path: string) =>
+  path
+    .split(".")
+    .pop()!
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/^./, (c) => c.toUpperCase());
+
+async function load(which: SettingsScope) {
+  scope.set(which);
+  failure.set("");
+  try {
+    const tree = await call(
+      invoke<Record<string, unknown>>(which === "global" ? "settings_get_global" : "settings_get"),
+    );
+    settings.set(tree);
+    if (!page() || !tree[page()]) page.set(Object.keys(tree)[0] ?? "");
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Writes one leaf back; `value` is already a JSON literal. */
+async function write(path: string, value: string) {
+  try {
+    const tree = await call(invoke<Record<string, unknown>>("settings_set", { scope: scope(), key: path, value }));
+    settings.set(tree);
+    notify({ kind: "info", text: `${label(path)} saved` });
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The control for one leaf's value, chosen by its type. */
+function Field(props: { leaf: SettingField; prefix: string }) {
+  const path = () => (props.prefix ? `${props.prefix}.${props.leaf.path}` : props.leaf.path);
+  const kind = () => props.leaf.kind;
+  return (
+    <View class="flex-row items-center gap-2 py-1">
+      <View class="flex-1">
+        <Text class="text-[12px] text-fg">{label(props.leaf.path)}</Text>
+        <Text class="text-[10px] text-fg-secondary">{path()}</Text>
+      </View>
+      <If when={kind() === "boolean"}>
+        <Checkbox
+          checked={!!props.leaf.value}
+          accessibilityLabel={label(props.leaf.path)}
+          onChange={(e: { checked: boolean }) => void write(path(), JSON.stringify(e.checked))}
+        />
+      </If>
+      <If when={kind() !== "boolean"}>
+        <Input
+          class="w-[160px]"
+          value={Array.isArray(props.leaf.value) ? props.leaf.value.join(", ") : String(props.leaf.value ?? "")}
+          accessibilityLabel={label(props.leaf.path)}
+          onSubmit={(e: { text: string }) => void write(path(), props.leaf.literal(e.text))}
+        />
+      </If>
+    </View>
+  );
+}
+
+/** The Settings dialog; mounted once, opened by the `file.settings` action. */
+export function SettingsDialog() {
+  return (
+    <Dialog
+      open={open()}
+      onOpenChange={(e) => {
+        if (!e.open) open.set(false);
+      }}
+      class="bg-popover rounded-md border border-border"
+      style={{ width: 760, height: 560 }}
+    >
+      <View class="flex-row gap-2 p-3" style={{ width: 740, height: 540 }}>
+        <View class="gap-1" style={{ width: 190 }}>
+          <Select
+            value={scope()}
+            accessibilityLabel="Settings scope"
+            items={[
+              { value: "project", title: "Project" },
+              { value: "global", title: "Global" },
+            ]}
+            onChange={(e: { value: string | null }) => void load((e.value ?? "project") as SettingsScope)}
+          />
+          <Input
+            value={filter()}
+            placeholder="Search"
+            accessibilityLabel="Search settings"
+            onChange={(e: { value: string }) => filter.set(e.value)}
+          />
+          <Scroll class="flex-1">
+            <View class="gap-0.5">
+              <Each of={pages()} key={(g: Group) => g.name}>
+                {(g: () => Group) => (
+                  <Button
+                    accessibilityLabel={g().name}
+                    onPress={() => page.set(g().name)}
+                    class={g().name === current().name ? "rounded-sm bg-accent-soft px-2 py-1" : "rounded-sm px-2 py-1"}
+                  >
+                    <Text class="text-[12px] text-fg">{label(g().name)}</Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+        </View>
+        <View class="gap-1" style={{ width: 520 }}>
+          <Text class="text-[13px] font-semibold text-fg">{label(current().name)}</Text>
+          <Text class="text-[11px] text-fg-secondary">{scope() === "project" ? "This project" : "All projects"}</Text>
+          <If when={!!failure()}>
+            <Text class="text-[11px] text-destructive">{failure()}</Text>
+          </If>
+          <Scroll class="flex-1">
+            <View class="gap-0.5">
+              <Each of={current().leaves} key={(leaf: SettingField) => leaf.path}>
+                {(leaf: () => SettingField) => <Field leaf={leaf()} prefix={current().name} />}
+              </Each>
+              <Each of={current().opaque} key={(name: string) => name}>
+                {(name: () => string) => (
+                  <Text class="py-1 text-[11px] text-fg-secondary">
+                    {name()} — edited per page in the reference, not ported yet
+                  </Text>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+        </View>
+      </View>
+    </Dialog>
+  );
+}
+
+/** Opens Settings (⌘,) at `initial` when given. */
+export async function openSettings(initial?: string) {
+  open.set(true);
+  if (initial) page.set(initial);
+  await load(scope());
+}

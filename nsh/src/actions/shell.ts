@@ -13,9 +13,11 @@
  * - file.newUntitled: the reference gates its body on the desktop build.
  * - file.renameProject: `project_rename` renames the open project, but this
  *   shell has no project-name UI to offer before that.
- * - file.settings / projectStructure / newProjectsSettings / togglePowerSave /
- *   exportSettings / importSettings / importJetBrains* / syncSettings: no
- *   settings surface exists in this port.
+ * - file.projectStructure / newProjectsSettings / togglePowerSave /
+ *   exportSettings / importSettings / importJetBrains* / syncSettings: the
+ *   settings dialog edits scalar leaves; these need structured editors (a root
+ *   table, an import wizard) that it does not generate. `file.settings` itself
+ *   is registered above.
  * - file.invalidateCaches: the backend scans lazily and exposes no
  *   cache-invalidation command.
  * - file.toggleReadOnly: the reference flips a model flag; on web it would
@@ -51,6 +53,7 @@ import { registerActions, type Action } from "../platform/actions";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { pickOne } from "../ui/pickOne";
+import { openSettings } from "../ui/settingsDialog";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { openDocument, openFile } from "../editor/EditorArea";
@@ -650,6 +653,13 @@ const actions: Action[] = [
     id: "ssh.configurations",
     title: "SSH Configurations",
     run: () => showWindow("remoteHost"),
+  },
+  {
+    id: "file.settings",
+    title: "Settings…",
+    // ⌘,. The dialog reads the settings tree and writes leaves back by dotted
+    // key; the reference's hand-written pages are what it replaces.
+    run: () => openSettings(),
   },
   {
     id: "vcs.log.cherryPick",
