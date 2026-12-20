@@ -35,6 +35,19 @@ const status = signal("");
 /** The editor's ref, used to reveal a position when a panel opens a file. */
 const editor = signal<EditorRef | null>(null);
 
+/** The editor's ref, for callers that run editor commands on the open buffer. */
+export function editorRef(): EditorRef | null {
+  return editor();
+}
+
+/**
+ * Updates the backend's authoritative text after an edit this module made on
+ * its behalf, so the next save diffs against what the backend holds.
+ */
+export function backendTextUpdated(text: string) {
+  backendText = text;
+}
+
 /** Scrolls the open document to `line` (0-based) and puts the caret there. */
 export function revealLine(line: number) {
   editor()?.goToLine(line);

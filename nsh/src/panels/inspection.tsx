@@ -74,7 +74,12 @@ function stop() {
   running.set(false);
 }
 
-async function inspect() {
+/** The menu's Inspect entry point, on the whole project or one file. */
+export function inspectScope(scope: { kind: "project" } | { kind: "files"; paths: string[] }): void {
+  void inspect(scope);
+}
+
+async function inspect(scope: { kind: "project" } | { kind: "files"; paths: string[] } = { kind: "project" }) {
   stop();
   total.set(0);
   done.set(0);
@@ -85,24 +90,19 @@ async function inspect() {
   const id = nextRequestId();
   request = id;
   try {
-    const result = await invokeStream<null>(
-      "inspect_code",
-      { request: id, scope: { kind: "project" } },
-      "onEvent",
-      (event) => {
-        if (request !== id) return;
-        const e = event as InspectEvent;
-        if (e.type === "started") total.set(e.total);
-        else if (e.type === "file") {
-          done.set(e.done);
-          if (e.file.diagnostics.length > 0) found.update((list) => [...list, e.file]);
-        } else if (e.type === "done") {
-          running.set(false);
-          finished.set(true);
-          request = null;
-        }
-      },
-    );
+    const result = await invokeStream<null>("inspect_code", { request: id, scope }, "onEvent", (event) => {
+      if (request !== id) return;
+      const e = event as InspectEvent;
+      if (e.type === "started") total.set(e.total);
+      else if (e.type === "file") {
+        done.set(e.done);
+        if (e.file.diagnostics.length > 0) found.update((list) => [...list, e.file]);
+      } else if (e.type === "done") {
+        running.set(false);
+        finished.set(true);
+        request = null;
+      }
+    });
     if (result.status === "error") {
       // A superseded run's failure must not land on the live one.
       if (request !== id) return;

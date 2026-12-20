@@ -7,8 +7,8 @@
  * (`invokeStream`) and answers with the `BuildResult` once the build ends;
  * `cancel_request(request)` stops it mid-run.
  *
- * Not ported yet, deliberately rather than faked: Rebuild / Artifacts kinds,
- * Build Module, the CMake and .NET variants, the message tree (compiler
+ * Not ported yet, deliberately rather than faked: Build Module (the module of
+ * the active file), the CMake and .NET variants, the message tree (compiler
  * messages still reach the Problems view as `build` diagnostics published by
  * the backend), clickable file links, rerun and the status-bar title item.
  */
@@ -113,7 +113,21 @@ function stop() {
   void call(invoke<null>("cancel_request", { id })).catch(() => {});
 }
 
-async function build() {
+/** The menu's Build / Rebuild / Artifacts entry points, feeding this console. */
+export function buildProject(kind: "build" | "rebuild" | "artifacts", file: string | null): void {
+  void build(kind, file);
+}
+
+/** The menu's Recompile entry point: one Java file with javac. */
+export function compileFile(file: string): void {
+  void build("build", null, file);
+}
+
+async function build(
+  kind: "build" | "rebuild" | "artifacts" = "build",
+  file: string | null = null,
+  compileFile: string | null = null,
+) {
   if (running()) return;
   stop();
   failure.set("");
@@ -124,15 +138,25 @@ async function build() {
   const id = nextRequestId();
   request = id;
   try {
-    const result = await invokeStream<BuildResult>(
-      "build_run",
-      { kind: "build", file: null, cmake: null, request: id, clear: [] },
-      "onEvent",
-      (value) => {
-        if (request !== id) return;
-        appendEvent(value as BuildEvent);
-      },
-    );
+    const result = compileFile
+      ? await invokeStream<BuildResult>(
+          "build_compile_file",
+          { file: compileFile, request: id, clear: [] },
+          "onEvent",
+          (value) => {
+            if (request !== id) return;
+            appendEvent(value as BuildEvent);
+          },
+        )
+      : await invokeStream<BuildResult>(
+          "build_run",
+          { kind, file, cmake: null, request: id, clear: [] },
+          "onEvent",
+          (value) => {
+            if (request !== id) return;
+            appendEvent(value as BuildEvent);
+          },
+        );
     if (request !== id) return;
     if (result.status === "error") {
       failure.set(result.error.kind === "cancelled" ? "" : result.error.message);

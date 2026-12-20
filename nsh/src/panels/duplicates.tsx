@@ -52,6 +52,11 @@ function stop() {
   running.set(false);
 }
 
+/** The menu's Locate Duplicates entry point, with the panel's current options. */
+export function locateDuplicates(): void {
+  void run();
+}
+
 async function run() {
   const min = Number(minTokens());
   if (!Number.isInteger(min) || min < 10 || min > 10000) {

@@ -307,6 +307,17 @@ function attachConfigFor(p: AttachableProcess, root: string): LaunchConfig {
   }
 }
 
+/** The menu's Debug entry point: the panel's selection, as its Start button. */
+export async function startSelected(): Promise<void> {
+  failure.set("");
+  const configs = await loadConfigs();
+  debugConfigs.set(configs);
+  const withAdapter = configs.filter((c) => !!c.debugAdapter);
+  if (withAdapter.length && !withAdapter.some((c) => c.id === selectedConfigId()))
+    selectedConfigId.set(withAdapter[0]!.id);
+  await start();
+}
+
 async function start() {
   if (starting()) return;
   const root = projectRoot();

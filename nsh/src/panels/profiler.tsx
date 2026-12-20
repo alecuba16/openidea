@@ -161,6 +161,12 @@ async function loadConfigs() {
   }
 }
 
+/** The menu's Profile entry point: the panel's selection, as its Profile button. */
+export async function startSelected(): Promise<void> {
+  await loadConfigs();
+  await start();
+}
+
 /** Prepares the launch and runs it; the exit event collects the profile. */
 async function start() {
   const config = selected();

@@ -7,13 +7,11 @@
  * viewer: pick a report file, see the files sorted worst-first with their
  * percentages.
  *
- * Not ported yet, and not faked: running a configuration under coverage
- * (`coverage_prepare` + `coverage_collect`, which need the run pipeline this
- * port has partly built) and the per-line gutter decoration in the editor.
+ * Not ported yet, and not faked: the per-line gutter decoration in the editor.
  */
 import { computed, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -36,6 +34,17 @@ type CoverageSuite = {
   hasBranches: boolean;
   files: FileCoverage[];
 };
+
+type RunConfig = { id: string; name: string } & Record<string, unknown>;
+
+type RunInfo = { id: number; running: boolean } & Record<string, unknown>;
+
+type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
+
+type CoveragePrepared =
+  | { status: "ready"; launch: RunConfig; report: Record<string, unknown> }
+  | { status: "missingTool"; tool: string; message: string }
+  | { status: "unsupported"; reason: string };
 
 const suite = signal<CoverageSuite | null>(null);
 const reportPath = signal("");
@@ -81,6 +90,71 @@ async function load() {
     suite.set(null);
   } finally {
     loading.set(false);
+  }
+}
+
+/** The run the Coverage menu entry started, so its exit collects the report. */
+let pendingReport: { run: number; report: Record<string, unknown> } | null = null;
+
+// Subscribed for the module's lifetime: the run can outlive the panel view.
+onEvent("runExited", (raw) => {
+  const e = raw as RunExitedEvent;
+  if (!pendingReport || e.run !== pendingReport.run) return;
+  const { report } = pendingReport;
+  pendingReport = null;
+  void (async () => {
+    try {
+      const data = await call(invoke<CoverageSuite>("coverage_collect", { report }));
+      suite.set(data);
+      loading.set(false);
+    } catch (err) {
+      loading.set(false);
+      failure.set(err instanceof Error ? err.message : String(err));
+    }
+  })();
+});
+
+/**
+ * The Coverage menu entry: prepare the configuration, run the launch the backend
+ * built, and collect the report it named when the run exits.
+ */
+export async function runWithCoverage(): Promise<void> {
+  const configs = await call(invoke<RunConfig[]>("run_configs"));
+  const config = configs[0];
+  if (!config) {
+    failure.set("No run configurations found");
+    return;
+  }
+  loading.set(true);
+  failure.set("");
+  try {
+    const plan = await call(invoke<CoveragePrepared>("coverage_prepare", { config }));
+    if (plan.status === "unsupported") {
+      loading.set(false);
+      failure.set(plan.reason);
+      return;
+    }
+    if (plan.status === "missingTool") {
+      loading.set(false);
+      failure.set(`${plan.tool} is not installed: ${plan.message}`);
+      return;
+    }
+    const result = await invokeStream<RunInfo>(
+      "run_start",
+      { config: plan.launch, request: null },
+      "onOutput",
+      () => undefined,
+    );
+    loading.set(false);
+    if (result.status === "error") {
+      failure.set(result.error.message);
+      return;
+    }
+    pendingReport = { run: result.data.id, report: plan.report };
+    loading.set(true);
+  } catch (e) {
+    loading.set(false);
+    failure.set(e instanceof Error ? e.message : String(e));
   }
 }
 

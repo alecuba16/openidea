@@ -111,6 +111,25 @@ async function stop() {
   }
 }
 
+/** The menu's Run entry point: the selected configuration, as the panel's Run button. */
+export async function startSelected(): Promise<void> {
+  await loadConfigs();
+  await start();
+}
+
+/** The menu's Stop, when this panel's own run is the one to stop. */
+export async function stopRun(): Promise<boolean> {
+  const info = running();
+  if (!info) return false;
+  await stop();
+  return true;
+}
+
+/** The selection the menu's Run starts, or null when none is picked. */
+export function selectedConfig(): RunConfig | null {
+  return selected();
+}
+
 function LineView(props: { line: Line }) {
   const line = props.line;
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";

@@ -1,0 +1,631 @@
+/**
+ * The Build, Run, Analyze and Code menus, as the desktop app's actions
+ * (`src/features/{build,run,analysis,coverage,profiler,http-client,database}`,
+ * `src/editor/core/actions.ts`, `src/editor/lsp/actions.ts`).
+ *
+ * An entry either drives the panel that already does the work (Build, Run,
+ * Debug, Inspection, Duplicates, Coverage, Profiler all export their start
+ * function) or calls the backend itself. The `code.*` editor entries map to
+ * the native editor's commands, renamed as the reference maps them.
+ *
+ * Left unregistered, because nothing real can run them here:
+ * `build.cmake` / `build.gradle` / `build.gradle.kts` / `build.sbt` /
+ * `build.xcode` / `build.flutter` / `build.rs` (the Build tool window runs one
+ * build at a time through `build_run`; these menu entries run their own kind,
+ * which `BuildKind` does not carry), `run.chooseConfig` /
+ * `run.chooseDebugConfig` (configuration picker overlays), `run.editConfigs`
+ * (configuration editor dialog), `run.runContext` / `run.debugContext` (the
+ * per-file config the editor service derives; this shell has no context
+ * configs), `run.updateApplication` (HotSwap of a running JVM app, which the
+ * debug panel does not expose), `analyze.stackTrace` (a dialog), the
+ * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
+ * (the native editor folds by line or recursively, not by level),
+ * `code.moveStatementUp/Down` / `code.moveElementLeft/Right` (syntax-tree
+ * moves), `code.completion` / `code.smartTypeCompletion` (the native editor
+ * completes as its keys do; `showCompletions` is not the same surface),
+ * `code.cyclicExpandWord(Backward)`, `code.extendSelection` /
+ * `code.shrinkSelection` (semantic selection growing), `code.pasteFromHistory`
+ * / `code.pasteAsPlainText` (clipboard history / plain paste beyond the
+ * native paste), `code.generate` / `code.implementMethods` /
+ * `code.overrideMethods` (the code-actions menu narrowed by kind, a dialog
+ * surface), `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
+ * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
+ * `code.parameterInfo` / `code.showIntentions` / `code.showErrorDescription` /
+ * `code.expressionTypeInfo` / `code.quickDefinition` / `code.quickDocumentation`
+ * / `code.quickTypeDefinition` (popup overlays), `code.expandDocComments` /
+ * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
+ * are not exposed by the native editor), `code.rearrange` (the
+ * `REARRANGE_LANGUAGES` reordering, which no ported server runs),
+ * `code.unwrap` (unwrap actions), `code.optimizeImports` (`source.removeUnusedImports`
+ * + `source.organizeImports` through a code-actions dialog; see `cleanup`
+ * below), `db.newDataSource` / `db.openConsole` (properties dialog and query
+ * console inputs), and every `deployment.*` entry except `browseRemoteHost`,
+ * `openInBrowser` and `toggleAutoUpload` (transfer dialogs and server pickers
+ * are not ported; `deployment.configure` needs the Deployment dialog,
+ * `uploadTo`/`downloadFrom`/`syncWith`/`compareWith`/`deleteFromServer` name
+ * their target through a picker).
+ */
+import { openUrl } from "nsh";
+import type { EditorCommand } from "nsh/base";
+import { registerActions } from "../platform/actions";
+import { call, invoke, IpcError } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+import { caretPosition, openDocument, openFile } from "../editor/EditorArea";
+import { active, shown } from "../workbench/Workbench";
+import { byId } from "../workbench/toolWindows";
+import { buildProject, compileFile } from "../panels/build";
+import { startSelected as startRun } from "../panels/run";
+import { startSelected as startDebug } from "../panels/debug";
+import { startSelected as startProfile } from "../panels/profiler";
+import { inspectScope } from "../panels/inspection";
+import { locateDuplicates } from "../panels/duplicates";
+import { runWithCoverage } from "../panels/coverage";
+
+type Range = { start: { line: number; col: number }; end: { line: number; col: number } };
+
+type CodeAction = {
+  title: string;
+  kind: string | null;
+  isPreferred?: boolean;
+  disabledReason?: string | null;
+  server?: number;
+} & Record<string, unknown>;
+
+type RunInfo = { id: number; name: string; running: boolean } & Record<string, unknown>;
+
+/** Shows a tool window by id, as `toolWindowService().show` does. */
+function showWindow(id: string): boolean {
+  const window = byId(id);
+  if (!window) return false;
+  active.update((a) => ({ ...a, [window.anchor]: window.id }));
+  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  return true;
+}
+
+function requireWindow(id: string): boolean {
+  if (showWindow(id)) return true;
+  notify({ kind: "warn", text: `The ${id} tool window is not available` });
+  return false;
+}
+
+/** Runs one editor command on the open buffer; without one there is nothing to run it on. */
+async function editorRun(command: EditorCommand): Promise<void> {
+  const { editorRef } = await import("../editor/EditorArea");
+  const editor = editorRef();
+  if (!editor) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  editor.run(command);
+}
+
+/**
+ * The whole range of the open document, in the shape `lsp_code_actions`
+ * takes: one range covering every line.
+ */
+function docRange(): Range | null {
+  const doc = openDocument();
+  if (!doc) return null;
+  const lines = doc.text.split("\n");
+  return { start: { line: 0, col: 0 }, end: { line: lines.length - 1, col: lines[lines.length - 1]?.length ?? 0 } };
+}
+
+/** Applies the server's `kind` action to the open buffer, silently, once per server. */
+async function applyKind(kind: string): Promise<boolean> {
+  const doc = openDocument();
+  const range = docRange();
+  if (!doc || !range) return false;
+  const fetch = () => call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [kind] }));
+  let actions: CodeAction[];
+  try {
+    actions = await fetch();
+  } catch {
+    return false;
+  }
+  const usable = actions.filter((a) => a.kind?.startsWith(kind) && !a.disabledReason);
+  const pick = (list: CodeAction[]) => list.find((a) => a.isPreferred) ?? list[0];
+  const first = pick(usable);
+  if (!first) return false;
+  // fixAll runs once per server that offers it; each server's answer must be
+  // fresh, the previous one's edit is already in the buffer (VS Code's
+  // codeActionsOnSave).
+  const servers = kind.startsWith("source.fixAll")
+    ? [first.server, ...new Set(usable.map((a) => a.server).filter((s) => s !== first.server))]
+    : [first.server];
+  let applied = false;
+  for (const [i, server] of servers.entries()) {
+    let action = first;
+    if (i > 0) {
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- the previous server's edit changed the buffer; this answer must be fresh
+        const fresh = await fetch();
+        action = pick(fresh.filter((a) => a.kind?.startsWith(kind) && !a.disabledReason && a.server === server));
+      } catch {
+        continue;
+      }
+      if (!action) continue;
+    }
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- each server's edit is applied before the next server is queried
+      await call(invoke("lsp_apply_code_action", { doc: doc.id, action }));
+      applied = true;
+    } catch {
+      continue;
+    }
+  }
+  return applied;
+}
+
+/** Re-reads the backend buffer the servers just edited, so the editor shows their edit. */
+async function refreshDocument(): Promise<void> {
+  const doc = openDocument();
+  if (!doc) return;
+  const fresh = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  const { backendTextUpdated } = await import("../editor/EditorArea");
+  openDocument.set({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
+  backendTextUpdated(fresh.text);
+}
+
+/** Reformat, as the reference's `format` does: format the live text, then apply its edits. */
+async function reformat(): Promise<void> {
+  const { editorRef, backendTextUpdated } = await import("../editor/EditorArea");
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const text = await editor.value();
+  const settings = await call(invoke<{ editor: { tabSize: number; insertSpaces: boolean } }>("settings_get"));
+  const options = {
+    tabSize: settings.editor.tabSize,
+    insertSpaces: settings.editor.insertSpaces,
+    onSave: false,
+  };
+  const edits = await call(
+    invoke<{ range: Range; new_text: string }[]>("lsp_format_text", { path: doc.path, text, options }),
+  );
+  if (!edits.length) return;
+  // The backend's range is already the editor's line/column shape, which is
+  // what `edit` takes; only the field name differs.
+  const editorEdits = edits.map((e) => ({
+    range: {
+      start: { line: e.range.start.line, column: e.range.start.col },
+      end: { line: e.range.end.line, column: e.range.end.col },
+    },
+    text: e.new_text,
+  }));
+  const before = text;
+  editor.edit(editorEdits);
+  const after = await editor.value();
+  // The backend buffer must follow the edit before any save, or it is lost.
+  if (after !== before) {
+    await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: doc.version,
+        changes: { changes: [{ from: 0, to: before.length, insert: after }] },
+      }),
+    );
+    const saved = openDocument();
+    if (saved) openDocument.set({ ...saved, text: after, dirty: true });
+    backendTextUpdated(after);
+  }
+}
+
+/** Stops every running run, as IDEA's Stop with a list does. */
+async function stopRuns(): Promise<void> {
+  const live = (await call(invoke<RunInfo[]>("run_list"))).filter((r) => r.running);
+  if (!live.length) {
+    notify({ kind: "info", text: "No running processes" });
+    return;
+  }
+  // One at a time: the reference's stop is ordered too, and a stop can fail.
+  // oxlint-disable-next-line no-await-in-loop -- stops are ordered; a later stop must not race an earlier one's teardown
+  for (const info of live) await call(invoke("run_stop", { id: info.id }));
+}
+
+/** Where the open document is deployed, per the project's deployment settings. */
+type DeployedPath = { server: string; remotePath: string; webUrl: string | null };
+
+/**
+ * Registers the menu actions this module owns. The returned disposer removes
+ * them, as `registerActions` builds it.
+ */
+export function registerTaskActions(): () => void {
+  return registerActions([
+    {
+      id: "build.buildProject",
+      title: "Build Project",
+      run: () => {
+        requireWindow("build");
+        buildProject("build", null);
+      },
+    },
+    {
+      id: "build.buildModule",
+      title: "Build Module",
+      run: () => {
+        // `build_run` takes the file of the module to build, which the desktop
+        // resolves from the active file; the open document is this shell's file.
+        const target = openDocument()?.path ?? null;
+        if (!target) {
+          notify({ kind: "info", text: "Open a file of the module to build" });
+          return;
+        }
+        requireWindow("build");
+        buildProject("build", target);
+      },
+    },
+    {
+      id: "build.rebuildProject",
+      title: "Rebuild Project",
+      run: () => {
+        requireWindow("build");
+        buildProject("rebuild", null);
+      },
+    },
+    {
+      id: "build.buildArtifacts",
+      title: "Build Artifacts",
+      run: () => {
+        requireWindow("build");
+        buildProject("artifacts", null);
+      },
+    },
+    {
+      id: "build.compileFile",
+      title: "Recompile",
+      run: () => {
+        // The reference restricts this to Java files: javac on one file,
+        // without building its module.
+        const file = openDocument()?.path ?? null;
+        if (!file) {
+          notify({ kind: "info", text: "No file is open" });
+          return;
+        }
+        if (!/\.java$/i.test(file)) {
+          notify({ kind: "info", text: "Recompile works on Java files" });
+          return;
+        }
+        requireWindow("build");
+        compileFile(file);
+      },
+    },
+    {
+      id: "run.run",
+      title: "Run",
+      run: async () => {
+        requireWindow("run");
+        await startRun();
+      },
+    },
+    {
+      id: "run.debug",
+      title: "Debug",
+      run: async () => {
+        requireWindow("debug");
+        await startDebug();
+      },
+    },
+    {
+      id: "run.coverage",
+      title: "Run with Coverage",
+      run: async () => {
+        requireWindow("coverage");
+        await runWithCoverage();
+      },
+    },
+    {
+      id: "run.profile",
+      title: "Profile",
+      run: async () => {
+        requireWindow("profiler");
+        await startProfile();
+      },
+    },
+    {
+      id: "run.stop",
+      title: "Stop",
+      run: () => stopRuns(),
+    },
+    {
+      id: "analyze.inspectCode",
+      title: "Inspect Code",
+      run: () => {
+        requireWindow("inspection");
+        inspectScope({ kind: "project" });
+      },
+    },
+    {
+      id: "analyze.inspectFile",
+      title: "Inspect Current File",
+      run: () => {
+        const path = openDocument()?.path;
+        if (!path) {
+          notify({ kind: "info", text: "No file is open" });
+          return;
+        }
+        requireWindow("inspection");
+        inspectScope({ kind: "files", paths: [path] });
+      },
+    },
+    {
+      id: "analyze.locateDuplicates",
+      title: "Locate Duplicates",
+      run: () => {
+        requireWindow("duplicates");
+        locateDuplicates();
+      },
+    },
+    {
+      id: "code.cleanup",
+      title: "Code Cleanup",
+      run: async () => {
+        if (!openDocument()) {
+          notify({ kind: "info", text: "No file is open" });
+          return;
+        }
+        // The desktop's per-file pass: the servers' fix-all, then a reformat.
+        const applied = await applyKind("source.fixAll");
+        if (applied) await refreshDocument();
+        await reformat();
+        if (!applied) notify({ kind: "info", text: "Nothing to clean up" });
+      },
+    },
+    {
+      id: "code.reformat",
+      title: "Reformat Code",
+      run: () => reformat(),
+    },
+    {
+      id: "code.commentLine",
+      title: "Comment with Line Comment",
+      run: () => editorRun("toggleComment"),
+    },
+    {
+      id: "code.commentBlock",
+      title: "Comment with Block Comment",
+      run: () => editorRun("toggleBlockComment"),
+    },
+    {
+      id: "code.moveLineUp",
+      title: "Move Line Up",
+      run: () => editorRun("moveLinesUp"),
+    },
+    {
+      id: "code.moveLineDown",
+      title: "Move Line Down",
+      run: () => editorRun("moveLinesDown"),
+    },
+    {
+      id: "code.duplicateLine",
+      title: "Duplicate Line or Selection",
+      run: () => editorRun("duplicateLinesUp"),
+    },
+    {
+      id: "code.deleteLine",
+      title: "Delete Line",
+      run: () => editorRun("deleteLine"),
+    },
+    {
+      id: "code.sortLines",
+      title: "Sort Lines",
+      run: () => editorRun("sortLinesAscending"),
+    },
+    {
+      id: "code.reverseLines",
+      title: "Reverse Lines",
+      run: () => {
+        // The native editor sorts but does not reverse; reverse the selected
+        // lines in place, which is what the reference's `reverseLines` does.
+        void (async () => {
+          const { editorRef, backendTextUpdated } = await import("../editor/EditorArea");
+          const editor = editorRef();
+          const doc = openDocument();
+          if (!editor || !doc) {
+            notify({ kind: "info", text: "No file is open" });
+            return;
+          }
+          const selections = await editor.selections();
+          const selection = selections[selections.length - 1] ?? null;
+          if (!selection) return;
+          const text = await editor.value();
+          const from = await editor.positionToOffset(selection.head);
+          const to = await editor.positionToOffset(selection.anchor);
+          const start = Math.min(from, to);
+          const end = Math.max(from, to);
+          const beforeStart = text.lastIndexOf("\n", start - 1) + 1;
+          let afterEnd = text.indexOf("\n", end);
+          if (afterEnd === -1) afterEnd = text.length;
+          const block = text.slice(beforeStart, afterEnd);
+          const reversed = block.split("\n").reverse().join("\n");
+          if (reversed === block) return;
+          const startLine = text.slice(0, beforeStart).split("\n").length - 1;
+          const startCol = beforeStart - (text.lastIndexOf("\n", beforeStart - 1) + 1);
+          const endLine = text.slice(0, afterEnd).split("\n").length - 1;
+          const endCol = afterEnd - (text.lastIndexOf("\n", Math.min(afterEnd, text.length - 1)) + 1);
+          editor.edit([
+            {
+              range: {
+                start: { line: startLine, column: startCol },
+                end: { line: endLine, column: endCol },
+              },
+              text: reversed,
+            },
+          ]);
+          const after = await editor.value();
+          await call(
+            invoke<number>("doc_edit", {
+              doc: doc.id,
+              baseVersion: doc.version,
+              changes: { changes: [{ from: 0, to: text.length, insert: after }] },
+            }),
+          );
+          const saved = openDocument();
+          if (saved) openDocument.set({ ...saved, text: after, dirty: true });
+          backendTextUpdated(after);
+        })();
+      },
+    },
+    {
+      id: "code.autoIndentLines",
+      title: "Auto-Indent Lines",
+      run: () => {
+        // The reference re-indents the selected lines; `indent` is the native
+        // editor's re-indent of the selection.
+        void editorRun("indent");
+      },
+    },
+    {
+      id: "code.foldAll",
+      title: "Collapse All",
+      run: () => editorRun("foldAll"),
+    },
+    {
+      id: "code.unfoldAll",
+      title: "Expand All",
+      run: () => editorRun("unfoldAll"),
+    },
+    {
+      id: "code.foldToggle",
+      title: "Toggle Fold",
+      run: () => {
+        // No native toggle: fold the caret's line, or unfold it if it is
+        // already a fold head, as the reference's `toggleFold` does.
+        void (async () => {
+          const { editorRef } = await import("../editor/EditorArea");
+          const editor = editorRef();
+          if (!editor) {
+            notify({ kind: "info", text: "No file is open" });
+            return;
+          }
+          const line = (await caretPosition()).line;
+          const folds = await editor.folds();
+          const mine = folds.find((f) => f.startLine === line);
+          if (mine) editor.unfold(line);
+          else editor.fold(line);
+        })();
+      },
+    },
+    {
+      id: "code.foldSelection",
+      title: "Fold Selection / Remove Region",
+      run: () => editorRun("foldSelection"),
+    },
+    {
+      id: "code.collapseBlock",
+      title: "Fold Code Block",
+      run: () => {
+        // The innermost fold around the caret, as `collapseBlock` finds it.
+        void (async () => {
+          const { editorRef } = await import("../editor/EditorArea");
+          const editor = editorRef();
+          if (!editor) {
+            notify({ kind: "info", text: "No file is open" });
+            return;
+          }
+          const line = (await caretPosition()).line;
+          const folds = await editor.folds();
+          const inner = folds
+            .filter((f) => f.startLine < line && line < f.endLine)
+            .sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine))[0];
+          if (inner) editor.fold(inner.startLine);
+        })();
+      },
+    },
+    {
+      id: "http.showToolWindow",
+      title: "HTTP Client",
+      run: () => showWindow("endpoints"),
+    },
+    {
+      id: "http.newRequest",
+      title: "New HTTP Request",
+      run: async () => {
+        // The reference's flow: a scratch `requests[_n].http` file with an
+        // example request, opened in the editor.
+        const dir = await call(invoke<string>("fs_scratches_dir"));
+        // fs_create_dir fails if it exists; the reference tolerates that kind only.
+        try {
+          await call(invoke<null>("fs_create_dir", { path: dir }));
+        } catch (e) {
+          if (!(e instanceof IpcError && e.kind === "alreadyExists")) throw e;
+        }
+        const names = new Set(
+          (await call(invoke<{ name: string }[]>("fs_read_dir", { path: dir }))).map((e) => e.name.toLowerCase()),
+        );
+        let name = "requests.http";
+        for (let i = 1; names.has(name); i++) name = `requests_${i}.http`;
+        const path = `${dir}/${name}`;
+        await call(invoke<null>("fs_create_file", { path }));
+        await openFile(path);
+        const { editorRef, backendTextUpdated } = await import("../editor/EditorArea");
+        const editor = editorRef();
+        const doc = openDocument();
+        if (!editor || !doc) return;
+        editor.insert(NEW_REQUEST_TEMPLATE);
+        const text = await editor.value();
+        const version = await call(
+          invoke<number>("doc_edit", {
+            doc: doc.id,
+            baseVersion: doc.version,
+            changes: { changes: [{ from: 0, to: 0, insert: text }] },
+          }),
+        );
+        openDocument.set({ ...doc, text, version, dirty: true });
+        backendTextUpdated(text);
+      },
+    },
+    {
+      id: "db.showToolWindow",
+      title: "Database",
+      run: () => showWindow("database"),
+    },
+    {
+      id: "deployment.browseRemoteHost",
+      title: "Browse Remote Host",
+      run: () => showWindow("remoteHost"),
+    },
+    {
+      id: "deployment.openInBrowser",
+      title: "Open in Browser",
+      run: async () => {
+        const doc = openDocument();
+        const info = doc
+          ? await call(invoke<DeployedPath | null>("deploy_info", { path: doc.path, server: null }))
+          : null;
+        if (!info?.webUrl) {
+          notify({ kind: "info", text: "No deployed page for this file" });
+          return;
+        }
+        await openUrl(info.webUrl);
+      },
+    },
+    {
+      id: "deployment.toggleAutoUpload",
+      title: "Toggle Automatic Upload",
+      run: async () => {
+        const settings = await call(invoke<{ deployment: { autoUpload: string } }>("settings_get"));
+        const next = settings.deployment.autoUpload === "always" ? "never" : "always";
+        await call(
+          invoke<null>("settings_set", {
+            scope: "project",
+            key: "deployment.autoUpload",
+            value: JSON.stringify(next),
+          }),
+        );
+        notify({ kind: "info", text: next === "always" ? "Automatic upload on" : "Automatic upload off" });
+      },
+    },
+  ]);
+}
+
+const NEW_REQUEST_TEMPLATE = `### Example request
+# Variables come from http-client.env.json / http-client.private.env.json
+# next to this file or in the project root: {{host}}
+GET https://example.com/
+Accept: application/json
+
+###
+`;
