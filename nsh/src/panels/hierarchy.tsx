@@ -20,7 +20,7 @@ import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import type { DocumentInfo } from "../editor/tabs";
-import { openFile, openDocument, revealLine } from "../editor/EditorArea";
+import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 import {
@@ -63,14 +63,23 @@ type CallHierarchy = {
 
 export const mode = signal<HierarchyMode>("call");
 export const direction = signal<HierarchyDirection>("incoming");
-const root = signal<HierarchyItem | null>(null);
-/** Parent id → its loaded level, `ROOT` for the one under the root. */
-const children = signal<ReadonlyMap<string, readonly HierarchyItem[]>>(new Map());
-/** Ids whose level failed, so they show no expand arrow rather than spinning. */
-const failed = signal<ReadonlySet<string>>(new Set());
 const loading = signal(false);
 const failure = signal("");
 const incompleteNote = signal("");
+
+/**
+ * The whole tree in one signal: the rows are derived from it in a single
+ * step, so a new query replaces the old tree atomically instead of passing
+ * through an empty state the row list would have to rebuild from.
+ */
+type Tree = {
+  root: HierarchyItem;
+  /** Parent id → its loaded level, `ROOT` for the one under the root. */
+  children: ReadonlyMap<string, readonly HierarchyItem[]>;
+  /** Ids whose level failed, so they show no expand arrow rather than spinning. */
+  failed: ReadonlySet<string>;
+};
+const tree = signal<Tree | null>(null);
 
 /** The level under the root, which is a node like any other with a fixed id. */
 const ROOT = "root";
@@ -83,15 +92,6 @@ const inflight = new Set<number>();
 function cancelInflight() {
   for (const id of inflight) void call(invoke<null>("cancel_request", { id })).catch(() => {});
   inflight.clear();
-}
-
-function clearTree() {
-  generation += 1;
-  cancelInflight();
-  root.set(null);
-  children.set(new Map());
-  failed.set(new Set());
-  loading.set(false);
 }
 
 /** Drops a stale answer: it belongs to a tree the user has already replaced. */
@@ -135,104 +135,14 @@ async function enclosingRoot(doc: DocumentInfo, caret: Pos): Promise<Pos | null>
   }
 }
 
-/**
- * Sets the root and loads its level, as the reference's `showHierarchy` does:
- * the caret's symbol is the root, and the level under it is the first request.
- * A position with no symbol retries at the enclosing declaration before giving up.
- * A query is running or about to: the mount effect must not start a competing one.
- */
-let busy = false;
-
-async function showFor(caret: Pos) {
-  const doc = openDocument();
-  if (!doc) return;
-  busy = true;
-  try {
-    await showAt(caret);
-    if (root()) return;
-    // Nothing at the caret: retry at the enclosing method / class.
-    const at = await enclosingRoot(doc, caret);
-    if (at && (at.line !== caret.line || at.col !== caret.col)) await showAt(at);
-  } finally {
-    busy = false;
-  }
-}
-
-async function showAt(caret: Pos) {
-  const doc = openDocument();
-  if (!doc) return;
-  // Clear first: it cancels what is in flight, and the request below must not be one of them.
-  const asked = generation + 1;
-  clearTree();
-  generation = asked;
-  const request = nextRequestId();
-  inflight.add(request);
-  loading.set(true);
-  failure.set("");
-  incompleteNote.set("");
-  const rootItem: HierarchyItem = {
-    name: doc.path.split("/").pop() ?? doc.path,
-    kind: "file",
-    detail: null,
-    path: doc.path,
-    range: { start: caret, end: caret },
-    selectionRange: { start: caret, end: caret },
-    fromRanges: [],
-  };
-  try {
-    if (mode() === "call") {
-      const result = await call(
-        invoke<CallHierarchy>("lsp_call_hierarchy", {
-          request,
-          doc: doc.id,
-          pos: caret,
-          direction: direction(),
-        }),
-      );
-      if (stale(asked)) return;
-      root.set(result.root ?? rootItem);
-      setChildren(ROOT, [rootKeyOf(result.root ?? rootItem)], result.items);
-      note(result.incomplete, (result.root ?? rootItem).name);
-    } else {
-      const prepared = await call(
-        invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: caret }),
-      );
-      if (stale(asked)) return;
-      if (!prepared) {
-        loading.set(false);
-        return;
-      }
-      root.set(prepared);
-      const items = await withDocument(doc, prepared.path, (id) =>
-        call(
-          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
-            request,
-            doc: id,
-            pos: { line: prepared.selectionRange.start.line, col: prepared.selectionRange.start.col },
-            direction: direction(),
-          }),
-        ),
-      );
-      if (stale(asked)) return;
-      setChildren(ROOT, [itemKey(prepared)], items);
-    }
-  } catch (e) {
-    if (stale(asked)) return;
-    failed.update((set) => new Set(set).add(ROOT));
-    failure.set(e instanceof Error ? e.message : String(e));
-  } finally {
-    if (!stale(asked)) loading.set(false);
-    inflight.delete(request);
-  }
-}
-
 /** Position key of the root, matching `itemKey` of the item its position resolves to. */
 function rootKeyOf(item: HierarchyItem) {
   const at = item.selectionRange.start;
   return `${item.path}:${at.line}:${at.col}:${item.name}`;
 }
 
-function setChildren(parent: string, ancestors: readonly string[], items: readonly HierarchyItem[]) {
+/** A level without the items that repeat an ancestor, so cycles stay flat. */
+function deduped(ancestors: readonly string[], items: readonly HierarchyItem[]) {
   const seen = new Set(ancestors);
   const level: HierarchyItem[] = [];
   for (const item of items) {
@@ -240,7 +150,7 @@ function setChildren(parent: string, ancestors: readonly string[], items: readon
     seen.add(itemKey(item));
     level.push(item);
   }
-  children.update((map) => new Map(map).set(parent, level));
+  return level;
 }
 
 function note(reason: ReferencesIncomplete | null, word: string) {
@@ -253,9 +163,110 @@ function note(reason: ReferencesIncomplete | null, word: string) {
   else incompleteNote.set("");
 }
 
+/**
+ * How many queries are running or about to: while any is, the panel's own
+ * seed must not start a competing one. A count rather than a flag, because
+ * a retry chains a second query before the first's caller lets go.
+ */
+let running = 0;
+
+/**
+ * Sets the root and loads its level, as the reference's `showHierarchy` does:
+ * the caret's symbol is the root, and the level under it is the first request.
+ * A position with no symbol retries at the enclosing declaration before giving up.
+ * The old tree stays until the answer replaces it, so the rows never pass
+ * through an empty state the list would have to rebuild from.
+ */
+async function showFor(caret: Pos) {
+  const doc = openDocument();
+  if (!doc) return;
+  running += 1;
+  try {
+    await showAt(caret);
+    if (tree()) return;
+    // Nothing at the caret: retry at the enclosing method / class.
+    const at = await enclosingRoot(doc, caret);
+    if (at && (at.line !== caret.line || at.col !== caret.col)) await showAt(at);
+  } finally {
+    running -= 1;
+  }
+}
+
+async function showAt(caret: Pos) {
+  const doc = openDocument();
+  if (!doc) return;
+  // Cancel what is in flight first: the request below must not be one of them.
+  const asked = generation + 1;
+  cancelInflight();
+  generation = asked;
+  const request = nextRequestId();
+  inflight.add(request);
+  loading.set(true);
+  failure.set("");
+  incompleteNote.set("");
+  try {
+    if (mode() === "call") {
+      const result = await call(
+        invoke<CallHierarchy>("lsp_call_hierarchy", {
+          request,
+          doc: doc.id,
+          pos: caret,
+          direction: direction(),
+        }),
+      );
+      if (stale(asked)) return;
+      if (!result.root) {
+        tree.set(null);
+        return;
+      }
+      tree.set({
+        root: result.root,
+        children: new Map([[ROOT, deduped([rootKeyOf(result.root)], result.items)]]),
+        failed: new Set(),
+      });
+      note(result.incomplete, result.root.name);
+    } else {
+      const prepared = await call(
+        invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: caret }),
+      );
+      if (stale(asked)) return;
+      if (!prepared) {
+        tree.set(null);
+        return;
+      }
+      const items = await withDocument(doc, prepared.path, (id) =>
+        call(
+          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+            request,
+            doc: id,
+            pos: { line: prepared.selectionRange.start.line, col: prepared.selectionRange.start.col },
+            direction: direction(),
+          }),
+        ),
+      );
+      if (stale(asked)) return;
+      tree.set({
+        root: prepared,
+        children: new Map([[ROOT, deduped([itemKey(prepared)], items)]]),
+        failed: new Set(),
+      });
+    }
+  } catch (e) {
+    if (stale(asked)) return;
+    // The new mode or position has nothing to show: drop the old tree rather
+    // than leaving its rows under a header they do not belong to.
+    tree.set(null);
+    failure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (!stale(asked)) loading.set(false);
+    inflight.delete(request);
+  }
+}
+
 /** Loads `item`'s level under its node `id`, as expanding the row asks for it. */
 async function expand(id: string, item: HierarchyItem, ancestors: readonly string[]) {
-  if (children().has(id) || failed().has(id)) return;
+  const current = tree();
+  if (!current || current.children.has(id) || current.failed.has(id)) return;
   const doc = openDocument();
   const asked = generation;
   const request = nextRequestId();
@@ -267,20 +278,34 @@ async function expand(id: string, item: HierarchyItem, ancestors: readonly strin
     setChildren(id, ancestors, items);
   } catch (e) {
     if (stale(asked)) return;
-    failed.update((set) => new Set(set).add(id));
+    const t = tree();
+    if (!t) return;
+    tree.set({ ...t, failed: new Set(t.failed).add(id) });
     failure.set(e instanceof Error ? e.message : String(e));
   } finally {
     inflight.delete(request);
   }
 }
 
+function setChildren(parent: string, ancestors: readonly string[], items: readonly HierarchyItem[]) {
+  const t = tree();
+  if (!t) return;
+  tree.set({ ...t, children: new Map(t.children).set(parent, deduped(ancestors, items)) });
+}
+
 const collapsed = signal<ReadonlySet<string>>(new Set());
 
 /** Rows in display order: the root, then the expanded levels under it. */
 const rows = computed(() => {
-  const r = root();
-  if (!r) return [];
-  return hierarchyRows({ id: ROOT, item: r, ancestors: [rootKeyOf(r)] }, children(), collapsed(), mode(), direction());
+  const t = tree();
+  if (!t) return [];
+  return hierarchyRows(
+    { id: ROOT, item: t.root, ancestors: [rootKeyOf(t.root)] },
+    t.children,
+    collapsed(),
+    mode(),
+    direction(),
+  );
 });
 
 /** Opens the target a press navigates to, as the reference's `hierarchyTarget` picks it. */
@@ -298,20 +323,22 @@ async function openTarget(item: HierarchyItem) {
 type Row = ReturnType<typeof hierarchyRows>[number];
 
 function RowView(props: { row: Row }) {
-  const { row } = props;
-  const open = () => !collapsed().has(row.id);
-  const hasChildren = () => row.kind !== "leaf" || row.recursion;
-  const kind = row.item.kind;
+  // Read `props.row` at use, not a copy: the List reuses a cell across
+  // reloads and its row object changes with each tree.
+  const open = () => !collapsed().has(props.row.id);
+  const hasChildren = () => props.row.kind !== "leaf" || props.row.recursion;
+  const kind = () => props.row.item.kind;
   return (
     <View
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 4 + row.depth * 12 }}
-      onPress={() => void openTarget(row.item)}
+      style={{ height: metrics.row, paddingLeft: 4 + props.row.depth * 12 }}
+      onPress={() => void openTarget(props.row.item)}
     >
       <View
         role={hasChildren() ? "button" : undefined}
         accessibilityLabel={hasChildren() ? (open() ? "Collapse" : "Expand") : undefined}
         onPress={() => {
+          const { row } = props;
           if (row.kind === "leaf") return;
           collapsed.update((set) => {
             const next = new Set(set);
@@ -323,17 +350,19 @@ function RowView(props: { row: Row }) {
         class="items-center justify-center"
         style={{ width: 12 }}
       >
-        <Text class="text-[10px] text-fg-icon">{row.kind === "leaf" && !row.recursion ? "" : open() ? "▾" : "▸"}</Text>
+        <Text class="text-[10px] text-fg-icon">
+          {props.row.kind === "leaf" && !props.row.recursion ? "" : open() ? "▾" : "▸"}
+        </Text>
       </View>
       <Text class="text-[11px] text-fg-icon" style={{ width: 12 }}>
-        {kind === "function" || kind === "method" ? "ƒ" : kind === "class" || kind === "struct" ? "C" : "•"}
+        {kind() === "function" || kind() === "method" ? "ƒ" : kind() === "class" || kind() === "struct" ? "C" : "•"}
       </Text>
-      <Text class="text-[12px] text-fg truncate">{row.item.name}</Text>
-      <If when={!!row.item.detail}>
-        <Text class="text-[11px] text-fg-secondary truncate">{row.item.detail ?? ""}</Text>
+      <Text class="text-[12px] text-fg truncate">{props.row.item.name}</Text>
+      <If when={!!props.row.item.detail}>
+        <Text class="text-[11px] text-fg-secondary truncate">{props.row.item.detail ?? ""}</Text>
       </If>
-      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{row.item.path.split("/").pop()}</Text>
-      <If when={row.recursion}>
+      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{props.row.item.path.split("/").pop()}</Text>
+      <If when={props.row.recursion}>
         <Text class="text-[10px] text-fg-secondary">recursive</Text>
       </If>
     </View>
@@ -362,14 +391,6 @@ function EmptyHierarchy() {
 
 /** The mode and direction buttons, as the reference's header row has them. */
 function Header() {
-  const dirLabel = () =>
-    mode() === "call"
-      ? direction() === "incoming"
-        ? "Callers"
-        : "Callees"
-      : direction() === "incoming"
-        ? "Supertypes"
-        : "Subtypes";
   return (
     <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
       <Button
@@ -393,33 +414,37 @@ function Header() {
         </Text>
       </Button>
       <Button
-        accessibilityLabel={dirLabel()}
+        accessibilityLabel={mode() === "call" ? "Callers" : "Supertypes"}
         selected={direction() === "incoming"}
         onPress={() => setDirection("incoming")}
         class="px-2 rounded-md hover:bg-bg-hover"
       >
         <Text class={direction() === "incoming" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
-          {dirLabel()}
+          {mode() === "call" ? "Callers" : "Supertypes"}
         </Text>
       </Button>
       <Button
-        accessibilityLabel={direction() === "incoming" ? "Callees" : "Subtypes"}
+        accessibilityLabel={mode() === "call" ? "Callees" : "Subtypes"}
         selected={direction() === "outgoing"}
         onPress={() => setDirection("outgoing")}
         class="px-2 rounded-md hover:bg-bg-hover"
       >
         <Text class={direction() === "outgoing" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
-          {direction() === "incoming" ? (mode() === "call" ? "Callees" : "Subtypes") : "Supertypes"}
+          {mode() === "call" ? "Callees" : "Subtypes"}
         </Text>
       </Button>
       <View class="flex-1" />
-      <Text class="text-[11px] text-fg-secondary truncate">{root()?.name ?? ""}</Text>
+      <Text class="text-[11px] text-fg-secondary truncate">{tree()?.root.name ?? ""}</Text>
     </View>
   );
 }
 
 /** The panel's own copy of `showFor`, so actions can trigger a fresh hierarchy. */
-export async function showHierarchy(at: Pos) {
+export async function showHierarchy(at: Pos, next?: HierarchyMode) {
+  if (next) {
+    mode.set(next);
+    direction.set(next === "call" ? "incoming" : "outgoing");
+  }
   await showFor(at);
 }
 
@@ -439,18 +464,24 @@ export function setDirection(next: HierarchyDirection) {
 }
 
 async function reload() {
-  const r = root();
+  const r = tree()?.root;
   if (!r) return;
   await showFor(r.selectionRange.start);
 }
 
+/** Seeds the window at the caret, as the reference opens it on the caret's symbol. */
+async function seed() {
+  const at = await caretPosition();
+  if (running === 0 && !tree()) await showFor(at);
+}
+
 function HierarchyPanel() {
-  // Seeds the window when it opens with no tree, as the reference opens it on the
-  // caret's symbol; an action's own query must not be raced by this one.
+  // Seeds the window when it opens with no tree; a running query is not a
+  // missing one, so the guard is re-checked after the caret is read.
   effect(() => {
     const doc = openDocument();
     void doc;
-    if (!root() && doc && !busy) void showFor({ line: 0, col: 0 });
+    if (!tree() && doc && running === 0) void seed();
   });
   return (
     <View class="flex-1">
@@ -483,15 +514,17 @@ function HierarchyRow(props: {
   row: Row;
   onExpand: (id: string, item: HierarchyItem, ancestors: readonly string[]) => void;
 }) {
-  const { row, onExpand } = props;
+  const { onExpand } = props;
   effect(() => {
     const doc = openDocument();
     void doc;
-    if (row.kind !== "leaf" && !collapsed().has(row.id) && !children().has(row.id) && !failed().has(row.id)) {
+    const t = tree();
+    const row = props.row;
+    if (t && row.kind !== "leaf" && !collapsed().has(row.id) && !t.children.has(row.id) && !t.failed.has(row.id)) {
       onExpand(row.id, row.item, row.ancestors);
     }
   });
-  return <RowView row={row} />;
+  return <RowView row={props.row} />;
 }
 
 export const panel: Panel = {

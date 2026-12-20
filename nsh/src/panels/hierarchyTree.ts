@@ -58,7 +58,7 @@ export function hierarchyRows(
   const out: Row[] = [];
   const walk = (node: { id: string; item: HierarchyItem; ancestors: readonly string[] }, depth: number) => {
     const level = children.get(node.id);
-    const kind = level === undefined ? "leaf" : "node";
+    const kind = level === undefined || level.length === 0 ? "leaf" : "node";
     out.push({ id: node.id, depth, item: node.item, ancestors: node.ancestors, recursion: false, kind });
     if (!level || collapsed.has(node.id)) return;
     for (const item of level) {

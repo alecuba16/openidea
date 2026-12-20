@@ -12,7 +12,7 @@
  * reference's overflow dropdown is not ported; the strip scrolls instead.
  */
 import { AlertDialog, Editor, type EditorRef } from "nsh/base";
-import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds } from "nsh";
+import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds, type ViewRef } from "nsh";
 import { Image, token } from "nsh";
 import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
 import { setCaret } from "../workbench/statusBar";
@@ -64,8 +64,8 @@ let inlineRequest: number | null = null;
 /** The in-flight completion request, cancelled when the next keystroke asks again. */
 let completionRequest: number | null = null;
 
-/** What the signature-help popup shows and where (the caret's box), or null when it is closed. */
-const signature = signal<(SignatureHelpView & { bounds: Bounds }) | null>(null);
+/** What the signature-help popup shows and where (the caret's box, or the editor's box when the platform cannot place the caret), or null when it is closed. */
+const signature = signal<(SignatureHelpView & { bounds: Bounds | null }) | null>(null);
 /** Later signature answers drop earlier ones: the caret moved in between. */
 let signatureSeq = 0;
 /** The in-flight signature-help request, cancelled when the caret moves on. */
@@ -85,13 +85,16 @@ export function closeSignatureHelp() {
   signature.set(null);
 }
 
+/** The editor area's view, the signature popup's anchor when the caret has no box (the web editor answers none). */
+const editorArea = signal<ViewRef | null>(null);
+
 /** Asks the server for the call the caret is in and shows the answer under the caret; false when there is no call. */
 async function presentSignatureHelp(): Promise<boolean> {
   const doc = openDocument();
   const ref = editor();
   if (!doc || !ref) return false;
-  const box = await ref.caretBounds();
-  if (!box) return false;
+  // The web editor's caretBounds resolves null; the popup then anchors on the editor itself.
+  const box = await ref.caretBounds().catch(() => null);
   const pos = await caretPosition();
   const seq = ++signatureSeq;
   cancelSignatureHelp();
@@ -104,7 +107,7 @@ async function presentSignatureHelp(): Promise<boolean> {
     signature.set(null);
     return false;
   }
-  signature.set({ ...help, bounds: box.pageBounds });
+  signature.set({ ...help, bounds: box?.pageBounds ?? null });
   return true;
 }
 
@@ -473,7 +476,12 @@ export function EditorArea() {
       <If when={!!doc()} else={<EmptyEditor status={status()} />}>
         <View class="flex-1">
           <TabStrip />
-          <View class="flex-1">
+          <View
+            class="flex-1"
+            ref={(node) => {
+              editorArea.set(node);
+            }}
+          >
             {/* Floats over the buffer's top-right, as the reference's does, so
                 opening it does not move the text the user is reading. */}
             <View class="absolute top-1 right-1 z-10">
@@ -642,7 +650,7 @@ function SignatureHelpPopup() {
   return (
     <If when={!!shown()}>
       <Overlay
-        anchor={shown()?.bounds ?? null}
+        anchor={shown()?.bounds ?? editorArea()}
         placement="bottom"
         align="start"
         offset={4}

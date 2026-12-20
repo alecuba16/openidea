@@ -22,7 +22,7 @@ import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
 import { setPattern } from "../panels/find";
-import { setMode, showHierarchy } from "../panels/hierarchy";
+import { showHierarchy } from "../panels/hierarchy";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
 function showWindow(id: string) {
@@ -37,9 +37,8 @@ function showWindow(id: string) {
 async function showHierarchyAction(next: "call" | "type") {
   if (!openDocument()) return notifyNoFile();
   const pos = await caretPosition();
-  setMode(next);
   showWindow("hierarchy");
-  await showHierarchy(pos);
+  await showHierarchy(pos, next);
 }
 
 /** Next / previous bookmark, ordered as the reference's `jumpBookmark` orders them. */

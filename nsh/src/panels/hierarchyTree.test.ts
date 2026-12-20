@@ -91,6 +91,19 @@ test("hierarchyRows keeps a collapsed node's children out and its arrow on", () 
   expect(rows[1]!.kind).toBe("node");
 });
 
+test("hierarchyRows shows an empty loaded level as a leaf with no expand arrow", () => {
+  const root = item("take", "/a/lib.rs", 60);
+  const rows = hierarchyRows(
+    { id: "root", item: root, ancestors: [itemKey(root)] },
+    new Map([["root", []]]),
+    new Set(),
+    "call",
+    "outgoing",
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.kind).toBe("leaf");
+});
+
 test("hierarchyRows marks a node repeating an ancestor recursive and keeps it a leaf", () => {
   const root = item("main", "/a/main.rs", 3);
   const mid = item("run", "/a/main.rs", 10);
