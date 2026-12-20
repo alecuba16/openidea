@@ -78,6 +78,17 @@ reference view code, and `agent_respond` is not wired, so a session that asks pe
   registered and drawn (count 50 against the reference's 49 registrations).
 - **Settings depth**: search, per-node sections and a per-leaf reset.
 
+## Wave 5
+
+- **Inline (ghost) completion** is bound: the editor's `onInlineCompletionRequest` answers through
+  `lsp_inline_completion` and `presentInlineCompletion`, proven on the wire (`pos` correct,
+  `automatic: true`, `doc` 1). The answer is empty on this fixture because rust-analyzer's stable
+  build does not advertise `inlineCompletionProvider`, which `crates/ide-lsp/src/lib.rs:2697`
+  filters on. The port owes the wire; the suggestion is the server's.
+- The backend exposes far more than the port calls: `lsp_rename`, `lsp_prepare_rename`,
+  `lsp_signature_help`, `lsp_call_hierarchy`, `lsp_type_hierarchy`, `lsp_inlay_hints`,
+  `lsp_code_lens` and the refactor family were all unbound. That is the wave-5 work.
+
 ## Closed in waves 2 and 3
 
 Editor surfaces the audit rated absent or partial and which now answer, counted from
