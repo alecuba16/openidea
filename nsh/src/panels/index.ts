@@ -15,6 +15,7 @@ import { panel as git } from "./git";
 import { panel as hierarchy } from "./hierarchy";
 import { panel as inspection } from "./inspection";
 import { panel as terminal } from "./terminal";
+import { panel as plots } from "./plots";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
 import { panel as pullRequests } from "./pullRequests";
@@ -40,5 +41,6 @@ addPanel(hierarchy);
 addPanel(inspection);
 addPanel(documentation);
 addPanel(duplicates);
+addPanel(plots);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
