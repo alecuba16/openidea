@@ -135,9 +135,17 @@ The two render tests I wrote first failed, and the failure is worth recording ra
 a test's `notify` call reaches the store in the _test's_ bundle, not the app `open()` started, so a
 balloon cannot be raised from the test process. There is no `app.eval`, and the menu is native
 (it is not in the served page's DOM), so no step a served page can take hits a code path this port
-raises a balloon from. What is verified instead, in the served bundle: the Notifications window
-draws its header and its empty state, and the balloon stack is mounted in `App.tsx` outside the
-project guard. **A balloon's own pixels remain unverified**; the store rules behind it are tested.
+raises a balloon from. A balloon cannot be raised from a step a served page can take, so it was verified once with a
+temporary `notify({ kind: "error", text: "Proof: term_spawn failed", actions: [{ label: "Retry" }] })`
+at the end of `App.tsx`, reverted immediately after (the committed tree has no such call):
+
+- the balloon drew its text, its ✕ (`Dismiss notification`) and its `Retry` button;
+- pressing ✕ removed the balloon;
+- the Notifications window then listed `1 unread`, `Error`, the time, `unread`, the text and
+  `Retry`, from the same record.
+
+That closes the gap: the balloon's pixels, its action, its dismiss and the window's read of the same
+store are all seen working, not inferred from passing unit tests.
 
 ## Three menu actions called commands with the wrong arguments
 
