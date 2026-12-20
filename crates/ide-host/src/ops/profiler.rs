@@ -1,9 +1,11 @@
 //! Run with Profiler: launch plans and profile collection.
 //!
-//! These mirror the desktop commands of the same name in
-//! `src-tauri/src/commands/profiler.rs`, which cannot serve a remote client: they
-//! read the project, its settings and the IDE-installed tools out of a Tauri
-//! window's state. Everything they need is on `Host`, so the same work runs here.
+//! `profiler_collect` runs the same here and on the desktop. `profiler_prepare` and
+//! `profiler_gc_before_stop` keep a desktop body in `src-tauri/src/commands/profiler.rs`,
+//! which is the one the desktop calls: it resolves the .NET launch profile and the
+//! IDE-installed dotnet-trace, and it knows which local pid belongs to a run, neither of
+//! which a server can answer for the client's machine. Everything else is here, so a client
+//! on another machine profiles the host it runs on.
 use crate::Host;
 use ide_command::command;
 
@@ -16,7 +18,7 @@ use ide_run::RunConfig;
 pub const KEEP_PROFILES: usize = 10;
 
 /// How to run `config` under a profiler, or which profiler is missing.
-#[command(trust = trusted)]
+#[command(trust = trusted, desktop_body = async)]
 pub async fn profiler_prepare(
     host: &Host,
     window: &str,
@@ -56,7 +58,7 @@ pub async fn profiler_collect(host: &Host, window: &str, spec: ProfileSpec) -> I
 /// A run started in another process (a remote target) has no local pid; handing its
 /// number to `jcmd` would attach to whatever local JVM happened to own it, so the
 /// answer is `0` and nothing is touched.
-#[command(trust = trusted)]
+#[command(trust = trusted, desktop_body = async)]
 pub async fn profiler_gc_before_stop(host: &Host, window: &str, run: ide_core::RunId) -> IdeResult<u32> {
     host.require_trust(window)?;
     let pid = host.processes.list().into_iter().find(|r| r.id == run && r.running).and_then(|r| r.pid);

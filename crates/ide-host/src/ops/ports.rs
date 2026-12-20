@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 
 /// A remote port forwarded to `local_port` on the project host, by SSH configuration.
+/// Distinct from `remote_dev`'s `ForwardedPort`: that one carries the dev container host and
+/// is the desktop's, this one is what the host serves a remote client.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct ForwardedPort {
+pub struct HostForwardedPort {
     /// The SSH configuration the port belongs to.
     pub config: String,
     pub remote_port: u16,
@@ -23,7 +25,7 @@ pub struct ForwardedPort {
 
 /// One open forward: its tunnel and the port the `/api/port/<n>` proxy serves from.
 struct Forward {
-    port: ForwardedPort,
+    port: HostForwardedPort,
     tunnel: Tunnel,
 }
 
@@ -46,9 +48,9 @@ impl PortForwards {
     /// Test seam: registers a forward through an in-process SSH tunnel (ide-ssh's
     /// `testing` feature), like [`ports_forward`] does through the configured host.
     #[cfg(test)]
-    pub(crate) async fn insert_for_test(&self, config: &str, remote_port: u16, target_port: u16) -> ForwardedPort {
+    pub(crate) async fn insert_for_test(&self, config: &str, remote_port: u16, target_port: u16) -> HostForwardedPort {
         let tunnel = tunnel_to(target_port).await;
-        let port = ForwardedPort { config: config.to_owned(), remote_port, local_port: tunnel.port() };
+        let port = HostForwardedPort { config: config.to_owned(), remote_port, local_port: tunnel.port() };
         self.0.lock().await.insert((config.to_owned(), remote_port), Forward { port: port.clone(), tunnel });
         port
     }
@@ -56,9 +58,10 @@ impl PortForwards {
 
 /// What is forwarded for this window's project, ordered by configuration then port.
 #[command(trust = trusted)]
-pub async fn ports_forwarded(host: &Host, window: &str) -> IdeResult<Vec<ForwardedPort>> {
+pub async fn ports_forwarded(host: &Host, window: &str) -> IdeResult<Vec<HostForwardedPort>> {
     host.require_trust(window)?;
-    let mut ports: Vec<ForwardedPort> = host.port_forwards.0.lock().await.values().map(|f| f.port.clone()).collect();
+    let mut ports: Vec<HostForwardedPort> =
+        host.port_forwards.0.lock().await.values().map(|f| f.port.clone()).collect();
     ports.sort_by(|a, b| (&a.config, a.remote_port).cmp(&(&b.config, b.remote_port)));
     Ok(ports)
 }
@@ -68,7 +71,12 @@ pub async fn ports_forwarded(host: &Host, window: &str) -> IdeResult<Vec<Forward
 /// needs to listen on the remote port yet: connections are opened per use, so a service
 /// may start after the forward.
 #[command(trust = trusted)]
-pub async fn ports_forward(host: &Host, window: &str, config: String, remote_port: u16) -> IdeResult<ForwardedPort> {
+pub async fn ports_forward(
+    host: &Host,
+    window: &str,
+    config: String,
+    remote_port: u16,
+) -> IdeResult<HostForwardedPort> {
     host.require_trust(window)?;
     if remote_port == 0 {
         return Err(IdeError::invalid("port must be between 1 and 65535"));
@@ -79,7 +87,7 @@ pub async fn ports_forward(host: &Host, window: &str, config: String, remote_por
     }
     let session = host.ssh.session(&config).await?;
     let tunnel = Tunnel::listen_on(session, Some(remote_port), "localhost", remote_port).await?;
-    let port = ForwardedPort { config, remote_port, local_port: tunnel.port() };
+    let port = HostForwardedPort { config, remote_port, local_port: tunnel.port() };
     forwards.insert((port.config.clone(), remote_port), Forward { port: port.clone(), tunnel });
     Ok(port)
 }

@@ -454,7 +454,7 @@ export const commands = {
 	 *  what the backend recorded is undone. Succeeds when the device is gone.
 	 */
 	androidDebugStop: (serial: string, applicationId: string, port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port })),
-	/**  Devices `adb` knows about, online ones first. */
+	/**  Devices `adb` sees, as the device picker lists them. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
 	androidEmulatorExit: (avd: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("android_emulator_exit", { avd })),
@@ -2410,13 +2410,29 @@ export const commands = {
 	 *  chose in the save dialog, on this machine.
 	 */
 	pluginWebSaveFile: (path: string, base64: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_web_save_file", { path, base64 })),
+	/**
+	 *  Forwards `localhost:<remote_port>` of the SSH host of configuration `config` to a local
+	 *  port of this machine, keeping the remote port number when it is free locally. Nothing
+	 *  needs to listen on the remote port yet: connections are opened per use, so a service
+	 *  may start after the forward.
+	 */
+	portsForward: (config: string, remotePort: number) => typedError<HostForwardedPort, IdeError>(__TAURI_INVOKE("ports_forward", { config, remotePort })),
+	/**  What is forwarded for this window's project, ordered by configuration then port. */
+	portsForwarded: () => typedError<HostForwardedPort[], IdeError>(__TAURI_INVOKE("ports_forwarded")),
+	/**
+	 *  Stops forwarding `remote_port`; stopping one that is not forwarded is a no-op (a
+	 *  closed window or a tunnel that died on its own can be stopped again).
+	 */
+	portsStop: (remotePort: number) => typedError<null, IdeError>(__TAURI_INVOKE("ports_stop", { remotePort })),
 	prepareWorkspaceEdit: (edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("prepare_workspace_edit", { edit })),
-	/**  Reads the profile a profiled run left behind. */
+	/**  Collects the profile a prepared run left behind. */
 	profilerCollect: (spec: ProfileSpec) => typedError<Profile, IdeError>(__TAURI_INVOKE("profiler_collect", { spec })),
 	/**
-	 *  Runs a full garbage collection in the JVMs of a running local run, so a live-object profile
-	 *  written when it stops holds only reachable objects. Returns how many JVMs collected; 0 for a
-	 *  run that is gone, remote, or has no JVM with an attach listener.
+	 *  Bytes the run's collector would free, for the "GC before stopping" control.
+	 * 
+	 *  A run started in another process (a remote target) has no local pid; handing its
+	 *  number to `jcmd` would attach to whatever local JVM happened to own it, so the
+	 *  answer is `0` and nothing is touched.
 	 */
 	profilerGcBeforeStop: (run: RunId) => typedError<number, IdeError>(__TAURI_INVOKE("profiler_gc_before_stop", { run })),
 	/**
@@ -13653,6 +13669,18 @@ export type HistoryKind =
 export type HistoryTip = {
 	branch: string | null,
 	commit: string,
+};
+
+/**
+ *  A remote port forwarded to `local_port` on the project host, by SSH configuration.
+ *  Distinct from `remote_dev`'s `ForwardedPort`: that one carries the dev container host and
+ *  is the desktop's, this one is what the host serves a remote client.
+ */
+export type HostForwardedPort = {
+	/**  The SSH configuration the port belongs to. */
+	config: string,
+	remotePort: number,
+	localPort: number,
 };
 
 /**  Snapshot of host-wide CPU, memory, network, disk and process usage. */
