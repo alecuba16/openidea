@@ -9,21 +9,21 @@ editor intelligence, context menus, settings, header actions — are largely abs
 
 ## Measured
 
-| Axis                 | Reference                                                | nsh                                               | Verdict            |
-| -------------------- | -------------------------------------------------------- | ------------------------------------------------- | ------------------ |
-| Tool windows         | 49 registered                                            | 50 declared, all with a panel                     | **100% by name**   |
-| Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell; 8 with context menus | **8% full**        |
-| Menu action ids      | 372 menu items                                           | 162 menu items dispatch                           | **43.5%**          |
-| Reference action ids | 2821                                                     | 176                                               | **6.2%**           |
-| Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                     | **20%**            |
-| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                               | **9.9%**           |
-| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset        | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 90 of 166 bound ids answer                        | **22%**            |
-| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                     | **5% full**        |
-| Overlay primitives   | 16 audited                                               | 7                                                 | **44%**            |
-| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                       | **started**        |
-| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                 | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~26.9k LOC                                        | **4.5%**           |
+| Axis                 | Reference                                                | nsh                                        | Verdict            |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------ | ------------------ |
+| Tool windows         | 49 registered                                            | 50 declared, all with a panel              | **100% by name**   |
+| Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell of 49 audited  | **8% full**        |
+| Menu action ids      | 372 menu items                                           | 162 menu items dispatch                    | **43.5%**          |
+| Reference action ids | 2821                                                     | 176                                        | **6.2%**           |
+| Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent              | **20%**            |
+| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                        | **9.9%**           |
+| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset | **one surface**    |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 90 of 166 bound ids answer                 | **22%**            |
+| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent              | **5% full**        |
+| Overlay primitives   | 16 audited                                               | 7                                          | **44%**            |
+| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**        |
+| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                          | **built-ins done** |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~26.9k LOC                                 | **4.5%**           |
 
 Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
 `crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
