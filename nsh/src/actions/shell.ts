@@ -1,0 +1,698 @@
+/**
+ * The File, View, VCS, GitHub, SSH, Remote and app menu entries, ported from
+ * the reference's `features/vcs`, `features/github`, `features/ssh`,
+ * `features/remote` and the window/shell registrations, reduced to what this
+ * port's surfaces can do: an id either runs a real command chain or stays
+ * unregistered, never a fake.
+ *
+ * Not registered, and why:
+ * - file.new / newProject / openFile / openInNewWindow / openProject: the
+ *   platform exposes no file or folder picker, so "New File…" and "Open…"
+ *   have no honest form here (Open Recent below is, because the menu passes
+ *   the path as `arg`).
+ * - file.newUntitled: the reference gates its body on the desktop build.
+ * - file.renameProject: `project_rename` renames the open project, but this
+ *   shell has no project-name UI to offer before that.
+ * - file.settings / projectStructure / newProjectsSettings / togglePowerSave /
+ *   exportSettings / importSettings / importJetBrains* / syncSettings: no
+ *   settings surface exists in this port.
+ * - file.invalidateCaches: the backend scans lazily and exposes no
+ *   cache-invalidation command.
+ * - file.toggleReadOnly: the reference flips a model flag; on web it would
+ *   need `fs_set_writable`, whose default direction is not a toggle's.
+ * - view.quickSwitchScheme / zoomIn / zoomOut / resetZoom: no scheme picker
+ *   and no webview zoom API.
+ * - view.showBytecode: the editor only opens real files.
+ * - view.toggleZenMode: no chrome to hide.
+ * - window.*: native window management is Tauri-only; the web backend's
+ *   equivalents are no-ops.
+ * - app.installCli / uninstallCli / checkForUpdates: the web backend has no
+ *   updater and no CLI install path.
+ * - help.keymapReference: no popup surface.
+ * - toolbar.customize / runAnything.show / vim.toggle / templates.*: no
+ *   customize UI, no palette, no vim, no template store.
+ * - remote.connect / disconnect / reopenInContainer / stopBackend and
+ *   ssh.startSession / browseHost: desktop-only, a web window has no
+ *   connection to drop.
+ * - github.createGist / createPullRequest / shareProject / openInBrowser:
+ *   heavy dialogs or a browser handoff this port keeps out of scope.
+ * - vcs.operations / resolveConflicts / applyPatch / applyPatchFromClipboard /
+ *   createPatch / cherryPick.* / revert.* / clone / cloneProject: their
+ *   dialogs pick commits and patches from lists this shell has not built.
+ * - vcs.localHistory: the history commands exist but there is no history view.
+ * - vcs.manageRemotes: the remotes table is a dialog in the reference.
+ * - welcome.recentProjects: the menu already renders each recent project as
+ *   `file.openRecentProject` with its path; a management dialog does not exist
+ *   here.
+ */
+import { registerActions, type Action } from "../platform/actions";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+import { Clipboard, colorScheme, setColorScheme } from "nsh";
+import { AlertDialog } from "nsh/base";
+import { openDocument, openFile } from "../editor/EditorArea";
+import { active, shown } from "../workbench/Workbench";
+import { byId } from "../workbench/toolWindows";
+
+type FileStatus = { path: string; staged: string | null; unstaged: string | null };
+type Branch = { name: string; current: boolean; remote: boolean };
+type Stash = { index: number; message: string; timeMs: number | null; id: string };
+type Shelf = { name: string };
+type Worktree = { branch: string | null; main: boolean };
+
+/** Reveals a tool window, as `navigate.ts` does for its menu ids. */
+function showWindow(id: string) {
+  const window = byId(id);
+  if (!window) return;
+  const anchor = window.anchor;
+  active.update((a) => ({ ...a, [anchor]: id }));
+  shown.update((s) => ({ ...s, [anchor]: true }));
+}
+
+/**
+ * `vcs_remote` and `vcs_operation` stream progress; this shell has no progress
+ * bar, so the report each returns is what the notification says.
+ */
+async function runRemote(op: Record<string, unknown>, done: (report: unknown) => string) {
+  const report = await call(
+    invokeStream<unknown>(
+      "vcs_remote",
+      { request: nextRequestId(), repo: null, op, shelfBatch: null },
+      "onOutput",
+      () => {},
+    ),
+  );
+  notify({ kind: "info", text: done(report) });
+}
+
+/** Runs a `GitOperation` through the streaming `vcs_operation` command. */
+async function runOperation(op: Record<string, unknown>, done: (result: unknown) => string) {
+  const result = await call(
+    invokeStream<unknown>("vcs_operation", { request: nextRequestId(), repo: null, op }, "onOutput", () => {}),
+  );
+  notify({ kind: "info", text: done(result) });
+}
+
+/** Asks for one line of text; resolves null on cancel (or on empty, unless `allowEmpty`). */
+async function askText(title: string, placeholder: string, allowEmpty = false): Promise<string | null> {
+  const result = await AlertDialog.show({
+    title,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder, required: !allowEmpty, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  const text = result.value?.trim() ?? "";
+  return text || allowEmpty ? text : null;
+}
+
+/** The working-copy status, which most VCS actions start from. */
+async function status(): Promise<FileStatus[]> {
+  return call(invoke<FileStatus[]>("vcs_status", {}));
+}
+
+const actions: Action[] = [
+  {
+    id: "file.closeProject",
+    title: "Close Project",
+    run: async () => {
+      await call(invoke("close_project", {}));
+      // No welcome screen exists in this port; the shell keeps whatever it
+      // was showing, so the closure needs saying.
+      notify({ kind: "info", text: "Project closed" });
+    },
+  },
+  {
+    id: "file.openRecentProject",
+    title: "Open Recent Project",
+    run: ({ arg }) => {
+      const path = typeof arg === "string" ? arg : null;
+      if (!path) {
+        notify({ kind: "error", text: "No project path passed" });
+        return;
+      }
+      void call(invoke("open_project", { path }));
+    },
+  },
+  {
+    id: "file.newScratchFile",
+    title: "New Scratch File",
+    // The reference picks from every language; the dialog this port has takes
+    // one text field, so a fixed extension set keeps it a single question.
+    run: async () => {
+      const ext = await askText("New Scratch File", "md, rs, ts, json, txt…");
+      if (!ext) return;
+      const dir = await call(invoke<string>("fs_scratches_dir", {}));
+      const path = `${dir}/scratch-${Date.now()}.${ext.replace(/[^a-z0-9]/gi, "") || "txt"}`;
+      await call(invoke("fs_create_file", { path }));
+      await openFile(path);
+    },
+  },
+  {
+    id: "file.lineSeparators.lf",
+    title: "LF",
+    run: () => void setLineEnding("lf"),
+  },
+  {
+    id: "file.lineSeparators.cr",
+    title: "CR",
+    run: () => void setLineEnding("cr"),
+  },
+  {
+    id: "file.lineSeparators.crLf",
+    title: "CRLF",
+    run: () => void setLineEnding("crLf"),
+  },
+  {
+    id: "file.reloadAllFromDisk",
+    title: "Reload All from Disk",
+    // One buffer per window in this port, so "all" is the open document.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) return;
+      await call(invoke("doc_reload_from_disk", { doc: doc.id }));
+      notify({ kind: "info", text: "Reloaded from disk" });
+    },
+  },
+  {
+    id: "view.notifications",
+    title: "Notifications",
+    run: () => showWindow("notifications"),
+  },
+  {
+    id: "view.toggleTheme",
+    title: "Toggle Theme",
+    run: () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+  },
+  {
+    id: "app.about",
+    title: "About",
+    run: async () => {
+      const info = await call(invoke<{ version: string; platform: string }>("app_info", {}));
+      const build = await call(invoke<{ build: string; profile: string; arch: string }>("app_build_info", {}));
+      await AlertDialog.show({
+        title: "OpenIDEA",
+        description: `Version ${info.version} (${build.build}, ${build.profile}) on ${info.platform} ${build.arch}`,
+        actions: [{ id: "ok", label: "OK", role: "default" }],
+      });
+    },
+  },
+  {
+    id: "app.whatsNew",
+    title: "What's New",
+    // `app_release_notes` is null on the web backend, so the version is all
+    // this can honestly say.
+    run: async () => {
+      const info = await call(invoke<{ version: string }>("app_build_info", {}));
+      await AlertDialog.show({
+        title: "What's New",
+        description: `OpenIDEA ${info.version}`,
+        actions: [{ id: "ok", label: "OK", role: "default" }],
+      });
+    },
+  },
+  {
+    id: "help.showLog",
+    title: "Show Log",
+    // Revealing a file is Tauri-only; the location is what this port can give,
+    // with the clipboard so it is not just text on a balloon.
+    run: async () => {
+      const loc = await call(invoke<{ dir: string; file: string | null }>("app_log_location", {}));
+      const path = loc.file ?? loc.dir;
+      await Clipboard.writeText(path);
+      notify({ kind: "info", text: `Log location copied: ${path}` });
+    },
+  },
+  {
+    id: "remote.reloadEnvironment",
+    title: "Reload Environment",
+    run: async () => {
+      const reloaded = await call(invoke<{ changed: string[] }>("env_reload", {}));
+      notify({
+        kind: "info",
+        text: reloaded.changed.length
+          ? `Environment reloaded, ${reloaded.changed.length} variable(s) changed`
+          : "Environment reloaded",
+      });
+    },
+  },
+  {
+    id: "vcs.commit",
+    title: "Commit",
+    run: () => showWindow("commit"),
+  },
+  {
+    id: "vcs.addToVcs",
+    title: "Add to VCS",
+    run: async () => {
+      const files = (await status()).filter((f) => f.unstaged);
+      if (!files.length) {
+        notify({ kind: "info", text: "No unstaged changes" });
+        return;
+      }
+      await call(invoke("vcs_stage", { paths: files.map((f) => f.path) }));
+      notify({ kind: "info", text: `Staged ${files.length} file(s)` });
+    },
+  },
+  {
+    id: "vcs.rollback",
+    title: "Rollback",
+    // The reference's rollbackPlan: unstaged first, then unstage, then discard.
+    run: async () => {
+      const files = await status();
+      if (!files.length) {
+        notify({ kind: "info", text: "No changes to roll back" });
+        return;
+      }
+      const result = await AlertDialog.show({
+        title: "Rollback",
+        description: `Discard the changes of ${files.length} file(s)? This cannot be undone.`,
+        actions: [
+          { id: "rollback", label: "Rollback", role: "destructive" },
+          { id: "cancel", label: "Cancel", role: "cancel" },
+        ],
+      });
+      if (result.action !== "rollback") return;
+      await call(invoke("vcs_restore_unstaged", { paths: files.map((f) => f.path) }));
+      await call(invoke("vcs_unstage", { paths: files.map((f) => f.path) }));
+      await call(invoke("vcs_discard", { paths: files.map((f) => f.path) }));
+      notify({ kind: "info", text: `Rolled back ${files.length} file(s)` });
+    },
+  },
+  {
+    id: "vcs.annotate",
+    title: "Annotate with Git Blame",
+    // No gutter rendering in this port; the first blamed line is the honest
+    // summary of what a full gutter would show.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) {
+        notify({ kind: "info", text: "No file open" });
+        return;
+      }
+      const lines = await call(
+        invoke<({ commit: string; author: string; summary: string } | null)[]>("vcs_blame", {
+          path: doc.path,
+          text: null,
+          revision: null,
+        }),
+      );
+      const first = lines.find((l): l is { commit: string; author: string; summary: string } => !!l);
+      if (!first) {
+        notify({ kind: "info", text: "No blame for this file" });
+        return;
+      }
+      notify({ kind: "info", text: `${first.author}: ${first.summary} (${first.commit.slice(0, 7)})` });
+    },
+  },
+  {
+    id: "vcs.fetch",
+    title: "Fetch",
+    run: () => runRemote({ op: "fetch" }, () => "Fetch finished"),
+  },
+  {
+    id: "vcs.pull",
+    title: "Pull",
+    run: () => runRemote({ op: "pull", rebase: false }, () => "Pull finished"),
+  },
+  {
+    id: "vcs.update",
+    title: "Update Project",
+    run: () =>
+      runRemote({ op: "updateProjectBranch", rebase: false }, (report) => {
+        const files = (report as { updatedFiles?: number } | null)?.updatedFiles;
+        return typeof files === "number" ? `Updated ${files} file(s)` : "Update finished";
+      }),
+  },
+  {
+    id: "vcs.push",
+    title: "Push",
+    run: () =>
+      runRemote({ op: "push", force_with_lease: false, set_upstream: false }, (report) => {
+        const refs = (report as { refs?: { reference: string; status: string }[] } | null)?.refs ?? [];
+        return refs.length ? `Pushed ${refs.map((r) => r.reference).join(", ")}` : "Push finished";
+      }),
+  },
+  {
+    id: "vcs.newBranch",
+    title: "New Branch",
+    run: async () => {
+      const name = await askText("New Branch", "branch name");
+      if (!name) return;
+      await call(
+        invoke("vcs_create_branch", {
+          repo: null,
+          name,
+          start: null,
+          checkout: true,
+          overwrite: null,
+          expectedTip: null,
+          options: null,
+          shelfBatch: null,
+        }),
+      );
+      notify({ kind: "info", text: `Branch ${name} checked out` });
+    },
+  },
+  {
+    id: "vcs.newTag",
+    title: "New Tag",
+    run: async () => {
+      const name = await askText("New Tag", "tag name");
+      if (!name) return;
+      await call(invoke("vcs_create_tag", { repo: null, name, commit: "HEAD", message: null, force: false }));
+      notify({ kind: "info", text: `Tag ${name} created` });
+    },
+  },
+  {
+    id: "vcs.merge",
+    title: "Merge",
+    run: async () => {
+      const branches = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+      const local = branches.filter((b) => !b.remote && !b.current);
+      if (!local.length) {
+        notify({ kind: "info", text: "No other local branches" });
+        return;
+      }
+      const name = await pick(
+        "Merge",
+        "Merge which branch?",
+        local.map((b) => b.name),
+      );
+      if (!name) return;
+      const outcome = await call(
+        invoke<{ kind: string }>("vcs_merge_with", { repo: null, branches: [name], options: {} }),
+      );
+      notify({
+        kind: outcome.kind === "conflicts" ? "warn" : "info",
+        text:
+          outcome.kind === "conflicts"
+            ? `Merge produced conflicts; resolve them in the Compare window`
+            : `Merge ${name}: ${outcome.kind}`,
+      });
+    },
+  },
+  {
+    id: "vcs.merge.abort",
+    title: "Abort Merge",
+    run: () => runOperation({ op: "abort" }, () => "Merge aborted"),
+  },
+  {
+    id: "vcs.rebase",
+    title: "Rebase",
+    run: async () => {
+      const name = await askText("Rebase", "onto branch or revision");
+      if (!name) return;
+      await call(invoke("vcs_rebase_with", { repo: null, upstream: name, options: {} }));
+      notify({ kind: "info", text: `Rebase onto ${name} finished` });
+    },
+  },
+  {
+    id: "vcs.rebase.continue",
+    title: "Continue Rebase",
+    run: () => runOperation({ op: "continue" }, () => "Rebase continued"),
+  },
+  {
+    id: "vcs.rebase.skip",
+    title: "Skip Commit",
+    run: () => runOperation({ op: "skip" }, () => "Commit skipped"),
+  },
+  {
+    id: "vcs.rebase.abort",
+    title: "Abort Rebase",
+    run: () => runOperation({ op: "abort" }, () => "Rebase aborted"),
+  },
+  {
+    id: "vcs.resetHead",
+    title: "Reset HEAD",
+    run: async () => {
+      const revision = await askText("Reset HEAD", "revision, e.g. origin/main or HEAD~1");
+      if (!revision) return;
+      const mode = await pick("Reset HEAD", "Reset mode?", ["soft", "mixed", "hard", "keep"]);
+      if (!mode) return;
+      await runOperation({ op: "reset", commit: revision, mode }, () => `Reset to ${revision} (${mode})`);
+    },
+  },
+  {
+    id: "vcs.stash",
+    title: "Stash Changes",
+    // An empty message is what the reference's dialog allows too.
+    run: async () => {
+      const message = await askText("Stash Changes", "stash message", true);
+      if (message === null) return;
+      await call(
+        invoke("vcs_stash_push", {
+          repo: null,
+          message: message || null,
+          includeUntracked: false,
+          keepIndex: false,
+          paths: null,
+        }),
+      );
+      notify({ kind: "info", text: "Changes stashed" });
+    },
+  },
+  {
+    id: "vcs.unstash",
+    title: "Unstash Changes",
+    run: async () => {
+      const stashes = await call(invoke<Stash[]>("vcs_stashes", { repo: null }));
+      if (!stashes.length) {
+        notify({ kind: "info", text: "No stashes" });
+        return;
+      }
+      const chosen = await pickStash("Unstash", "Apply which stash?", stashes);
+      if (!chosen) return;
+      // The backend re-finds the entry by its commit id, message and time, so
+      // the whole entry goes back, not a rebuilt one.
+      await call(
+        invoke("vcs_stash_apply", {
+          repo: null,
+          stash: chosen,
+          pop: false,
+          reinstateIndex: false,
+          branch: null,
+        }),
+      );
+      notify({ kind: "info", text: `Stash #${chosen.index} applied` });
+    },
+  },
+  {
+    id: "vcs.showStashes",
+    title: "Show Stashes",
+    run: async () => {
+      const stashes = await call(invoke<Stash[]>("vcs_stashes", { repo: null }));
+      notify({
+        kind: "info",
+        text: stashes.length ? `${stashes.length} stash(es), latest: ${stashes[0].message}` : "No stashes",
+      });
+    },
+  },
+  {
+    id: "vcs.shelve",
+    title: "Shelve Changes",
+    run: async () => {
+      const files = (await status()).filter((f) => f.unstaged || f.staged);
+      if (!files.length) {
+        notify({ kind: "info", text: "No changes to shelve" });
+        return;
+      }
+      const name = await askText("Shelve Changes", "shelf name");
+      if (!name) return;
+      await call(invoke("vcs_shelve", { name, paths: files.map((f) => f.path) }));
+      notify({ kind: "info", text: `Shelved ${files.length} file(s) as ${name}` });
+    },
+  },
+  {
+    id: "vcs.showShelf",
+    title: "Show Shelf",
+    run: async () => {
+      const shelves = await call(invoke<Shelf[]>("vcs_shelves", {}));
+      notify({
+        kind: "info",
+        text: shelves.length ? `${shelves.length} shelf item(s), latest: ${shelves[0].name}` : "Shelf is empty",
+      });
+    },
+  },
+  {
+    id: "vcs.branches",
+    title: "Branches",
+    // No branch table exists here; the count plus the current branch is the
+    // honest minimum the command can report.
+    run: async () => {
+      const branches = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+      const current = branches.find((b) => b.current)?.name;
+      notify({
+        kind: "info",
+        text: current ? `On ${current}, ${branches.length} branch(es)` : `${branches.length} branch(es)`,
+      });
+    },
+  },
+  {
+    id: "vcs.compareWithBranch",
+    title: "Compare with Branch",
+    run: () => showWindow("compare"),
+  },
+  {
+    id: "vcs.showDiff",
+    title: "Show Diff",
+    run: () => showWindow("compare"),
+  },
+  {
+    id: "vcs.showHistory",
+    title: "Show History",
+    run: () => showWindow("git"),
+  },
+  {
+    id: "vcs.showHistoryForSelection",
+    title: "Show History for Selection",
+    run: () => showWindow("git"),
+  },
+  {
+    id: "vcs.showLog",
+    title: "Show Log",
+    run: () => showWindow("git"),
+  },
+  {
+    id: "vcs.worktrees",
+    title: "Worktrees",
+    run: async () => {
+      const worktrees = await call(invoke<Worktree[]>("vcs_worktrees", { repo: null }));
+      const main = worktrees.find((w) => w.main);
+      notify({
+        kind: "info",
+        text: `${worktrees.length} worktree(s), main: ${main?.branch ?? (main ? "detached" : "none")}`,
+      });
+    },
+  },
+  {
+    id: "vcs.newWorktree",
+    title: "New Worktree",
+    run: async () => {
+      const path = await askText("New Worktree", "absolute path");
+      if (!path) return;
+      const branch = await askText("New Worktree", "new branch name, empty for detached");
+      if (branch === null) return;
+      await call(
+        invoke("vcs_add_worktree", {
+          repo: null,
+          path,
+          commitish: "HEAD",
+          newBranch: branch || null,
+          copyConfig: null,
+          setup: null,
+        }),
+      );
+      notify({ kind: "info", text: `Worktree added at ${path}` });
+    },
+  },
+  {
+    id: "vcs.syncSubmodules",
+    title: "Sync Submodule URLs",
+    run: () => runRemote({ op: "syncSubmodules" }, () => "Submodule URLs synced"),
+  },
+  {
+    id: "vcs.initSubmodules",
+    title: "Initialize Submodules",
+    run: () => runRemote({ op: "initSubmodules" }, () => "Submodules initialized"),
+  },
+  {
+    id: "vcs.lfsPull",
+    title: "Pull LFS Objects",
+    run: () => runRemote({ op: "pullLfs" }, () => "LFS objects pulled"),
+  },
+  {
+    id: "vcs.unshallow",
+    title: "Fetch Full History",
+    run: () => runRemote({ op: "unshallow" }, () => "Full history fetched"),
+  },
+  {
+    id: "github.pullRequests",
+    title: "Pull Requests",
+    run: () => showWindow("pullRequests"),
+  },
+  {
+    id: "github.actions.show",
+    title: "GitHub Actions",
+    run: () => showWindow("githubActions"),
+  },
+  {
+    id: "github.checkoutPullRequest",
+    title: "Checkout Pull Request",
+    run: async () => {
+      const availability = await call(
+        invoke<{ kind: string; login?: string | null }>("gh_availability", { repo: null }),
+      );
+      if (availability.kind !== "ready") {
+        notify({ kind: "warn", text: `GitHub is not available: ${availability.kind}` });
+        return;
+      }
+      const numberText = await askText("Checkout Pull Request", "PR number");
+      if (!numberText) return;
+      const number = Number(numberText);
+      if (!Number.isInteger(number) || number <= 0) {
+        notify({ kind: "error", text: "Not a PR number" });
+        return;
+      }
+      await call(
+        invokeStream("gh_pr_checkout", { request: nextRequestId(), repo: null, number }, "onOutput", () => {}),
+      );
+      notify({ kind: "info", text: `PR #${number} checked out` });
+    },
+  },
+  {
+    id: "ssh.configurations",
+    title: "SSH Configurations",
+    run: () => showWindow("remoteHost"),
+  },
+];
+
+/** Sets the line ending of the open document. */
+async function setLineEnding(lineEnding: "lf" | "cr" | "crLf") {
+  const doc = openDocument();
+  if (!doc) {
+    notify({ kind: "info", text: "No file open" });
+    return;
+  }
+  await call(invoke("doc_set_line_ending", { doc: doc.id, lineEnding }));
+  notify({ kind: "info", text: `Line separators set to ${lineEnding}` });
+}
+
+/**
+ * A one-out-of-many choice. The alert's text field cannot offer a list, so the
+ * options are shown in the dialog (numbered, the first ten) and the typed
+ * answer matches a number or a prefix; ambiguity is an error, not a guess.
+ */
+async function pick(title: string, message: string, items: string[]): Promise<string | null> {
+  const numbered = items.slice(0, 10).map((item, i) => `${i + 1}. ${item}`);
+  const result = await AlertDialog.show({
+    title,
+    description: `${message}\n\n${numbered.join("\n")}${items.length > 10 ? `\n… and ${items.length - 10} more` : ""}`,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder: "number or name", required: true, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  const answer = result.value?.trim();
+  if (!answer) return null;
+  const index = Number(answer);
+  if (Number.isInteger(index) && index >= 1 && index <= items.length) return items[index - 1];
+  const matches = items.filter((item) => item.toLowerCase().startsWith(answer.toLowerCase()));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** `pick` over stashes, carrying the chosen entry back rather than its label. */
+async function pickStash(title: string, message: string, stashes: Stash[]): Promise<Stash | null> {
+  const labels = stashes.map((s) => `#${s.index} ${s.message}`);
+  const chosen = await pick(title, message, labels);
+  if (!chosen) return null;
+  return stashes.find((s) => `#${s.index} ${s.message}` === chosen) ?? null;
+}
+
+export function registerShellMenuActions(): () => void {
+  return registerActions(actions);
+}
