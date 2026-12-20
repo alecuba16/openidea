@@ -7,20 +7,18 @@
  * plain paragraphs with fenced blocks and `` `code` `` spans kept monospaced,
  * and nothing else is parsed: no headers-by-level, no links, no lists.
  *
- * `EditorArea` exports the caret's line but not its column, so the panel asks
- * the line's identifier columns (the reference's `hoverCandidates`, declaration
- * keywords skipped) and shows the first one the server documents. A caret
- * inside a multi-symbol line therefore shows that line's documented symbol,
- * not necessarily the one the caret touches.
+ * The caret's column is asked first; when the server has nothing for it, the
+ * line's other identifier columns follow (the reference's `hoverCandidates`,
+ * declaration keywords skipped) and the first documented one wins.
  *
  * Not ported yet, deliberately rather than faked: pinning, back/forward
  * history, doc links (source or web, which open other documents or the
  * browser), the find-in-doc bar and font zoom. The caret has no change event
- * in this shell, so the panel polls `caretLine()` while it is open.
+ * in this shell, so the panel polls `caretPosition()` while it is open.
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { call, invoke } from "../platform/ipc";
-import { caretLine, openDocument } from "../editor/EditorArea";
+import { caretPosition, openDocument } from "../editor/EditorArea";
 import type { Panel } from "./types";
 
 type Pos = { line: number; col: number };
@@ -76,16 +74,19 @@ async function load() {
     return;
   }
   const seq = ++runSeq;
-  const line = await caretLine();
+  const caret = await caretPosition();
   if (seq !== runSeq) return;
+  const line = caret.line;
   const lineText = doc.text.split("\n")[line] ?? "";
-  const key = `${doc.id}:${line}:${lineText}`;
+  // The caret's own column first: it is where the user actually is. The line's
+  // other identifier columns follow, which is the reference's `hoverCandidates`.
+  const key = `${doc.id}:${line}:${caret.col}:${lineText}`;
   if (key === lastKey && contents()) return;
   lastKey = key;
   failure.set("");
   loading.set(true);
   try {
-    for (const col of hoverCandidates(lineText)) {
+    for (const col of [caret.col, ...hoverCandidates(lineText)]) {
       cancel();
       const id = requestSeq++;
       request = id;
