@@ -85,6 +85,13 @@ reference view code, and `agent_respond` is not wired, so a session that asks pe
   `automatic: true`, `doc` 1). The answer is empty on this fixture because rust-analyzer's stable
   build does not advertise `inlineCompletionProvider`, which `crates/ide-lsp/src/lib.rs:2697`
   filters on. The port owes the wire; the suggestion is the server's.
+- **Rename proven end to end** from the keyboard alone: Shift+F6 on `Item::total_value` in
+  `fixtures/rust-app/src/lib.rs` opens the prompt preselected with the current name, and typing the
+  new one renames the declaration and its call site in `Inventory::total_value`, leaving the
+  same-named `Inventory` method and the test name alone. The fixture is restored byte-identical.
+  Two mistakes of my own during the proof, both worth recording: `lsp_prepare_rename` refuses with
+  "No references found at position" when the caret sits on the `fn` keyword rather than inside the
+  name, and Control+A on macOS moves to line start, so it appends instead of replacing.
 - The backend exposes far more than the port calls: `lsp_rename`, `lsp_prepare_rename`,
   `lsp_signature_help`, `lsp_call_hierarchy`, `lsp_type_hierarchy`, `lsp_inlay_hints`,
   `lsp_code_lens` and the refactor family were all unbound. That is the wave-5 work.
