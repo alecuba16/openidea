@@ -12,6 +12,9 @@ import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
+import { registerShellMenuActions } from "./src/actions/shell";
+import { registerTaskActions } from "./src/actions/tasks";
+import { registerEditorActions2 } from "./src/actions/editor";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
@@ -30,6 +33,9 @@ async function boot() {
     registerDocumentActions();
     registerEditorActions();
     registerNavigateActions();
+    registerShellMenuActions();
+    registerTaskActions();
+    registerEditorActions2();
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
     bindDefaultKeymap();

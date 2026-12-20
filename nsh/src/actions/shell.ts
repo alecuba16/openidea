@@ -36,9 +36,11 @@
  *   connection to drop.
  * - github.createGist / createPullRequest / shareProject / openInBrowser:
  *   heavy dialogs or a browser handoff this port keeps out of scope.
- * - vcs.operations / resolveConflicts / applyPatch / applyPatchFromClipboard /
- *   createPatch / cherryPick.* / revert.* / clone / cloneProject: their
- *   dialogs pick commits and patches from lists this shell has not built.
+ * - vcs.operations / resolveConflicts / applyPatch / clone / cloneProject: their
+ *   dialogs are more than a list pick (a three-way merge view, a remote editor,
+ *   a clone wizard). The commit- and patch-picking ids are registered above:
+ *   `vcs.log.cherryPick` / `vcs.log.revert` (the Git Log's ids, not menu ids),
+ *   `vcs.createPatch`, `vcs.applyPatchFromClipboard`.
  * - vcs.localHistory: the history commands exist but there is no history view.
  * - vcs.manageRemotes: the remotes table is a dialog in the reference.
  * - welcome.recentProjects: the menu already renders each recent project as
@@ -48,6 +50,7 @@
 import { registerActions, type Action } from "../platform/actions";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
+import { pickOne } from "../ui/pickOne";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { openDocument, openFile } from "../editor/EditorArea";
@@ -55,6 +58,8 @@ import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 
 type FileStatus = { path: string; staged: string | null; unstaged: string | null };
+type Commit = { id: string; shortId: string; summary: string };
+type ApplyOutcome = { applied: string[]; conflicts: string[] };
 type Branch = { name: string; current: boolean; remote: boolean };
 type Stash = { index: number; message: string; timeMs: number | null; id: string };
 type Shelf = { name: string };
@@ -377,8 +382,7 @@ const actions: Action[] = [
         return;
       }
       const name = await pick(
-        "Merge",
-        "Merge which branch?",
+        "Merge which branch",
         local.map((b) => b.name),
       );
       if (!name) return;
@@ -430,7 +434,7 @@ const actions: Action[] = [
     run: async () => {
       const revision = await askText("Reset HEAD", "revision, e.g. origin/main or HEAD~1");
       if (!revision) return;
-      const mode = await pick("Reset HEAD", "Reset mode?", ["soft", "mixed", "hard", "keep"]);
+      const mode = await pick("Reset mode", ["soft", "mixed", "hard", "keep"]);
       if (!mode) return;
       await runOperation({ op: "reset", commit: revision, mode }, () => `Reset to ${revision} (${mode})`);
     },
@@ -463,7 +467,7 @@ const actions: Action[] = [
         notify({ kind: "info", text: "No stashes" });
         return;
       }
-      const chosen = await pickStash("Unstash", "Apply which stash?", stashes);
+      const chosen = await pickStash("Apply which stash", stashes);
       if (!chosen) return;
       // The backend re-finds the entry by its commit id, message and time, so
       // the whole entry goes back, not a rebuilt one.
@@ -647,7 +651,88 @@ const actions: Action[] = [
     title: "SSH Configurations",
     run: () => showWindow("remoteHost"),
   },
+  {
+    id: "vcs.log.cherryPick",
+    title: "Cherry-Pick",
+    run: async () => {
+      const commit = await pickCommit("Cherry-pick which commit");
+      if (!commit) return;
+      await runOperation(
+        { op: "cherryPick", commits: [commit], recordOrigin: false },
+        () => `Cherry-picked ${commit.slice(0, 8)}`,
+      );
+    },
+  },
+  {
+    id: "vcs.log.revert",
+    title: "Revert Commit",
+    run: async () => {
+      const commit = await pickCommit("Revert which commit");
+      if (!commit) return;
+      await runOperation({ op: "revert", commits: [commit] }, () => `Reverted ${commit.slice(0, 8)}`);
+    },
+  },
+  {
+    id: "vcs.createPatch",
+    title: "Create Patch",
+    run: async () => {
+      const changes = await status();
+      if (!changes.length) {
+        notify({ kind: "info", text: "No changes to put in a patch" });
+        return;
+      }
+      const path = await pickOne({
+        title: "Include which file",
+        items: changes.map((c) => ({ key: c.path, label: c.path, value: c.path })),
+      });
+      if (!path) return;
+      const patch = await call(
+        invoke<string>("vcs_create_patch", {
+          repo: null,
+          source: { from: "changes", paths: [path], reverse: false },
+          base: null,
+        }),
+      );
+      await Clipboard.writeText(patch);
+      notify({ kind: "info", text: `Patch for ${path} copied to the clipboard` });
+    },
+  },
+  {
+    id: "vcs.applyPatchFromClipboard",
+    title: "Apply Patch from Clipboard",
+    run: async () => {
+      const patch = await Clipboard.readText();
+      if (!patch.trim()) {
+        notify({ kind: "info", text: "The clipboard holds no patch" });
+        return;
+      }
+      const outcome = await call(invoke<ApplyOutcome>("vcs_apply_patch", { repo: null, patch, paths: null }));
+      notify(
+        outcome.conflicts.length
+          ? { kind: "warn", text: `Applied, with ${outcome.conflicts.length} conflicting file(s)` }
+          : { kind: "info", text: `Applied to ${outcome.applied.length} file(s)` },
+      );
+    },
+  },
 ];
+
+/** The most recent commits, newest first, for the actions that pick one. */
+async function pickCommit(title: string): Promise<string | null> {
+  const commits = await call(
+    invoke<Commit[]>("vcs_log", {
+      repo: null,
+      query: { branch: "HEAD", path: null, author: null, text: null, skip: 0, limit: 50 },
+    }),
+  );
+  if (!commits.length) {
+    notify({ kind: "info", text: "No commits" });
+    return null;
+  }
+  return pickOne({
+    title,
+    items: commits.map((c) => ({ key: c.id, label: c.shortId, detail: c.summary, value: c.id })),
+  });
+}
 
 /** Sets the line ending of the open document. */
 async function setLineEnding(lineEnding: "lf" | "cr" | "crLf") {
@@ -660,37 +745,20 @@ async function setLineEnding(lineEnding: "lf" | "cr" | "crLf") {
   notify({ kind: "info", text: `Line separators set to ${lineEnding}` });
 }
 
-/**
- * A one-out-of-many choice. The alert's text field cannot offer a list, so the
- * options are shown in the dialog (numbered, the first ten) and the typed
- * answer matches a number or a prefix; ambiguity is an error, not a guess.
- */
-async function pick(title: string, message: string, items: string[]): Promise<string | null> {
-  const numbered = items.slice(0, 10).map((item, i) => `${i + 1}. ${item}`);
-  const result = await AlertDialog.show({
+/** A one-out-of-many choice, in the shell's list picker. */
+async function pick(title: string, items: string[]): Promise<string | null> {
+  return pickOne({
     title,
-    description: `${message}\n\n${numbered.join("\n")}${items.length > 10 ? `\n… and ${items.length - 10} more` : ""}`,
-    actions: [
-      { id: "ok", label: "OK", role: "default" },
-      { id: "cancel", label: "Cancel", role: "cancel" },
-    ],
-    input: { placeholder: "number or name", required: true, selectTextOnFocus: true },
+    items: items.map((item) => ({ key: item, label: item, value: item })),
   });
-  if (result.action !== "ok") return null;
-  const answer = result.value?.trim();
-  if (!answer) return null;
-  const index = Number(answer);
-  if (Number.isInteger(index) && index >= 1 && index <= items.length) return items[index - 1];
-  const matches = items.filter((item) => item.toLowerCase().startsWith(answer.toLowerCase()));
-  return matches.length === 1 ? matches[0] : null;
 }
 
 /** `pick` over stashes, carrying the chosen entry back rather than its label. */
-async function pickStash(title: string, message: string, stashes: Stash[]): Promise<Stash | null> {
-  const labels = stashes.map((s) => `#${s.index} ${s.message}`);
-  const chosen = await pick(title, message, labels);
-  if (!chosen) return null;
-  return stashes.find((s) => `#${s.index} ${s.message}` === chosen) ?? null;
+async function pickStash(title: string, stashes: Stash[]): Promise<Stash | null> {
+  return pickOne({
+    title,
+    items: stashes.map((s) => ({ key: String(s.index), label: `#${s.index} ${s.message}`, value: s })),
+  });
 }
 
 export function registerShellMenuActions(): () => void {
