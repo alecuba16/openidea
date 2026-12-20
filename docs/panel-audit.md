@@ -168,3 +168,28 @@ arguments the same call answers `argument doc: invalid type: null, expected u32`
 This is the same class of defect the protocol review found in `sbt.tsx` (a `request: null` sent where
 the command takes a `RequestId`), and it survived that review because the table's shape makes the
 arguments invisible. Arguments belong next to the command they call.
+
+## Two verification traps worth keeping
+
+Both cost real time this session and neither is obvious from the code.
+
+**A stale server binary looks exactly like a missing command.** Two workers verified against
+`~/.jcode/scratch/nsh-verify/bin/openidea-server`, a copy staged earlier so nobody rebuilt a 620 MB
+binary. Commands added since then answered `command X is not available`, which reads as "the backend
+work was not done" rather than "this binary predates it". The staged copy now matches this worktree's
+`target/debug/openidea-server`; if commands go missing again, compare the binary before doubting the
+code.
+
+**A build cache can break a test fixture.** `fixtures/rust-app/target` had become a symlink into the
+`mbx` cargo cache. `vcs_flow.rs` copies that fixture with `std::fs::copy`, which fails on a symlink,
+and the failure surfaces as `Os { code: 2, NotFound }` inside the copy helper, nowhere near the cause.
+The helper now follows a symlink that resolves and skips one that dangles; proven by recreating a
+dangling `target` and rerunning the two tests, which pass.
+
+**A parallel test suite fails on machine load, not on logic.** `cargo test -p ide-host` failed
+`remote_daemon::a_phone_pairs_with_the_remote_host_without_a_desktop_grant` ("backend did not shut
+down: Elapsed") while every other test passed. That file is untouched by this branch, the test passes
+alone in 10 s, and the whole integration suite is green with `--test-threads=4` (651 passed) where it
+fails at the default thread count. Its 15 s shutdown wait is simply too short when 650 tests run at
+once on this machine. Recorded rather than silently retried: a green run means less if the flag that
+made it green is not stated.
