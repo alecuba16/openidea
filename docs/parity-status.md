@@ -9,21 +9,21 @@ editor intelligence, context menus, settings, header actions — are largely abs
 
 ## Measured
 
-| Axis                 | Reference                                                | nsh                                              | Verdict            |
-| -------------------- | -------------------------------------------------------- | ------------------------------------------------ | ------------------ |
-| Tool windows         | 49 registered                                            | 45 panels; `graphql` + 4 Flutter DevTools absent | **92% by name**    |
-| Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell, 5 missing           | **8% full**        |
-| Menu action ids      | 360 menu items                                           | 149 menu items dispatch                          | **41%**            |
-| Reference action ids | 2869                                                     | 161                                              | **5.6%**           |
-| Editor surfaces      | 51                                                       | 8 full, 5 partial, 38 absent                     | **16%**            |
-| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 123                                              | **9.5%**           |
-| Settings pages       | 27                                                       | 0                                                | **0%**             |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 78 ids bind                                      | **19%**            |
-| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                    | **5% full**        |
-| Overlay primitives   | 16 audited                                               | 7                                                | **44%**            |
-| Context menus        | 153 files call `showContextMenu`                         | primitive + stripe; panels in wave 4             | **started**        |
-| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~21.9k LOC                                       | **3.7%**           |
+| Axis                 | Reference                                                | nsh                                               | Verdict            |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------------- | ------------------ |
+| Tool windows         | 49 registered                                            | 50 declared, all with a panel                     | **100% by name**   |
+| Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell; 8 with context menus | **8% full**        |
+| Menu action ids      | 360 menu items                                           | 149 menu items dispatch                           | **41%**            |
+| Reference action ids | 2869                                                     | 167                                               | **5.8%**           |
+| Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                     | **20%**            |
+| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                               | **9.9%**           |
+| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset        | **one surface**    |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 78 ids bind                                       | **19%**            |
+| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                     | **5% full**        |
+| Overlay primitives   | 16 audited                                               | 7                                                 | **44%**            |
+| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                       | **started**        |
+| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                 | **built-ins done** |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~23.9k LOC                                        | **4%**             |
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -57,11 +57,35 @@ windows are shells that list data without their main action — `git`, `pullRequ
 `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` is the sharpest: 489 LOC against 2,188 of
 reference view code, and `agent_respond` is not wired, so a session that asks permission stalls.
 
+## Closed in wave 4
+
+- **Editor tabs** (`nsh/src/editor/tabs.ts`, `EditorArea.tsx`): documents are a list with a focused
+  index, the strip shows one tab per file with its icon and close button, and the reference's tab
+  actions (`editor.nextTab`, `editor.prevTab`, `editor.closeTab` and the close family) run through
+  `nsh/src/actions/editorTabs.ts`. Proven live: three files open as three tabs.
+- **In-buffer find and replace** (`nsh/src/editor/findBar.tsx`) on the native editor's `search` and
+  `onSearchChange`: ⌘F floats the bar over the buffer's top-right without moving the text, the
+  readout counts matches (`1 of 31` on `lib.rs`), ⌘R adds the replace row, and the matching,
+  highlighting and wrapping are the editor's own.
+- **Quick documentation and context actions** (`nsh/src/actions/editorSurface.ts`): F1 shows
+  rust-analyzer's markdown for the symbol at the caret (proven: `InventoryError` with its variants
+  and `no Drop`), the intentions picker lists and applies the server's own code actions.
+- **Editor zoom** (`nsh/src/editor/zoom.ts`): the reference's ⌃⌥= / ⌃⌥- / reset keys move the
+  buffer's font size through a fixed table; proven by pixel diff against a no-op control.
+- **Panel context menus** on 8 panels, the project tree first: New File, New Folder, Rename,
+  Delete, Copy Path, Copy File Name, Reload from Disk, Open in Terminal, each on a working command.
+- **Tool windows complete by name**: `graphql` and the four Flutter DevTools windows are declared,
+  registered and drawn (count 50 against the reference's 49 registrations).
+- **Settings depth**: search, per-node sections and a per-leaf reset.
+
 ## Closed in waves 2 and 3
 
-Editor surfaces the audit rated absent or partial and which now answer: diagnostic squiggles,
-the hover tooltip and the completion popup, each proven live against rust-analyzer. The find bar
-exists and its readout is unit-tested; tabs are a wave-4 lane.
+Editor surfaces the audit rated absent or partial and which now answer, counted from
+`docs/audits/editor-surfaces.md`: #17 diagnostic squiggles, #18 hover tooltip, #19 completion
+popup, #22 intentions menu, #28 find/replace widget and #32 quick documentation are full, each
+proven live against rust-analyzer; #2 editor tabs and #40 font zoom are partial (no tab reorder or
+tab context menu; zoom has no wheel gesture and no size indicator). That is 10 full, 5 partial and
+36 absent of 51.
 
 - **Editor hooks bound** (`nsh/src/editor/lsp.ts`): `diagnostics`, `onHover` / `onHoverEnd`,
   `onCompletionRequest` + `presentCompletions`, `onDefinitionRequest` + `presentDefinitionLink`.
