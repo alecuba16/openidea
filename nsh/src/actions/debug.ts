@@ -6,15 +6,16 @@
  * so the menu and the window cannot disagree: a step from the menu is the step
  * button's call, and a breakpoint from the menu is the gutter's flush.
  *
+ * The entries this module leaves to `debugExtra.ts` (the ones whose DAP
+ * requests the server exposes as commands of their own) are registered there.
+ *
  * Left unregistered, because the panel has no surface for them:
- * `debug.attachToProcess` and `debug.evaluate` / `quickEvaluate` (the panel lists
- * attachable processes but has no chooser, and its Evaluate field belongs to a
- * frame this menu cannot name), `debug.runToCursor` / `forceRunToCursor` /
- * `forceStepInto` / `forceStepOver` / `smartStepInto` / `resetFrame` /
- * `showExecutionPoint` and the field/method/temporary breakpoint variants (DAP
- * request kinds the adapter here does not send), `debug.reloadChangedClasses`
- * (HotSwap, JVM only), `debug.viewBreakpoints` (no breakpoint list window), and
- * on the Run side `run.chooseConfig` / `run.chooseDebugConfig` /
+ * `debug.quickEvaluate` (evaluates the selection, which the shell's editor
+ * surface does not hand an action), `debug.forceStepInto` (no host command;
+ * the desktop maps it to a plain step into), `debug.showExecutionPoint` and
+ * `debug.toggleTemporaryBreakpoint` / `debug.toggleFieldWatchpoint` (the wire
+ * carries no temporary flag, and the frame variable to watch cannot be picked
+ * here), and on the Run side `run.chooseConfig` / `run.chooseDebugConfig` /
  * `run.editConfigs` (configuration picker and editor dialogs), `run.runContext`
  * / `run.debugContext` (per-file context configurations), `run.updateApplication`
  * (HotSwap).
