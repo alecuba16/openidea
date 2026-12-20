@@ -23,7 +23,7 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { call, invoke, onEvent } from "../platform/ipc";
+import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -140,8 +140,6 @@ const objectsBySchema = signal<Record<string, SchemaObjects | null>>({});
 const detailsByTable = signal<Record<string, TableDetails>>({});
 
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
-let requestSeq = 1;
-
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A connection target: a data source id, or `<id>:<database>` (backend `split_target`). */
@@ -481,7 +479,7 @@ async function runQuery() {
   const text = query().trim();
   if (!target || !text || running()) return;
   failure.set("");
-  const id = requestSeq++;
+  const id = nextRequestId();
   if (runRequest !== null) void call(invoke("cancel_request", { id: runRequest })).catch(() => {});
   runRequest = id;
   running.set(true);
@@ -589,7 +587,7 @@ function closePage() {
 }
 
 async function loadPage(ref: PageRef) {
-  const id = requestSeq++;
+  const id = nextRequestId();
   pageRequest = id;
   try {
     await connect(ref.id);

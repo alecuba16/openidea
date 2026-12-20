@@ -22,7 +22,7 @@
  */
 import { effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, onEvent } from "../platform/ipc";
+import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -150,8 +150,6 @@ const model = signal<UnityProjectModel | null>(null);
 const pipeline = signal<UnityPipelineState | null>(null);
 const failure = signal("");
 const loading = signal(false);
-
-let requestSeq = 1;
 let request: number | null = null;
 
 function stop() {
@@ -167,7 +165,7 @@ async function load(refresh: boolean) {
   failure.set("");
   if (refresh) model.set(null);
   loading.set(true);
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invoke<UnityProjectModel>("unity_project_model", { request: id });

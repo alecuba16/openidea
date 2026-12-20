@@ -20,9 +20,13 @@
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+let seq = 0;
+
+let loadSeq = 0;
+
 import type { Panel } from "./types";
 
 type Pos = { line: number; col: number };
@@ -136,7 +140,8 @@ async function load() {
     answer.set(null);
     return;
   }
-  const seq = ++loadSeq;
+  const seq = nextRequestId();
+  loadSeq = seq;
   const caret = await caretPosition();
   const line = caret.line;
   const lineText = doc.text.split("\n")[line] ?? "";
@@ -163,8 +168,6 @@ async function load() {
 }
 
 /** Runs that started later make earlier ones drop their results. */
-let loadSeq = 0;
-
 /** One argument row: a pick list for `bool` and enum, a text field for the rest. */
 function Row(props: { pos: Pos; arg: Argument }) {
   const a = () => props.arg;

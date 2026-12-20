@@ -18,8 +18,11 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+let listSeq = 0;
+let pypiSeq = 0;
+
 import type { Panel } from "./types";
 
 type PythonPackage = { name: string; version: string; latestVersion?: string | null };
@@ -55,10 +58,6 @@ const loading = signal(false);
 const pypiFound = signal<PypiPackage | null>(null);
 const pypiLoading = signal(false);
 const pypiError = signal("");
-
-let listSeq = 0;
-let pypiSeq = 0;
-
 /** The interpreter runs and the console use for the active file; None: the project root here. */
 async function loadInterpreter() {
   failure.set("");
@@ -79,7 +78,8 @@ async function loadInterpreter() {
 
 /** The interpreter's packages; a newer run's answer replaces an older one's. */
 async function loadPackages(interpreter: string) {
-  const mine = ++listSeq;
+  const mine = nextRequestId();
+  listSeq = mine;
   loading.set(true);
   failure.set("");
   try {
@@ -102,7 +102,8 @@ async function loadPackages(interpreter: string) {
 
 /** The PyPI project named exactly `name`, as the reference's `usePypi`. */
 async function loadPypi(name: string) {
-  const mine = ++pypiSeq;
+  const mine = nextRequestId();
+  pypiSeq = mine;
   pypiFound.set(null);
   pypiError.set("");
   pypiLoading.set(true);
@@ -157,7 +158,8 @@ let jobRequest: number | null = null;
 async function run(op: Job["op"], requirement: string) {
   const interpreter = python();
   if (!interpreter || job()) return;
-  jobRequest = 2000 + ++listSeq;
+  listSeq = nextRequestId();
+  jobRequest = listSeq;
   log.set([]);
   jobError.set("");
   job.set({ op, target: requirement });

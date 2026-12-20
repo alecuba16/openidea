@@ -14,7 +14,7 @@
  */
 import { cleanup, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -35,7 +35,6 @@ const summary = signal<{ text: string; success: boolean } | null>(null);
 const lines = signal<readonly Line[]>([]);
 
 let nextKey = 1;
-let requestSeq = 1;
 let request: number | null = null;
 /** Partial line per stream, kept until its closing newline arrives. */
 const pending = new Map<Line["kind"], string>();
@@ -122,7 +121,7 @@ async function build() {
   lines.set([]);
   pending.clear();
   running.set(true);
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invokeStream<BuildResult>(

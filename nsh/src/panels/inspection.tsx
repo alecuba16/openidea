@@ -13,7 +13,7 @@
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -51,8 +51,6 @@ const found = signal<readonly InspectedFile[]>([]);
 const running = signal(false);
 const finished = signal(false);
 const failure = signal("");
-
-let requestSeq = 1;
 let request: number | null = null;
 
 /** Files with at least one problem, worst first, as the reference lists them. */
@@ -84,7 +82,7 @@ async function inspect() {
   failure.set("");
   finished.set(false);
   running.set(true);
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invokeStream<null>(

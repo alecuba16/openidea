@@ -17,8 +17,12 @@
  * in this shell, so the panel polls `caretPosition()` while it is open.
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument } from "../editor/EditorArea";
+let seq = 0;
+
+let runSeq = 0;
+
 import type { Panel } from "./types";
 
 type Pos = { line: number; col: number };
@@ -37,9 +41,7 @@ const failure = signal("");
 
 /** The request this load may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
-let requestSeq = 1;
 /** Runs that started later make earlier ones drop their results. */
-let runSeq = 0;
 /** What was last shown, so an unchanged caret line is not re-queried. */
 let lastKey = "";
 
@@ -73,7 +75,8 @@ async function load() {
     lastKey = "";
     return;
   }
-  const seq = ++runSeq;
+  const seq = nextRequestId();
+  runSeq = seq;
   const caret = await caretPosition();
   if (seq !== runSeq) return;
   const line = caret.line;
@@ -88,7 +91,7 @@ async function load() {
   try {
     for (const col of [caret.col, ...hoverCandidates(lineText)]) {
       cancel();
-      const id = requestSeq++;
+      const id = nextRequestId();
       request = id;
       // oxlint-disable-next-line no-await-in-loop -- the first documented symbol wins; later candidates must not be requested
       const hover = await call(

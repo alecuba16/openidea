@@ -15,7 +15,7 @@
  */
 import { effect, signal, computed, cleanup, Text, View, List } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -42,8 +42,6 @@ const anonymizeLiterals = signal(true);
 const report = signal<DuplicatesReport | null>(null);
 const running = signal(false);
 const failure = signal("");
-
-let requestSeq = 1;
 let request: number | null = null;
 
 function stop() {
@@ -64,7 +62,7 @@ async function run() {
   report.set(null);
   failure.set("");
   running.set(true);
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invoke<DuplicatesReport>("analysis_locate_duplicates", {

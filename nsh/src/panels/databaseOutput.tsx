@@ -21,7 +21,7 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -70,7 +70,6 @@ const failure = signal("");
 const output = signal<readonly OutputLine[]>([]);
 
 let nextKey = 1;
-let requestSeq = 1;
 let runRequest: number | null = null;
 /** Console path → data source id, refreshed as sources and consoles change. */
 let consoleIds: Record<string, string> = {};
@@ -151,7 +150,7 @@ async function runConsole() {
   const text = query().trim();
   if (!id || !text || running()) return;
   failure.set("");
-  const request = requestSeq++;
+  const request = nextRequestId();
   if (runRequest !== null) void call(invoke("cancel_request", { id: runRequest })).catch(() => {});
   runRequest = request;
   running.set(true);

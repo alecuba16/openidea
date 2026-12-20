@@ -20,7 +20,7 @@
  */
 import { effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -183,7 +183,8 @@ async function sync() {
   syncing.set(true);
   failure.set("");
   syncLine.set("");
-  const result = await invokeStream<{ sbt: SbtBuild[] | null }>("sbt_sync", { request: null }, "on_progress", (raw) => {
+  const request = nextRequestId();
+  const result = await invokeStream<{ sbt: SbtBuild[] | null }>("sbt_sync", { request }, "onProgress", (raw) => {
     const p = raw as SyncProgress;
     if (p?.line) syncLine.set(p.line);
     else if (p?.message) syncLine.set(p.message + (p.fraction != null ? ` ${Math.round(p.fraction * 100)}%` : ""));

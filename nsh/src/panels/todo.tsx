@@ -14,7 +14,7 @@
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openDocument, openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -105,8 +105,6 @@ const scope = signal<"project" | "file">("project");
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
-let requestSeq = 1;
-
 async function scan() {
   if (scanning()) return;
   const doc = openDocument();
@@ -126,7 +124,7 @@ async function scan() {
     ...QUERY,
     scope: scope() === "file" ? { kind: "files", paths: [doc!.path] } : QUERY.scope,
   };
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invokeStream<null>("search_start", { request: id, query }, "onEvent", (event) => {

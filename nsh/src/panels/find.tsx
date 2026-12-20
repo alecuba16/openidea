@@ -13,7 +13,7 @@
  */
 import { cleanup, effect, signal, Text, View, List, type Signal } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -39,8 +39,6 @@ const failure = signal("");
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
-let requestSeq = 1;
-
 /** Rows in display order: each file header followed by its matching lines. */
 function rows(): Row[] {
   const out: Row[] = [];
@@ -86,7 +84,7 @@ async function search() {
   summary.set(null);
   failure.set("");
   running.set(true);
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   try {
     const result = await invokeStream<null>(

@@ -20,7 +20,7 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -107,7 +107,6 @@ const expanded = signal<Record<string, boolean>>({});
 const selected = signal<string | null>(null);
 
 /** Monotonic request ids: the backend keys cancellation by them. */
-let requestSeq = 1;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let watchers = 0;
 const eventRequests = new Map<string, number>();
@@ -293,7 +292,7 @@ function startEvents(id: string) {
   if (eventRequests.has(id) || watchers === 0 || connState(id).disconnected) return;
   const connection = settings()?.connections.find((c) => c.id === id);
   if (!connection) return;
-  const request = requestSeq++;
+  const request = nextRequestId();
   eventRequests.set(id, request);
   void invokeStream("docker_events", { request, endpoint: connection.endpoint }, "onEvent", () => refreshSoon(id)).then(
     (result) => {
@@ -331,7 +330,7 @@ async function containerOp(node: Extract<Node, { kind: "container" }>, op: "star
 /** A Compose project operation, streamed into the banner as its output arrives. */
 async function composeOp(node: Extract<Node, { kind: "compose" }>, op: "start" | "stop" | "restart") {
   if (task()) return;
-  const request = requestSeq++;
+  const request = nextRequestId();
   const first = node.containers[0];
   task.set({ title: `Docker-compose: ${node.project}`, line: "", request });
   try {

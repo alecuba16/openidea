@@ -22,9 +22,11 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { projectRoot } from "./project";
+let scanSeq = 0;
+
 import type { Panel } from "./types";
 
 type EntryKind = "file" | "dir" | "symlink";
@@ -62,9 +64,6 @@ const failure = signal("");
 const expanded = signal<Record<string, boolean>>({});
 const selected = signal<string | null>(null);
 const loading = signal(false);
-
-let scanSeq = 0;
-
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
@@ -219,7 +218,8 @@ async function load() {
     loaded.set(true);
     return;
   }
-  const mine = ++scanSeq;
+  const mine = nextRequestId();
+  scanSeq = mine;
   loading.set(true);
   failure.set("");
   try {

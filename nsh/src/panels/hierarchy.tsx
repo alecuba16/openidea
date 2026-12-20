@@ -14,7 +14,7 @@
  */
 import { effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument, revealLine } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -52,7 +52,6 @@ const loading = signal(false);
 const failure = signal("");
 
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
-let requestSeq = 1;
 let request: number | null = null;
 
 async function load() {
@@ -67,7 +66,7 @@ async function load() {
     request = null;
     void call(invoke<null>("cancel_request", { id: stale })).catch(() => {});
   }
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   loading.set(true);
   failure.set("");

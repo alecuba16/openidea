@@ -25,7 +25,7 @@
  */
 import { effect, signal, Text, View, List } from "nsh";
 import { Button, Input } from "nsh/base";
-import { call, invoke, invokeStream } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -96,7 +96,6 @@ const selectedCell = signal<string | null>(null);
 const running = signal(false);
 
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
-let requestSeq = 1;
 let request: number | null = null;
 
 const own = (value: unknown, key: string): unknown => {
@@ -290,7 +289,7 @@ async function runCell() {
     request = null;
     void call(invoke<null>("cancel_request", { id: stale })).catch(() => {});
   }
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   running.set(true);
   failure.set("");

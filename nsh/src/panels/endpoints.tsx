@@ -25,7 +25,7 @@
  */
 import { effect, signal, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
-import { call, invoke, onEvent } from "../platform/ipc";
+import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -69,8 +69,6 @@ const failure = signal("");
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
-let requestSeq = 1;
-
 async function parse() {
   const result = await call(invoke<RequestBlock[]>("http_requests", { text: text() }));
   blocks.set(result);
@@ -100,7 +98,7 @@ async function send() {
     return;
   }
   if (request !== null) void invoke<null>("cancel_request", { id: request });
-  const id = requestSeq++;
+  const id = nextRequestId();
   request = id;
   sending.set(true);
   failure.set("");

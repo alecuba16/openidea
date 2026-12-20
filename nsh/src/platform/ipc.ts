@@ -36,6 +36,18 @@ type Pending = {
 
 let socket: WebSocket | null = null;
 let nextId = 1;
+
+/**
+ * An id for a cancellable request.
+ *
+ * The server tracks running requests in one map keyed by id
+ * (`ide-host/src/requests.rs`), and `begin` cancels whatever already holds that
+ * id. A panel counting from 1 on its own would therefore cancel another panel's
+ * request the moment two ids matched, so every request id comes from here.
+ */
+export function nextRequestId(): number {
+  return nextId++;
+}
 const pending = new Map<number, Pending>();
 /**
  * Channel receivers by channel id, outside `pending` on purpose: a command may
