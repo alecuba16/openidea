@@ -28,7 +28,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 
 ## How it was verified
 
-Run on the final commit of the branch:
+Run on the rebased branch, on `origin/main` `8095649bf`:
 
 - `cd nsh && nsh check` → `No type errors in .`
 - `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (29 test files)
@@ -36,6 +36,7 @@ Run on the final commit of the branch:
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 10 warnings, all 10 in
   files this branch does not touch
+- `cargo fmt --all --check` → clean
 - `pnpm vitest run src/features/remote-dev/ports.test.tsx` → 12 passed (the one root frontend test
   affected by the new host `HostForwardedPort` type)
 - Working tree clean; nothing pushed beyond this branch.
@@ -108,15 +109,15 @@ Terminal.
   `crates/ide-host/src/ops/android.rs`, `profiler_*` in `ops/profiler.rs`, `ports_*` in `ops/ports.rs`),
   the web server's port proxy, the regenerated `src/bindings.ts` and `commands.snap`, and
   `.oxlintrc.json`. No backend crate and no translated README is changed by this branch.
-- Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` counts 71
-  upstream commits the branch does not have, so it reported 725 files and a `crates/ide-agent` delta
-  that are not the branch's. Against the merge base the branch is 285 files changed, about +33.7k
-  insertions against 77 deletions. The branch needs a rebase onto `origin/main` before it merges.
+- Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
+  rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
+  `crates/ide-agent` delta that are not the branch's. The branch now sits on `origin/main`
+  (`8095649bf`) and is 285 files changed, about +33.7k insertions against 77 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
   desktop entries. The branch's three host additions (android, profiler, ports) are disjoint from
-  those, and a trial merge (`git merge-tree --write-tree HEAD origin/main`) is conflict-free: its
+  those, and the rebase onto `origin/main` applied all 158 commits with no conflict, so
   `src-tauri/tests/commands.snap` lists 1256 commands, 1038 on the project host and 218 desktop,
   with no name declared twice.
 
@@ -139,20 +140,20 @@ same change, not a separate cleanup.
 
 ## Rust gates
 
-Run on the branch after fixing two build breaks the ports and profiler commits had left behind (16
-E0428 duplicate command declarations, one per generated symbol of the five commands declared both
-as a desktop command and a host one; and two `ForwardedPort` types colliding in the bindings):
+Re-run on the branch after the rebase onto `origin/main` (`8095649bf`), which also put the branch on
+top of the upstream migration commits; before the rebase the ports and profiler commits had left two
+build breaks behind (16 E0428 duplicate command declarations, one per generated symbol of the five
+commands declared both as a desktop command and a host one; and two `ForwardedPort` types colliding
+in the bindings), fixed earlier on this branch.
 
 - `cargo check -p openidea` → clean.
 - `cargo fmt --all --check` → clean.
 - `cargo clippy -p ide-host -p openidea --all-targets -- -D warnings` → exit 0, 0 errors.
-- `cargo nextest run -p openidea -p ide-host` → 2437 tests, 2436 passed, 113 skipped. The one
-  failure is `ide-sdk tests::a_virtualenv_inherits_the_base_packages_only_when_asked`, which is
-  machine-local: `which python3` on this box is a virtualenv, and the test asserts the refusal.
+- `cargo nextest run -p openidea -p ide-host --no-fail-fast` → 2461 tests run, 2461 passed,
+  113 skipped. One earlier run of this suite failed `ide-host::project_smoke rust_app`, which is
+  machine-local rather than the branch's: `fixtures/rust-app/target` was a symlink into the mbx build
+  cache and the test's recursive `fs::copy` refuses it. `mbx clean fixtures/rust-app` removed the
+  adopted target, and the suite then passed whole.
 - `cargo test -p ide-host --test language_smoke -- --ignored --exact rust` → ok.
 - `pnpm smoke smoke/run.test.ts -t rust` → 3 passed, 7 skipped.
 - `src/bindings.ts` and `src-tauri/tests/commands.snap` regenerated and committed with the change.
-
-One full-workspace `cargo nextest run --workspace` pass was cut short by that same python test
-before the last 2400 tests ran; the `openidea` and `ide-host` suites were then run whole and passed
-apart from it.
