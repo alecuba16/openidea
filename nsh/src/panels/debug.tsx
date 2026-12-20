@@ -416,6 +416,37 @@ async function selectFrame(id: number, frameId: number) {
   }
 }
 
+/** The session the Debug window is showing, for the Debug menu's actions. */
+export function currentSession() {
+  return activeSession();
+}
+
+/** Resume / step the paused session, as the Debug window's own buttons do. */
+export async function step(kind: "resume" | "over" | "into" | "out") {
+  await resumeAction(kind);
+}
+
+/** Toggle a breakpoint on the caret's line, as the gutter click does. */
+export async function toggleBreakpointAtCaret() {
+  await toggleBreakpoint();
+}
+
+/** Pause the running session, if it has a thread to pause. */
+export async function pause() {
+  const s = activeSession();
+  if (!s || s.status !== "running") return;
+  const thread = s.selectedThread ?? s.threads[0]?.id;
+  if (thread == null) return;
+  await call(invoke("debug_pause", { session: s.id, threadId: thread }));
+}
+
+/** Evaluates `expression` in the selected frame, as the Debug window's Evaluate field does. */
+export async function evaluate(expression: string) {
+  const s = activeSession();
+  if (!s) throw new Error("No debug session");
+  return call(invoke<Variable>("debug_evaluate", { session: s.id, frameId: s.selectedFrame, expression }));
+}
+
 /** Resumes (or another step kind) on the session's stopped thread. */
 async function resumeAction(kind: "resume" | "over" | "into" | "out") {
   const s = activeSession();
