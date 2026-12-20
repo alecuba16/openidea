@@ -110,7 +110,7 @@ Terminal.
   `.oxlintrc.json`. No backend crate and no translated README is changed by this branch.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` counts 71
   upstream commits the branch does not have, so it reported 725 files and a `crates/ide-agent` delta
-  that are not the branch's. Against the merge base the branch is 149 commits and 285 files
+  that are not the branch's. Against the merge base the branch is 285 files changed
   (+33,673 / -77). The branch needs a rebase onto `origin/main` before it merges.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
@@ -126,8 +126,9 @@ The repository's template says a PR that does not fit its description is probabl
 template's split check is the honest one to answer here, and measured against the merge base the
 answer is that the branch is one change:
 
-- 149 commits, 285 files, 260 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
-  and four audits), 16 the host commands and bindings the port needs.
+- 285 files changed, 260 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
+  and four audits), 16 the host commands and bindings the port needs. The commit count is not listed
+  because it moves with every edit to this description; the file footprint does not.
 - Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
   additions (8 commands: 2 android, 3 profiler, 3 ports) is a command the ported UI calls, and the
   profiler/logcat/ports ones only exist because the nsh port needed them on the server side.
