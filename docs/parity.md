@@ -68,13 +68,14 @@ The menu bar is built from the backend's `menu_model`, which is the same spec th
 **the 13 menus, their submenus, separators, checkable items and plugin entries all appear, with the
 same labels and shortcuts**. What differs is what happens on choose.
 
-Of the 383 menu items, 117 now dispatch through a registered action instead of logging
+Of the 383 menu items, 120 now dispatch through a registered action instead of logging
 `no action registered for <id>`. They live in five modules, one per family, each documenting the ids
 it deliberately leaves out and why:
 
-- `nsh/src/actions/navigate.ts` — 10 menu ids: Navigate and Search entries that activate a panel
+- `nsh/src/actions/navigate.ts` — 13 menu ids: Navigate and Search entries that activate a panel
   already showing the answer (file structure, call hierarchy, bookmarks and their jumps, recent
-  files, usages, find in path).
+  files, usages, find in path), plus Go to File / Class / Symbol, which ask for a fragment and then
+  list what the index ranked, Go to Class filtered to types the way the reference's ⌘O is.
 - `nsh/src/actions/tasks.ts` — 38 menu ids: Build, Run, Analyze, Code, HTTP, DB, deployment and
   coverage, driven through the same machinery the panels use (a build starts the Build window's own
   pipeline, Run starts the detected configuration, format goes `lsp_format_text` → `editor.edit` →
