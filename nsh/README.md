@@ -55,13 +55,13 @@ OPENIDEA_TOKEN=<token from the server output> nsh run . --target macos
 
 WIP, on `feat/nsh-shell`. Ported so far: workbench frame, application menu,
 notifications, native editor over `doc_open`/`doc_edit`/`doc_save`, compact
-layout, and 24 of the 38 tool windows, each checked against its
+layout, and 27 of the 38 tool windows, each checked against its
 `src/features/<x>/` reference and driven against a real server:
 
 Project, Problems, Terminal, Git, Find, TODO (project and current-file scopes),
 Agents, Find Usages, Structure, Bookmarks, Run, Build, Pull Requests, Coverage,
 Database, Compare, Hierarchy, Inspect Code, Notebook, Documentation, Endpoints,
-Duplicates, Plots, Debug.
+Duplicates, Plots, Debug, Commit, Services, Database Output, Maven.
 
 A window that is not ported says so; it does not draw an empty shell that looks
 finished. Five have no server-side support at all and are deferred with evidence
