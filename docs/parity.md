@@ -95,9 +95,13 @@ than firing a dead id.
 
 ## Dialogs and settings: absent
 
-The reference has a Settings window (with roughly 40 pages), New Project, confirm dialogs, the CLI
-sign-in dialog and the dev-container prompts. nsh has tool windows only. Nothing reaches these yet;
-they are the second-largest gap after actions.
+The reference has a Settings window (roughly 40 pages), New Project, confirm dialogs, the CLI sign-in
+dialog and the dev-container prompts. nsh has tool windows only. This is the second-largest gap after
+actions, and it is bigger than it looks: the transport is ready (`settings_get`, `settings_get_global`,
+`settings_set`, `settings_export`, `settings_import`, `settings_sync_*` are all host commands, so they
+answer on the wire today), but each page is a form over a slice of `Settings`, and nsh has no dialog or
+form primitives yet: no modal, no fields with validation, no tabs inside a dialog. So Settings is not one
+port, it is a dialog surface plus pages ported one at a time, most-visited first.
 
 ## Editor: deliberately reduced
 
