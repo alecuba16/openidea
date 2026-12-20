@@ -18,7 +18,7 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                     | **20%**            |
 | Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                               | **9.9%**           |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset        | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 78 ids bind                                       | **19%**            |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 90 of 166 bound ids answer                        | **22%**            |
 | Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                     | **5% full**        |
 | Overlay primitives   | 16 audited                                               | 7                                                 | **44%**            |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                       | **started**        |
@@ -225,8 +225,9 @@ tab context menu; zoom has no wheel gesture and no size indicator). That is 10 f
 - `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts`: 94 ids dispatched only from tests,
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
-  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remain dead and are
-  listed explicitly in `nsh/src/platform/keymap.test.ts`, so the set can only shrink.
+  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
+  that wave and 76 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
 
