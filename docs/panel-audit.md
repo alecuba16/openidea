@@ -46,3 +46,14 @@ Not defects (checked, not changed): the `effect(() => onEvent(...))` idiom and i
 stripe clicks is `toggleWindow`, which hides the active window, not a panel bug; my earlier
 "empty panel" readings were the same toggle; `docker_compose_op` and `"incoming"` were false
 positives from my grep, not missing commands.
+
+## The one platform-level finding
+
+`ipc.ts` marked the status `reconnecting` when the socket closed and nothing ever retried, so a
+server restart (or a sleeping laptop) left every panel answering `unavailable` until a reload. The
+socket now reconnects with a doubling delay capped at 8s, giving up after 8 attempts, and resets the
+counter on a successful hello.
+
+Verified by killing the server under a live page and starting it again on the same port: the page
+stopped reporting `connected`, then reported `connected` again with the project tree reloaded and no
+page reload.
