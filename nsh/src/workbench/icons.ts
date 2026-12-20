@@ -14,6 +14,8 @@ import documentation from "../../assets/icons/documentation.svg";
 import githubIssues from "../../assets/icons/githubIssues.svg";
 import logcat from "../../assets/icons/logcat.svg";
 import remoteHost from "../../assets/icons/remoteHost.svg";
+import sbt from "../../assets/icons/sbt.svg";
+import unityProject from "../../assets/icons/unityProject.svg";
 import usages from "../../assets/icons/usages.svg";
 import agents from "../../assets/icons/agents.svg";
 import bookmarks from "../../assets/icons/bookmarks.svg";
@@ -74,11 +76,13 @@ const icons: Record<string, ImageAsset> = {
   project,
   pullRequests,
   run,
+  sbt,
   services,
   structure,
   terminal,
   todo,
   unitTests,
+  unityProject,
 };
 
 /** The icon of a tool window, or `undefined` while it has none. */
