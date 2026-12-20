@@ -58,19 +58,31 @@ Terminal.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors
   (no nsh dialog surface), `lsp_hierarchy_members` (Java-only), NuGet install (desktop-only helper),
   and per-row PR checkout (the panel has no selection state).
-- This branch also carries backend changes (`crates/ide-agent`, `crates/ide-host`, READMEs) that were
-  already on it before this round of UI work. See the split note below.
+- The branch's own footprint outside `nsh/` and `docs/` is 16 files, all of them serving the port:
+  three host commands the web client needs (`android_devices`/`android_logcat` in
+  `crates/ide-host/src/ops/android.rs`, `profiler_*` in `ops/profiler.rs`, `ports_*` in `ops/ports.rs`),
+  the web server's port proxy, the regenerated `src/bindings.ts` and `commands.snap`, and
+  `.oxlintrc.json`. No backend crate and no translated README is changed by this branch.
+- Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` counts 71
+  upstream commits the branch does not have, so it reported 725 files and a `crates/ide-agent` delta
+  that are not the branch's. Against the merge base the branch is 139 commits and 275 files
+  (+31,640 / -77). The branch needs a rebase onto `origin/main` before it merges.
 
 ## Scope note
 
-The repository's template says a PR that does not fit its description is probably too big. This
-branch is 136 commits and 725 files, including backend crates and translated READMEs that predate the
-UI work. Two honest options:
+The repository's template says a PR that does not fit its description is probably too big. The
+template's split check is the honest one to answer here, and measured against the merge base the
+answer is that the branch is one change:
 
-1. Land it as one port PR with the scorecard as the contract, since `nsh/` is self-contained and the
-   backend changes are already exercised by the rest of the app.
-2. Split it: the `nsh/` port as one PR, the backend/README commits as another. I would need to
-   identify the commit boundary for that split before pushing.
+- 139 commits, 275 files, 249 of them under `nsh/` (the port itself), 10 under `docs/` (the scorecard
+  and four audits), 16 the host commands and bindings the port needs.
+- Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
+  additions (8 commands: 2 android, 3 profiler, 3 ports) is a command the ported UI calls, and the
+  profiler/logcat/ports ones only exist because the nsh port needed them on the server side.
+
+So there is no clean two-PR split to offer: the port and its host commands are one change. The
+renamed `HostForwardedPort` and the `desktop_body` split for the profiler commands are inside that
+same change, not a separate cleanup.
 
 ## Rust gates
 
