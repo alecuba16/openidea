@@ -213,3 +213,15 @@ export function bindDefaultKeymap(): () => void {
   }
   return () => undo.forEach((unbind) => unbind());
 }
+
+/**
+ * The bindings whose action is not registered, so a key that does nothing can
+ * say which feature it belongs to instead of falling through in silence.
+ *
+ * `bindDefaultKeymap` skips these on purpose (a shortcut must never land on a
+ * dead action), but skipping quietly made ⌘F and ⌘R indistinguishable from keys
+ * nothing ever bound. The shell uses this to report the gap once at start-up.
+ */
+export function unboundShortcuts(): Array<{ id: string; keys: string[] }> {
+  return bindings.filter(({ id }) => !getAction(id)).map(({ id, keys }) => ({ id, keys }));
+}

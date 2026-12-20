@@ -18,7 +18,7 @@ import { pickOne } from "../ui/pickOne";
 import { AlertDialog } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { caretLine, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { caretLine, caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
@@ -68,7 +68,13 @@ async function pickPath(title: string, items: Array<{ key: string; label: string
   return pickOne({ title, items, empty: "No matching files" });
 }
 
+/** Why an action that needs the open buffer did nothing. */
+function notifyNoFile() {
+  notify({ kind: "info", text: "No file is open" });
+}
+
 type FileMatch = { path: string; relPath: string };
+type Location = { path: string; range: { start: { line: number; col: number } } };
 type SymbolMatch = {
   name: string;
   kind: string;
@@ -77,6 +83,33 @@ type SymbolMatch = {
   relPath: string;
   range: { start: { line: number; col: number } };
 };
+
+/** Go to Declaration / Implementation / Type Declaration: one command, three kinds. */
+async function goto(kind: "declaration" | "implementation" | "typeDefinition", title: string) {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const pos = await caretPosition();
+  const targets = await call(invoke<Location[]>("lsp_goto", { doc: doc.id, pos, kind, exact: null }));
+  if (!targets.length) {
+    notify({ kind: "info", text: "Nothing to jump to here" });
+    return;
+  }
+  const target =
+    targets.length === 1
+      ? targets[0]
+      : await pickOne<Location>({
+          title,
+          items: targets.map((t) => ({
+            key: `${t.path}:${t.range.start.line}:${t.range.start.col}`,
+            label: t.path.split("/").pop() ?? t.path,
+            detail: `line ${t.range.start.line + 1}`,
+            value: t,
+          })),
+        });
+  if (!target) return;
+  await openFile(target.path);
+  revealLine(target.range.start.line);
+}
 
 const actions: Action[] = [
   {
@@ -179,6 +212,121 @@ const actions: Action[] = [
       if (!query) return;
       await pickSymbol("Go to Symbol", query, "all");
     },
+  },
+  {
+    id: "navigate.declaration",
+    title: "Go to Declaration",
+    // ⌘B, and the two sibling jumps the menu binds to the same command with a
+    // different kind. The server answers with every target, so the picker
+    // settles which one when a symbol has several.
+    run: () => goto("declaration", "Go to Declaration"),
+  },
+  {
+    id: "navigate.implementation",
+    title: "Go to Implementation",
+    run: () => goto("implementation", "Go to Implementation"),
+  },
+  {
+    id: "navigate.typeDeclaration",
+    title: "Go to Type Declaration",
+    run: () => goto("typeDefinition", "Go to Type Declaration"),
+  },
+  {
+    id: "find.inFile",
+    title: "Find in Files",
+    // ⌘F. There is no in-buffer find widget in this port; the Find tool window
+    // is the search surface that exists, so the key opens it rather than doing
+    // nothing at all.
+    run: async () => {
+      showWindow("find");
+    },
+  },
+  {
+    id: "find.replaceInFile",
+    title: "Replace in Files",
+    // ⌘R. Replace is not ported (see the Find panel's header); the key reveals
+    // the search panel instead of silently falling through.
+    run: () => {
+      showWindow("find");
+      notify({ kind: "info", text: "Replace is not ported yet; the Find window is open" });
+    },
+  },
+  {
+    id: "toolwindow.project",
+    title: "Project",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("project"),
+  },
+  {
+    id: "toolwindow.bookmarks",
+    title: "Bookmarks",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("bookmarks"),
+  },
+  {
+    id: "toolwindow.find",
+    title: "Find",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("find"),
+  },
+  {
+    id: "toolwindow.run",
+    title: "Run",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("run"),
+  },
+  {
+    id: "toolwindow.debug",
+    title: "Debug",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("debug"),
+  },
+  {
+    id: "toolwindow.problems",
+    title: "Problems",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("problems"),
+  },
+  {
+    id: "toolwindow.structure",
+    title: "Structure",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("structure"),
+  },
+  {
+    id: "toolwindow.services",
+    title: "Services",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("services"),
+  },
+  {
+    id: "toolwindow.git",
+    title: "Git",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("git"),
+  },
+  {
+    id: "toolwindow.commit",
+    title: "Commit",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("commit"),
+  },
+  {
+    id: "toolwindow.terminal",
+    title: "Terminal",
+    // The desktop's own shortcut for this window; the key was bound and did
+    // nothing because no action answered it.
+    run: () => showWindow("terminal"),
   },
 ];
 
