@@ -1,0 +1,140 @@
+import { expect, test } from "nsh/test";
+import { applyDiagnosticsEvent, fileDiagnostics, toEditorCompletionItem, toEditorDiagnostic } from "./lsp";
+
+// Pure mappings and the diagnostics merge, tested without a server: everything
+// else in lsp.ts is one backend command wrapped in a promise.
+
+test("a backend diagnostic maps to the editor's shape", () => {
+  const mapped = toEditorDiagnostic({
+    range: { start: { line: 3, col: 7 }, end: { line: 3, col: 12 } },
+    severity: "warning",
+    message: "unused variable",
+    source: "rust-analyzer",
+    code: "E0308",
+    unnecessary: true,
+    deprecated: false,
+  });
+  expect(mapped).toEqual({
+    range: { start: { line: 3, column: 7 }, end: { line: 3, column: 12 } },
+    severity: "warning",
+    message: "unused variable",
+    source: "rust-analyzer",
+    code: "E0308",
+    tags: ["unnecessary"],
+  });
+});
+
+test("a diagnostic without flags carries no tags key", () => {
+  const mapped = toEditorDiagnostic({
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    severity: "error",
+    message: "boom",
+    source: null,
+    code: null,
+  });
+  expect(mapped.tags).toBeUndefined();
+  expect(mapped.severity).toBe("error");
+});
+
+test("diagnostics merge per file and source, deduped, worst severity first", () => {
+  applyDiagnosticsEvent({
+    type: "diagnostics",
+    path: "/a.rs",
+    source: "rust-analyzer",
+    items: [
+      {
+        range: { start: { line: 1, col: 0 }, end: { line: 1, col: 4 } },
+        severity: "warning",
+        message: "w",
+        source: "rust-analyzer",
+        code: null,
+      },
+    ],
+  });
+  applyDiagnosticsEvent({
+    type: "diagnostics",
+    path: "/a.rs",
+    source: "clippy",
+    items: [
+      {
+        // Same place and message as rust-analyzer's: deduped away.
+        range: { start: { line: 1, col: 0 }, end: { line: 1, col: 4 } },
+        severity: "warning",
+        message: "w",
+        source: "clippy",
+        code: null,
+      },
+      {
+        range: { start: { line: 9, col: 2 }, end: { line: 9, col: 5 } },
+        severity: "error",
+        message: "e",
+        source: "clippy",
+        code: null,
+      },
+    ],
+  });
+  applyDiagnosticsEvent({
+    type: "diagnostics",
+    path: "/b.rs",
+    source: "rust-analyzer",
+    items: [],
+  });
+  const list = fileDiagnostics(() => "/a.rs")();
+  expect(list.length).toBe(2);
+  expect(list[0].severity).toBe("error");
+  expect(list[0].message).toBe("e");
+  expect(list[1].message).toBe("w");
+  expect(fileDiagnostics(() => "/b.rs")().length).toBe(0);
+  expect(fileDiagnostics(() => "/c.rs")().length).toBe(0);
+});
+
+test("an event that is not a diagnostics event changes nothing", () => {
+  const before = fileDiagnostics(() => "/a.rs")().length;
+  applyDiagnosticsEvent({ type: "other" });
+  applyDiagnosticsEvent(null);
+  expect(fileDiagnostics(() => "/a.rs")().length).toBe(before);
+});
+
+test("a backend completion item maps to the editor's shape", () => {
+  const mapped = toEditorCompletionItem({
+    label: "foo",
+    labelDetail: "(x: i32)",
+    labelDescription: "mod::bar",
+    detail: null,
+    kind: "function",
+    documentation: { kind: "plaintext", value: "does foo" },
+    sortText: "1foo",
+    filterText: null,
+    insertText: "foo(${x})",
+    replaceRange: { start: { line: 0, col: 4 }, end: { line: 0, col: 6 } },
+  });
+  expect(mapped).toEqual({
+    label: "foo",
+    kind: "function",
+    detail: "mod::bar",
+    documentation: "does foo",
+    insertText: "foo()",
+    filterText: null,
+    sortText: "1foo",
+    range: { start: { line: 0, column: 4 }, end: { line: 0, column: 6 } },
+  });
+});
+
+test("a markdown documentation stays out of the plain-text field", () => {
+  const mapped = toEditorCompletionItem({
+    label: "foo",
+    labelDetail: null,
+    labelDescription: null,
+    detail: "fn foo()",
+    kind: "function",
+    documentation: { kind: "markdown", value: "**foo**" },
+    sortText: null,
+    filterText: "foo",
+    insertText: "foo",
+    replaceRange: null,
+  });
+  expect(mapped.documentation).toBeNull();
+  expect(mapped.detail).toBe("fn foo()");
+  expect(mapped.range).toBeNull();
+  expect(mapped.insertText).toBe("foo");
+});

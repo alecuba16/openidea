@@ -8,7 +8,7 @@
  * a failure.
  */
 import { expect, test } from "nsh/test";
-import { pickOne } from "./pickOne";
+import { matchingRows, pickOne } from "./pickOne";
 
 const items = [
   { key: "main", label: "main", value: "main" },
@@ -23,6 +23,27 @@ test("a replaced picker releases its caller with null", async () => {
   pickOne({ title: "Rebase onto which branch?", items });
   await new Promise((r) => setTimeout(r, 50));
   expect(settled).toBe("null");
+});
+
+test("the query narrows the rows in any word order", () => {
+  const rows = [
+    { key: "a", label: "src/lib.rs", value: "a" },
+    { key: "b", label: "src/main.rs", value: "b" },
+    { key: "c", label: "Cargo.toml", value: "c" },
+  ];
+  expect(matchingRows(rows, "").length).toBe(3);
+  expect(matchingRows(rows, "main").map((r) => r.key)).toEqual(["b"]);
+  expect(matchingRows(rows, "rs src").map((r) => r.key)).toEqual(["a", "b"]);
+  expect(matchingRows(rows, "MAIN").map((r) => r.key)).toEqual(["b"]);
+  expect(matchingRows(rows, "nothing").length).toBe(0);
+});
+
+test("a row's detail is searchable too", () => {
+  const rows = [
+    { key: "main", label: "main", value: "main" },
+    { key: "dev", label: "dev", detail: "3 commits ahead", value: "dev" },
+  ];
+  expect(matchingRows(rows, "ahead").map((r) => r.key)).toEqual(["dev"]);
 });
 
 test("an empty picker is still a real picker", async () => {

@@ -6,10 +6,11 @@
  * app's CodeMirror editor is. Only the visible text is held here.
  */
 import { Editor, type EditorRef } from "nsh/base";
-import { signal, Text, View } from "nsh";
-import { call, invoke } from "../platform/ipc";
+import { cleanup, effect, Overlay, signal, Text, View, type Bounds } from "nsh";
+import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
 import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
+import { completions, definitionTarget, fileDiagnostics, hoverText, resendDiagnostics, watchDiagnostics } from "./lsp";
 
 type DocumentInfo = {
   /** The backend's handle for this buffer; every later call names it, not the path. */
@@ -35,6 +36,29 @@ const status = signal("");
 
 /** The editor's ref, used to reveal a position when a panel opens a file. */
 const editor = signal<EditorRef | null>(null);
+
+/** What the hover popup shows and where (the hovered word's box), or null when it is closed. */
+const hover = signal<{ text: string | null; diagnostics: string[]; bounds: Bounds } | null>(null);
+/** Later hover answers drop earlier ones: the pointer moved to another word in between. */
+let hoverSeq = 0;
+/** The in-flight hover request, cancelled when another word is hovered. */
+let hoverRequest: number | null = null;
+/** The in-flight completion request, cancelled when the next keystroke asks again. */
+let completionRequest: number | null = null;
+
+function cancelHover() {
+  if (hoverRequest === null) return;
+  const id = hoverRequest;
+  hoverRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+function cancelCompletion() {
+  if (completionRequest === null) return;
+  const id = completionRequest;
+  completionRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
 
 /** The editor's ref, for callers that run editor commands on the open buffer. */
 export function editorRef(): EditorRef | null {
@@ -135,6 +159,17 @@ function TabStrip() {
 
 export function EditorArea() {
   const doc = () => openDocument();
+  const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
+  effect(() => {
+    cleanup(watchDiagnostics());
+  });
+  effect(() => {
+    // Diagnostics that arrived before this client mounted never re-emit on
+    // their own; the resend covers a reconnect or a late opening the same way
+    // the Problems panel's does.
+    if (connection() !== "connected") return;
+    void resendDiagnostics();
+  });
   return (
     <View class="flex-1 bg-card rounded-lg">
       <If when={!!doc()} else={<EmptyEditor status={status()} />}>
@@ -150,6 +185,8 @@ export function EditorArea() {
               softWrap={false}
               style={{ flex: 1 }}
               autoFocus
+              diagnostics={diagnostics()}
+              completion
               onChange={(e) => {
                 const current = doc();
                 if (current) openDocument.set({ ...current, text: e.value, dirty: true });
@@ -163,11 +200,110 @@ export function EditorArea() {
                 const selected = anchor.line === head.line ? Math.abs(head.column - anchor.column) : 1;
                 setCaret({ line: head.line, col: head.column, selected });
               }}
+              onHover={(e) => {
+                const current = doc();
+                if (!current) return;
+                const seq = ++hoverSeq;
+                cancelHover();
+                const request = nextRequestId();
+                hoverRequest = request;
+                const messages = e.diagnostics.map((d) => d.message);
+                // The diagnostics in the event answer at once; the server's text follows.
+                if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
+                void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then((text) => {
+                  if (seq !== hoverSeq) return;
+                  hoverRequest = null;
+                  if (!text && !messages.length) {
+                    hover.set(null);
+                    return;
+                  }
+                  hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
+                });
+              }}
+              onHoverEnd={() => {
+                hoverSeq += 1;
+                cancelHover();
+                hover.set(null);
+              }}
+              onCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                cancelCompletion();
+                const request = nextRequestId();
+                completionRequest = request;
+                // The snapshot command sees the editor's own text, so typing is
+                // never answered against the last saved version.
+                void completions(
+                  current.path,
+                  current.text,
+                  { line: e.position.line, col: e.position.column },
+                  request,
+                ).then((items) => {
+                  completionRequest = null;
+                  if (editor() !== ref) return;
+                  ref.presentCompletions(e.id, items);
+                });
+              }}
+              onDefinitionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                const pos = { line: e.position.line, col: e.position.column };
+                if (e.trigger === "hover") {
+                  // Mod held over a word: underline it when a definition exists.
+                  void definitionTarget(current.id, pos).then((target) => {
+                    if (!target || editor() !== ref) return;
+                    ref.presentDefinitionLink(e.id, e.range);
+                  });
+                  return;
+                }
+                void definitionTarget(current.id, pos).then((target) => {
+                  if (!target) return;
+                  void openFile(target.path);
+                  revealLine(target.range.start.line);
+                });
+              }}
             />
           </View>
         </View>
       </If>
+      <HoverPopup />
     </View>
+  );
+}
+
+function HoverPopup() {
+  const shown = () => hover();
+  const close = () => {
+    hoverSeq += 1;
+    cancelHover();
+    hover.set(null);
+  };
+  return (
+    <If when={!!shown()}>
+      <Overlay
+        anchor={shown()?.bounds ?? null}
+        placement="top"
+        offset={4}
+        margin={8}
+        class="bg-popover rounded-md border border-border px-3 py-2"
+        style={{ maxWidth: 360 }}
+        onCancel={close}
+        onPressOutside={close}
+      >
+        <View class="gap-1">
+          <Each of={shown()?.diagnostics ?? []}>
+            {(message) => <Text class="text-[12px] text-fg">{message()}</Text>}
+          </Each>
+          <If when={!!shown()?.text}>
+            <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+              {shown()?.text ?? ""}
+            </Text>
+          </If>
+        </View>
+      </Overlay>
+    </If>
   );
 }
 

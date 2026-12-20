@@ -5,12 +5,30 @@
  *
  * Most of the menu ids this port leaves unregistered are blocked on exactly
  * this, not on a missing command: the backend already answers the list, and the
- * action only needs the user's pick. `Dialog` hosts arbitrary children, so the
- * picker is a `List` of labels in a dialog, with the caller's own render for a
- * row and its own closing behaviour left alone.
+ * action only needs the user's pick.
+ *
+ * It is an `Overlay` rather than a `Dialog` for two reasons the reference
+ * shares: a picker is a floating list with a query field that narrows as you
+ * type, and its keyboard belongs to the field, so Enter submits the query
+ * instead of pressing a dialog button. `Dialog` would also place it at the
+ * window's top-left on the web host (a native panel primitive) and give Enter
+ * to its first button.
+ *
+ * Keys: typing filters, Up/Down move the highlight, Enter picks the highlighted
+ * row, Escape closes with `null`. The rows stay pressable for a pointer.
+ *
+ * A picker whose list is a server query (`search`) asks again as the query
+ * changes rather than filtering rows it was handed, which is what Go to File
+ * and the symbol pickers need: the index ranks the matches, so narrowing here
+ * would only hide that ranking.
  */
-import { computed, signal, List, Text, View } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { cleanup, computed, keymap, signal, Text, View, Overlay, windowSize } from "nsh";
+import { Input } from "nsh/base";
+
+/** How wide the overlay is drawn; its height follows the rows it has. */
+const WIDTH = 460;
+/** Above the middle: a picker whose height grows should not cross the centre. */
+const HEIGHT = 420;
 
 export type PickItem<T> = {
   /** Stable key for the list. */
@@ -25,44 +43,53 @@ export type PickItem<T> = {
 type Pending<T> = {
   title: string;
   items: Array<PickItem<T>>;
+  /** What the user typed: the rows drawn are the ones it matches. */
+  query: string;
+  /** The row the keyboard is on, within the filtered rows. */
+  cursor: number;
+  /** Asks the source for the rows of a query, for a list too big to hold. */
+  search?: (query: string) => Promise<Array<PickItem<T>>>;
+  /** A search is in flight: the rows drawn are the previous query's. */
+  busy?: boolean;
   /** Empty-state text, for a list that turns out to have nothing in it. */
   empty: string;
   resolve: (picked: T | null) => void;
 };
 
-/*
- * The web host places a `Dialog` at the window's top-left rather than centring
- * it (an AlertDialog centres, because it is a native imperative panel). The
- * frame still reads as a dialog: it has its own size, border and scrim. Noted
- * here so the placement is a known host limitation, not a surprise.
- */
-
 /**
  * The picker currently open, if any. One at a time: a second `pickOne` while a
- * dialog is open replaces it, which is what the reference does too (its pickers
- * are single dialogs, not a stack).
+ * picker is open replaces it, which is what the reference does too (its pickers
+ * are single overlays, not a stack).
  */
 const pending = signal<Pending<unknown> | null>(null);
 
 /**
  * Asks the user to choose one of `items`.
  *
- * Resolves with the chosen value, or `null` when the dialog is dismissed
- * (Escape, a backdrop press, or Cancel) — never rejects, so a caller can write
- * `const picked = await pickOne(...); if (!picked) return;` without a try.
+ * Resolves with the chosen value, or `null` when the picker is dismissed
+ * (Escape, a press outside, or an empty list) — never rejects, so a caller can
+ * write `const picked = await pickOne(...); if (!picked) return;` without a try.
  */
-export function pickOne<T>(options: { title: string; items: Array<PickItem<T>>; empty?: string }): Promise<T | null> {
+export function pickOne<T>(options: {
+  title: string;
+  items: Array<PickItem<T>>;
+  search?: (query: string) => Promise<Array<PickItem<T>>>;
+  empty?: string;
+}): Promise<T | null> {
   const previous = pending();
   const next = new Promise<T | null>((resolve) => {
     pending.set({
       title: options.title,
       items: options.items,
+      query: "",
+      cursor: 0,
+      search: options.search,
       empty: options.empty ?? "Nothing to choose from",
       resolve: (picked) => resolve(picked as T | null),
     });
   });
   // Release the picker this one replaced after the swap, so a caller awaiting it
-  // never waits for a dialog that is no longer on screen.
+  // never waits for an overlay that is no longer on screen.
   if (previous) queueMicrotask(() => previous.resolve(null));
   return next;
 }
@@ -73,49 +100,150 @@ function close(picked: unknown) {
   current?.resolve(picked);
 }
 
+/** Bumped per search, so an answer for an older query never lands on a newer one. */
+let searchToken = 0;
+
+/** Re-asks the source for `query`'s rows; only the newest query's answer is kept. */
+async function searchFor(query: string) {
+  const current = pending();
+  if (!current?.search) return;
+  const token = ++searchToken;
+  pending.set({ ...current, busy: true });
+  let items: Array<PickItem<unknown>>;
+  try {
+    items = (await current.search(query)) as Array<PickItem<unknown>>;
+  } catch {
+    items = [];
+  }
+  const latest = pending();
+  // The picker may have closed, or the user typed on: only the newest answer lands.
+  if (token !== searchToken || !latest) return;
+  pending.set({ ...latest, items, busy: false, cursor: 0 });
+}
+
+/**
+ * The rows the query matches: every word of it has to occur in the label or the
+ * detail, in any order, which is how the reference's own pickers narrow.
+ */
+export function matchingRows<T>(items: Array<PickItem<T>>, query: string): Array<PickItem<T>> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter((item) => {
+    const haystack = `${item.label} ${item.detail ?? ""}`.toLowerCase();
+    return words.every((word) => haystack.includes(word));
+  });
+}
+
+/**
+ * The rows on screen: a server-backed picker was asked for exactly this query,
+ * so its answer is already the match set; a held list narrows here.
+ */
+function visibleRows<T>(current: Pending<T>): Array<PickItem<T>> {
+  return current.search ? current.items : matchingRows(current.items, current.query);
+}
+
+/** Moves the keyboard cursor, keeping it on a row. */
+function moveCursor(delta: number) {
+  const current = pending();
+  if (!current) return;
+  const count = visibleRows(current).length;
+  if (!count) return;
+  const next = Math.min(Math.max(current.cursor + delta, 0), count - 1);
+  pending.set({ ...current, cursor: next });
+}
+
+/** Picks the row under the keyboard cursor, if any. */
+function pickCursor() {
+  const current = pending();
+  if (!current) return;
+  const item = visibleRows(current)[current.cursor];
+  if (item) close(item.value);
+}
+
 /** Mounted once by the shell; draws whatever `pickOne` was asked for. */
 export function PickDialog() {
-  const open = computed(() => pending() !== null);
   const view = () => pending();
+  // An Overlay without an anchor lays out at the root's top-left, so the picker
+  // anchors itself at the window's middle and hangs from there: a picker belongs
+  // to the window, not to a control, and the reference centres it too.
+  const centre = () => {
+    const size = windowSize();
+    return { x: Math.max(0, (size.width - WIDTH) / 2), y: Math.max(0, (size.height - HEIGHT) / 2) };
+  };
+  // Rows narrowed by the query, and kept in step by the cursor's own clamp so a
+  // query that shrinks the list never leaves the highlight past its end.
+  const rows = computed(() => {
+    const current = pending();
+    return current ? visibleRows(current) : [];
+  });
+  const unbinds = [
+    keymap.bind("up", () => moveCursor(-1), { overFocused: true }),
+    keymap.bind("down", () => moveCursor(1), { overFocused: true }),
+    keymap.bind("enter", () => pickCursor()),
+  ];
+  cleanup(() => unbinds.forEach((unbind) => unbind()));
   return (
-    <Dialog
-      open={open()}
-      onOpenChange={(e) => {
-        if (!e.open) close(null);
-      }}
-      class="bg-popover rounded-md border border-border"
-      style={{ width: 420, maxHeight: 480 }}
-    >
-      <If when={!!view()}>
-        <View class="gap-2 px-3 py-3" style={{ width: 420, height: 300 }}>
+    <If when={!!view()}>
+      <Overlay
+        anchor={centre()}
+        placement="bottom"
+        align="start"
+        onPressOutside={() => close(null)}
+        onCancel={() => close(null)}
+      >
+        <View
+          class="gap-2 rounded-md bg-popover border border-border px-2 py-2"
+          style={{ width: WIDTH, maxHeight: HEIGHT }}
+        >
           <Text class="text-[12px] font-medium text-fg">{view()?.title ?? ""}</Text>
-          <List
-            class="flex-1"
-            each={view()?.items ?? []}
-            keyExtractor={(item: PickItem<unknown>) => item.key}
-            empty={<Text class="py-2 text-[12px] text-fg-secondary">{view()?.empty ?? ""}</Text>}
+          <Input
+            autoFocus
+            value={view()?.query ?? ""}
+            placeholder="Type to filter"
             accessibilityLabel={view()?.title ?? "Choose"}
-          >
-            {(item: () => PickItem<unknown>) => (
-              <Button
-                accessibilityLabel={item().label}
-                onPress={() => close(item().value)}
-                class="flex-row items-baseline gap-2 rounded-sm px-2 py-1 hover:bg-popover"
-              >
-                <Text class="text-[12px] text-fg">{item().label}</Text>
-                <If when={!!item().detail}>
-                  <Text class="text-[11px] text-fg-secondary truncate">{item().detail ?? ""}</Text>
-                </If>
-              </Button>
-            )}
-          </List>
-          <View class="flex-row justify-end pt-1">
-            <Button accessibilityLabel="Cancel" onPress={() => close(null)} class="rounded-sm px-2 py-1">
-              <Text class="text-[11px] text-fg-secondary">Cancel</Text>
-            </Button>
+            submitBehavior="submit"
+            onChange={(e: { value: string }) => {
+              pending.set({ ...view()!, query: e.value, cursor: 0 });
+              if (view()?.search) void searchFor(e.value);
+            }}
+            onSubmit={() => pickCursor()}
+            class="rounded-sm border border-border px-2 py-1 text-[12px] text-fg"
+          />
+          <View class="flex-1" style={{ maxHeight: 320 }}>
+            <If
+              when={rows().length > 0}
+              else={
+                <Text class="py-2 text-[12px] text-fg-secondary">
+                  {view()?.busy ? "Searching…" : (view()?.empty ?? "")}
+                </Text>
+              }
+            >
+              <Each of={rows()}>
+                {(item: () => PickItem<unknown>) => {
+                  const selected = () => rows()[view()?.cursor ?? 0]?.key === item().key;
+                  return (
+                    <View
+                      role="button"
+                      accessibilityLabel={item().label}
+                      onMouseUp={() => close(item().value)}
+                      class={
+                        selected()
+                          ? "flex-row items-baseline gap-2 rounded-sm bg-accent-soft px-2 py-1"
+                          : "flex-row items-baseline gap-2 rounded-sm px-2 py-1 hover:bg-bg-tree-hover"
+                      }
+                    >
+                      <Text class="text-[12px] text-fg">{item().label}</Text>
+                      <If when={!!item().detail}>
+                        <Text class="text-[11px] text-fg-secondary truncate">{item().detail ?? ""}</Text>
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
+            </If>
           </View>
         </View>
-      </If>
-    </Dialog>
+      </Overlay>
+    </If>
   );
 }

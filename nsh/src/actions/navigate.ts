@@ -14,8 +14,7 @@
  * index's own ranking.
  */
 import { registerActions, type Action } from "../platform/actions";
-import { pickOne } from "../ui/pickOne";
-import { AlertDialog } from "nsh/base";
+import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretLine, caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
@@ -46,26 +45,6 @@ async function jumpBookmark(dir: 1 | -1) {
       ? (sorted.find((b) => key(b) > current) ?? sorted[0])
       : ([...sorted].reverse().find((b) => key(b) < current) ?? sorted[sorted.length - 1]);
   if (next) await openBookmark(next);
-}
-
-/** Asks for one line of text; null on cancel. */
-async function askText(title: string, placeholder: string): Promise<string | null> {
-  const result = await AlertDialog.show({
-    title,
-    actions: [
-      { id: "ok", label: "OK", role: "default" },
-      { id: "cancel", label: "Cancel", role: "cancel" },
-    ],
-    input: { placeholder, required: true, selectTextOnFocus: true },
-  });
-  if (result.action !== "ok") return null;
-  const text = result.value?.trim() ?? "";
-  return text || null;
-}
-
-/** The picked path, or null when there was nothing to pick. */
-async function pickPath(title: string, items: Array<{ key: string; label: string; value: string }>) {
-  return pickOne({ title, items, empty: "No matching files" });
 }
 
 /** Why an action that needs the open buffer did nothing. */
@@ -182,36 +161,27 @@ const actions: Action[] = [
   {
     id: "navigate.gotoFile",
     title: "Go to File",
-    // A search field in the picker would be the reference's overlay; here the
-    // action opens the matches the index already ranks for the typed path.
+    // The picker asks the index on every keystroke, which is the reference's
+    // own overlay: it opens on the whole project and narrows as the user types.
     run: async () => {
-      const query = await askText("Go to File", "path fragment");
-      if (!query) return;
-      const matches = await call(invoke<FileMatch[]>("find_files", { query, limit: 50 }));
-      const path = await pickPath(
-        "Go to File",
-        matches.map((m) => ({ key: m.path, label: m.relPath, value: m.path })),
-      );
+      const path = await pickOne<string>({
+        title: "Go to File",
+        empty: "No matching files",
+        items: [],
+        search: (query) => fileRows(query),
+      });
       if (path) await openFile(path);
     },
   },
   {
     id: "navigate.gotoClass",
     title: "Go to Class",
-    run: async () => {
-      const query = await askText("Go to Class", "class name");
-      if (!query) return;
-      await pickSymbol("Go to Class", query, "types");
-    },
+    run: () => void pickSymbol("Go to Class", "types"),
   },
   {
     id: "navigate.gotoSymbol",
     title: "Go to Symbol",
-    run: async () => {
-      const query = await askText("Go to Symbol", "symbol name");
-      if (!query) return;
-      await pickSymbol("Go to Symbol", query, "all");
-    },
+    run: () => void pickSymbol("Go to Symbol", "all"),
   },
   {
     id: "navigate.declaration",
@@ -330,17 +300,30 @@ const actions: Action[] = [
   },
 ];
 
-/** The symbol a Go to Class / Symbol pick landed on, opened at its declaration. */
-async function pickSymbol(title: string, query: string, filter: "all" | "types") {
-  const matches = await call(invoke<SymbolMatch[]>("find_symbols", { query, filter, limit: 50 }));
-  const picked = await pickOne({
+/** The index's files for a query, as picker rows. */
+async function fileRows(query: string): Promise<Array<PickItem<string>>> {
+  const matches = await call(invoke<FileMatch[]>("find_files", { query, limit: 200 }));
+  return matches.map((m) => ({ key: m.path, label: m.relPath, value: m.path }));
+}
+
+/** The index's symbols for a query, as picker rows. */
+async function symbolRows(query: string, filter: "all" | "types"): Promise<Array<PickItem<SymbolMatch>>> {
+  const matches = await call(invoke<SymbolMatch[]>("find_symbols", { query, filter, limit: 200 }));
+  return matches.map((m) => ({
+    key: `${m.path}:${m.range.start.line}:${m.name}`,
+    label: m.container ? `${m.container}.${m.name}` : m.name,
+    detail: `${m.kind} — ${m.relPath}`,
+    value: m,
+  }));
+}
+
+/** Go to Class / Symbol: the same overlay as Go to File, over the symbol index. */
+async function pickSymbol(title: string, filter: "all" | "types") {
+  const picked = await pickOne<SymbolMatch>({
     title,
-    items: matches.map((m) => ({
-      key: `${m.path}:${m.range.start.line}:${m.name}`,
-      label: m.container ? `${m.container}.${m.name}` : m.name,
-      detail: `${m.kind} — ${m.relPath}`,
-      value: m,
-    })),
+    empty: "No matching symbols",
+    items: [],
+    search: (query) => symbolRows(query, filter),
   });
   if (!picked) return;
   await openFile(picked.path);
