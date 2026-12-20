@@ -14,6 +14,7 @@ use commands::WebShellState;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures::{Sink, SinkExt, StreamExt};
+use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
@@ -696,7 +697,7 @@ fn strip_query_param(query: Option<&str>, drop_key: &str) -> String {
     if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) }
 }
 
-fn cookie_value(req: &Request<Incoming>, name: &str) -> Option<String> {
+fn cookie_value<B>(req: &Request<B>, name: &str) -> Option<String> {
     for val in req.headers().get_all(header::COOKIE) {
         let Ok(s) = val.to_str() else { continue };
         for part in s.split(';') {
@@ -709,7 +710,7 @@ fn cookie_value(req: &Request<Incoming>, name: &str) -> Option<String> {
     None
 }
 
-fn bearer_token(req: &Request<Incoming>) -> Option<&str> {
+fn bearer_token<B>(req: &Request<B>) -> Option<&str> {
     let header = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
     header.strip_prefix("Bearer ").or_else(|| header.strip_prefix("bearer "))
 }
@@ -720,7 +721,7 @@ enum AuthStatus {
     Unauthorized,
 }
 
-fn check_auth(req: &Request<Incoming>, expected: Option<&str>, session: &str) -> AuthStatus {
+fn check_auth<B>(req: &Request<B>, expected: Option<&str>, session: &str) -> AuthStatus {
     let Some(expected) = expected else { return AuthStatus::Authorized };
     if let Some(token) = bearer_token(req)
         && constant_time_eq(token, expected)
@@ -844,7 +845,45 @@ fn is_websocket_upgrade(req: &Request<Incoming>) -> bool {
     has_upgrade && has_key
 }
 
-async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<ServerState>) -> Response<Full<Bytes>> {
+/// Boxes a fixed body as the streamed type [`handle_http`] returns; the fixed body's
+/// error type is infallible, so it vanishes here.
+fn boxed_text(response: Response<Full<Bytes>>) -> Response<BoxBody<Bytes, hyper::Error>> {
+    response.map(|b| b.map_err(|never| match never {}).boxed())
+}
+
+async fn handle_http(
+    req: Request<Incoming>,
+    peer_addr: SocketAddr,
+    state: Arc<ServerState>,
+) -> Response<BoxBody<Bytes, hyper::Error>> {
+    let raw_path = req.uri().path().to_owned();
+    let effective_path = strip_base_path(&raw_path, state.base_path.as_deref()).to_owned();
+
+    // Forwarded remote ports ("Ports"): `/api/port/<remote_port>/<rest>` proxies to the
+    // tunnel that `ports_forward` opened, streamed in both directions.
+    if matches!(*req.method(), Method::GET | Method::POST)
+        && let Some(rest) = effective_path.strip_prefix("/api/port/")
+        && let Some((remote_port, suffix)) = port_route(rest)
+    {
+        return port_proxy(req, remote_port, suffix, &state).await;
+    }
+
+    boxed_text(handle_http_inner(req, peer_addr, state).await)
+}
+
+/// The port and path remainder of `/api/port/<port>/<rest>`; the remainder may be empty
+/// when the request has no trailing slash.
+fn port_route(rest: &str) -> Option<(u16, &str)> {
+    let (port, suffix) = rest.split_once('/').unwrap_or((rest, ""));
+    let port = port.parse().ok()?;
+    Some((port, suffix))
+}
+
+async fn handle_http_inner(
+    req: Request<Incoming>,
+    peer_addr: SocketAddr,
+    state: Arc<ServerState>,
+) -> Response<Full<Bytes>> {
     let client = peer_addr.ip();
     let raw_path = req.uri().path().to_owned();
     let effective_path = strip_base_path(&raw_path, state.base_path.as_deref()).to_owned();
@@ -948,6 +987,89 @@ async fn handle_http(req: Request<Incoming>, peer_addr: SocketAddr, state: Arc<S
     }
 
     serve_index_html(&state.web_dir, head_only, gzip).await
+}
+
+/// Forwards a request to the tunnel's local listener for `remote_port` and streams the
+/// answer back, preserving method, path suffix and query. Both directions stream, so a
+/// large body is never held in memory.
+async fn port_proxy<B>(
+    req: Request<B>,
+    remote_port: u16,
+    suffix: &str,
+    state: &ServerState,
+) -> Response<BoxBody<Bytes, hyper::Error>>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    if matches!(check_auth(&req, state.auth_token.as_deref(), &state.session), AuthStatus::Unauthorized) {
+        return boxed_text(text_response(StatusCode::UNAUTHORIZED, "text/plain; charset=utf-8", "Unauthorized"));
+    }
+    let Some(local_port) = state.host.port_forwards.local_port(remote_port).await else {
+        return boxed_text(text_response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Port is not forwarded"));
+    };
+
+    let (mut parts, body) = req.into_parts();
+    // The auth token and session cookie authenticate against this server, never against
+    // the forwarded service, so they stay here; hyper re-derives the hop-by-hop headers
+    // for the new connection.
+    let query = strip_query_param(parts.uri.query(), "token");
+    let path_and_query = format!("/{suffix}{query}");
+    let uri = match path_and_query.parse() {
+        Ok(uri) => uri,
+        Err(_) => {
+            return boxed_text(text_response(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "Invalid request"));
+        }
+    };
+    parts.uri = uri;
+    parts.headers.remove(header::HOST);
+    parts.headers.remove(header::CONNECTION);
+    parts.headers.remove(header::UPGRADE);
+    parts.headers.remove(header::COOKIE);
+    let upstream = Request::from_parts(parts, body);
+
+    let stream = match tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("cannot reach forwarded port {remote_port} at 127.0.0.1:{local_port}: {e}");
+            return boxed_text(text_response(
+                StatusCode::BAD_GATEWAY,
+                "text/plain; charset=utf-8",
+                "Forwarded port is not reachable",
+            ));
+        }
+    };
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = match hyper::client::conn::http1::handshake(io).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::warn!("cannot talk to forwarded port {remote_port} at 127.0.0.1:{local_port}: {e}");
+            return boxed_text(text_response(
+                StatusCode::BAD_GATEWAY,
+                "text/plain; charset=utf-8",
+                "Forwarded port is not reachable",
+            ));
+        }
+    };
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            tracing::debug!("forwarded port connection ended: {e}");
+        }
+    });
+    let mut upstream_response = match sender.send_request(upstream).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!("forwarded port {remote_port} failed to answer: {e}");
+            return boxed_text(text_response(
+                StatusCode::BAD_GATEWAY,
+                "text/plain; charset=utf-8",
+                "Forwarded port is not reachable",
+            ));
+        }
+    };
+    upstream_response.headers_mut().remove(header::CONNECTION);
+    upstream_response.headers_mut().remove(header::TRANSFER_ENCODING);
+    upstream_response.map(|b| b.boxed())
 }
 
 async fn handle_auth_post(
@@ -2782,5 +2904,101 @@ mod tests {
         }
         write.await.unwrap();
         assert_eq!(received, vec![b'x'; len]);
+    }
+
+    /// A minimal upstream service the proxy test talks to: it answers with what it saw.
+    async fn stub_upstream(listener: tokio::net::TcpListener, seen: tokio::sync::mpsc::UnboundedSender<String>) {
+        loop {
+            let (mut stream, _) = match listener.accept().await {
+                Ok(pair) => pair,
+                Err(_) => break,
+            };
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = seen.send(request);
+                let body = "upstream says hi";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            });
+        }
+    }
+
+    async fn proxy_state(host: crate::Host, tmp: &Path) -> (Arc<ServerState>, tokio::sync::watch::Sender<bool>) {
+        let dispatcher = Dispatcher::default();
+        let hub = Arc::new(WebEventHub::default());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let state = Arc::new(ServerState {
+            host: Arc::new(host),
+            dispatcher,
+            shell: Arc::new(commands::WebShellState::new(tmp, None, false)),
+            hub,
+            web_dir: tmp.to_path_buf(),
+            base_path: None,
+            auth_token: None,
+            credentials: None,
+            login_attempts: LoginAttempts::default(),
+            session: "test-session".into(),
+            instance: "test-instance".into(),
+            shutdown: shutdown_rx,
+        });
+        (state, shutdown_tx)
+    }
+
+    fn proxy_get(path: &str, cookie: Option<&str>) -> Request<Full<Bytes>> {
+        let mut builder = Request::builder().method(Method::GET).uri(path);
+        if let Some(cookie) = cookie {
+            builder = builder.header("cookie", cookie);
+        }
+        builder.body(Full::new(Bytes::new())).unwrap()
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn port_proxy_forwards_the_request_and_hides_the_session_cookie() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = upstream.local_addr().unwrap().port();
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(stub_upstream(upstream, seen_tx));
+
+        let host = crate::Host::new(HostConfig::for_test(tmp.path()));
+        host.port_forwards.insert_for_test("box", 8080, target_port).await;
+        let (state, _shutdown) = proxy_state(host, tmp.path()).await;
+
+        let response = port_proxy(
+            proxy_get("/api/port/8080/hello?x=1&token=stub", Some("openidea_token=leak-me")),
+            8080,
+            "hello",
+            &state,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // The upstream records a request as it reads it, before it answers; the whole suite
+        // runs in parallel, so a busy machine can take well over the 5 s this first allowed.
+        let seen =
+            tokio::time::timeout(Duration::from_secs(30), seen_rx.recv()).await.expect("upstream request").unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"upstream says hi");
+        assert!(seen.starts_with("GET /hello?x=1 HTTP/1.1"), "path and query minus token: {seen}");
+        assert!(!seen.to_lowercase().contains("cookie"), "session cookie must not leak: {seen}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn port_proxy_answers_404_for_an_unforwarded_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::Host::new(HostConfig::for_test(tmp.path()));
+        let (state, _shutdown) = proxy_state(host, tmp.path()).await;
+
+        let response = port_proxy(proxy_get("/api/port/9999/x", None), 9999, "x", &state).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"Port is not forwarded");
     }
 }
