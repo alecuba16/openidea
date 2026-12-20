@@ -156,6 +156,16 @@ Two windows have **no** wire support and are not ported by inventing one:
   list UI would be invented data, so it waits for server-side commands.
 - **Profiler**: no `profiler_*` command and no sampling event. Only heap capture/classes/compare
   exist, so a flame graph has nothing to draw.
+- **GitHub Issues**: the reference's issues view calls `gh` itself; no `github_*` command exists on
+  any dispatcher, so there is nothing to list.
+- **Notifications**: no `notification*` command and no notification event; the window is filled from
+  frontend state the reference owns in-process, which a served client cannot reach.
+- **Logcat**: `android_logcat` is not registered on the server at all, and `android_devices` is in
+  the web dispatcher's always-empty stub list (`web_server/commands.rs`), so a device list would be
+  empty and a log stream would never open.
+
+These four are deferred, not forgotten: each needs backend work first, and the port does not
+invent data to look complete.
 
 ### Phase 4 - rich surfaces
 
