@@ -1,5 +1,13 @@
 import { expect, test } from "nsh/test";
-import { applyDiagnosticsEvent, fileDiagnostics, toEditorCompletionItem, toEditorDiagnostic } from "./lsp";
+import {
+  applyDiagnosticsEvent,
+  fileDiagnostics,
+  signatureParts,
+  sliceRange,
+  toEditorCompletionItem,
+  toEditorDiagnostic,
+  toSignatureView,
+} from "./lsp";
 
 // Pure mappings and the diagnostics merge, tested without a server: everything
 // else in lsp.ts is one backend command wrapped in a promise.
@@ -137,4 +145,45 @@ test("a markdown documentation stays out of the plain-text field", () => {
   expect(mapped.detail).toBe("fn foo()");
   expect(mapped.range).toBeNull();
   expect(mapped.insertText).toBe("foo");
+});
+
+test("sliceRange reads a single-line range in UTF-16 columns", () => {
+  expect(
+    sliceRange("fn total_value(items: &[i32]) -> i32 {", { start: { line: 0, col: 3 }, end: { line: 0, col: 14 } }),
+  ).toBe("total_value");
+});
+
+test("sliceRange reads a multi-line range", () => {
+  const text = "let a = 1;\nlet total = a;\n";
+  expect(sliceRange(text, { start: { line: 1, col: 4 }, end: { line: 1, col: 9 } })).toBe("total");
+  expect(sliceRange(text, { start: { line: 0, col: 4 }, end: { line: 2, col: 0 } })).toBe("a = 1;\nlet total = a;\n");
+});
+
+test("the active signature's active parameter becomes the view", () => {
+  const view = toSignatureView({
+    signatures: [
+      { label: "old(one: i32)", parameters: [[4, 12] as const] },
+      { label: "fn(one: u8, two: u8)", parameters: [[3, 11] as const, [13, 21] as const] },
+    ],
+    activeSignature: 1,
+    activeParameter: 1,
+  });
+  expect(view).toEqual({ label: "fn(one: u8, two: u8)", activeStart: 13, activeEnd: 21 });
+});
+
+test("a signature help with no signature answers null", () => {
+  expect(toSignatureView({ signatures: [], activeSignature: 0, activeParameter: 0 })).toBeNull();
+});
+
+test("signatureParts cuts the label around the active span", () => {
+  expect(signatureParts({ label: "fn(one: u8, two: u8)", activeStart: 3, activeEnd: 10 })).toEqual([
+    ["fn(", false],
+    ["one: u8", true],
+    [", two: u8)", false],
+  ]);
+});
+
+test("signatureParts falls back to the plain label without a span", () => {
+  expect(signatureParts({ label: "fn()", activeStart: -1, activeEnd: -1 })).toEqual([["fn()", false]]);
+  expect(signatureParts(null)).toEqual([["", false]]);
 });

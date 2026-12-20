@@ -275,3 +275,16 @@ export async function signatureHelp(doc: number, pos: Pos, request: number): Pro
     return null;
   }
 }
+
+/** The label cut around the active parameter's span: `[text, active]` parts, so the popup can render the span bold. */
+export function signatureParts(help: SignatureHelpView | null): [string, boolean][] {
+  if (!help) return [["", false]];
+  if (help.activeStart < 0 || help.activeEnd < help.activeStart || help.activeEnd > help.label.length) {
+    return [[help.label, false]];
+  }
+  return [
+    [help.label.slice(0, help.activeStart), false],
+    [help.label.slice(help.activeStart, help.activeEnd), true],
+    [help.label.slice(help.activeEnd), false],
+  ];
+}

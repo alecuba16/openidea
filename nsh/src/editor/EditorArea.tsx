@@ -17,7 +17,18 @@ import { Image, token } from "nsh";
 import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
 import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
-import { completions, definitionTarget, fileDiagnostics, hoverText, resendDiagnostics, watchDiagnostics } from "./lsp";
+import {
+  completions,
+  definitionTarget,
+  fileDiagnostics,
+  hoverText,
+  inlineCompletion,
+  resendDiagnostics,
+  signatureHelp,
+  signatureParts,
+  watchDiagnostics,
+  type SignatureHelpView,
+} from "./lsp";
 import { editorFontSize } from "./zoom";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
@@ -48,8 +59,73 @@ const hover = signal<{ text: string | null; diagnostics: string[]; bounds: Bound
 let hoverSeq = 0;
 /** The in-flight hover request, cancelled when another word is hovered. */
 let hoverRequest: number | null = null;
+/** The inline-completion request in flight, so an older answer never lands. */
+let inlineRequest: number | null = null;
 /** The in-flight completion request, cancelled when the next keystroke asks again. */
 let completionRequest: number | null = null;
+
+/** What the signature-help popup shows and where (the caret's box), or null when it is closed. */
+const signature = signal<(SignatureHelpView & { bounds: Bounds }) | null>(null);
+/** Later signature answers drop earlier ones: the caret moved in between. */
+let signatureSeq = 0;
+/** The in-flight signature-help request, cancelled when the caret moves on. */
+let signatureRequest: number | null = null;
+
+function cancelSignatureHelp() {
+  if (signatureRequest === null) return;
+  const id = signatureRequest;
+  signatureRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+/** Closes the signature-help popup, as the reference's does on Escape or a caret move away from a call. */
+export function closeSignatureHelp() {
+  signatureSeq += 1;
+  cancelSignatureHelp();
+  signature.set(null);
+}
+
+/** Asks the server for the call the caret is in and shows the answer under the caret; false when there is no call. */
+async function presentSignatureHelp(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const seq = ++signatureSeq;
+  cancelSignatureHelp();
+  const request = nextRequestId();
+  signatureRequest = request;
+  const help = await signatureHelp(doc.id, pos, request);
+  if (seq !== signatureSeq) return false;
+  signatureRequest = null;
+  if (!help) {
+    signature.set(null);
+    return false;
+  }
+  signature.set({ ...help, bounds: box.pageBounds });
+  return true;
+}
+
+/**
+ * Shows the signature help of the call at the caret, as the reference's
+ * Parameter Info key does, and keeps it following the caret inside that call:
+ * every selection change re-asks, and a move out of any call closes it.
+ *
+ * Returns whether there was anything to show, so the key can say nothing
+ * rather than drawing an empty box.
+ */
+export async function showSignatureHelpAtCaret(): Promise<boolean> {
+  const shown = await presentSignatureHelp();
+  if (!shown) closeSignatureHelp();
+  return shown;
+}
+
+/** Whether the signature-help popup is up, for the key that toggles it. */
+export function signatureHelpShown(): boolean {
+  return !!signature();
+}
 
 function cancelHover() {
   if (hoverRequest === null) return;
@@ -433,6 +509,9 @@ export function EditorArea() {
                 const { anchor, head } = primary;
                 const selected = anchor.line === head.line ? Math.abs(head.column - anchor.column) : 1;
                 setCaret({ line: head.line, col: head.column, selected });
+                // While the popup is up it follows the caret inside the call;
+                // outside any call the empty answer closes it.
+                if (signature()) void presentSignatureHelp();
               }}
               onHover={(e) => {
                 const current = doc();
@@ -479,6 +558,22 @@ export function EditorArea() {
                   ref.presentCompletions(e.id, items);
                 });
               }}
+              onInlineCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                // The editor asks after its own pause in typing, so one request
+                // per ask and the stale answer dropped by request id.
+                const request = nextRequestId();
+                inlineRequest = request;
+                const pos = { line: e.position.line, col: e.position.column };
+                void inlineCompletion(current.id, pos, request, true).then((text) => {
+                  if (inlineRequest !== request || editor() !== ref) return;
+                  inlineRequest = null;
+                  if (text) ref.presentInlineCompletion(e.id, text);
+                  else ref.hideInlineCompletion();
+                });
+              }}
               onDefinitionRequest={(e) => {
                 const current = doc();
                 const ref = editor();
@@ -503,6 +598,7 @@ export function EditorArea() {
         </View>
       </If>
       <HoverPopup />
+      <SignatureHelpPopup />
     </View>
   );
 }
@@ -535,6 +631,38 @@ function HoverPopup() {
               {shown()?.text ?? ""}
             </Text>
           </If>
+        </View>
+      </Overlay>
+    </If>
+  );
+}
+
+function SignatureHelpPopup() {
+  const shown = () => signature();
+  return (
+    <If when={!!shown()}>
+      <Overlay
+        anchor={shown()?.bounds ?? null}
+        placement="bottom"
+        align="start"
+        offset={4}
+        margin={8}
+        class="bg-popover rounded-md border border-border px-3 py-2"
+        style={{ maxWidth: 480 }}
+        onCancel={closeSignatureHelp}
+        onPressOutside={closeSignatureHelp}
+      >
+        {/* The active parameter is the part the caret is in; bold is how the
+            reference's popup marks it, and a plain Text cannot style a span. */}
+        <View class="flex-row flex-wrap">
+          {signatureParts(shown()).map(([text, active]) => (
+            <Text
+              class={active ? "text-[12px] font-semibold text-fg" : "text-[12px] text-fg-secondary"}
+              style={{ fontFamily: "var(--font-mono)" }}
+            >
+              {text}
+            </Text>
+          ))}
         </View>
       </Overlay>
     </If>

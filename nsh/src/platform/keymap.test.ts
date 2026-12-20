@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, settings, multi-window). Listed explicitly so a new dead
   // binding fails here instead of shipping quietly, and so this set only ever
-  // shrinks. Counting: 81 dead of 244 bindings after this wave.
+  // shrinks. Counting: 77 dead of 166 bindings after this wave.
   const known = new Set([
     "code.completion",
     "code.cyclicExpandWord",
@@ -50,7 +50,6 @@ test("every default binding either has an action or is a known gap", () => {
     "code.moveStatementUp",
     "code.optimizeImports",
     "code.overrideMethods",
-    "code.parameterInfo",
     "code.pasteAsPlainText",
     "code.pasteFromHistory",
     "code.quickDefinition",
@@ -92,7 +91,6 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.showFilePath",
     "navigate.superMethod",
     "navigate.toggleBookmarkWithMnemonic",
-    "navigate.typeHierarchy",
     "project.copyElement",
     "refactor.changeSignature",
     "refactor.extractConstant",

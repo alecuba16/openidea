@@ -14,9 +14,12 @@ import { call, invoke } from "../platform/ipc";
 import {
   caretPosition,
   caretLine,
+  closeSignatureHelp,
   openDocument,
   revealLine,
   showHoverAtCaret,
+  showSignatureHelpAtCaret,
+  signatureHelpShown,
   setOpenDocument,
 } from "../editor/EditorArea";
 import { resetZoom, zoomIn, zoomOut } from "../editor/zoom";
@@ -82,6 +85,25 @@ const showIntentions: Action = {
   },
 };
 
+/**
+ * The reference's `code.parameterInfo`: the signature of the call the caret is
+ * in, in a small popup under the caret that follows it inside the call and
+ * closes on Escape or a move out of any call. A second press closes it, as the
+ * reference's toggle does.
+ */
+const parameterInfo: Action = {
+  id: "code.parameterInfo",
+  title: "Parameter Info",
+  run: async () => {
+    const doc = openDocument();
+    if (!doc) return void notify({ kind: "info", text: "No file is open" });
+    // A press while the popup is up closes it, as the reference's toggle does.
+    if (signatureHelpShown()) return closeSignatureHelp();
+    const shown = await showSignatureHelpAtCaret();
+    if (!shown) notify({ kind: "info", text: "No call at the caret" });
+  },
+};
+
 /** The reference's error navigation: caret to the next line holding a diagnostic. */
 function stepDiagnostic(dir: 1 | -1): Action["run"] {
   return async () => {
@@ -104,6 +126,7 @@ function stepDiagnostic(dir: 1 | -1): Action["run"] {
 const actions: Action[] = [
   quickDocumentation,
   showIntentions,
+  parameterInfo,
   { id: "view.zoomIn", title: "Zoom In", run: zoomIn },
   { id: "view.zoomOut", title: "Zoom Out", run: zoomOut },
   { id: "view.resetZoom", title: "Reset Zoom", run: resetZoom },

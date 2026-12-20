@@ -22,6 +22,7 @@ import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
 import { setPattern } from "../panels/find";
+import { setMode, showHierarchy } from "../panels/hierarchy";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
 function showWindow(id: string) {
@@ -30,6 +31,15 @@ function showWindow(id: string) {
   const anchor = window.anchor;
   active.update((a) => ({ ...a, [anchor]: id }));
   shown.update((s) => ({ ...s, [anchor]: true }));
+}
+
+/** Opens the Hierarchy window on the caret's symbol in `mode`, as the reference's `showHierarchy` does. */
+async function showHierarchyAction(next: "call" | "type") {
+  if (!openDocument()) return notifyNoFile();
+  const pos = await caretPosition();
+  setMode(next);
+  showWindow("hierarchy");
+  await showHierarchy(pos);
 }
 
 /** Next / previous bookmark, ordered as the reference's `jumpBookmark` orders them. */
@@ -99,7 +109,12 @@ const actions: Action[] = [
   {
     id: "navigate.callHierarchy",
     title: "Call Hierarchy",
-    run: () => showWindow("hierarchy"),
+    run: () => void showHierarchyAction("call"),
+  },
+  {
+    id: "navigate.typeHierarchy",
+    title: "Type Hierarchy",
+    run: () => void showHierarchyAction("type"),
   },
   {
     id: "navigate.showBookmarks",
