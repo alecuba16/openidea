@@ -86,12 +86,16 @@ command plus a when-clause:
 | VCS               | `vcs.commit`, `vcs.push`, `vcs.updateProject`                             |
 | Help / app        | `app.about`, `app.whatsNew`                                               |
 
-## Keymap: one shortcut
+## Keymap: ported, and self-pruning
 
-The reference binds 529 shortcuts across `src/platform/keymaps/`. nsh binds one (`mod+s`) in
-`App.tsx`. The dispatcher exists (`nsh/src/platform/…` keymap + `runAction`), so the work is data:
-port the default keymap for the actions that exist, and let an unbound action stay unbound rather
-than firing a dead id.
+`nsh/src/platform/keymap.ts` carries the desktop default (`src/platform/keymaps/intellij-macos.ts`)
+as data: 166 action ids over 175 keystrokes. A binding is made only when `getAction(id)` answers, so a
+shortcut for an action nobody registered is never bound, and a later lane adding that action makes its
+shortcut live with no edit to the table. Checked against the reference file rather than trusted: every
+one of the 166 ids exists in it, and 18 keystroke forms the reference uses have no nsh spelling (double
+Shift/Ctrl chords, `Alt Alt+Up`, mouse buttons, swipe) and were dropped rather than approximated. Two
+deliberate refusals: `vcs.operations` on Ctrl+V (it would break pasting) and full screen on
+Ctrl+Cmd+F (nsh refuses that keystroke).
 
 ## Dialogs and settings: absent
 
