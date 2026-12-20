@@ -18,6 +18,7 @@
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -177,6 +178,23 @@ function LineView(props: { line: Line }) {
   );
 }
 
+/*
+ * A configuration row's menu, as the reference's unit-test tree has, reduced
+ * to this panel's own start (no discovery tree or coverage launch here).
+ */
+function showConfigMenu(config: RunConfig, at: { x: number; y: number }) {
+  const busy = !!running();
+  const items: Array<ContextMenuItem<"run" | "stop">> = [
+    { value: "run", label: `Run '${config.name}'`, disabled: busy },
+    { value: "stop", label: "Stop", disabled: !busy },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "run") void start(config);
+    else void stop();
+  });
+}
+
 function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
   return (
     <View>
@@ -192,6 +210,7 @@ function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
               onPress={(e) => {
                 if (e.clickCount === 2) void start(config());
               }}
+              onContextMenu={(e) => showConfigMenu(config(), e.pagePosition)}
             >
               <Text class="text-[12px] text-fg truncate flex-1">{config().name}</Text>
               <Button

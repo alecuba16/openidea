@@ -11,7 +11,14 @@
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
 import { call, invoke } from "../platform/ipc";
-import { caretPosition, caretLine, openDocument, revealLine, showHoverAtCaret } from "../editor/EditorArea";
+import {
+  caretPosition,
+  caretLine,
+  openDocument,
+  revealLine,
+  showHoverAtCaret,
+  setOpenDocument,
+} from "../editor/EditorArea";
 import { resetZoom, zoomIn, zoomOut } from "../editor/zoom";
 import { pickOne } from "../ui/pickOne";
 
@@ -70,7 +77,7 @@ const showIntentions: Action = {
     // The server edited the backend buffer, so the editor has to re-read it.
     const fresh = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
     const { backendTextUpdated } = await import("../editor/EditorArea");
-    openDocument.set({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
+    setOpenDocument({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
     backendTextUpdated(fresh.text);
   },
 };

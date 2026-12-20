@@ -27,6 +27,17 @@ type TerminalOptions = {
 };
 type ProjectInfo = { root: string } | null;
 
+/**
+ * Where the next session spawns: the project root, or a folder another panel
+ * asked the terminal to open on (the project tree's Open in Terminal).
+ */
+const requestedCwd = signal<string | null>(null);
+
+/** Makes the next spawn (a remount or a not-yet-started one) open at `dir`. */
+export function setTerminalCwd(dir: string) {
+  requestedCwd.set(dir);
+}
+
 function TerminalPanel() {
   const failure = signal("");
   const info = signal<TerminalInfo | null>(null);
@@ -37,12 +48,20 @@ function TerminalPanel() {
   let closing = false;
 
   async function spawn() {
+    // An explicit folder wins over the project root; it is cleared after use,
+    // so the panel's next own remount goes back to the root.
+    const wanted = requestedCwd();
+    requestedCwd.set(null);
     let dir = "";
-    try {
-      dir = (await call<ProjectInfo>(invoke("project_current")))?.root ?? "";
-    } catch (e) {
-      failure.set(e instanceof Error ? e.message : String(e));
-      return;
+    if (wanted) {
+      dir = wanted;
+    } else {
+      try {
+        dir = (await call<ProjectInfo>(invoke("project_current")))?.root ?? "";
+      } catch (e) {
+        failure.set(e instanceof Error ? e.message : String(e));
+        return;
+      }
     }
     cwd.set(dir);
     const options: TerminalOptions = { cwd: dir, shell: null, args: [], env: {}, cols: 80, rows: 24 };

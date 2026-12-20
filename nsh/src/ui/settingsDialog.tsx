@@ -14,6 +14,12 @@
  * is shown read-only with a note. Those pages are the ones the reference writes
  * by hand, and they stay unported until each gets a real editor.
  *
+ * Depth beyond a flat key list, as the reference's pages have it: each nested
+ * object of a group draws as a section under its own header, and every leaf
+ * carries a Reset to Default, which is `settings_set` with JSON `null` (the
+ * backend removes the key, so the layer below answers again). No reset
+ * command exists to invent; this is the same lever the reference pulls.
+ *
  * The dialog also draws no dimmed backdrop: `nsh/base`'s Dialog has
  * `backdropClass`, but no dialog in this host renders one (an AlertDialog does
  * not either), so the frame is the only thing that says it is modal.
@@ -25,7 +31,37 @@ import { notify } from "../platform/notifications";
 
 export type SettingsScope = "global" | "project";
 
-type Group = { name: string; leaves: SettingField[]; opaque: string[] };
+type Group = { name: string; sections: Section[]; opaque: string[] };
+
+/** One section of a page, as the reference's pages lay theirs out. */
+export type Section = { name: string; leaves: SettingField[]; opaque: string[] };
+
+/**
+ * A group's sections: each nested object is a section of its own, with its
+ * leaves at dotted paths (the backend's key spelling), and the group's own
+ * scalars land under the first section so a page of flat values shows no
+ * header it does not need. Opaque values report as before, under their section.
+ */
+export function sectionsOf(node: Record<string, unknown>): Section[] {
+  const own: Section = { name: "", leaves: [], opaque: [] };
+  const out: Section[] = [own];
+  for (const [key, value] of Object.entries(node)) {
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      const sub = flatLeaves(key, value as Record<string, unknown>);
+      if (sub.leaves.length || sub.opaque.length)
+        out.push({
+          name: key,
+          leaves: sub.leaves.map((l) => ({ ...l, path: `${key}.${l.path}` })),
+          opaque: sub.opaque,
+        });
+    } else {
+      const sub = flatLeaves("", { [key]: value });
+      own.leaves.push(...sub.leaves);
+      own.opaque.push(...sub.opaque);
+    }
+  }
+  return out.filter((s) => s.name !== "" || s.leaves.length || s.opaque.length);
+}
 
 const open = signal(false);
 
@@ -110,21 +146,32 @@ const pages = computed<Group[]>(() => {
   const out: Group[] = [];
   for (const [name, value] of Object.entries(tree)) {
     if (name === "keymapOverrides" || name === "customKeymaps") continue;
-    const g =
-      typeof value === "object" && value !== null && !Array.isArray(value)
-        ? { name, ...flatLeaves(name, value as Record<string, unknown>) }
-        : { name, ...flatLeaves(name, { [name]: value }) };
-    if (!needle) out.push(g);
-    else {
-      const leaves = g.leaves.filter((l) => l.path.toLowerCase().includes(needle));
-      if (leaves.length || g.name.toLowerCase().includes(needle)) out.push({ ...g, leaves });
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      out.push({ name, sections: sectionsOf({ [name]: value }), opaque: [] });
+      continue;
     }
+    const group = { name, sections: sectionsOf(value as Record<string, unknown>), opaque: [] as string[] };
+    if (!needle) {
+      out.push(group);
+      continue;
+    }
+    // The search narrows each section's leaves; a section with nothing left is
+    // dropped, and a group whose name matches keeps everything, as the
+    // reference's Search Settings opens a matched page whole.
+    if (name.toLowerCase().includes(needle)) {
+      out.push(group);
+      continue;
+    }
+    const sections = group.sections
+      .map((s) => ({ ...s, leaves: s.leaves.filter((l) => l.path.toLowerCase().includes(needle)) }))
+      .filter((s) => s.leaves.length > 0);
+    if (sections.length) out.push({ ...group, sections });
   }
   return out;
 });
 
 const current = computed(
-  () => pages().find((g) => g.name === page()) ?? pages()[0] ?? { name: "", leaves: [], opaque: [] },
+  () => pages().find((g) => g.name === page()) ?? pages()[0] ?? { name: "", sections: [], opaque: [] },
 );
 
 const label = (path: string) =>
@@ -159,6 +206,16 @@ async function write(path: string, value: string) {
   }
 }
 
+/**
+ * Restores one leaf's default: the backend's `settings_set` removes the key
+ * when the value is JSON `null` (`SettingsStore::set`), which is the same
+ * lever the reference's per-page Reset pulls, without inventing a command.
+ */
+async function resetLeaf(path: string) {
+  await write(path, "null");
+  notify({ kind: "info", text: `${label(path)} reset to default` });
+}
+
 /** The control for one leaf's value, chosen by its type. */
 function Field(props: { leaf: SettingField; prefix: string }) {
   const path = () => (props.prefix ? `${props.prefix}.${props.leaf.path}` : props.leaf.path);
@@ -184,6 +241,13 @@ function Field(props: { leaf: SettingField; prefix: string }) {
           onSubmit={(e: { text: string }) => void write(path(), props.leaf.literal(e.text))}
         />
       </If>
+      <Button
+        accessibilityLabel={`Reset ${label(props.leaf.path)} to default`}
+        onPress={() => void resetLeaf(path())}
+        class="rounded-sm px-1"
+      >
+        <Text class="text-[11px] text-fg-secondary">Reset</Text>
+      </Button>
     </View>
   );
 }
@@ -239,17 +303,29 @@ export function SettingsDialog() {
             <Text class="text-[11px] text-destructive">{failure()}</Text>
           </If>
           <Scroll class="flex-1">
-            <View class="gap-0.5">
-              <Each of={current().leaves} key={(leaf: SettingField) => leaf.path}>
-                {(leaf: () => SettingField) => <Field leaf={leaf()} prefix={current().name} />}
-              </Each>
-              <Each of={current().opaque} key={(name: string) => name}>
-                {(name: () => string) => (
-                  <Text class="py-1 text-[11px] text-fg-secondary">
-                    {name()} — edited per page in the reference, not ported yet
-                  </Text>
+            <View class="gap-1">
+              <Each of={current().sections} key={(section: Section) => section.name}>
+                {(section: () => Section) => (
+                  <View class="gap-0.5">
+                    <If when={!!section().name}>
+                      <Text class="pt-2 pb-1 text-[11px] font-semibold text-fg-secondary">{label(section().name)}</Text>
+                    </If>
+                    <Each of={section().leaves} key={(leaf: SettingField) => leaf.path}>
+                      {(leaf: () => SettingField) => <Field leaf={leaf()} prefix={current().name} />}
+                    </Each>
+                    <Each of={section().opaque} key={(name: string) => name}>
+                      {(name: () => string) => (
+                        <Text class="py-1 text-[11px] text-fg-secondary">
+                          {name()} (edited per page in the reference, not ported yet)
+                        </Text>
+                      )}
+                    </Each>
+                  </View>
                 )}
               </Each>
+              <If when={current().sections.length === 0}>
+                <Text class="py-2 text-[11px] text-fg-secondary">No setting matches the search</Text>
+              </If>
             </View>
           </Scroll>
         </View>

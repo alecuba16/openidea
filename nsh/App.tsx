@@ -17,6 +17,7 @@ import { registerNavigateActions } from "./src/actions/navigate";
 import { registerShellMenuActions } from "./src/actions/shell";
 import { registerTaskActions } from "./src/actions/tasks";
 import { registerEditorActions2 } from "./src/actions/editor";
+import { registerEditorTabActions } from "./src/actions/editorTabs";
 import { registerDebugActions } from "./src/actions/debug";
 import { registerCodeActions } from "./src/actions/code";
 import { registerDebugExtraActions } from "./src/actions/debugExtra";
@@ -42,6 +43,7 @@ async function boot() {
     registerShellMenuActions();
     registerTaskActions();
     registerEditorActions2();
+    registerEditorTabActions();
     registerDebugActions();
     registerCodeActions();
     registerDebugExtraActions();

@@ -20,7 +20,7 @@
  */
 import { effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -223,6 +223,48 @@ function load() {
   void call(invoke<RunConfig[]>("run_configs"))
     .then((list) => configs.set(list))
     .catch(() => {});
+}
+
+const syncing = signal(false);
+let syncRequest: number | null = null;
+
+/** The reference's `maven.reload`: `build_sync`, its progress ignored (it streams a summary this port needs no live view of). */
+async function reload() {
+  if (syncing()) return;
+  const id = nextRequestId();
+  syncRequest = id;
+  syncing.set(true);
+  failure.set("");
+  try {
+    const result = await invokeStream<MavenModel | null>(
+      "build_sync",
+      { tool: "maven", request: id, offline: false, profiles: [], buildDir: null },
+      "onProgress",
+      () => {},
+    );
+    if (result.status === "error") failure.set(result.error.message);
+    else load();
+  } finally {
+    if (syncRequest === id) {
+      syncRequest = null;
+      syncing.set(false);
+    }
+  }
+}
+
+/** Expands or collapses every expandable node, as the reference's tree actions do. */
+function setAllExpanded(value: boolean) {
+  const next: Record<string, boolean> = {};
+  if (value) walkAll(roots(), (node) => (next[node.key] = true));
+  expanded.set(next);
+}
+
+function walkAll(nodes: Node[] | null, visit: (node: Node) => void) {
+  for (const node of nodes ?? []) {
+    visit(node);
+    const kids = children(node);
+    if (kids) walkAll(kids, visit);
+  }
 }
 
 function roots(): Node[] {
@@ -437,6 +479,35 @@ function MavenPanel() {
         <Text class="text-[11px] text-fg-secondary truncate flex-1">
           {running() ? running()?.name : "Double-press a phase, goal or run configuration to run it"}
         </Text>
+        {/*
+         * The reference's build toolbar, reduced to what this port can run:
+         * Reload (`build_sync`) and expand/collapse all. Profile toggles and
+         * Offline need their settings flags; Analyze Dependencies is its own view.
+         */}
+        <Button
+          accessibilityLabel="Reload Maven projects"
+          disabled={syncing() || !model()}
+          onPress={() => void reload()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">{syncing() ? "Syncing…" : "Reload"}</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Expand All"
+          disabled={!model()}
+          onPress={() => setAllExpanded(true)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Expand</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Collapse All"
+          disabled={!model()}
+          onPress={() => setAllExpanded(false)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
+        </Button>
         <If
           when={!!running()}
           else={

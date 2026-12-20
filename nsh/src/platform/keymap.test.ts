@@ -5,6 +5,7 @@ import { registerDebugActions } from "../actions/debug";
 import { registerDebugExtraActions } from "../actions/debugExtra";
 import { registerEditorSurfaceActions } from "../actions/editorSurface";
 import { registerEditorActions2 } from "../actions/editor";
+import { registerEditorTabActions } from "../actions/editorTabs";
 import { registerNavigateActions } from "../actions/navigate";
 import { registerShellMenuActions } from "../actions/shell";
 import { registerTaskActions } from "../actions/tasks";
@@ -23,6 +24,7 @@ test("every default binding either has an action or is a known gap", () => {
     registerShellMenuActions(),
     registerTaskActions(),
     registerEditorActions2(),
+    registerEditorTabActions(),
     registerCodeActions(),
     registerDebugActions(),
     registerDebugExtraActions(),
@@ -64,9 +66,7 @@ test("every default binding either has an action or is a known gap", () => {
     "debug.showExecutionPoint",
     "debug.toggleTemporaryBreakpoint",
     "editor.nextSplitter",
-    "editor.nextTab",
     "editor.prevSplitter",
-    "editor.prevTab",
     "editor.splitRight",
     "editor.toggleColumnSelection",
     "file.openProject",

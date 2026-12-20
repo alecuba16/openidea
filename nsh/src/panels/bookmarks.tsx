@@ -12,10 +12,11 @@
  * folder) bookmarks, which need project-tree and editor-tab context menus this
  * port has not built.
  */
-import { computed, effect, signal, List, Storage, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, signal, Clipboard, List, Storage, Text, View } from "nsh";
+import { AlertDialog, Button } from "nsh/base";
 import { caretLine, openDocument, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -103,6 +104,51 @@ async function remove(bookmark: Bookmark) {
   await persist(bookmarks().filter((b) => idOf(b) !== idOf(bookmark)));
 }
 
+/** Sets the description the row shows, as the reference's Rename… does. */
+async function describe(bookmark: Bookmark) {
+  const result = await AlertDialog.show({
+    title: "Rename Bookmark",
+    description: `A description for ${bookmark.path.split("/").pop() ?? bookmark.path}:${bookmark.line + 1}`,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: {
+      placeholder: "description",
+      selectTextOnFocus: true,
+      ...(bookmark.description ? { defaultValue: bookmark.description } : {}),
+    },
+  });
+  if (result.action !== "ok") return;
+  const description = result.value?.trim() ?? "";
+  const list = bookmarks();
+  const at = list.findIndex((b) => idOf(b) === idOf(bookmark));
+  if (at === -1) return;
+  await persist([...list.slice(0, at), { ...list[at]!, description: description || undefined }, ...list.slice(at + 1)]);
+}
+
+/*
+ * The row's menu, as the reference's bookmarks view has. Move to Another
+ * List is left out: this port has the default list only.
+ */
+function showBookmarkMenu(bookmark: Bookmark, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<"jump" | "rename" | "copy-path" | "delete">> = [
+    { value: "jump", label: "Jump to Source" },
+    { value: "rename", label: "Rename…" },
+    { kind: "separator" },
+    { value: "copy-path", label: "Copy Path" },
+    { kind: "separator" },
+    { value: "delete", label: "Delete Bookmark" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "jump") void openBookmark(bookmark);
+    else if (picked === "rename") void describe(bookmark);
+    else if (picked === "copy-path") void Clipboard.writeText(bookmark.path);
+    else if (picked === "delete") void remove(bookmark);
+  });
+}
+
 /** Toggles the caret's line bookmark: the Navigate menu's entry point. */
 export async function toggleAtCaret() {
   const doc = openDocument();
@@ -127,6 +173,7 @@ function RowView(props: { bookmark: Bookmark }) {
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row }}
       onPress={() => void openBookmark(props.bookmark)}
+      onContextMenu={(e) => showBookmarkMenu(props.bookmark, e.pagePosition)}
     >
       <Text class="text-[10px] text-fg-secondary" style={{ width: 12 }}>
         {props.bookmark.mnemonic ?? ""}

@@ -138,7 +138,32 @@ function TitleBar(props: { project: string; branch: string }) {
       desktop={{ windowDrag: true }}
     >
       <Text class="text-[13px] font-semibold text-fg">{props.project}</Text>
-      <Text class="text-[12px] text-fg-secondary">{props.branch}</Text>
+      {/*
+       * The main toolbar's two wireable rows, as far as the shell's action
+       * registry goes: the VCS branch widget opens the reference's
+       * `vcs.branches`, and the gear opens `file.settings`. The reference's
+       * search entry (`navigate.searchEverywhere`) and its per-widget
+       * customization stay out: neither id is registered here.
+       */}
+      <Button
+        accessibilityLabel="Version Control"
+        onPress={() => void runAction("vcs.branches")}
+        class="px-2 py-0.5 rounded-md hover:bg-bg-hover"
+      >
+        <View class="flex-row items-center gap-1">
+          <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
+          <Text class="text-[12px] text-fg-secondary">{props.branch || "Version Control"}</Text>
+        </View>
+      </Button>
+      <View class="flex-1" />
+      <Button
+        accessibilityLabel="Settings"
+        onPress={() => void runAction("file.settings")}
+        class="items-center justify-center rounded-md hover:bg-bg-hover"
+        style={{ width: metrics.titlebar - 12, height: metrics.titlebar - 12 }}
+      >
+        <Image src={iconFor("settings")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+      </Button>
     </View>
   );
 }

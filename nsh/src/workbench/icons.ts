@@ -21,6 +21,11 @@ import pythonConsole from "../../assets/icons/pythonConsole.svg";
 import pythonPackages from "../../assets/icons/pythonPackages.svg";
 import flutter_widget_preview from "../../assets/icons/flutter-widget-preview.svg";
 import flutter_property_editor from "../../assets/icons/flutter-property-editor.svg";
+import flutter_deeplinks from "../../assets/icons/flutterDeepLinks.svg";
+import flutter_devtools from "../../assets/icons/flutterDevTools.svg";
+import flutter_extensions from "../../assets/icons/flutterExtensions.svg";
+import flutter_inspector from "../../assets/icons/flutterInspector.svg";
+import graphql from "../../assets/icons/graphql.svg";
 import sbt from "../../assets/icons/sbt.svg";
 import unityProject from "../../assets/icons/unityProject.svg";
 import usages from "../../assets/icons/usages.svg";
@@ -169,6 +174,11 @@ const icons: Record<string, ImageAsset> = {
   pythonPackages,
   "flutter-widget-preview": flutter_widget_preview,
   "flutter-property-editor": flutter_property_editor,
+  "flutter-deep-links": flutter_deeplinks,
+  "flutter-devtools": flutter_devtools,
+  "flutter-devtools-extensions": flutter_extensions,
+  "flutter-inspector": flutter_inspector,
+  graphql,
   sbt,
   services,
   structure,

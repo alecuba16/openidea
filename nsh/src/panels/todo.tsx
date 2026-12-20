@@ -159,6 +159,14 @@ async function switchScope(next: "project" | "file") {
   await scan();
 }
 
+/** The files whose rows the user collapsed; the list starts fully expanded. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+
+/** Collapses or expands every file group, as the reference's toolbar does. */
+export function setAllCollapsed(value: boolean) {
+  collapsed.set(value ? new Set(files().map((f) => f.path)) : new Set());
+}
+
 function stop() {
   if (request === null) return;
   const id = request;
@@ -181,10 +189,14 @@ function StatusLine() {
 
 type Row = { kind: "file"; file: FileTodos } | { kind: "item"; file: FileTodos; item: TodoItem; index: number };
 
-/** Rows in display order: each file header followed by its items. */
+/** Rows in display order: each expanded file header followed by its items, then the collapsed count. */
 const rows = computed(() => {
   const out: Row[] = [];
   for (const file of files()) {
+    if (collapsed().has(file.path)) {
+      out.push({ kind: "file", file });
+      continue;
+    }
     out.push({ kind: "file", file });
     file.items.forEach((item, index) => out.push({ kind: "item", file, item, index }));
   }
@@ -194,12 +206,20 @@ const rows = computed(() => {
 function RowView(props: { row: Row }) {
   const { row } = props;
   if (row.kind === "file") {
+    const isCollapsed = () => collapsed().has(row.file.path);
     return (
       <View
         class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
         style={{ height: metrics.row }}
-        onPress={() => void openFile(row.file.path)}
+        onPress={() => {
+          if (isCollapsed()) collapsed.update((s) => new Set([...s].filter((p) => p !== row.file.path)));
+          else collapsed.update((s) => new Set([...s, row.file.path]));
+          void openFile(row.file.path);
+        }}
       >
+        <Text class="text-[10px] text-fg-secondary" style={{ width: 10 }}>
+          {isCollapsed() ? "›" : "⌄"}
+        </Text>
         <Text class="text-[12px] font-medium text-fg truncate">{row.file.relPath}</Text>
         <Text class="text-[11px] text-fg-secondary">{String(row.file.items.length)}</Text>
       </View>
@@ -269,6 +289,25 @@ function TodoPanel() {
           <Text class="text-[11px] text-fg">Current File</Text>
         </Button>
         <View class="flex-1" />
+        {/* The reference's TODO actions, minus its filter menu (that popup is a
+            surface this port has not built) and its prev/next occurrence buttons
+            (no action registered for them). */}
+        <Button
+          accessibilityLabel="Expand All"
+          disabled={files().length === 0}
+          onPress={() => setAllCollapsed(false)}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Expand</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Collapse All"
+          disabled={files().length === 0}
+          onPress={() => setAllCollapsed(true)}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
+        </Button>
         <Button accessibilityLabel="Scan" onPress={() => void scan()} class="px-2 py-1 rounded-md bg-accent">
           <Text class="text-[11px] text-fg-on-accent">Scan</Text>
         </Button>

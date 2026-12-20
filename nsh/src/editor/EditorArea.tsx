@@ -1,38 +1,41 @@
 /**
- * The editor surface: one open document, rendered by nsh's native `Editor`.
+ * The editor surface: the ordered open documents and the focused one, rendered
+ * by nsh's native `Editor`, as the desktop app's `model/tabs.ts` keeps them.
  *
- * The document comes from the backend (`doc_open` / `doc_save`), so the buffer
- * stays authoritative there and this view is a client of it, as the desktop
- * app's CodeMirror editor is. Only the visible text is held here.
+ * The documents come from the backend (`doc_open` / `doc_save`), so buffers
+ * stay authoritative there and this view is a client of them, as the desktop
+ * app's CodeMirror editor is. Only the visible text is held here. One native
+ * `Editor` renders the focused document; a tab per document sits above it,
+ * with the reference's `Tabs.tsx` gestures this shell's primitives cover
+ * (press to focus, close button, middle-click close, wheel-scrolling strip).
+ * No primitive here can list the tabs that overflow the strip, so the
+ * reference's overflow dropdown is not ported; the strip scrolls instead.
  */
-import { Editor, type EditorRef } from "nsh/base";
-import { cleanup, effect, Overlay, signal, Text, View, type Bounds } from "nsh";
+import { AlertDialog, Editor, type EditorRef } from "nsh/base";
+import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds } from "nsh";
+import { Image, token } from "nsh";
 import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
 import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { completions, definitionTarget, fileDiagnostics, hoverText, resendDiagnostics, watchDiagnostics } from "./lsp";
 import { editorFontSize } from "./zoom";
+import { fileIconFor, iconFor } from "../workbench/icons";
+import { showContextMenu } from "../ui/contextMenu";
+import { getAction } from "../platform/actions";
+import { appendAndFocus, closeAt, focusedIndex, focusTab, indexOfPath, openDocuments, type DocumentInfo } from "./tabs";
 
-type DocumentInfo = {
-  /** The backend's handle for this buffer; every later call names it, not the path. */
-  id: number;
-  path: string;
-  text: string;
-  version: number;
-  language: string;
-  dirty: boolean;
-  readOnly: boolean;
-};
+export { focusTab };
 
-/** The document shown in the editor area, or null when none is open. */
-export const openDocument = signal<DocumentInfo | null>(null);
+/** The focused document, or null when none is open; the callers' name for it. */
+export const openDocument = computed<DocumentInfo | null>(() => openDocuments()[focusedIndex()] ?? null);
+
 /**
- * The text the backend holds for the open document. `openDocument().text` is the
- * editor's value and runs ahead of it while the user types, so an edit has to be
- * diffed against this, never against itself.
+ * The text the backend holds for the focused document. `openDocument().text` is
+ * the editor's value and runs ahead of it while the user types, so an edit has
+ * to be diffed against this, never against itself.
  */
 let backendText = "";
-/** The title bar's tab text. */
+/** The loading or error line under an empty editor area. */
 const status = signal("");
 
 /** The editor's ref, used to reveal a position when a panel opens a file. */
@@ -66,6 +69,11 @@ export function editorRef(): EditorRef | null {
   return editor();
 }
 
+/** Replaces one open document, for callers that hold `doc` and update it in place. */
+export function setOpenDocument(doc: DocumentInfo) {
+  openDocuments.update((docs) => docs.map((d) => (d.id === doc.id ? doc : d)));
+}
+
 /**
  * Updates the backend's authoritative text after an edit this module made on
  * its behalf, so the next save diffs against what the backend holds.
@@ -75,6 +83,22 @@ export function backendTextUpdated(text: string) {
 }
 
 /** Scrolls the open document to `line` (0-based) and puts the caret there. */
+export function revealLine(line: number) {
+  editor()?.goToLine(line);
+}
+
+/** The caret, 0-based line and column, or the top-left of the buffer with no selection. */
+export async function caretPosition(): Promise<{ line: number; col: number }> {
+  const selections = await editor()?.selections();
+  const primary = selections?.[selections.length - 1];
+  return { line: primary?.head.line ?? 0, col: primary?.head.column ?? 0 };
+}
+
+/** The line the caret is on, 0-based. */
+export async function caretLine(): Promise<number> {
+  return (await caretPosition()).line;
+}
+
 /**
  * Shows the same popup the pointer's hover uses, for the symbol at the caret:
  * what the reference's Quick Documentation key does.
@@ -99,42 +123,58 @@ export async function showHoverAtCaret(): Promise<boolean> {
   return true;
 }
 
-export function revealLine(line: number) {
-  editor()?.goToLine(line);
+/** The focused tab's index, for the actions that walk the strip. */
+export function focusedTabIndex(): number {
+  return focusedIndex();
 }
 
-/** The caret, 0-based line and column, or the top-left of the buffer with no selection. */
-export async function caretPosition(): Promise<{ line: number; col: number }> {
-  const selections = await editor()?.selections();
-  const primary = selections?.[selections.length - 1];
-  return { line: primary?.head.line ?? 0, col: primary?.head.column ?? 0 };
+/** How many tabs are open, for the actions that walk the strip. */
+export function openTabCount(): number {
+  return openDocuments().length;
 }
 
-/** The line the caret is on, 0-based. */
-export async function caretLine(): Promise<number> {
-  return (await caretPosition()).line;
+/**
+ * Drops a tab without asking: the caller has already settled the buffer's
+ * edits. Focus follows the reference's `removeTabs` with its MRU collapsed to
+ * a list: the tab after the closed one, else the one before it, else none.
+ */
+export function closeTabAt(index: number): DocumentInfo | null {
+  const closed = closeAt(index);
+  if (closed) backendText = openDocuments()[focusedIndex()]?.text ?? "";
+  return closed;
 }
 
+/**
+ * Closes the focused tab without asking, as the old single-document
+ * `closeFile` did; the dirty guard below sits in front of the callers that
+ * can drop edits, and the actions use it.
+ */
+export function closeFile() {
+  closeTabAt(focusedIndex());
+}
+
+/**
+ * Opens `path`, reusing its tab when it is already open, as the reference's
+ * `openInput` dedupes by input: a repeated open only focuses, so the buffer
+ * keeps its edits and its backend handle. A new tab lands at the end, focused.
+ */
 export async function openFile(path: string) {
+  const open = indexOfPath(path);
+  if (open !== -1) return focusTab(open);
   status.set("opening");
   try {
     const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
+    appendAndFocus(doc);
     backendText = doc.text;
-    openDocument.set(doc);
     status.set("");
   } catch (e) {
     status.set(e instanceof Error ? e.message : String(e));
   }
 }
 
-export function closeFile() {
-  openDocument.set(null);
-  backendText = "";
-}
-
 /**
- * Saves the open buffer, storing `text` first when the editor holds edits the
- * backend has not seen.
+ * Saves the focused buffer, storing `text` first when the editor holds edits
+ * the backend has not seen.
  *
  * `doc_edit` takes a `ChangeSet` in character offsets (UTF-16, as the protocol
  * counts everywhere) plus the version it applies to, and the backend rejects a
@@ -160,24 +200,180 @@ export async function saveFile(text: string) {
     }
     await call(invoke<number>("doc_save", { doc: doc.id }));
     const saved = openDocument();
-    if (saved) openDocument.set({ ...saved, text, version, dirty: false });
+    if (saved && saved.id === doc.id) setOpenDocument({ ...saved, text, version, dirty: false });
   } catch (e) {
     status.set(e instanceof Error ? e.message : String(e));
   }
 }
 
-const title = () => {
-  const path = openDocument()?.path;
-  return path ? (path.split("/").pop() ?? path) : "";
-};
+/**
+ * Closes tab `index`, asking about unsaved edits first, as the reference's
+ * `removeGuarded` asks for each document losing its last tab. Save uses
+ * `saveFile`, which needs the focused tab, so a dirty unfocused tab is focused
+ * before its save runs. Resolves with the closed document, for the caller that
+ * releases its backend buffer, or null when the close did not happen.
+ */
+export async function closeTabGuarded(index: number): Promise<DocumentInfo | null> {
+  const doc = openDocuments()[index];
+  if (!doc) return null;
+  if (doc.dirty) {
+    focusTab(index);
+    const result = await AlertDialog.show({
+      title: "Unsaved Changes",
+      description: `${tabTitle(doc.path)} has unsaved changes. Save before closing?`,
+      actions: [
+        { id: "discard", label: "Discard", role: "destructive" },
+        { id: "save", label: "Save", role: "default" },
+        { id: "cancel", label: "Cancel", role: "cancel" },
+      ],
+    });
+    if (result.action === "cancel" || !result.action) return null;
+    if (result.action === "save") await saveFile(doc.text);
+  }
+  return closeTabAt(index);
+}
 
+/** The focused tab, guarded against unsaved edits; for the menu's Close Tab. */
+export async function closeFocusedTab(): Promise<DocumentInfo | null> {
+  return closeTabGuarded(focusedIndex());
+}
+
+/**
+ * Closes every tab but `index`, asking about each dirty one as `closeTabGuarded`
+ * does; a Cancel stops with the rest untouched, as the reference's close keeps
+ * what an earlier refusal left. Resolves with what it closed.
+ */
+export async function closeOtherTabsGuarded(index: number): Promise<DocumentInfo[]> {
+  const keep = openDocuments()[index];
+  if (!keep) return [];
+  return closeOthersUpTo(keep, []);
+}
+
+/** Closes the rest one at a time, because a Cancel stops the ones after it. */
+async function closeOthersUpTo(keep: DocumentInfo, closed: DocumentInfo[]): Promise<DocumentInfo[]> {
+  const doc = openDocuments().find((d) => d.id !== keep.id);
+  if (!doc) {
+    focusTab(
+      Math.max(
+        openDocuments().findIndex((d) => d.id === keep.id),
+        0,
+      ),
+    );
+    return closed;
+  }
+  const gone = await closeTabGuarded(openDocuments().findIndex((d) => d.id === doc.id));
+  if (!gone) return closed;
+  return closeOthersUpTo(keep, [...closed, gone]);
+}
+
+/**
+ * Closes every tab, asking about each dirty one as `closeTabGuarded` does;
+ * a Cancel stops the close with the rest untouched. Resolves with what it
+ * closed, for the caller that releases the backend buffers.
+ */
+export async function closeAllTabsGuarded(): Promise<DocumentInfo[]> {
+  return closeAllUpTo([]);
+}
+
+/** Closes the first tab again and again, because a Cancel stops the ones after it. */
+async function closeAllUpTo(closed: DocumentInfo[]): Promise<DocumentInfo[]> {
+  if (!openDocuments()[0]) return closed;
+  const gone = await closeTabGuarded(0);
+  if (!gone) return closed;
+  return closeAllUpTo([...closed, gone]);
+}
+
+/** Releases the backend buffers of the documents a close took, as the desktop's close does. */
+export async function release(closed: DocumentInfo[]) {
+  await Promise.all(closed.map((doc) => call(invoke("doc_close", { doc: doc.id })).catch(() => {})));
+}
+
+/** One tab's file name, as the reference's tab titles read. */
+function tabTitle(path: string) {
+  return path.split("/").pop() ?? path;
+}
+
+/**
+ * One tab: file icon, file name, the modified dot while the buffer holds
+ * unsaved edits, a close button and middle-click close, as the reference's
+ * `Tabs.tsx` draws them. The close button is a sibling, not a child: a press
+ * has no `stopPropagation` here, so the button must not sit inside the view
+ * that focuses the tab.
+ */
+function Tab(props: { index: number }) {
+  const doc = () => openDocuments()[props.index];
+  const focused = () => focusedIndex() === props.index;
+  const name = () => tabTitle(doc()?.path ?? "");
+  return (
+    <View class="flex-row items-center gap-1 shrink-0">
+      <View
+        class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
+        style={{ height: metrics.tabStrip - 6 }}
+        role="tab"
+        accessibilityLabel={doc()?.path}
+        accessibilityState={{ selected: focused() }}
+        onPress={() => focusTab(props.index)}
+        onAuxClick={(e) => {
+          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+        }}
+        onContextMenu={(e) => void tabMenu(props.index, e.pagePosition)}
+      >
+        <Image src={fileIconFor(name())} style={{ width: 14, height: 14 }} />
+        <Text class="text-[12px] text-fg-secondary selected:text-fg">{name()}</Text>
+        <If when={doc()?.dirty}>
+          <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
+        </If>
+      </View>
+      <View
+        class="items-center justify-center rounded-sm hover:bg-bg-hover"
+        role="button"
+        accessibilityLabel={`Close ${name()}`}
+        style={{ width: 16, height: 16 }}
+        onPress={() => void closeTabGuarded(props.index).then((doc) => doc && void release([doc]))}
+        onAuxClick={(e) => {
+          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+        }}
+      >
+        <Image src={iconFor("close")} style={{ width: 11, height: 11, tintColor: token("fg-icon") }} />
+      </View>
+    </View>
+  );
+}
+
+/** The tab's context menu, as the reference's `contextMenus.ts` builds from the tab. */
+function tabMenu(index: number, at: { x: number; y: number }) {
+  const ids = ["editor.closeTab", "editor.closeOtherTabs", "editor.closeAllTabs"] as const;
+  return showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: ids.map((id) => ({ value: id, label: getAction(id)?.title ?? id })),
+  }).then(async (picked) => {
+    if (!picked) return;
+    const closed =
+      picked === "editor.closeTab"
+        ? [await closeTabGuarded(index)].filter((doc): doc is DocumentInfo => !!doc)
+        : picked === "editor.closeOtherTabs"
+          ? await closeOtherTabsGuarded(index)
+          : await closeAllTabsGuarded();
+    await release(closed);
+  });
+}
+
+/**
+ * The tab strip: every open document as a tab, horizontally scrollable so many
+ * tabs clip instead of squeezing the editor below. The wheel scrolls it, as
+ * the reference's strip scrolls its own.
+ */
 function TabStrip() {
   return (
-    <View class="flex-row items-center gap-2 px-2 bg-background" style={{ height: metrics.tabStrip }}>
-      <Text class="text-[12px] text-fg">{title()}</Text>
-      <If when={openDocument()?.dirty}>
-        <Text class="text-[11px] text-fg-secondary">modified</Text>
-      </If>
+    <View class="bg-background" style={{ height: metrics.tabStrip }}>
+      <Scroll class="flex-1" horizontal bounces={false} style={{ height: metrics.tabStrip }}>
+        <View class="flex-row items-center gap-1 px-1 py-1">
+          <Each of={openDocuments()} key={(doc) => doc.id}>
+            {(_, index) => <Tab index={index()} />}
+          </Each>
+        </View>
+      </Scroll>
     </View>
   );
 }
@@ -216,7 +412,7 @@ export function EditorArea() {
               completion
               onChange={(e) => {
                 const current = doc();
-                if (current) openDocument.set({ ...current, text: e.value, dirty: true });
+                if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
               }}
               onSelectionChange={(e) => {
                 // The status bar's position widget reads this; the editor is the

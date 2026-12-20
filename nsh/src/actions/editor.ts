@@ -9,9 +9,12 @@
  * fake.
  *
  * Left unregistered, because nothing real can run them here:
- * `editor.closeAllTabs` / `closeOtherTabs` / `nextTab` / `prevTab` /
- * `reopenClosedTab` / `pinTab` (one editor buffer, so no tab list to order,
- * close, reopen or pin), `editor.splitRight` / `splitDown` / `unsplit` /
+ * `editor.reopenClosedTab` / `pinTab` (no closed-tab history or pin state in
+ * this port's tab list), `editor.closeUnmodifiedTabs` / `closeAllButPinned` /
+ * `closeTabsToLeft` / `closeTabsToRight` / `closeReadOnlyTabs` (the same
+ * variants with no surface the strip's menu has), `editor.goToTab1`…
+ * `goToTab10` / `goToLastTab` (the strip has no numbers and no picker for
+ * them), `editor.splitRight` / `splitDown` / `unsplit` /
  * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
  * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
  * `openInOppositeGroup` (one editor group, so no split to make, walk or
@@ -21,6 +24,10 @@
  * `toggleLocalIndentGuides` / `toggleLocalLineNumbers` /
  * `toggleLocalWhitespaces` / `toggleSoftWrap` / `toggleRenderedDocs` (line
  * numbers are all it draws, set on its mount, not per view).
+ *
+ * The tab ids themselves live in `editorTabs.ts`: this module's one buffer
+ * became the document list, so closing, walking and focusing tabs is a
+ * different surface from the menu entries here.
  */
 import { effect, windowSize, Clipboard } from "nsh";
 import { registerActions, type Action } from "../platform/actions";
@@ -260,18 +267,18 @@ const actions: Action[] = [
   },
   {
     id: "editor.closeTab",
-    title: "Close",
-    // The buffer is the only tab; closing it is what `closeFile` does, and the
-    // backend's buffer goes with `doc_close`, as the desktop's close does.
+    title: "Close Tab",
+    // The focused tab, guarded against unsaved edits, then released on the
+    // backend with `doc_close`, as the desktop's close does.
     run: async () => {
       const doc = openDocument();
       if (!doc) {
         notify({ kind: "info", text: "No file is open" });
         return;
       }
-      const { closeFile } = await import("../editor/EditorArea");
-      closeFile();
-      await call(invoke("doc_close", { doc: doc.id }));
+      const { closeFocusedTab } = await import("../editor/EditorArea");
+      const closed = await closeFocusedTab();
+      if (closed) await call(invoke("doc_close", { doc: closed.id }));
     },
   },
   {

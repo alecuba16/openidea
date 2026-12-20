@@ -9,9 +9,10 @@
  * It follows the editor's document rather than a path of its own, which is what
  * the reference does: the window always describes what the user is looking at.
  */
-import { effect, signal, computed, List, Text, View } from "nsh";
+import { effect, signal, computed, Clipboard, List, Text, View } from "nsh";
 import { call, invoke } from "../platform/ipc";
 import { openDocument, revealLine } from "../editor/EditorArea";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -92,6 +93,24 @@ async function load() {
   }
 }
 
+/*
+ * The reference's structure view has no row menu of its own; this one keeps
+ * to the panel's own navigation, so a right click reaches the same place a
+ * press does.
+ */
+function showSymbolMenu(row: Row, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<"reveal" | "copy-name">> = [
+    { value: "reveal", label: "Jump to Source" },
+    { kind: "separator" },
+    { value: "copy-name", label: "Copy Symbol Name" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "reveal") revealLine(row.item.selection_range.start.line);
+    else void Clipboard.writeText(row.item.name);
+  });
+}
+
 function RowView(props: { row: Row }) {
   const hasChildren = () => props.row.item.children.length > 0;
   const open = () => !collapsed().has(props.row.id);
@@ -100,6 +119,7 @@ function RowView(props: { row: Row }) {
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row, paddingLeft: 4 + props.row.depth * 12 }}
       onPress={() => revealLine(props.row.item.selection_range.start.line)}
+      onContextMenu={(e) => showSymbolMenu(props.row, e.pagePosition)}
     >
       <View
         role={hasChildren() ? "button" : undefined}

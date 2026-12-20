@@ -131,6 +131,20 @@ function selectedBranch(): string | null {
   return choice === DEFAULT_BRANCH ? null : choice;
 }
 
+/** The endpoint branch argument, as the reference's `runsEndpoint` builds it. */
+async function runsBranch(): Promise<string | null> {
+  const choice = branchChoice();
+  if (choice !== DEFAULT_BRANCH) return selectedBranch();
+  if (!branchOnly()) return null;
+  // The current branch, the reference's `info.head` from `vcs_branch_info`.
+  try {
+    const info = await call(invoke<{ head: string | null }>("vcs_branch_info", { repo: null }));
+    return info.head;
+  } catch {
+    return null;
+  }
+}
+
 async function checkAvailability() {
   try {
     availability.set(await call(invoke<GhAvailability>("gh_availability", { repo: null })));
@@ -146,7 +160,7 @@ async function refreshRuns() {
   loadingRuns.set(true);
   failure.set("");
   try {
-    const b = selectedBranch();
+    const b = await runsBranch();
     const q = b ? `&branch=${encodeURIComponent(b)}` : "";
     const r = await rest<{ total_count: number; workflow_runs: WorkflowRun[] }>(
       "GET",
@@ -265,6 +279,8 @@ function logLines(text: string): string[] {
 
 const rerunning = signal(false);
 const rerunNote = signal("");
+/** The reference's branch-only filter, on by default as its store has it. */
+const branchOnly = signal(true);
 
 /** Re-runs all jobs of the selected run (`rerun`); needs a WRITE token, so its failure is shown. */
 async function rerunRun() {
@@ -275,6 +291,23 @@ async function rerunRun() {
   try {
     await rest<unknown>("POST", `${repoPath()}/actions/runs/${run.id}/rerun`);
     rerunNote.set(`Re-run of #${run.run_number} requested`);
+    await refreshRuns();
+  } catch (e) {
+    rerunNote.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    rerunning.set(false);
+  }
+}
+
+/** Re-runs only the failed jobs, the reference's `github.actions.rerunFailedJobs`. */
+async function rerunFailed() {
+  const run = selectedRun();
+  if (!run || isActive(run) || rerunning()) return;
+  rerunning.set(true);
+  rerunNote.set("");
+  try {
+    await rest<unknown>("POST", `${repoPath()}/actions/runs/${run.id}/rerun-failed-jobs`);
+    rerunNote.set(`Re-run of #${run.run_number}'s failed jobs requested`);
     await refreshRuns();
   } catch (e) {
     rerunNote.set(e instanceof Error ? e.message : String(e));
@@ -494,6 +527,31 @@ function GithubActionsPanel() {
           class="px-2 rounded-md hover:bg-bg-hover"
         >
           <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+        </Button>
+        {/*
+         * The reference's toolbar toggles: Current Branch Only and Re-run
+         * Failed Jobs. Per-job re-run and Open in Browser stay out: the
+         * reference runs them as actions on ids this shell registers nowhere.
+         */}
+        <Button
+          accessibilityLabel="Current Branch Only"
+          selected={branchOnly()}
+          disabled={!ready()}
+          onPress={() => {
+            branchOnly.set(!branchOnly());
+            void refreshRuns();
+          }}
+          class="px-2 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        >
+          <Text class="text-[11px] text-fg-secondary">This branch</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Re-run failed jobs of the selected run"
+          disabled={!selectedRun() || (selectedRun() !== null && isActive(selectedRun()!)) || rerunning()}
+          onPress={() => void rerunFailed()}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Re-run failed</Text>
         </Button>
         <Button
           accessibilityLabel="Re-run all jobs of the selected run"

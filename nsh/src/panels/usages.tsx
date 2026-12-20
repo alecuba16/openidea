@@ -13,9 +13,10 @@
  * locations, not their content) and the reference's search options (include
  * declaration, scope, libraries).
  */
-import { effect, signal, List, Text, View } from "nsh";
+import { effect, signal, Clipboard, List, Text, View } from "nsh";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -143,6 +144,24 @@ function Summary() {
   return <Text class="text-[11px] text-fg-secondary truncate">{text()}</Text>;
 }
 
+/*
+ * The row's menu, as the reference's usages view has. Exclude is left out:
+ * this port keeps no excluded-usage marks to toggle.
+ */
+function showUsageMenu(row: Row, at: { x: number; y: number }) {
+  const jump = row.kind === "file" ? () => void openFile(row.path) : () => void openUsage(row);
+  const items: Array<ContextMenuItem<"jump" | "copy-path">> = [
+    { value: "jump", label: "Jump to Source" },
+    { kind: "separator" },
+    { value: "copy-path", label: "Copy Path" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "jump") jump();
+    else void Clipboard.writeText(row.path);
+  });
+}
+
 function RowView(props: { row: Row }) {
   if (props.row.kind === "file") {
     return (
@@ -150,6 +169,7 @@ function RowView(props: { row: Row }) {
         class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
         style={{ height: metrics.row }}
         onPress={() => void openFile(props.row.path)}
+        onContextMenu={(e) => showUsageMenu(props.row, e.pagePosition)}
       >
         <Text class="text-[12px] font-medium text-fg truncate">{fileName(props.row.path)}</Text>
         <Text class="text-[11px] text-fg-secondary">{String(props.row.count)}</Text>
@@ -162,6 +182,7 @@ function RowView(props: { row: Row }) {
       class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row, paddingLeft: 20 }}
       onPress={() => props.row.kind === "usage" && void openUsage(props.row)}
+      onContextMenu={(e) => showUsageMenu(props.row, e.pagePosition)}
     >
       <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
         {`${at.line + 1}:${at.col + 1}`}

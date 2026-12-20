@@ -11,10 +11,11 @@
  * mask fields and the search context filter. Each one is a UI this port has not
  * built, and no part of them is simulated here.
  */
-import { cleanup, effect, signal, Text, View, List, type Signal } from "nsh";
+import { cleanup, effect, signal, Clipboard, Text, View, List, type Signal } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -142,6 +143,26 @@ function StatusLine() {
   return <Text class="text-[11px] text-fg-secondary">{text()}</Text>;
 }
 
+/*
+ * The reference's result-row menu (Exclude / Include, Replace Selected, Export
+ * to Text File) needs the marks, replace mode and export this port has not
+ * built, so its rows keep only what the panel can genuinely do.
+ */
+function showResultMenu(row: Row, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<"jump" | "copy-path" | "copy-line">> = [
+    { value: "jump", label: "Jump to Source" },
+    { kind: "separator" },
+    { value: "copy-path", label: "Copy Path" },
+    { value: "copy-line", label: "Copy Line Text", disabled: row.kind !== "line" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "jump") void openFile(row.path);
+    else if (picked === "copy-path") void Clipboard.writeText(row.path);
+    else if (picked === "copy-line" && row.kind === "line") void Clipboard.writeText(row.match.text);
+  });
+}
+
 function ResultRow(props: { row: Row }) {
   if (props.row.kind === "file") {
     return (
@@ -149,6 +170,7 @@ function ResultRow(props: { row: Row }) {
         class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
         style={{ height: metrics.row }}
         onPress={() => void openFile(props.row.path)}
+        onContextMenu={(e) => showResultMenu(props.row, e.pagePosition)}
       >
         <Text class="text-[12px] font-medium text-fg truncate">{props.row.relPath}</Text>
         <Text class="text-[11px] text-fg-secondary">{String(props.row.count)}</Text>
@@ -161,6 +183,7 @@ function ResultRow(props: { row: Row }) {
       class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row, paddingLeft: 20 }}
       onPress={() => void openFile(props.row.path)}
+      onContextMenu={(e) => showResultMenu(props.row, e.pagePosition)}
     >
       <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
         {String(match.line + 1)}

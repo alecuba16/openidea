@@ -20,7 +20,7 @@
  */
 import { effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -226,6 +226,48 @@ function load() {
     .catch(() => {});
 }
 
+const syncing = signal(false);
+let syncRequest: number | null = null;
+
+/** The reference's `gradle.reload`: `build_sync`, its progress ignored (it streams a summary this port needs no live view of). */
+async function reload() {
+  if (syncing()) return;
+  const id = nextRequestId();
+  syncRequest = id;
+  syncing.set(true);
+  failure.set("");
+  try {
+    const result = await invokeStream<GradleModel[] | null>(
+      "build_sync",
+      { tool: "gradle", request: id, offline: false, profiles: [], buildDir: null },
+      "onProgress",
+      () => {},
+    );
+    if (result.status === "error") failure.set(result.error.message);
+    else load();
+  } finally {
+    if (syncRequest === id) {
+      syncRequest = null;
+      syncing.set(false);
+    }
+  }
+}
+
+/** Expands or collapses every expandable node, as the reference's tree actions do. */
+function setAllExpanded(value: boolean) {
+  const next: Record<string, boolean> = {};
+  if (value) walkAll(roots(), (node) => (next[node.key] = true));
+  expanded.set(next);
+}
+
+function walkAll(nodes: Node[] | null, visit: (node: Node) => void) {
+  for (const node of nodes ?? []) {
+    visit(node);
+    const kids = children(node);
+    if (kids) walkAll(kids, visit);
+  }
+}
+
 function roots(): Node[] {
   return builds().flatMap((build) => {
     const root = build.projects.find((p) => p.path === ":") ?? build.projects[0];
@@ -398,6 +440,35 @@ function GradlePanel() {
         <Text class="text-[11px] text-fg-secondary truncate flex-1">
           {running() ? running()?.name : "Double-press a task or run configuration to run it"}
         </Text>
+        {/*
+         * The reference's build toolbar, reduced to what this port can run:
+         * Reload (`build_sync`) and expand/collapse all. Offline and Skip
+         * Tests need their settings flags; Analyze Dependencies is its own view.
+         */}
+        <Button
+          accessibilityLabel="Reload Gradle projects"
+          disabled={syncing() || !builds().length}
+          onPress={() => void reload()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">{syncing() ? "Syncing…" : "Reload"}</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Expand All"
+          disabled={!builds().length}
+          onPress={() => setAllExpanded(true)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Expand</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Collapse All"
+          disabled={!builds().length}
+          onPress={() => setAllExpanded(false)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
+        </Button>
         <If
           when={!!running()}
           else={

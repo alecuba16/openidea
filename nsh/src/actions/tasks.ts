@@ -49,7 +49,7 @@ import { registerActions } from "../platform/actions";
 import { pickOne } from "../ui/pickOne";
 import { call, invoke, invokeStream, nextRequestId, IpcError } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { caretPosition, openDocument, openFile } from "../editor/EditorArea";
+import { caretPosition, openDocument, openFile, setOpenDocument } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
@@ -160,7 +160,7 @@ async function refreshDocument(): Promise<void> {
   if (!doc) return;
   const fresh = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
   const { backendTextUpdated } = await import("../editor/EditorArea");
-  openDocument.set({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
+  setOpenDocument({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
   backendTextUpdated(fresh.text);
 }
 
@@ -206,7 +206,7 @@ async function reformat(): Promise<void> {
       }),
     );
     const saved = openDocument();
-    if (saved) openDocument.set({ ...saved, text: after, dirty: true });
+    if (saved) setOpenDocument({ ...saved, text: after, dirty: true });
     backendTextUpdated(after);
   }
 }
@@ -526,7 +526,7 @@ export function registerTaskActions(): () => void {
             }),
           );
           const saved = openDocument();
-          if (saved) openDocument.set({ ...saved, text: after, dirty: true });
+          if (saved) setOpenDocument({ ...saved, text: after, dirty: true });
           backendTextUpdated(after);
         })();
       },
@@ -636,7 +636,7 @@ export function registerTaskActions(): () => void {
             changes: { changes: [{ from: 0, to: 0, insert: text }] },
           }),
         );
-        openDocument.set({ ...doc, text, version, dirty: true });
+        setOpenDocument({ ...doc, text, version, dirty: true });
         backendTextUpdated(text);
       },
     },

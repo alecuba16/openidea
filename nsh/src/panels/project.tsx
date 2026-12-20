@@ -9,10 +9,14 @@
  * shell's interactions differ from `Tree`'s: a single press on a file opens it,
  * and only a double press on a directory expands it.
  */
-import { effect, signal, Text, View, List, Image, token } from "nsh";
+import { effect, signal, Text, View, List, Image, token, Clipboard } from "nsh";
+import { AlertDialog } from "nsh/base";
 import type { Panel } from "./types";
 import { call, invoke } from "../platform/ipc";
+import { notify } from "../platform/notifications";
 import { openFile } from "../editor/EditorArea";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import { fileIconFor, folderIcon } from "../workbench/icons";
 
@@ -107,6 +111,148 @@ function toggle(path: string) {
   if (open) void load(path);
 }
 
+/** Where a new entry is created and where Rename starts: the row's own folder. */
+function folderOf(entry: FileEntry): string {
+  if (isDir(entry)) return entry.path;
+  const root = projectRoot();
+  if (root && entry.path === root) return root;
+  return entry.path.split("/").slice(0, -1).join("/") || "/";
+}
+
+/** Sibling name for a `New…` pick: the folder plus what the user typed. */
+export function childPath(dir: string, name: string): string {
+  return `${dir.replace(/\/$/, "")}/${name}`;
+}
+
+/** Asks for a name and creates the file; the tree reloads its folder when it lands. */
+async function createFile(dir: string) {
+  const name = await askName("New File", "file name");
+  if (!name) return;
+  try {
+    await call(invoke("fs_create_file", { path: childPath(dir, name) }));
+    reload(dir);
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+  }
+}
+
+/** Asks for a name and creates the folder, then expands it. */
+async function createDir(dir: string) {
+  const name = await askName("New Folder", "folder name");
+  if (!name) return;
+  try {
+    const made = childPath(dir, name);
+    await call(invoke("fs_create_dir", { path: made }));
+    reload(dir);
+    expanded.update((e) => ({ ...e, [made]: true }));
+    void load(made);
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+  }
+}
+
+/** Asks for the new name and moves the entry, then reloads the folders both sides of it. */
+async function renameEntry(entry: FileEntry) {
+  const name = await askName("Rename", "new name", entry.name);
+  if (!name || name === entry.name) return;
+  const dir = folderOf(entry);
+  try {
+    await call(invoke("fs_rename", { from: entry.path, to: childPath(dir, name) }));
+    reload(dir);
+    selected.set(childPath(dir, name));
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+  }
+}
+
+/** Asks the confirmation the reference's dialog asks, then deletes (trash when there is one). */
+async function deleteEntry(entry: FileEntry) {
+  const result = await AlertDialog.show({
+    title: "Delete",
+    description: `Delete ${entry.name}?`,
+    actions: [
+      { id: "delete", label: "Delete", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "delete") return;
+  const dir = folderOf(entry);
+  try {
+    const trash = await call(invoke<boolean>("fs_has_trash"));
+    await call(invoke("fs_delete", { path: entry.path, permanently: !trash }));
+    reload(dir);
+    if (selected() === entry.path) selected.set(null);
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+  }
+}
+
+/** One line of text through the same alert the VCS actions use; null on cancel or empty. */
+async function askName(title: string, placeholder: string, defaultValue?: string): Promise<string | null> {
+  const result = await AlertDialog.show({
+    title,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder, required: true, selectTextOnFocus: true, ...(defaultValue ? { defaultValue } : {}) },
+  });
+  if (result.action !== "ok") return null;
+  const text = result.value?.trim() ?? "";
+  return text || null;
+}
+
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Reloads a folder's children from the server, expanded state kept as it is. */
+function reload(path: string) {
+  children.update((c) => {
+    const next = { ...c };
+    delete next[path];
+    return next;
+  });
+  void load(path);
+}
+
+type RowPick = "new-file" | "new-dir" | "rename" | "delete" | "copy-path" | "copy-name" | "refresh" | "open-terminal";
+
+/** One row's context menu, as the reference's project view has, reduced to the commands the shell can run. */
+function showRowMenu(entry: FileEntry, at: { x: number; y: number }) {
+  const dir = isDir(entry);
+  const items: Array<ContextMenuItem<RowPick>> = [
+    { value: "new-file", label: "New File" },
+    { value: "new-dir", label: "New Folder" },
+    { kind: "separator" },
+    { value: "rename", label: "Rename…" },
+    { value: "delete", label: "Delete…" },
+    { kind: "separator" },
+    { value: "copy-path", label: "Copy Path" },
+    { value: "copy-name", label: "Copy File Name" },
+    { kind: "separator" },
+    { value: "refresh", label: "Reload from Disk" },
+    { value: "open-terminal", label: "Open in Terminal" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "new-file") void createFile(folderOf(entry));
+    else if (picked === "new-dir") void createDir(folderOf(entry));
+    else if (picked === "rename") void renameEntry(entry);
+    else if (picked === "delete") void deleteEntry(entry);
+    else if (picked === "copy-path") void Clipboard.writeText(entry.path);
+    else if (picked === "copy-name") void Clipboard.writeText(entry.name);
+    else if (picked === "refresh") reload(dir ? entry.path : folderOf(entry));
+    else if (picked === "open-terminal") openInTerminal(dir ? entry.path : folderOf(entry));
+  });
+}
+
+/** Opens the Terminal window on the folder: the panel spawns where this says. */
+function openInTerminal(dir: string) {
+  void import("../panels/terminal").then(({ setTerminalCwd }) => setTerminalCwd(dir));
+  void runAction("toolwindow.terminal");
+}
+
 function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
@@ -138,6 +284,7 @@ function RowView(props: { row: Row; isSelected: () => boolean }) {
           void openFile(entry.path);
         }
       }}
+      onContextMenu={(e) => showRowMenu(entry, e.pagePosition)}
     >
       {dir ? <Chevron open={open()} /> : <View class="w-[10px]" />}
       <Image src={iconSrc} style={{ width: 16, height: 16, ...(iconTint ? { tintColor: token(iconTint) } : {}) }} />

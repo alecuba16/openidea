@@ -60,11 +60,16 @@ export const toolWindows: ToolWindow[] = [
   { id: "sbt", title: "sbt", anchor: "right" },
   { id: "unityProject", title: "Unity Project", anchor: "right" },
   { id: "flutter-widget-preview", title: "Flutter Widget Preview", anchor: "right" },
+  { id: "flutter-deep-links", title: "Flutter Deep Links", anchor: "right" },
+  { id: "flutter-devtools", title: "Flutter DevTools", anchor: "right" },
+  { id: "flutter-devtools-extensions", title: "Flutter DevTools Extensions", anchor: "right" },
+  { id: "flutter-inspector", title: "Flutter Inspector", anchor: "right" },
   { id: "flutter-property-editor", title: "Flutter Property Editor", anchor: "right" },
   { id: "jupyterVariables", title: "Jupyter Variables", anchor: "right" },
   { id: "nuget", title: "NuGet Packages", anchor: "bottom" },
   { id: "logcat", title: "Logcat", anchor: "bottom" },
   { id: "githubActions", title: "GitHub Actions", anchor: "bottom" },
+  { id: "graphql", title: "GraphQL", anchor: "bottom" },
   { id: "notebook", title: "Notebook", anchor: "right" },
 ];
 

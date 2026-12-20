@@ -6,11 +6,13 @@
  * Data comes from `vcs_status` / `vcs_log`; the backend's `vcsChanged` event
  * refreshes both, so no polling.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
-import { call, invoke, onEvent } from "../platform/ipc";
+import { computed, effect, signal, Clipboard, List, Text, View } from "nsh";
+import { Button, Input, Tooltip, AlertDialog } from "nsh/base";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { runAction } from "../platform/actions";
+import { notify } from "../platform/notifications";
 import { openFile } from "../editor/EditorArea";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -160,6 +162,127 @@ const rows = computed<Row[]>(() => [
   })),
 ]);
 
+/** The FileStatus a change row stands for, looked up again at pick time so the row's data is fresh. */
+function statusOf(path: string): FileStatus | undefined {
+  return files().find((f) => f.path === path);
+}
+
+/** Stages or unstages the row's file, as the commit view's Stage / Unstage do. */
+async function setStaged(path: string, staged: boolean) {
+  try {
+    await call(staged ? invoke("vcs_stage", { paths: [path] }) : invoke("vcs_unstage", { paths: [path] }));
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Discards the row's file's working-copy changes, behind the same confirmation as `vcs.rollback`. */
+async function rollback(path: string) {
+  const file = statusOf(path);
+  const label = file?.relPath ?? path;
+  const confirmed = await AlertDialog.show({
+    title: "Rollback",
+    description: `Discard the changes of ${label}? This cannot be undone.`,
+    actions: [
+      { id: "rollback", label: "Rollback", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "rollback") return;
+  try {
+    await call(invoke("vcs_restore_unstaged", { paths: [path] }));
+    await call(invoke("vcs_unstage", { paths: [path] }));
+    await call(invoke("vcs_discard", { paths: [path] }));
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+type ChangePick = "jump" | "stage" | "unstage" | "rollback" | "delete" | "copy-path" | "copy-name";
+
+/** A changed file's menu, as the reference's commit view has, reduced to the commands nsh can run. */
+function showChangeMenu(path: string, relPath: string, at: { x: number; y: number }) {
+  const file = statusOf(path);
+  // Untracked and ignored files have no working-copy changes to roll back.
+  const rollbackable = file
+    ? file.unstaged !== null && file.unstaged !== "untracked" && file.unstaged !== "ignored"
+    : false;
+  const items: Array<ContextMenuItem<ChangePick>> = [
+    { value: "jump", label: "Jump to Source" },
+    { kind: "separator" },
+    { value: "stage", label: "Stage", disabled: !file?.unstaged },
+    { value: "unstage", label: "Unstage", disabled: !file?.staged },
+    { value: "rollback", label: "Rollback…", disabled: !rollbackable },
+    { kind: "separator" },
+    { value: "delete", label: "Delete…" },
+    { value: "copy-path", label: "Copy Path" },
+    { value: "copy-name", label: "Copy File Name" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "jump") void openFile(path);
+    else if (picked === "stage") void setStaged(path, true);
+    else if (picked === "unstage") void setStaged(path, false);
+    else if (picked === "rollback") void rollback(path);
+    else if (picked === "delete") void runAction("file.delete", path);
+    else if (picked === "copy-path") void Clipboard.writeText(path);
+    else if (picked === "copy-name") void Clipboard.writeText(relPath.split("/").pop() ?? relPath);
+  });
+}
+
+/** A commit row's menu, as the reference's log has, reduced to the commands nsh can run. */
+function showCommitMenu(id: string, shortId: string, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<"copy-revision" | "create-patch" | "cherry-pick" | "revert">> = [
+    { value: "copy-revision", label: "Copy Revision Number" },
+    { value: "create-patch", label: "Create Patch" },
+    { kind: "separator" },
+    { value: "cherry-pick", label: "Cherry-Pick" },
+    { value: "revert", label: "Revert Commit" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "copy-revision") void Clipboard.writeText(id);
+    else if (picked === "create-patch") void createCommitPatch(id);
+    else if (picked === "cherry-pick") void runCommitOperation("cherryPick", id, `Cherry-picked ${shortId}`);
+    else if (picked === "revert") void runCommitOperation("revert", id, `Reverted ${shortId}`);
+  });
+}
+
+/** The patch of one commit's changes, on the clipboard as `vcs.createPatch` puts it. */
+async function createCommitPatch(id: string) {
+  try {
+    const patch = await call(
+      invoke<string>("vcs_create_patch", {
+        repo: null,
+        source: { from: "commits", commits: [id], reverse: false },
+        base: null,
+      }),
+    );
+    await Clipboard.writeText(patch);
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+async function runCommitOperation(op: "cherryPick" | "revert", id: string, done: string) {
+  try {
+    await call(
+      invokeStream<unknown>(
+        "vcs_operation",
+        { request: nextRequestId(), repo: null, op: { op, commits: [id] } },
+        "onOutput",
+        () => {},
+      ),
+    );
+    notify({ kind: "info", text: done });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
 function RowView(props: { row: Row }) {
   const row = props.row;
   if (row.type === "section") {
@@ -174,6 +297,7 @@ function RowView(props: { row: Row }) {
         role="button"
         accessibilityLabel={row.label}
         onPress={() => void openFile(row.path)}
+        onContextMenu={(e) => showChangeMenu(row.path, row.label, e.pagePosition)}
         class="flex-row items-center gap-2 px-2 hover:bg-bg-hover"
         style={{ height: metrics.row }}
       >
@@ -183,7 +307,11 @@ function RowView(props: { row: Row }) {
     );
   }
   return (
-    <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+    <View
+      class="flex-row items-center gap-2 px-2"
+      style={{ height: metrics.row }}
+      onContextMenu={(e) => showCommitMenu(row.key, row.shortId, e.pagePosition)}
+    >
       <Text class="text-[12px] text-fg-secondary">{row.shortId}</Text>
       <Text class="flex-1 text-[12px] text-fg">{row.summary}</Text>
       <Text class="text-[11px] text-fg-secondary">{row.author}</Text>

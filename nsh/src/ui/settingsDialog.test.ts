@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { at, describeField, flatLeaves } from "./settingsDialog";
+import { at, describeField, flatLeaves, sectionsOf } from "./settingsDialog";
 
 // The dialog generates its controls from the settings tree, so the mapping from
 // a value to the control that edits it is the part worth pinning: a boolean
@@ -33,4 +33,30 @@ test("a dotted path resolves the way the backend's key does", () => {
   const tree = { editor: { tabSize: 4 } };
   expect(at(tree, "editor.tabSize")).toBe(4);
   expect(at(tree, "editor.missing")).toBeUndefined();
+});
+
+test("a nested object becomes a section with dotted leaf paths", () => {
+  const sections = sectionsOf({ tabSize: 4, commit: { nonModal: true }, ruler: { width: 80 } });
+  // The group's own scalars sit in the unnamed first section.
+  expect(sections[0].name).toBe("");
+  expect(sections[0].leaves.map((l) => l.path)).toEqual(["tabSize"]);
+  const named = sections.filter((s) => s.name !== "");
+  expect(named.map((s) => s.name).sort()).toEqual(["commit", "ruler"]);
+  // Section leaves carry the backend's dotted key spelling.
+  expect(named.flatMap((s) => s.leaves.map((l) => l.path)).sort()).toEqual(["commit.nonModal", "ruler.width"]);
+});
+
+test("an array stays opaque in the unnamed section, next to a named one", () => {
+  const sections = sectionsOf({ servers: [{ host: "a" }], commit: { nonModal: true } });
+  expect(sections.find((s) => s.name === "")?.opaque).toEqual(["servers (1 entries)"]);
+  expect(sections.find((s) => s.name === "commit")?.leaves.map((l) => l.path)).toEqual(["commit.nonModal"]);
+});
+
+test("a nested object with nothing editable shows its opaque value under its own header", () => {
+  const sections = sectionsOf({ onlyObjects: { a: { b: 1 } } });
+  // No unnamed section is left behind: its only content was nothing editable at this level.
+  expect(sections.find((s) => s.name === "")).toBeUndefined();
+  expect(sections).toHaveLength(1);
+  expect(sections[0].name).toBe("onlyObjects");
+  expect(sections[0].opaque).toEqual(["a (nested)"]);
 });
