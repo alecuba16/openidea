@@ -40,8 +40,11 @@ test("registers the task-family menu actions", () => {
     "deployment.browseRemoteHost",
     "deployment.openInBrowser",
     "deployment.toggleAutoUpload",
+    "deployment.uploadTo",
+    "deployment.downloadFrom",
+    "deployment.deleteFromServer",
   ];
-  for (const id of registered) expect(getAction(id)?.id === id);
+  for (const id of registered) expect(getAction(id)?.id).toBe(id);
   // The ids with no real surface stay unregistered rather than stubbed.
   const unregistered = [
     "build.cmake",
@@ -57,7 +60,6 @@ test("registers the task-family menu actions", () => {
     "code.optimizeImports",
     "db.newDataSource",
     "deployment.configure",
-    "deployment.uploadTo",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();

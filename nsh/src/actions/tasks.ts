@@ -39,16 +39,15 @@
  * `code.unwrap` (unwrap actions), `code.optimizeImports` (`source.removeUnusedImports`
  * + `source.organizeImports` through a code-actions dialog; see `cleanup`
  * below), `db.newDataSource` / `db.openConsole` (properties dialog and query
- * console inputs), and every `deployment.*` entry except `browseRemoteHost`,
- * `openInBrowser` and `toggleAutoUpload` (transfer dialogs and server pickers
- * are not ported; `deployment.configure` needs the Deployment dialog,
- * `uploadTo`/`downloadFrom`/`syncWith`/`compareWith`/`deleteFromServer` name
- * their target through a picker).
+ * console inputs), and the `deployment.*` entries that need the Deployment
+ * dialog or a mapping editor, plus `compareWith` / `syncWith` (a two-phase
+ * comparison against a server this shell cannot show).
  */
 import { openUrl } from "nsh";
 import type { EditorCommand } from "nsh/base";
 import { registerActions } from "../platform/actions";
-import { call, invoke, IpcError } from "../platform/ipc";
+import { pickOne } from "../ui/pickOne";
+import { call, invoke, invokeStream, nextRequestId, IpcError } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
@@ -62,7 +61,6 @@ import { locateDuplicates } from "../panels/duplicates";
 import { runWithCoverage } from "../panels/coverage";
 
 type Range = { start: { line: number; col: number }; end: { line: number; col: number } };
-
 type CodeAction = {
   title: string;
   kind: string | null;
@@ -227,6 +225,71 @@ async function stopRuns(): Promise<void> {
 
 /** Where the open document is deployed, per the project's deployment settings. */
 type DeployedPath = { server: string; remotePath: string; webUrl: string | null };
+
+type DeploymentServer = { id: string; name: string };
+type TransferReport = { files: number; skipped: number; errors: unknown[] };
+type Coverage = { server: string; paths: string[]; skipped: unknown[] };
+
+/**
+ * The server to transfer to and the files it covers.
+ *
+ * The reference gates a transfer on `deploy_coverage` before it calls one: a file
+ * outside every mapping is reported as skipped instead of being sent, so this asks
+ * for both in that order and refuses rather than sending a file nowhere.
+ */
+async function pickTransferTarget(title: string): Promise<{ server: DeploymentServer | null; paths: string[] }> {
+  const settings = await call(invoke<{ deployment: { servers: DeploymentServer[] } }>("settings_get"));
+  const servers = settings.deployment.servers;
+  if (!servers.length) {
+    notify({ kind: "info", text: "No deployment server is configured" });
+    return { server: null, paths: [] };
+  }
+  const server =
+    servers.length === 1
+      ? servers[0]
+      : await pickOne<DeploymentServer>({
+          title,
+          items: servers.map((s) => ({ key: s.id, label: s.name, value: s })),
+        });
+  if (!server) return { server: null, paths: [] };
+  const changes = await call(invoke<{ path: string }[]>("vcs_status", {}));
+  if (!changes.length) {
+    notify({ kind: "info", text: "No changed files to transfer" });
+    return { server: null, paths: [] };
+  }
+  const coverage = await call(invoke<Coverage[]>("deploy_coverage", { paths: changes.map((c) => c.path) }));
+  const paths = coverage.find((c) => c.server === server.id)?.paths ?? [];
+  if (!paths.length) {
+    notify({ kind: "info", text: `None of the changed files is mapped on ${server.name}` });
+    return { server: null, paths: [] };
+  }
+  return { server, paths };
+}
+
+function reportTransfer(report: TransferReport, done: string) {
+  const failed = report.errors.length;
+  notify(
+    failed
+      ? { kind: "warn", text: `${done}: ${report.files} file(s), ${failed} failed` }
+      : { kind: "info", text: `${done}: ${report.files} file(s)` },
+  );
+}
+
+async function transfer(direction: "upload" | "download") {
+  const { server, paths } = await pickTransferTarget(
+    direction === "upload" ? "Upload to which server" : "Download from which server",
+  );
+  if (!server) return;
+  const report = await call(
+    invokeStream<TransferReport>(
+      direction === "upload" ? "deploy_upload" : "deploy_download",
+      { paths, server: server.id, request: nextRequestId() },
+      "onOutput",
+      () => {},
+    ),
+  );
+  reportTransfer(report, `${direction === "upload" ? "Uploaded" : "Downloaded"} ${server.name}`);
+}
 
 /**
  * Registers the menu actions this module owns. The returned disposer removes
@@ -581,6 +644,26 @@ export function registerTaskActions(): () => void {
       id: "db.showToolWindow",
       title: "Database",
       run: () => showWindow("database"),
+    },
+    {
+      id: "deployment.uploadTo",
+      title: "Upload to",
+      run: () => transfer("upload"),
+    },
+    {
+      id: "deployment.downloadFrom",
+      title: "Download from",
+      run: () => transfer("download"),
+    },
+    {
+      id: "deployment.deleteFromServer",
+      title: "Delete from Server",
+      run: async () => {
+        const { server, paths } = await pickTransferTarget("Delete from which server");
+        if (!server) return;
+        const report = await call(invoke<TransferReport>("deploy_delete_remote", { paths, server: server.id }));
+        reportTransfer(report, `Deleted from ${server.name}`);
+      },
     },
     {
       id: "deployment.browseRemoteHost",
