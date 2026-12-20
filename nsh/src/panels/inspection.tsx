@@ -104,6 +104,8 @@ async function inspect() {
       },
     );
     if (result.status === "error") {
+      // A superseded run's failure must not land on the live one.
+      if (request !== id) return;
       failure.set(result.error.message);
       running.set(false);
     }

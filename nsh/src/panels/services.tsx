@@ -317,6 +317,10 @@ async function containerOp(node: Extract<Node, { kind: "container" }>, op: "star
   busy.update((b) => ({ ...b, [id]: op }));
   try {
     await call(invoke("docker_container_op", { endpoint: node.endpoint, ids: [id], op }));
+  } catch (e) {
+    // A failed start/stop is the panel's to report: without this it became an
+    // unhandled rejection and the row quietly snapped back with no reason.
+    patchConn(node.connId, { error: msg(e) });
   } finally {
     busy.update((b) => {
       const next = { ...b };

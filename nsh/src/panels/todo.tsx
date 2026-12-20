@@ -134,12 +134,19 @@ async function scan() {
       const items = itemsFromMatches(e.file);
       if (items.length) files.update((list) => [...list, { path: e.file.path, relPath: e.file.relPath, items }]);
     });
-    if (result.status === "error") failure.set(result.error.message);
+    if (result.status === "error") {
+      // A superseded scan's failure must not land on the live one, and its
+      // finally must not clear the scanning state the new scan owns.
+      if (request === id) failure.set(result.error.message);
+      return;
+    }
   } catch (e) {
-    failure.set(e instanceof Error ? e.message : String(e));
+    if (request === id) failure.set(e instanceof Error ? e.message : String(e));
   } finally {
-    if (request === id) request = null;
-    scanning.set(false);
+    if (request === id) {
+      request = null;
+      scanning.set(false);
+    }
   }
 }
 
