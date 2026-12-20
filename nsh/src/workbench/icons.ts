@@ -14,6 +14,13 @@ import documentation from "../../assets/icons/documentation.svg";
 import githubIssues from "../../assets/icons/githubIssues.svg";
 import logcat from "../../assets/icons/logcat.svg";
 import remoteHost from "../../assets/icons/remoteHost.svg";
+import githubActions from "../../assets/icons/githubActions.svg";
+import jupyterVariables from "../../assets/icons/jupyterVariables.svg";
+import nuget from "../../assets/icons/nuget.svg";
+import pythonConsole from "../../assets/icons/pythonConsole.svg";
+import pythonPackages from "../../assets/icons/pythonPackages.svg";
+import flutter_widget_preview from "../../assets/icons/flutter-widget-preview.svg";
+import flutter_property_editor from "../../assets/icons/flutter-property-editor.svg";
 import sbt from "../../assets/icons/sbt.svg";
 import unityProject from "../../assets/icons/unityProject.svg";
 import usages from "../../assets/icons/usages.svg";
@@ -78,6 +85,13 @@ const icons: Record<string, ImageAsset> = {
   project,
   pullRequests,
   run,
+  githubActions,
+  jupyterVariables,
+  nuget,
+  pythonConsole,
+  pythonPackages,
+  "flutter-widget-preview": flutter_widget_preview,
+  "flutter-property-editor": flutter_property_editor,
   sbt,
   services,
   structure,

@@ -1,8 +1,10 @@
 /**
  * Tool windows, as the desktop app declares them: id, title, anchor and the
- * stripe they belong to. The list mirrors `registerToolWindow` call sites in
- * `src/features/*` (49 windows); this module is the shell's own copy so the
- * native UI can draw stripes before the panels are ported.
+ * stripe they belong to. The list mirrors the `registerToolWindow` calls in
+ * `src/features/*` and `src/workbench/activate.ts` (43 distinct windows, ids
+ * taken from the call blocks so constants like `DB_TOOL_WINDOW` resolve); this
+ * module is the shell's own copy so the native UI can draw stripes before the
+ * panels are ported.
  *
  * Port order: a window keeps its id and title here, so its action id
  * (`toolwindow.<id>`) and layout key stay the same as in the reference.
@@ -55,7 +57,14 @@ export const toolWindows: ToolWindow[] = [
   { id: "gradle", title: "Gradle", anchor: "right" },
   { id: "sbt", title: "sbt", anchor: "right" },
   { id: "unityProject", title: "Unity Project", anchor: "right" },
+  { id: "flutter-widget-preview", title: "Flutter Widget Preview", anchor: "right" },
+  { id: "flutter-property-editor", title: "Flutter Property Editor", anchor: "right" },
+  { id: "jupyterVariables", title: "Jupyter Variables", anchor: "right" },
+  { id: "nuget", title: "NuGet Packages", anchor: "bottom" },
   { id: "logcat", title: "Logcat", anchor: "bottom" },
+  { id: "githubActions", title: "GitHub Actions", anchor: "bottom" },
+  { id: "pythonConsole", title: "Python Console", anchor: "bottom" },
+  { id: "pythonPackages", title: "Python Packages", anchor: "bottom" },
   { id: "notebook", title: "Notebook", anchor: "right" },
 ];
 
