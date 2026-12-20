@@ -112,6 +112,13 @@ Terminal.
   upstream commits the branch does not have, so it reported 725 files and a `crates/ide-agent` delta
   that are not the branch's. Against the merge base the branch is 139 commits and 275 files
   (+31,640 / -77). The branch needs a rebase onto `origin/main` before it merges.
+- Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
+  `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
+  reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
+  desktop entries. The branch's three host additions (android, profiler, ports) are disjoint from
+  those, and a trial merge (`git merge-tree --write-tree HEAD origin/main`) is conflict-free: its
+  `src-tauri/tests/commands.snap` lists 1256 commands, 1038 on the project host and 218 desktop,
+  with no name declared twice.
 
 ## Scope note
 
