@@ -31,8 +31,8 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the final commit of the branch:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `90 tests: 90 passed, 0 failed` (22 test files)
-- `pnpm exec oxlint nsh/` → `0 warnings and 0 errors` (115 files)
+- `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (27 test files)
+- `pnpm exec oxlint nsh/` → `0 warnings and 0 errors` (125 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 10 warnings, all 10 in
   files this branch does not touch
@@ -110,8 +110,8 @@ Terminal.
   `.oxlintrc.json`. No backend crate and no translated README is changed by this branch.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` counts 71
   upstream commits the branch does not have, so it reported 725 files and a `crates/ide-agent` delta
-  that are not the branch's. Against the merge base the branch is 139 commits and 275 files
-  (+31,640 / -77). The branch needs a rebase onto `origin/main` before it merges.
+  that are not the branch's. Against the merge base the branch is 149 commits and 285 files
+  (+33,673 / -77). The branch needs a rebase onto `origin/main` before it merges.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
@@ -126,7 +126,7 @@ The repository's template says a PR that does not fit its description is probabl
 template's split check is the honest one to answer here, and measured against the merge base the
 answer is that the branch is one change:
 
-- 139 commits, 275 files, 249 of them under `nsh/` (the port itself), 10 under `docs/` (the scorecard
+- 149 commits, 285 files, 260 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
   and four audits), 16 the host commands and bindings the port needs.
 - Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
   additions (8 commands: 2 android, 3 profiler, 3 ports) is a command the ported UI calls, and the
