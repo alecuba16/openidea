@@ -15,7 +15,8 @@
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
-import { openFile } from "../editor/EditorArea";
+import { openDocument } from "../editor/EditorArea";
+import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -48,6 +49,146 @@ const failure = signal("");
 const recent = signal<readonly Commit[]>([]);
 
 const sorted = computed(() => [...changed()].sort((a, b) => a.path.localeCompare(b.path)));
+
+/** The file the diff pane shows, or null while the list is the whole panel. */
+const openPath = signal<string | null>(null);
+/** The file the pane diffs, absolute: `vcs_diff_text` resolves it against the repository. */
+const openAbs = signal<string | null>(null);
+const diffRowsState = signal<readonly DiffRow[]>([]);
+const diffFailure = signal("");
+const diffLoading = signal(false);
+
+/**
+ * Two texts to diff for one file: the revision's side from `vcs_diff_text` at
+ * that revision, the working tree's from the backend's own read, and the hunks
+ * `vcs_diff_hunks` computes between them. The backend does the diffing, so the
+ * view only lays the answer out.
+ */
+async function openDiff(file: ChangedFile) {
+  openPath.set(file.path);
+  openAbs.set(null);
+  diffLoading.set(true);
+  diffFailure.set("");
+  diffRowsState.set([]);
+  try {
+    // The index answers the absolute path the document API accepts, which the
+    // changed-file list does not carry: it is relative to the git repository,
+    // and the project root is not the repository root when one sits inside the
+    // other. `find_files` is the same call Go to File relies on.
+    const abs = await absPath(file.path);
+    const oldText = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: null }))) ?? "";
+    const current = await workingText(abs, file.path);
+    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText, newText: current }));
+    const currentLines = current.split("\n");
+    diffRowsState.set(diffRows(hunks, currentLines, oldText.split("\n")));
+  } catch (e) {
+    // A deleted or binary file has no text to show; the pane says which.
+    diffFailure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    diffLoading.set(false);
+  }
+}
+
+/**
+ * The working-tree text of a file: the open buffer when it is open, so an
+ * unsaved edit shows, else what the file reader returns for its absolute path.
+ */
+async function workingText(abs: string, listed: string): Promise<string> {
+  const doc = openDocument();
+  if (doc && (doc.path === abs || doc.path === listed)) return doc.text;
+  try {
+    return await call(invoke<string>("fs_read_text", { path: abs }));
+  } catch {
+    // A file the index has not seen yet (a fresh edit elsewhere) still reads by
+    // the path the list printed, which the project resolves itself.
+    const opened = await call(invoke<{ text: string }>("doc_open", { path: listed }));
+    return opened.text;
+  }
+}
+
+function closeDiff() {
+  openPath.set(null);
+  openAbs.set(null);
+  diffRowsState.set([]);
+  diffFailure.set("");
+}
+
+const DIFF_INK: Record<DiffRow["kind"], string> = {
+  same: "text-fg-secondary",
+  added: "text-success",
+  deleted: "text-destructive",
+  modified: "text-warning",
+};
+
+/** One row of the side-by-side diff: the revision's line on the left, the working tree's on the right. */
+function DiffRowView(props: { row: DiffRow }) {
+  const ink = () => DIFF_INK[props.row.kind];
+  const bg = () =>
+    props.row.kind === "added"
+      ? "bg-success-soft"
+      : props.row.kind === "deleted"
+        ? "bg-destructive-soft"
+        : props.row.kind === "modified"
+          ? "bg-warning-soft"
+          : "";
+  return (
+    <View class={`flex-row ${bg()}`} style={{ minHeight: metrics.row }}>
+      <Text class="text-[10px] text-fg-secondary text-right px-1" style={{ width: 34 }}>
+        {props.row.left === null ? "" : String(props.row.left + 1)}
+      </Text>
+      <Text class={`text-[11px] ${ink()} px-1 truncate`} style={{ width: "44%" }}>
+        {props.row.leftText}
+      </Text>
+      <Text class="text-[10px] text-fg-secondary text-right px-1" style={{ width: 34 }}>
+        {props.row.right === null ? "" : String(props.row.right + 1)}
+      </Text>
+      <Text class={`flex-1 text-[11px] ${ink()} px-1 truncate`}>{props.row.rightText}</Text>
+    </View>
+  );
+}
+
+function DiffPane() {
+  const counts = computed(() => diffCounts(diffRowsState()));
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Button
+          accessibilityLabel="Back to the file list"
+          onPress={closeDiff}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">‹ Files</Text>
+        </Button>
+        <Text class="flex-1 text-[12px] text-fg truncate">{openPath() ?? ""}</Text>
+        <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
+        <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
+      </View>
+      <If when={!!diffFailure()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-destructive">{diffFailure()}</Text>
+        </View>
+      </If>
+      <If when={diffLoading()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-fg-secondary">Diffing…</Text>
+        </View>
+      </If>
+      <List
+        class="flex-1"
+        each={diffRowsState()}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        empty={
+          <View class="px-2 py-1">
+            <Text class="text-[11px] text-fg-secondary">No text to compare</Text>
+          </View>
+        }
+        accessibilityLabel="Side by side diff"
+      >
+        {(row) => <DiffRowView row={row()} />}
+      </List>
+    </View>
+  );
+}
 
 async function loadRecent() {
   try {
@@ -89,7 +230,7 @@ function RowView(props: { file: ChangedFile }) {
     <View
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row }}
-      onPress={() => void openFile(props.file.path)}
+      onPress={() => void openDiff(props.file)}
     >
       <Text class="text-[11px] font-medium text-fg-secondary" style={{ width: 12 }}>
         {KIND_BADGE[props.file.kind]}
@@ -165,15 +306,22 @@ function ComparePanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
-        class="flex-1"
-        each={sorted()}
-        keyExtractor={(file) => `${file.kind}:${file.path}`}
-        empty={<EmptyCompare />}
-        accessibilityLabel="Compared files"
+      <If
+        when={!!openPath()}
+        else={
+          <List
+            class="flex-1"
+            each={sorted()}
+            keyExtractor={(file) => `${file.kind}:${file.path}`}
+            empty={<EmptyCompare />}
+            accessibilityLabel="Compared files"
+          >
+            {(file) => <RowView file={file()} />}
+          </List>
+        }
       >
-        {(file) => <RowView file={file()} />}
-      </List>
+        <DiffPane />
+      </If>
     </View>
   );
 }
@@ -192,3 +340,18 @@ export const panel: Panel = {
     </Button>
   ),
 };
+
+/**
+ * The absolute path of a file the changed-file list named relative to the git
+ * repository. The index is the authority: it answers the paths the document API
+ * accepts, and its `relPath` is the one in the list.
+ */
+async function absPath(repoRelative: string): Promise<string> {
+  const name = repoRelative.split("/").pop() ?? repoRelative;
+  const matches = await call(
+    invoke<Array<{ path: string; relPath: string }>>("find_files", { query: name, limit: 200 }),
+  );
+  const exact =
+    matches.find((m) => m.relPath === repoRelative) ?? matches.find((m) => m.path.endsWith(`/${repoRelative}`));
+  return exact?.path ?? repoRelative;
+}
