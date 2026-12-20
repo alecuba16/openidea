@@ -4811,6 +4811,7 @@ dependencies = [
  "ide-p4",
  "ide-pair",
  "ide-plugin",
+ "ide-profiler",
  "ide-remote",
  "ide-run",
  "ide-scaffold",
