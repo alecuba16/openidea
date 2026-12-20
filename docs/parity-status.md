@@ -1,88 +1,81 @@
-# Parity: what is actually done, and what is not
+# Parity: what is done, what is not
 
-Numbers here are counted with the command shown next to each one, on branch `feat/nsh-shell`.
-This file exists because an earlier version of `docs/parity.md` measured one axis (menu action ids)
-and implied the port was nearly finished. It is not. Measure of record: **the port is a working
-skeleton with the wiring done and most of the interface missing.**
+Numbers are counted on branch `feat/nsh-shell`, command beside each. This file exists because
+`docs/parity.md` measured one axis (menu action ids) and let that read as "nearly finished".
 
-## The five axes, measured
+**Verdict: the port is a working skeleton with the wiring done and most of the interface missing.**
+Every tool window has a panel and the backend calls work; the surfaces that make an IDE an IDE —
+editor intelligence, context menus, settings, header actions — are largely absent.
 
-| Axis            | Reference                                                                              | nsh                                       | Verdict            |
-| --------------- | -------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------ |
-| Tool windows    | 26 registered (test fixtures `alpha`/`zeta`/`late` excluded)                           | 45 panels, every reference window present | **complete**       |
-| Menu action ids | 360 menu items                                                                         | 149 menu items dispatch                   | **41%**            |
-| Editor surfaces | 51                                                                                     | 4 full, 5 partial, 42 absent              | **8%**             |
-| Icons shipped   | 1297 SVGs in `src/ui`, 735 named in the icon map                                       | 46                                        | **3.5%**           |
-| Settings pages  | 27                                                                                     | 0                                         | **0%**             |
-| UI primitives   | 72 components in `src/ui`                                                              | 0 of its own (2 files); uses nsh/base     | **not comparable** |
-| Source scale    | ~594k LOC (`src/ui` + `src/workbench` + `src/editor` + `src/features`, tests excluded) | ~19.7k LOC                                | **3%**             |
+## Measured
 
-Commands:
+| Axis                 | Reference                                                | nsh                                              | Verdict            |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------------ | ------------------ |
+| Tool windows         | 49 registered                                            | 45 panels; `graphql` + 4 Flutter DevTools absent | **92% by name**    |
+| Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell, 5 missing           | **8% full**        |
+| Menu action ids      | 360 menu items                                           | 149 menu items dispatch                          | **41%**            |
+| Reference action ids | 2869                                                     | 147                                              | **5%**             |
+| Editor surfaces      | 51                                                       | 4 full, 5 partial, 42 absent                     | **8%**             |
+| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 46                                               | **3.5%**           |
+| Settings pages       | 27                                                       | 0                                                | **0%**             |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 78 ids bind                                      | **19%**            |
+| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                    | **5% full**        |
+| Overlay primitives   | 16 audited                                               | 7                                                | **44%**            |
+| Context menus        | 153 files call `showContextMenu`                         | 0                                                | **0%**             |
+| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                | **built-ins done** |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~19.7k LOC                                       | **3%**             |
 
-```
-# windows
-grep -rh "registerToolWindow({" -A3 src/ | grep -oE 'id: "[a-zA-Z]+"' | sort -u | wc -l   # 26 real
-grep -rhoE '^\s+id: "[a-zA-Z]+"' nsh/src/panels/*.tsx | sort -u | wc -l                  # 42 (+3 not in the reference)
-# menu ids
-comm -12 /tmp/menu-ids.txt <(grep -rhoE 'id: "[a-zA-Z]+\.[a-zA-Z.]+"' nsh/src/actions/*.ts nsh/src/platform/actions.ts) | wc -l
-# icons
-find src/ui -name "*.svg" | wc -l ; ls nsh/assets/icons/*.svg | wc -l
-# settings
-ls src/features/settings/pages/*.tsx | wc -l ; grep -rln "settings" nsh/src/panels/*.tsx | wc -l   # panels that read settings, none edits them
-```
+Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
-## What the four audits said
+## Two premises my own earlier numbers got wrong
 
-Each audit was run by a separate agent with its own context, and its central claim was checked
-against the file rather than trusted.
+- The reference registers **49** tool windows, not 26. `registerToolWindow` calls span several lines,
+  so a single-line grep undercounts; the audit read the call blocks. Five have no nsh panel:
+  `graphql` and four Flutter DevTools windows. The 45-panel figure looked complete only because nsh
+  adds `notebook`, which is an editor kind in the reference, not a window.
+- The port has **147 of 2869** reference action ids (~5%), not "267 inert menu items" implying the
+  rest of the app was wired. Menu ids are one narrow slice of the action surface.
 
-- **Editor: 51 reference surfaces, 4 full, 5 partial, 42 absent.** Full = line numbers, multi-cursor,
-  bracket matching, indent guides, all from the native widget for free. Root cause is narrow:
-  `nsh/src/editor/EditorArea.tsx:143-156` passes six props and nothing else, while the native editor
-  exposes hooks for completion, hovers, decorations, diagnostics, search, folds and context menus that
-  nobody bound. Verified by reading those lines.
-- **Panels: see `audit-panels` report.** Every window exists by name; the question answered there is
-  depth, window by window.
-- **Chrome: see `audit-chrome` report.** Icons, menus, toolbars, shortcuts, overlays.
-- **Orphan features: see `audit-orphans` report.** Reference features with no nsh surface at all,
-  including behavioural ones a window count cannot show.
-
-## The worst five, in the order a user meets them
+## The five worst, in the order a user meets them
 
 1. **The editor cannot be used to write code.** No completion, no signature help, no diagnostics
-   marks, no find in the buffer, no tabs. A code editor without completion and squiggles is a viewer.
-2. **The window header has no actions.** 32 reference windows declare `headerActions`; nsh has zero,
-   so a window can show data but the operations that belong to its header are not reachable.
-3. **No in-app menu on the web target.** `MenuBar.tsx` uses `nsh/desktop` only, so the menu is the
-   native macOS menu; the served bundle draws no menu bar at all. The reference draws a 490-line
-   in-page menu with overflow handling.
-4. **No settings UI.** 27 reference pages against zero. Every setting is reachable only through an
-   action or the menu.
-5. **The status bar is two labels.** Two `Text` nodes (`Workbench.tsx:124-131`) against 71 status
-   items in the reference (VCS, run config, cursor position, encoding, line ending, inspections,
-   memory, profile, zoom, and so on).
+   marks, no find in the buffer, no tabs. Root cause is narrow: `nsh/src/editor/EditorArea.tsx:143-156`
+   passes six props and nothing else, while the native editor exposes `presentCompletions`,
+   `presentDefinitionLink`, `decorations`, `diagnostics`, `search`, `foldRanges`, `onHover`,
+   `onContextMenu` (`nsh/.nsh/types/nsh/base.d.ts:4243-4442`). Nobody bound them.
+2. **No context menus anywhere.** The reference calls `showContextMenu` in 153 files (145 times in
+   project-tree, 268 in vcs, 138 in run); nsh has none, and `nsh/base` ships `ContextMenu` unused.
+   This is the single reason most windows are classified "partial" or "shell": the operations are
+   all there in the backend, with no surface to reach them.
+3. **No window header actions.** 32 reference windows declare `headerActions`; nsh has zero, so a
+   window shows data but its own operations are unreachable.
+4. **No settings UI.** 27 pages against zero; `file.settings` is bound to ⌘, and registered nowhere.
+5. **The status bar is two labels** (`Workbench.tsx:124-131`) against 71 reference status items.
 
-## Fixed in this wave, because they were bugs rather than gaps
+Also: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop` only), and seven
+windows are shells that list data without their main action — `git`, `pullRequests`, `githubIssues`,
+`nuget`, `unitTests`, `remoteHost`, `compare`. `agents` is the sharpest: 489 LOC against 2,188 of
+reference view code, and `agent_respond` is not wired, so a session that asks permission stalls.
 
-- `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts` — 94 ids dispatched only from tests.
-  Now all seven registrars run before `bindDefaultKeymap()`.
-- 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`,
-  `⌘Alt+B` and `⌘U` now work: the tool window keys reveal their panel (proven live: each of
-  `⌘1`, `⌘3`, `⌘5`, `⌘7`, `Alt+F12` puts its window on screen), find opens the Find window,
-  and the three jumps use `lsp_goto` with the right kind. 88 remain dead, now listed explicitly in
-  `nsh/src/platform/keymap.test.ts` so the set can only shrink.
-- Coverage claims in the older sections of `docs/parity.md` were wrong (96 "live" ids when the
-  register calls were absent); corrected there with the reason.
+## Fixed in this wave (bugs, not gaps)
 
-## What parity would require
+- `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts`: 94 ids dispatched only from tests,
+  so the window logged `no action registered` for all of them.
+- 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
+  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remain dead and are
+  listed explicitly in `nsh/src/platform/keymap.test.ts`, so the set can only shrink.
+- `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
+- Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
 
-Not more wiring. Three surfaces that do not exist yet:
+## What parity actually requires
 
-1. Bind the native editor's own hooks (completion, hover, diagnostics, decorations, folds, search,
-   context menu). The API is there; this is the single highest-value piece of work in the port.
-2. A window-header/action-row system, so 32 windows gain their own operations.
-3. Overlay primitives (`Dialog`, `PickerPopup`, `Popup`, `Tooltip`, `Menu` popup) drawn by the shell
-   so settings pages, refactor dialogs, quick docs and completion have somewhere to live — plus the
-   27 settings pages themselves.
+Not more wiring. In dependency order:
 
-Then icons and the status bar, which are mechanical but large.
+1. **Bind the native editor's hooks** — completion, hover, diagnostics, decorations, folds, search,
+   context menu. The API exists; this alone moves the editor from 8% to most of its surface.
+2. **A `showContextMenu` equivalent** plus per-item enabled/checked state, used by the tree, the
+   lists and the editor. This unlocks the operations behind most of the 33 partial windows.
+3. **Header actions** — the action row and ⋮ menu on each window, so 32 windows gain their own
+   operations.
+4. **Overlay + settings surfaces** — the 6 missing primitives, then the 27 pages.
+5. Icons (682 names), the status bar, and the five missing windows. Mechanical, large.
