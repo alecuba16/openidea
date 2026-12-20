@@ -68,17 +68,18 @@ The menu bar is built from the backend's `menu_model`, which is the same spec th
 **the 13 menus, their submenus, separators, checkable items and plugin entries all appear, with the
 same labels and shortcuts**. What differs is what happens on choose.
 
-Of the 383 menu items, 114 now dispatch through a registered action instead of logging
+Of the 383 menu items, 117 now dispatch through a registered action instead of logging
 `no action registered for <id>`. They live in five modules, one per family, each documenting the ids
 it deliberately leaves out and why:
 
 - `nsh/src/actions/navigate.ts` — 10 menu ids: Navigate and Search entries that activate a panel
   already showing the answer (file structure, call hierarchy, bookmarks and their jumps, recent
   files, usages, find in path).
-- `nsh/src/actions/tasks.ts` — 35 menu ids: Build, Run, Analyze, Code, HTTP, DB, deployment and
+- `nsh/src/actions/tasks.ts` — 38 menu ids: Build, Run, Analyze, Code, HTTP, DB, deployment and
   coverage, driven through the same machinery the panels use (a build starts the Build window's own
   pipeline, Run starts the detected configuration, format goes `lsp_format_text` → `editor.edit` →
-  `doc_edit`). Has its own test asserting the 35 register and the 13 refused stay absent.
+  `doc_edit`). Deployment transfers pick a server, then gate on `deploy_coverage` the way the
+  reference does. Has its own test asserting the registered set and that the refused ids stay absent.
 - `nsh/src/actions/shell.ts` — 52 menu ids: File, View, App/Help, Remote, VCS, GitHub and SSH, plus
   the picker-backed VCS entries (cherry-pick, revert, create patch, apply patch from clipboard).
 - `nsh/src/actions/editor.ts` — 16 menu ids: the Editor menu's tab, Copy Path/Reference, Context Info
