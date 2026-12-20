@@ -167,6 +167,36 @@ export async function completions(
   }
 }
 
+/** One ghost-text suggestion, as the server returns it. */
+type BackendInlineItem = { insert_text: string; range: { start: Pos; end: Pos } | null };
+
+/**
+ * The server's ghost text for the caret, or null when it offered none.
+ *
+ * `automatic` is the editor's own pause in typing rather than an explicit ask,
+ * which the servers use to stay quiet unless the request is cheap. Only the
+ * first suggestion is shown: nsh's editor takes one string, not a list.
+ *
+ * The answer is empty unless the server advertises `inlineCompletionProvider`
+ * (`crates/ide-lsp/src/lib.rs:2697` filters on it). rust-analyzer's stable build
+ * does not, so on this fixture the request is made and honestly answered with
+ * nothing; the wire is what the port owes, the suggestion is the server's.
+ */
+export async function inlineCompletion(
+  doc: number,
+  pos: Pos,
+  request: number,
+  automatic: boolean,
+): Promise<string | null> {
+  try {
+    const items = await call(invoke<BackendInlineItem[]>("lsp_inline_completion", { doc, pos, request, automatic }));
+    const text = items[0]?.insert_text.trim();
+    return text ? items[0].insert_text : null;
+  } catch {
+    return null;
+  }
+}
+
 type Location = { path: string; range: { start: Pos; end: Pos } };
 
 /** The definition of the symbol at `pos`, or null when the server found none. */
@@ -174,6 +204,73 @@ export async function definitionTarget(doc: number, pos: Pos): Promise<Location 
   try {
     const targets = await call(invoke<Location[]>("lsp_goto", { doc, pos, kind: "definition", exact: null }));
     return targets[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+type BackendRange = { start: Pos; end: Pos };
+type BackendTextEdit = { range: BackendRange; text: string };
+type FileEdit =
+  | { type: "edit"; path: string; edits: BackendTextEdit[]; version: number | null }
+  | { type: "create"; path: string; overwrite: boolean }
+  | { type: "rename"; from: string; to: string }
+  | { type: "delete"; path: string };
+
+export type Renamed = { preview: boolean; edit: { files: FileEdit[] } };
+
+/** The text between `range`'s start and end (0-based lines, UTF-16 columns), as the backend counts positions. */
+export function sliceRange(text: string, range: BackendRange): string {
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  const offset = (pos: Pos): number => (lineStarts[pos.line] ?? text.length) + pos.col;
+  const from = Math.min(offset(range.start), text.length);
+  const to = Math.min(offset(range.end), text.length);
+  return text.substring(from, Math.max(from, to));
+}
+
+/** The current name at `pos`, from the backend's document; null when the server says the position cannot be renamed. */
+export async function prepareRename(doc: number, pos: Pos): Promise<string | null> {
+  const range = await call(invoke<BackendRange | null>("lsp_prepare_rename", { doc, pos }));
+  if (!range) return null;
+  const text = await call(invoke<{ text: string }>("doc_snapshot", { doc }));
+  return sliceRange(text.text, range);
+}
+
+/** The rename edit for `newName`, without applying it; throws the server's refusal (a symbol the index owns, or a file the server cannot edit). */
+export async function rename(doc: number, pos: Pos, newName: string, request: number): Promise<Renamed> {
+  return call(invoke<Renamed>("lsp_rename", { request, doc, pos, newName }));
+}
+
+type BackendSignature = {
+  label: string;
+  parameters: [number, number][];
+};
+type BackendSignatureHelp = {
+  signatures: BackendSignature[];
+  activeSignature: number;
+  activeParameter: number;
+};
+
+export type SignatureHelpView = { label: string; activeStart: number; activeEnd: number };
+
+/** The active parameter's slice of the active signature's label, in UTF-16 offsets; null when the server has no call here. */
+export function toSignatureView(help: BackendSignatureHelp): SignatureHelpView | null {
+  const signature = help.signatures[help.activeSignature] ?? help.signatures[0];
+  if (!signature) return null;
+  const span = signature.parameters[help.activeParameter];
+  return {
+    label: signature.label,
+    activeStart: span?.[0] ?? -1,
+    activeEnd: span?.[1] ?? -1,
+  };
+}
+
+/** The signature help of the call at `pos`, or null when there is none; the caller owns `request` and cancels it when the caret moves on. */
+export async function signatureHelp(doc: number, pos: Pos, request: number): Promise<SignatureHelpView | null> {
+  try {
+    const help = await call(invoke<BackendSignatureHelp | null>("lsp_signature_help", { request, doc, pos }));
+    return help ? toSignatureView(help) : null;
   } catch {
     return null;
   }
