@@ -420,6 +420,13 @@ function AgentsPanel() {
   effect(() => {
     if (status() !== "connected") return;
     void subscribe();
+    // The subscription outlives a channel: the backend keeps the sink until it is
+    // unsubscribed, so leaving the window must release it or events keep arriving
+    // for the rest of the session.
+    return () => {
+      subscribed = false;
+      void call(invoke("agent_unsubscribe", { subscriber: "main" })).catch(() => {});
+    };
   });
   return (
     <View class="flex-1">
