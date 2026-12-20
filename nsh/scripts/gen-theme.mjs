@@ -63,6 +63,17 @@ function collect(include) {
 const base = collect(isBase);
 const light = collect((r) => isBase(r) || mentions(r, 'data-theme="light"'));
 const dark = { ...base };
+// High contrast is its own appearance in the reference (dark, stronger borders and
+// separators). It reuses the dark tokens where it does not override them.
+const darkHc = {
+  ...dark,
+  ...collect(
+    (r) =>
+      mentions(r, 'data-theme="dark-hc"') ||
+      mentions(r, '[data-contrast="high"]') ||
+      mentions(r, 'data-contrast="high"'),
+  ),
+};
 
 /** Islands name to nsh role, where the meaning is the same. */
 const roles = {
@@ -124,6 +135,7 @@ const theme = {
     },
     light: appearance(light),
     dark: appearance(dark),
+    "dark-hc": appearance(darkHc),
   },
 };
 
