@@ -11,6 +11,7 @@ import { call, invoke, nextRequestId, status as connection } from "../platform/i
 import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { completions, definitionTarget, fileDiagnostics, hoverText, resendDiagnostics, watchDiagnostics } from "./lsp";
+import { editorFontSize } from "./zoom";
 
 type DocumentInfo = {
   /** The backend's handle for this buffer; every later call names it, not the path. */
@@ -74,6 +75,30 @@ export function backendTextUpdated(text: string) {
 }
 
 /** Scrolls the open document to `line` (0-based) and puts the caret there. */
+/**
+ * Shows the same popup the pointer's hover uses, for the symbol at the caret:
+ * what the reference's Quick Documentation key does.
+ *
+ * Returns whether there was anything to show. The docs come from the server, so
+ * an empty answer leaves the popup closed rather than drawing an empty box.
+ */
+export async function showHoverAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const seq = ++hoverSeq;
+  const request = nextRequestId();
+  hoverRequest = request;
+  const text = await hoverText(doc.id, pos, request);
+  if (seq !== hoverSeq || !text) return false;
+  hoverRequest = null;
+  hover.set({ text, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
 export function revealLine(line: number) {
   editor()?.goToLine(line);
 }
@@ -183,6 +208,8 @@ export function EditorArea() {
               readOnly={doc()?.readOnly}
               lineNumbers
               softWrap={false}
+              // Zoom is the editor's alone: nsh cannot scale a native surface.
+              fontSize={editorFontSize()}
               style={{ flex: 1 }}
               autoFocus
               diagnostics={diagnostics()}

@@ -45,7 +45,7 @@ function apply(event: unknown) {
 type FileProblems = { path: string; items: readonly Diagnostic[] };
 
 /** One entry per file, its diagnostics deduped across sources, worst severity first. */
-const files = computed((): readonly FileProblems[] => {
+export const files = computed((): readonly FileProblems[] => {
   const out: FileProblems[] = [];
   for (const [path, perSource] of sources()) {
     const seen = new Map<string, Diagnostic>();
