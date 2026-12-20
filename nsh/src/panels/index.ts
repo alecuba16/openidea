@@ -21,6 +21,7 @@ import { panel as agents } from "./agents";
 import { panel as git } from "./git";
 import { panel as hierarchy } from "./hierarchy";
 import { panel as inspection } from "./inspection";
+import { panel as maven } from "./maven";
 import { panel as notebook } from "./notebook";
 import { panel as terminal } from "./terminal";
 import { panel as plots } from "./plots";
@@ -59,6 +60,7 @@ addPanel(notebook);
 addPanel(documentation);
 addPanel(endpoints);
 addPanel(duplicates);
+addPanel(maven);
 addPanel(plots);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
