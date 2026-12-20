@@ -1,8 +1,8 @@
 /**
  * The Python Packages tool window, ported from `src/features/python-packages`:
- * the project interpreter's packages (`sdk_python_packages`), with pip install /
- * upgrade / uninstall (`sdk_python_pip`, output streamed on `onOutput`) and a
- * PyPI lookup of a typed name (`pypi_package`).
+ * the project interpreter's packages (`sdk_python_packages`), with pip install and
+ * uninstall (`sdk_python_pip`, output streamed on `onOutput`) and a PyPI lookup
+ * of a typed name (`pypi_package`).
  *
  * Backend commands used (verified in `ide-host/src/ops/` and `bindings.ts`):
  * `sdk_python_effective`, `sdk_python_packages`, `sdk_python_pip`,
@@ -13,8 +13,10 @@
  * own), PyPI name search (`pypi_search`), the package index check
  * (`sdk_python_package_index`), container interpreters, a details pane with
  * versions and description, install from VCS or disk, editable installs,
- * markdown rendering of a description, project links, and context menus: the
- * row's buttons do install / upgrade / uninstall.
+ * markdown rendering of a description, project links, and context menus. The
+ * row's buttons do install and uninstall only: `sdk_python_pip` takes an
+ * `upgrade` flag and it is sent as `false`, so an installed package cannot be
+ * upgraded from here.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";

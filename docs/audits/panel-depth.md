@@ -3,6 +3,10 @@
 Repo: `/Users/alejandro.blanco/Documents/projects/worktrees/openidea/nsh-shell` (branch `feat/nsh-shell`).
 Read-only: no repo file was edited. All measurements are from the working tree.
 
+This table is the snapshot taken at commit `47c0d6e47`, when 45 of the 49 windows had a panel. The
+re-rate after wave 7 is at the end, under "Re-audit after wave 7": 50 windows, 3 full, 44 partial,
+3 shell, 0 missing.
+
 ## Method
 
 1. `grep -rh "registerToolWindow({" -A3 src/` → 49 non-test registrations (the task brief guessed ~26; the real
@@ -136,3 +140,26 @@ Several panels are deliberate, honest reductions with the gap documented in thei
 The port does not fake operations it lacks, which is better than the alternative and is worth keeping. The audit's
 finding is not dishonesty, it is that the doc comment is now the feature: 7 of 49 windows are shells and 33 more
 are missing a class of operation the reference treats as basic.
+
+## Re-audit after wave 7
+
+Re-rated on the tip of `feat/nsh-shell` against the same class definitions, from the panel source and
+not from header comments. Every one of the 50 declared ids is rated (the four Flutter DevTools ids come
+from `flutterDevTools.tsx`), so nothing is MISSING.
+
+**Totals: 50 windows, 3 FULL, 44 PARTIAL, 3 SHELL, 0 MISSING.**
+
+What moved since the table above:
+
+- SHELL to PARTIAL: `git`, `compare`, `unitTests`, `pullRequests`, `remoteHost`.
+- MISSING to present: `graphql` (rated SHELL) and the four Flutter DevTools windows (PARTIAL).
+- FULL to PARTIAL: `pythonPackages`, because `sdk_python_pip` is sent with `upgrade: false`
+  hardcoded and its rows offer install and uninstall only.
+- Unchanged FULL: `remote.ports`, `jupyterVariables`, `flutter-property-editor`.
+- Still SHELL: `githubIssues` (list, filters and open-in-browser, no New Issue) and `nuget`
+  (file-based package listing plus an outdated check, no install or remove).
+- Context menus: 8 panel files now call `showContextMenu` (bookmarks, find, git, problems, project,
+  structure, unitTests, usages), against 2 hits in all of `nsh/src` at the time of this audit.
+
+The per-panel evidence lines and the SHELL comparison are in the re-audit report kept outside the
+repository, in the session scratch directory.
