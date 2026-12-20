@@ -68,6 +68,11 @@ registers 3 (`file.save`, `file.saveAll`, `file.reloadFromDisk`). The rest are h
 visible, enabled and silent**. That is the single biggest parity gap: it is not a rendering problem,
 it is 86 portable actions that no one has written yet.
 
+The menu is already wired for this: `nsh/src/workbench/MenuBar.tsx` builds each item with
+`onSelect: () => runAction(node.id, node.arg ?? undefined)` from the backend's own spec, so
+registering an action id makes its menu item live with no menu change at all. The work is entirely
+"write the action", which is why it is split by family across parallel lanes.
+
 The 89 fall into families that map well onto work already done in panels, since most are one backend
 command plus a when-clause:
 
