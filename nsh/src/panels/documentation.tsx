@@ -19,11 +19,9 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument } from "../editor/EditorArea";
-let seq = 0;
+import type { Panel } from "./types";
 
 let runSeq = 0;
-
-import type { Panel } from "./types";
 
 type Pos = { line: number; col: number };
 type Markup = { kind: string; value: string };

@@ -57,3 +57,19 @@ counter on a successful hello.
 Verified by killing the server under a live page and starting it again on the same port: the page
 stopped reporting `connected`, then reported `connected` again with the project tree reloaded and no
 page reload.
+
+## Lint coverage for `nsh/`
+
+`nsh/` had been in the lint config's `ignorePatterns`, an exclusion I added myself without saying
+why, so the repo gate never saw the shell's code. Removing it surfaced 23 findings. Sixteen were
+real and are fixed: dead `seq` counters left by the request-id refactor, unused imports and type
+aliases, an unused loop label, and an `onChange` parameter. The expanded-folder refresh in
+`remoteHost.tsx` awaited one folder at a time and now runs them together.
+
+The 7 that remain are deliberate, and are switched off for `nsh/src/panels/**/*.tsx` only, with the
+reason next to the rule: six `await`s inside loops are ordered work (recursive directory walks that
+share an accumulator, per-source console fetches whose completion order is the display order), and
+`react/static-components`, `react/immutability`, `react/globals` assume React's re-run-the-body
+render model, which nsh does not have.
+
+Result: `pnpm lint` covers `nsh/` alongside the rest of the repo, 0 errors and 0 warnings in `nsh/`.

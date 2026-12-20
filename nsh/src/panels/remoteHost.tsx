@@ -126,7 +126,7 @@ async function refresh() {
   const open = [...Object.keys(expanded())].filter((p) => expanded()[p]);
   listings.set({});
   await openTarget(target, root() || "~");
-  for (const path of open) await loadFolder(path);
+  await Promise.all(open.map((path) => loadFolder(path)));
 }
 
 async function openFile(entry: RemoteEntry) {

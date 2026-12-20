@@ -20,8 +20,7 @@
     "plugins",
     "test-results",
     "playwright-report",
-    ".claude",
-    "nsh"
+    ".claude"
   ],
   "rules": {
     "constructor-super": "error",
@@ -158,6 +157,15 @@
         "react/no-array-index-key": "error",
         "react/jsx-no-constructed-context-values": "error",
         "react/no-object-type-as-default-prop": "error"
+      }
+    },
+    {
+      "files": ["nsh/src/panels/**/*.tsx"],
+      "rules": {
+        "no-await-in-loop": "off",
+        "react/static-components": "off",
+        "react/immutability": "off",
+        "react/globals": "off"
       }
     }
   ]

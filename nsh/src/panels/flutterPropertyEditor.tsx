@@ -19,15 +19,12 @@
  * and the `workspaceEdit` event that would push edits other windows make.
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
-import { Button, Input, Select } from "nsh/base";
+import { Input, Select } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument } from "../editor/EditorArea";
-import { metrics } from "../ui/metrics";
-let seq = 0;
+import type { Panel } from "./types";
 
 let loadSeq = 0;
-
-import type { Panel } from "./types";
 
 type Pos = { line: number; col: number };
 
@@ -199,7 +196,7 @@ function Row(props: { pos: Pos; arg: Argument }) {
           value={shownValue(a())}
           placeholder={defaultText(a())}
           disabled={!a().isEditable}
-          onChange={(e) => void 0}
+          onChange={() => void 0}
           onSubmit={(e) => {
             const parsed = e.text === shownValue(a()) ? undefined : parseInput(a(), e.text);
             if (parsed) void editArgument(props.pos, a(), parsed.value);

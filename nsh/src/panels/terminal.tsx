@@ -16,8 +16,6 @@ import { font, metrics } from "../ui/metrics";
 import { call, invoke, invokeStream } from "../platform/ipc";
 import type { Panel } from "./types";
 
-type IdeError = { kind: string; message: string };
-type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError };
 type TerminalInfo = { id: number; title: string; pid: number | null };
 type TerminalOptions = {
   cwd: string;

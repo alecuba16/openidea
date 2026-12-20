@@ -163,7 +163,7 @@ function childrenOf(node: Node): Node[] | undefined {
             (a.composeService ?? a.name).localeCompare(b.composeService ?? b.name),
           ),
         }));
-      for (const [group, label] of GROUPS)
+      for (const [group] of GROUPS)
         out.push({
           kind: "group",
           key: `${node.key}:group:${group}`,

@@ -70,13 +70,6 @@ type AttachableProcess = {
   host: string | null;
   port: number | null;
 };
-type Breakpoint = {
-  line: number;
-  condition: string | null;
-  hitCondition: string | null;
-  logMessage: string | null;
-  enabled: boolean;
-};
 type BreakpointState = { line: number; verified: boolean; message: string | null };
 type SessionStatus = "starting" | "running" | "paused" | "stopping" | "terminated";
 
