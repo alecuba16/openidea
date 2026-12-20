@@ -62,26 +62,38 @@ export async function runAction(id: string, arg?: unknown) {
 }
 
 /**
- * Actions that only call one backend command. The desktop app has these as
- * frontend actions too; naming the command once here keeps menus working for
- * every ported panel.
+ * The document-scoped menu entries. Each names the open buffer, which these
+ * commands take as `doc`: calling them without it fails the argument check on
+ * the server, so they cannot go through the one-command table below.
  */
-export const backendActions: Array<{ id: string; command: string; args?: Record<string, unknown> }> = [
-  { id: "file.saveAll", command: "doc_autosave" },
-  { id: "file.reloadFromDisk", command: "doc_reload_from_disk" },
-  { id: "invalidateCaches", command: "index_set_paused" },
-];
-
-export function registerBackendActions(): () => void {
-  return registerActions(
-    backendActions.map((entry) => ({
-      id: entry.id,
+export function registerDocumentActions(): () => void {
+  return registerActions([
+    {
+      id: "file.saveAll",
+      title: "Save All",
       run: async () => {
-        await call(invoke(entry.command, entry.args ?? {}));
+        const { openDocument } = await import("../editor/EditorArea");
+        const doc = openDocument();
+        if (!doc) return;
+        await call(invoke("doc_autosave", { doc: doc.id }));
       },
-    })),
-  );
+    },
+    {
+      id: "file.reloadFromDisk",
+      title: "Reload from Disk",
+      run: async () => {
+        const { openDocument } = await import("../editor/EditorArea");
+        const doc = openDocument();
+        if (!doc) return;
+        await call(invoke("doc_reload_from_disk", { doc: doc.id }));
+      },
+    },
+  ]);
 }
+
+// `invalidateCaches` is not registered: `index_set_paused` takes the id of a
+// running scan task and a flag, and no panel here starts one with an id, so it
+// would only be able to fail.
 
 /**
  * Saves the open buffer. Separate from the table above because it carries the

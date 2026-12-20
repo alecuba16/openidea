@@ -123,3 +123,40 @@ Fixes I made to the workers' output after reviewing it, rather than accepting it
 
 Verified on one served bundle on the `openidea` repo: 42 windows open, none showing a placeholder,
 no page errors, no failed requests.
+
+## What the notification tests can and cannot prove
+
+`nsh/notifications.test.tsx` covers the store behind the Notifications window, with three tests
+that pass: a balloon going away keeps the record and marks it read (the regression that would
+have made the window useless), newest first with the window's own dismiss as the only delete, and
+the 200-entry bound.
+
+The two render tests I wrote first failed, and the failure is worth recording rather than hiding:
+a test's `notify` call reaches the store in the _test's_ bundle, not the app `open()` started, so a
+balloon cannot be raised from the test process. There is no `app.eval`, and the menu is native
+(it is not in the served page's DOM), so no step a served page can take hits a code path this port
+raises a balloon from. What is verified instead, in the served bundle: the Notifications window
+draws its header and its empty state, and the balloon stack is mounted in `App.tsx` outside the
+project guard. **A balloon's own pixels remain unverified**; the store rules behind it are tested.
+
+## Three menu actions called commands with the wrong arguments
+
+`src/platform/actions.ts` registered three actions as "just call this command": `file.saveAll` ->
+`doc_autosave`, `file.reloadFromDisk` -> `doc_reload_from_disk`, `invalidateCaches` ->
+`index_set_paused`. Checked against the Rust signatures, all three were wrong, and each would have
+failed the server's argument check the first time a user chose it:
+
+- `doc_autosave` and `doc_reload_from_disk` take `doc: DocId`; the table passed `{}`.
+- `index_set_paused` takes `id: TaskId` and `paused: bool`; the table passed `{}`.
+
+The two document actions now name the open buffer (`openDocument()?.id`) and do nothing when no
+document is open, which is what their reference actions do. `invalidateCaches` is dropped with the
+reason in a comment: no panel here starts a scan with a task id, so it could only ever fail.
+
+Verified live on the served bundle against a real server, opening a real file: with its id,
+`doc_autosave` answers `true` and `doc_reload_from_disk` answers success; with the old empty
+arguments the same call answers `argument doc: invalid type: null, expected u32`.
+
+This is the same class of defect the protocol review found in `sbt.tsx` (a `request: null` sent where
+the command takes a `RequestId`), and it survived that review because the table's shape makes the
+arguments invisible. Arguments belong next to the command they call.

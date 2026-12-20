@@ -9,7 +9,7 @@
 import { computed, effect, keymap, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
-import { registerBackendActions, registerEditorActions, runAction } from "./src/platform/actions";
+import { registerDocumentActions, registerEditorActions, runAction } from "./src/platform/actions";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
 import { projectRoot } from "./src/panels/project";
@@ -24,7 +24,7 @@ type Launch = { project?: string | null };
 
 async function boot() {
   try {
-    registerBackendActions();
+    registerDocumentActions();
     registerEditorActions();
     // A focused text field keeps its own keys, so a shell-level `onKeyDown` never
     // sees Save while the editor has the focus. `mod+s` is the reference's
