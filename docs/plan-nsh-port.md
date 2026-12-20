@@ -132,13 +132,15 @@ tool window from the stripe with its Run button and empty state; and opened `Car
 editor with line numbers, syntax colouring and a tab titled with the file. So the native shell
 renders, its panels mount and its pointer path works.
 
-**One native defect found and not yet fixed: typing into the editor does nothing.** Clicking a text
-line and typing leaves the text unchanged and the tab without `modified`; a stale capture first made
-this look like a stale-bundle artefact, a fresh capture (and an untouched file on disk) confirmed it.
-`EditorArea` renders nsh's `Editor` with `onChange` but no `autoFocus`, and nsh exposes only an
-`AXMenuBar` to the accessibility tree (no window, no elements), so this is either focus not reaching
-the editor on click or a missing focus call. It is the first thing to fix before the desktop target
-can be called usable, and it is the one behaviour the web bundle cannot cover.
+**One native defect found and not fixed here: typing into the editor does nothing.** Clicking a text
+line and typing leaves the text unchanged and the tab without `modified`; a fresh capture, and an
+untouched file on disk, confirmed it. It is specific to the editor, not the shell: typing into the Run
+window's configuration input in the same native window works (`probe` appeared). So key events reach
+the app and a plain input focuses, while `EditorArea`'s nsh `Editor` never takes the focus on click.
+`EditorProps` offers `autoFocus`, `EditorRef` offers `focus()`, and nsh's `pitfalls.md` says a tap
+focuses a `focusable` view, so the fix is a focus call on the editor when a document opens or on
+click. It is unverified which of those nsh needs, so no change was made blind; it is the first thing
+to fix before the desktop target is usable, and the one behaviour the web bundle cannot cover.
 
 Narrow widths are checked on the web bundle: 390x844 falls into the compact layout (bottom tab bar,
 no horizontal overflow), 820x640 and 1600x900 lay out the full workbench with no overflow.
