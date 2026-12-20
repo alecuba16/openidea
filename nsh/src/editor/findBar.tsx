@@ -8,7 +8,7 @@
  * highlighting and wrapping are the editor's. Replace drives the editor's own
  * `replace` / `replaceAll`, which keeps undo and the selections right.
  */
-import { cleanup, computed, keymap, signal, Text, View } from "nsh";
+import { computed, Overlay, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { EditorRef, EditorSearch, EditorSearchResult } from "nsh/base";
 import { registerActions, type Action } from "../platform/actions";
@@ -145,59 +145,63 @@ function Toggle(props: { label: string; on: boolean; onPress: () => void }) {
   );
 }
 
-/** Mounted by the editor area above the buffer; draws nothing while the bar is closed. */
+/**
+ * Mounted by the editor area; draws nothing while the bar is closed.
+ *
+ * An `Overlay` anchored to the editor's own view, top-right: Escape reaches it
+ * natively and is taken from the focused editor, which a `keymap.bind` did not
+ * manage here (the bar stayed open on Escape, proven live).
+ */
 export function FindBar() {
   const s = () => state();
-  // Escape belongs to the bar while it is open, and the editor must not also
-  // act on it: `overFocused` takes the key from the focused editor.
-  const unbinds = [keymap.bind("escape", () => close(), { overFocused: true })];
-  cleanup(() => unbinds.forEach((unbind) => unbind()));
   const set = (patch: Partial<FindState>) => state.set({ ...s(), ...patch });
   return (
     <If when={s().open}>
-      <View
-        class="gap-1 rounded-md border border-border bg-popover px-2 py-1"
-        style={{ width: 420 }}
-        accessibilityLabel="Find in file"
-      >
-        <View class="flex-row items-center gap-1">
-          <Input
-            autoFocus
-            value={s().query}
-            placeholder="Find"
-            accessibilityLabel="Find"
-            submitBehavior="submit"
-            selectTextOnFocus
-            onChange={(e: { value: string }) => set({ query: e.value })}
-            onSubmit={() => run("findNext")}
-            class="flex-1 rounded-sm border border-border px-2 py-1 text-[12px] text-fg"
-          />
-          <Text class="text-[11px] text-fg-secondary">{findStatusText(s())}</Text>
-          <Toggle label="Aa" on={s().caseSensitive} onPress={() => set({ caseSensitive: !s().caseSensitive })} />
-          <Toggle label="ab|" on={s().wholeWord} onPress={() => set({ wholeWord: !s().wholeWord })} />
-          <Toggle label=".*" on={s().regex} onPress={() => set({ regex: !s().regex })} />
-          <Toggle label="Previous" on={false} onPress={() => run("findPrevious")} />
-          <Toggle label="Next" on={false} onPress={() => run("findNext")} />
-        </View>
-        <If when={s().replace}>
+      <Overlay anchor={target()?.node ?? null} placement="top" align="end" offset={8} margin={8} onCancel={close}>
+        <View
+          class="gap-1 rounded-md border border-border bg-popover px-2 py-1"
+          style={{ width: 420 }}
+          accessibilityLabel="Find in file"
+        >
           <View class="flex-row items-center gap-1">
             <Input
-              value={s().replacement}
-              placeholder="Replace with"
-              accessibilityLabel="Replace with"
+              autoFocus
+              value={s().query}
+              placeholder="Find"
+              accessibilityLabel="Find"
               submitBehavior="submit"
-              onChange={(e: { value: string }) => set({ replacement: e.value })}
-              onSubmit={() => replaceOne()}
+              selectTextOnFocus
+              onChange={(e: { value: string }) => set({ query: e.value })}
+              onSubmit={() => run("findNext")}
               class="flex-1 rounded-sm border border-border px-2 py-1 text-[12px] text-fg"
             />
-            <Toggle label="Replace" on={false} onPress={() => replaceOne()} />
-            <Toggle label="Replace all" on={false} onPress={() => void replaceEvery()} />
+            <Text class="text-[11px] text-fg-secondary">{findStatusText(s())}</Text>
+            <Toggle label="Aa" on={s().caseSensitive} onPress={() => set({ caseSensitive: !s().caseSensitive })} />
+            <Toggle label="ab|" on={s().wholeWord} onPress={() => set({ wholeWord: !s().wholeWord })} />
+            <Toggle label=".*" on={s().regex} onPress={() => set({ regex: !s().regex })} />
+            <Toggle label="Previous" on={false} onPress={() => run("findPrevious")} />
+            <Toggle label="Next" on={false} onPress={() => run("findNext")} />
           </View>
-        </If>
-        <View class="flex-row justify-end">
-          <Toggle label="Close" on={false} onPress={close} />
+          <If when={s().replace}>
+            <View class="flex-row items-center gap-1">
+              <Input
+                value={s().replacement}
+                placeholder="Replace with"
+                accessibilityLabel="Replace with"
+                submitBehavior="submit"
+                onChange={(e: { value: string }) => set({ replacement: e.value })}
+                onSubmit={() => replaceOne()}
+                class="flex-1 rounded-sm border border-border px-2 py-1 text-[12px] text-fg"
+              />
+              <Toggle label="Replace" on={false} onPress={() => replaceOne()} />
+              <Toggle label="Replace all" on={false} onPress={() => void replaceEvery()} />
+            </View>
+          </If>
+          <View class="flex-row justify-end">
+            <Toggle label="Close" on={false} onPress={close} />
+          </View>
         </View>
-      </View>
+      </Overlay>
     </If>
   );
 }
