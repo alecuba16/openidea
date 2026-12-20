@@ -30,6 +30,13 @@ type Pending<T> = {
   resolve: (picked: T | null) => void;
 };
 
+/*
+ * The web host places a `Dialog` at the window's top-left rather than centring
+ * it (an AlertDialog centres, because it is a native imperative panel). The
+ * frame still reads as a dialog: it has its own size, border and scrim. Noted
+ * here so the placement is a known host limitation, not a surprise.
+ */
+
 /**
  * The picker currently open, if any. One at a time: a second `pickOne` while a
  * dialog is open replaces it, which is what the reference does too (its pickers
@@ -80,7 +87,7 @@ export function PickDialog() {
       style={{ width: 420, maxHeight: 480 }}
     >
       <If when={!!view()}>
-        <View class="gap-2 px-3 py-3" style={{ width: 420, maxHeight: 480 }}>
+        <View class="gap-2 px-3 py-3" style={{ width: 420, height: 300 }}>
           <Text class="text-[12px] font-medium text-fg">{view()?.title ?? ""}</Text>
           <List
             class="flex-1"
