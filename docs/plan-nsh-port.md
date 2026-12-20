@@ -126,6 +126,37 @@ database grid (`DataTable`), http client, coverage, services, dependencies.
 Parallelisable per panel: each panel is one nsh module with no shared file.
 Exit: every tool window in the inventory list has a native implementation or is explicitly deferred.
 
+**What the wire actually offers.** 941 commands are registered by `#[command]` in
+`crates/ide-host/src/ops/**` and reachable from a served client; the count per window family decides
+which windows can be ported at all:
+
+| family                                                    | commands   | note                                         |
+| --------------------------------------------------------- | ---------- | -------------------------------------------- |
+| `vcs_*`                                                   | 156        | git tool window, compare, commit             |
+| `agent_*`                                                 | 136        | agents                                       |
+| `lsp_*`                                                   | 76         | usages, hierarchy, inspection, documentation |
+| `debug_*`                                                 | 66         | debug                                        |
+| `db_*`                                                    | 58         | database                                     |
+| `run*`, `term_*`                                          | 49, 11     | run, terminal                                |
+| `doc_*`                                                   | 25         | editor buffers, not the Documentation window |
+| `notebook*`                                               | 16         | notebook                                     |
+| `maven_`, `gradle_`, `sbt_`, `unity_`                     | 9, 6, 3, 9 | build tools, Unity                           |
+| `http*`                                                   | 9          | http client: execute, environments, curl     |
+| `debug_heap*`                                             | 8          | profiler's memory side only                  |
+| `android*`                                                | 8          | preview and modules                          |
+| `coverage*`, `analysis_locate_duplicates`, `plots_delete` | small      | one command each plus the pairing stream     |
+
+Two windows have **no** wire support and are not ported by inventing one:
+
+- **Ports** (`remote.ports`): `remote_forwarded_ports`, `remote_forward_port`,
+  `remote_stop_forwarding` are `#[desktop_command]` in `src-tauri/src/remote_dev.rs`, present in
+  `src/bindings.ts` but absent from `ide-host`'s dispatcher, and no `IdeEvent` carries a forwarded
+  port. Probed live against a served server: all three answer
+  `{"ok":false,"error":{"kind":"unavailable"}}`, while a registered control command answers. A
+  list UI would be invented data, so it waits for server-side commands.
+- **Profiler**: no `profiler_*` command and no sampling event. Only heap capture/classes/compare
+  exist, so a flame graph has nothing to draw.
+
 ### Phase 4 - rich surfaces
 
 Markdown on `TextView`, math on its built-in math, rich editor on `RichEditor`, plots on the plot
