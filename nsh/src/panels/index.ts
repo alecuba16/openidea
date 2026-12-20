@@ -29,12 +29,14 @@ import { panel as plots } from "./plots";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
 import { panel as pullRequests } from "./pullRequests";
+import { panel as remoteHost } from "./remoteHost";
 import { panel as run } from "./run";
 import { panel as sbt } from "./sbt";
 import { panel as services } from "./services";
 import { panel as structure } from "./structure";
 import { panel as todo } from "./todo";
 import { panel as unityProject } from "./unityProject";
+import { panel as unitTests } from "./unitTests";
 import { panel as usages } from "./usages";
 
 addPanel(project);
@@ -68,5 +70,7 @@ addPanel(sbt);
 addPanel(unityProject);
 addPanel(gradle);
 addPanel(plots);
+addPanel(remoteHost);
+addPanel(unitTests);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";

@@ -1,0 +1,255 @@
+/**
+ * The Unit Tests tool window: every test run configuration `run_configs`
+ * detects, grouped by kind, each startable through `run_start` with its
+ * streamed console (the same loop as the Run window). The reference
+ * (`src/features/run/unitTests.ts`) is .NET-only and builds its tree from
+ * `run_dotnet_discover_tests`; a run configuration with `isTest` is the
+ * family's shared core, and `cargo test` in the rust fixture is one, so this
+ * port lists test configurations across kinds instead of .NET only.
+ *
+ * Not ported yet, deliberately rather than faked: the .NET discovery tree
+ * (project › namespace › class › test › case, per-run statuses, the output
+ * pane split), debug and coverage launch, Jump to Source, and result
+ * attachments from `run_test_reports`. A .NET project gets its discovery error
+ * shown rather than a tree, because `run_dotnet_discover_tests` is registered
+ * on the server (domain `run_commands`) but its test report never reaches this
+ * console: no `runExited` payload carries per-test results.
+ */
+import { effect, signal, computed, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+
+type RunConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string | null;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+  allowParallel?: boolean;
+} & Record<string, unknown>;
+
+type RunInfo = { id: number; configId: string; name: string; pid: number | null; running: boolean; pty: boolean };
+
+type OutputChunk = { kind: "stdout" | "stderr" | "system"; text: string };
+
+type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
+
+type Line = { key: number; kind: OutputChunk["kind"]; text: string };
+
+const configs = signal<readonly RunConfig[]>([]);
+const failure = signal("");
+const running = signal<RunInfo | null>(null);
+const lines = signal<readonly Line[]>([]);
+/** The configuration the Rerun button restarts. */
+const lastStarted = signal<RunConfig | null>(null);
+
+let nextKey = 1;
+/** Partial line per stream, kept until its closing newline arrives. */
+const pending = new Map<OutputChunk["kind"], string>();
+const MAX_LINES = 4000;
+
+/** Test configurations (`isTest`), grouped by kind, sorted by name inside each group. */
+const groups = computed(() => {
+  const byKind = new Map<string, RunConfig[]>();
+  for (const config of configs()) {
+    if (!config.isTest) continue;
+    const list = byKind.get(config.kind) ?? [];
+    list.push(config);
+    byKind.set(config.kind, list);
+  }
+  return [...byKind.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([kind, list]) => ({ kind, configs: list.sort((a, b) => a.name.localeCompare(b.name)) }));
+});
+
+/** Splits a chunk into complete lines, buffering the unterminated tail. */
+function append(kind: OutputChunk["kind"], text: string) {
+  let rest = (pending.get(kind) ?? "") + text;
+  const done: Line[] = [];
+  let at = rest.indexOf("\n");
+  while (at !== -1) {
+    done.push({ key: nextKey++, kind, text: rest.slice(0, at) });
+    rest = rest.slice(at + 1);
+    at = rest.indexOf("\n");
+  }
+  pending.set(kind, rest);
+  if (!done.length) return;
+  lines.update((all) => {
+    const next = [...all, ...done];
+    return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+  });
+}
+
+async function loadConfigs() {
+  failure.set("");
+  try {
+    const list = await call(invoke<RunConfig[]>("run_configs"));
+    configs.set(list);
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+async function start(config: RunConfig) {
+  if (running()) return;
+  failure.set("");
+  lines.set([]);
+  pending.clear();
+  lastStarted.set(config);
+  const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
+    const c = chunk as OutputChunk;
+    if (typeof c?.text === "string") append(c.kind ?? "stdout", c.text);
+  });
+  if (result.status === "error") {
+    failure.set(result.error.message);
+    return;
+  }
+  running.set(result.data);
+}
+
+async function stop() {
+  const info = running();
+  if (!info) return;
+  try {
+    await call(invoke<null>("run_stop", { id: info.id }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+function LineView(props: { line: Line }) {
+  const line = props.line;
+  const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
+  return (
+    <View class="px-1" style={{ minHeight: metrics.row }}>
+      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+        {line.text || " "}
+      </Text>
+    </View>
+  );
+}
+
+function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
+  return (
+    <View>
+      <View class="px-2" style={{ height: metrics.row }}>
+        <Text class="text-[11px] text-fg-secondary uppercase">{props.kind}</Text>
+      </View>
+      {props.configs.length ? (
+        <Each of={props.configs} key={(config) => config.id}>
+          {(config) => (
+            <View
+              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+              style={{ height: metrics.row, paddingLeft: 20 }}
+              onPress={(e) => {
+                if (e.clickCount === 2) void start(config());
+              }}
+            >
+              <Text class="text-[12px] text-fg truncate flex-1">{config().name}</Text>
+              <Button
+                accessibilityLabel={`Run ${config().name}`}
+                disabled={!!running()}
+                onPress={() => void start(config())}
+                class="px-2 py-0.5 rounded-md bg-accent"
+              >
+                <Text class="text-[11px] text-fg-on-accent">Run</Text>
+              </Button>
+            </View>
+          )}
+        </Each>
+      ) : null}
+    </View>
+  );
+}
+
+function EmptyView() {
+  return (
+    <View class="flex-1 items-center justify-center">
+      <Text class="text-[12px] text-fg-secondary">
+        {configs().length ? "No test configurations found" : "No run configurations found"}
+      </Text>
+    </View>
+  );
+}
+
+function UnitTestsPanel() {
+  effect(() => {
+    void loadConfigs();
+    const off = onEvent("runExited", (event) => {
+      const e = event as RunExitedEvent;
+      if (running()?.id !== e.run) return;
+      running.set(null);
+    });
+    return off;
+  });
+  return (
+    <View class="flex-1">
+      <View
+        class="flex-row items-center gap-2 px-2 border-b border-border"
+        style={{ height: metrics.toolwindowHeader }}
+      >
+        <Text class="text-[11px] text-fg-secondary flex-1 truncate">
+          {running() ? running()?.name : "Double-press a test configuration to run it"}
+        </Text>
+        <If
+          when={!!running()}
+          else={
+            <Button
+              accessibilityLabel="Rerun"
+              disabled={!lastStarted()}
+              onPress={() => void start(lastStarted()!)}
+              class="px-2 py-1 rounded-md bg-accent"
+            >
+              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
+            </Button>
+          }
+        >
+          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </If>
+      </View>
+      <If when={!!failure()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+        </View>
+      </If>
+      <View style={{ flex: 1, minHeight: 120 }}>
+        <If when={groups().length} else={<EmptyView />}>
+          <List each={groups()} keyExtractor={(group) => group.kind} style={{ flex: 1 }}>
+            {(group) => <GroupView kind={group().kind} configs={group().configs} />}
+          </List>
+        </If>
+      </View>
+      <List
+        each={lines()}
+        keyExtractor={(line) => String(line.key)}
+        estimatedItemSize={metrics.row}
+        initialScrollAtEnd
+        style={{ height: 180 }}
+        class="bg-bg-editor border-t border-border"
+        contentClass="p-1"
+        accessibilityLabel="Unit Tests console"
+        empty={
+          <View class="flex-1 items-center justify-center">
+            <Text class="text-[12px] text-fg-secondary">Run a test to see its output</Text>
+          </View>
+        }
+      >
+        {(line) => <LineView line={line()} />}
+      </List>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "unitTests",
+  render: () => <UnitTestsPanel />,
+};
