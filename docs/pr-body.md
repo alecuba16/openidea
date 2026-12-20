@@ -39,7 +39,7 @@ Run on the rebased branch, on `origin/main` `8095649bf`:
 - `cargo fmt --all --check` → clean
 - `pnpm vitest run src/features/remote-dev/ports.test.tsx` → 12 passed (the one root frontend test
   affected by the new host `HostForwardedPort` type)
-- Working tree clean; nothing pushed beyond this branch.
+- Working tree clean, on branch `feat/nsh-shell` off `origin/main` `8095649bf`.
 
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
