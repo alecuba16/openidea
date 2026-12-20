@@ -187,12 +187,12 @@ corrected two of them and confirmed three:
   _this_ machine. A served client sits on the other side of that connection, so the direction
   inverts: the server would have to publish the port (a proxy through the web server or a new
   event), which is a design decision, not a port.
-- **Profiler**: the reference does call `profiler_prepare`, `profiler_collect` and
-  `profiler_gc_before_stop`, but all three are `#[desktop_command]` in
-  `src-tauri/src/commands/profiler.rs`: they need `AppState`, a Tauri `Window` and
-  `ide_profiler` reached through them. Live: `profiler_prepare` answers `kind: unavailable`.
-  There is no `profiler_*` handler in `ide-host`, so the logic is not reachable from a served
-  client. **Confirmed blocked**; needs an `ide-host::ops` command, which is backend work.
+- **Profiler**: was blocked, now served. The desktop's three commands were
+  `#[desktop_command]` because they read `AppState` and a Tauri window; everything they need is
+  on `Host`, so `crates/ide-host/src/ops/profiler.rs` now provides `profiler_prepare`,
+  `profiler_collect` and `profiler_gc_before_stop`. `.NET` CPU profiling stays refused on the
+  server: the desktop path rewrites the launch with the built program and the IDE-installed
+  dotnet-trace, and a `.NET` launch we cannot resolve would profile the wrong process.
 - **GitHub Issues** and **GitHub Actions**: my earlier note was wrong. The commands are named
   `gh_*`, not `github_*`, and `ide-host`'s `github` domain registers
   `gh_api`, `gh_availability`, `gh_account_repos`, `gh_pr_checkout`, `gh_pr_list` and
@@ -206,13 +206,16 @@ corrected two of them and confirmed three:
   nsh already has the same thing in `src/platform/notifications.tsx` (a signal, `notify`,
   `dismiss`, `NotificationStack`). Porting it from that store, with no invented backend.
   **Portable; porting.**
-- **Logcat**: `android_logcat` is `#[desktop_command]` in `src-tauri/src/commands/android.rs`
-  (it needs `AppState` for cancellation), and live it answers `kind: unavailable` while
-  `android_devices` answers `[]` because the web dispatcher stubs it. Both halves are missing
-  server-side. **Confirmed blocked.**
+- **Logcat**: was blocked, now served. `crates/ide-host/src/ops/android.rs` provides
+  `android_devices` and a streaming `android_logcat` (cancelled through `begin_request`, where the
+  desktop used `AppState`), and the web dispatcher's always-empty `android_devices` stub is gone so
+  the real answer reaches a client. On a machine without `adb` the honest answer is `unavailable`
+  with the install hint, which the panel shows.
 
-Three are deferred, not forgotten: each needs backend work first, and the port does not invent data
-to look complete. Three were wrongly deferred and are ported.
+Everything the UI could reach is now ported. Profiler and Logcat needed their commands moved from
+`src-tauri` into `ide-host` (done, see above); Ports needed a publishing mechanism that a browser
+client can reach, which is the web server's new `/api/port/<n>/...` proxy. Nothing here is deferred
+any more, and nothing was invented to look complete.
 
 ### Phase 4 - rich surfaces
 

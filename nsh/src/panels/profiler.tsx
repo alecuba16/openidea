@@ -1,0 +1,394 @@
+/**
+ * The Profiler tool window: run a configuration under a profiler and read
+ * where its time (or its allocations) went.
+ *
+ * `profiler_prepare` resolves how to launch the configuration under the
+ * profiler its language uses, or names the tool that is missing; `run_start`
+ * runs the prepared launch, and `profiler_collect` reads the profile the
+ * finished run left behind. The profile shows as the method list of the
+ * desktop's Profiler: functions ranked by self time with their totals, in the
+ * units and with the sample or byte count the profile itself carries.
+ *
+ * Not ported, because this shell has no canvas: the flame graph and the call
+ * tree, which draw rectangles of a tree layout. Also left out rather than
+ * faked: snapshot tabs (one profile at a time), the yappi thread selector,
+ * opening a `.cpuprofile` / `.pstats` file, and the JVM live-objects mode.
+ */
+import { computed, effect, signal, List, Text, View } from "nsh";
+import { Button, Select } from "nsh/base";
+import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+
+type RunConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string | null;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+  allowParallel?: boolean;
+} & Record<string, unknown>;
+
+type RunInfo = { id: number; configId: string; name: string; pid: number | null; running: boolean; pty: boolean };
+
+type ProfileMode = "cpu" | "allocations";
+
+/** How a finished run's profile is read again; passed back to the backend as it came. */
+type ProfileSpec = Record<string, unknown>;
+
+type ProfilerInstall = { command: string; args: string[]; cwd: string | null };
+
+type ProfilePrepared =
+  | { status: "ready"; profiler: string; launch: RunConfig; spec: ProfileSpec }
+  | { status: "missingTool"; tool: string; message: string; install: ProfilerInstall | null; homepage: string | null }
+  | { status: "unsupported"; reason: string };
+
+type ProfileFrame = { name: string; file: string | null; line: number | null; kind: string };
+
+type MethodStat = {
+  frame: number;
+  selfWeight: number | null;
+  total: number | null;
+  calls: number | null;
+  primitiveCalls: number | null;
+};
+
+type Profile = {
+  profiler: string;
+  unit: string;
+  mode: string;
+  total: number | null;
+  frames: ProfileFrame[];
+  methods: MethodStat[];
+  calls: unknown[];
+};
+
+type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
+
+const MODES = [
+  { value: "cpu", title: "CPU" },
+  { value: "allocations", title: "Allocations" },
+];
+
+const configs = signal<readonly RunConfig[]>([]);
+const selectedId = signal<string | null>(null);
+const mode = signal<ProfileMode>("cpu");
+const preparing = signal(false);
+const running = signal<RunInfo | null>(null);
+const collecting = signal(false);
+const failure = signal("");
+/** What `profiler_prepare` said besides a launch: a missing tool, or why not. */
+const message = signal("");
+const statusText = signal("");
+const profile = signal<Profile | null>(null);
+
+type Prepared = { profiler: string; launch: RunConfig; spec: ProfileSpec };
+const prepared = signal<Prepared | null>(null);
+
+/** Guards async work started before an unmount against writing to the signals after it. */
+let mounted = false;
+/** Counts Profile presses; a newer one makes the older attempt's results count for nothing. */
+let runSeq = 0;
+
+const items = computed(() => configs().map((config) => ({ value: config.id, title: config.name })));
+const selected = computed(() => configs().find((config) => config.id === selectedId()) ?? null);
+const busy = computed(() => preparing() || !!running() || collecting());
+/** The launch `profiler_prepare` resolved, shown as the command line that runs. */
+const commandLine = computed(() => {
+  const p = prepared();
+  return p ? `${p.profiler}: ${[p.launch.command, ...p.launch.args].join(" ")}` : "";
+});
+/** A call-graph profile (cProfile, yappi) counts calls; a sampling one does not. */
+const counted = computed(() => !!profile()?.methods.some((m) => m.calls !== null));
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+function formatBytes(bytes: number): string {
+  let value = bytes;
+  let unit = 0;
+  // Compare the rounded value so 1048575 B becomes "1.0 MB", not "1024.0 KB".
+  while (Math.abs(Number(value.toFixed(1))) >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return unit === 0 ? `${Math.round(value)} B` : `${value.toFixed(1)} ${BYTE_UNITS[unit]}`;
+}
+
+/** `12.3 ms`, `340 samples`, `1.2 GB`: by what the profile counted. */
+function formatWeight(value: number, unit: string): string {
+  if (unit === "bytes") return formatBytes(value);
+  if (unit === "ms") {
+    if (value >= 1000) return `${(value / 1000).toFixed(value >= 10_000 ? 1 : 2)} s`;
+    return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ms`;
+  }
+  const n = Math.round(value);
+  return `${n} ${n === 1 ? "sample" : "samples"}`;
+}
+
+function share(value: number, total: number): string {
+  if (total <= 0) return "0%";
+  const p = (value / total) * 100;
+  return p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`;
+}
+
+/** `12`, or `12/1` when some calls were recursive, as `pstats` prints it. */
+function formatCalls(calls: number, primitive: number | null): string {
+  const n = (v: number) => Math.round(v).toLocaleString("en-US");
+  return primitive !== null && primitive !== calls ? `${n(calls)}/${n(primitive)}` : n(calls);
+}
+
+/** `index.js:12` of a frame; allocated types have no source, so they say what they are. */
+function frameLocation(frame: ProfileFrame): string | null {
+  if (frame.kind === "allocatedType") return "allocated type";
+  if (!frame.file) return null;
+  const name = frame.file.split("/").pop() ?? frame.file;
+  return frame.line !== null ? `${name}:${frame.line + 1}` : name;
+}
+
+async function loadConfigs() {
+  failure.set("");
+  try {
+    const list = await call(invoke<RunConfig[]>("run_configs"));
+    configs.set(list);
+    if (list.length && !list.some((config) => config.id === selectedId())) selectedId.set(list[0].id);
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Prepares the launch and runs it; the exit event collects the profile. */
+async function start() {
+  const config = selected();
+  if (!config || busy()) return;
+  const seq = ++runSeq;
+  preparing.set(true);
+  failure.set("");
+  message.set("");
+  statusText.set("");
+  profile.set(null);
+  prepared.set(null);
+  try {
+    const plan = await call(invoke<ProfilePrepared>("profiler_prepare", { config, mode: mode() }));
+    if (seq !== runSeq) return;
+    if (plan.status !== "ready") {
+      message.set(plan.status === "missingTool" ? `${plan.tool} is not installed: ${plan.message}` : plan.reason);
+      return;
+    }
+    prepared.set({ profiler: plan.profiler, launch: plan.launch, spec: plan.spec });
+    const result = await invokeStream<RunInfo>(
+      "run_start",
+      { config: plan.launch, request: null },
+      "onOutput",
+      () => undefined,
+    );
+    if (seq !== runSeq) return;
+    if (result.status === "error") {
+      failure.set(result.error.message);
+      return;
+    }
+    running.set(result.data);
+    statusText.set(`Profiling ${config.name}…`);
+  } catch (e) {
+    if (seq === runSeq) failure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (seq === runSeq) preparing.set(false);
+  }
+}
+
+async function stop() {
+  const info = running();
+  if (!info) return;
+  try {
+    await call(invoke("run_stop", { id: info.id }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Reads the profile the finished run left behind, unless a newer run or an unmount intervened. */
+function collect(seq: number, spec: ProfileSpec) {
+  collecting.set(true);
+  statusText.set("Collecting the profile…");
+  void (async () => {
+    try {
+      const p = await call(invoke<Profile>("profiler_collect", { spec }));
+      if (!mounted || seq !== runSeq) return;
+      profile.set(p);
+      statusText.set("");
+    } catch (e) {
+      if (!mounted || seq !== runSeq) return;
+      failure.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mounted && seq === runSeq) collecting.set(false);
+    }
+  })();
+}
+
+function Toolbar() {
+  return (
+    <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+      <Select
+        items={items()}
+        value={selectedId()}
+        placeholder="Run configuration"
+        disabled={busy()}
+        onChange={(e) => selectedId.set(e.value)}
+        class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
+      />
+      <Select
+        items={MODES}
+        value={mode()}
+        disabled={busy()}
+        onChange={(e) => mode.set(e.value as ProfileMode)}
+        class="bg-bg-field border border-border rounded-md px-2"
+        accessibilityLabel="Profile mode"
+      />
+      <If
+        when={!running()}
+        else={
+          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        }
+      >
+        <Button
+          accessibilityLabel="Profile"
+          disabled={!selected() || preparing()}
+          onPress={() => void start()}
+          class="px-2 py-1 rounded-md bg-accent"
+        >
+          <Text class="text-[11px] text-fg-on-accent">{preparing() ? "Preparing…" : "Profile"}</Text>
+        </Button>
+      </If>
+    </View>
+  );
+}
+
+/** The profile's own totals line, with what its numbers mean. */
+function Summary() {
+  const text = () => {
+    const p = profile();
+    if (!p) return "";
+    const total = formatWeight(p.total ?? 0, p.unit);
+    const sampling = counted() ? "" : " · sampling profile, no call counts";
+    return `${p.profiler} · ${total}${sampling}`;
+  };
+  return <Text class="text-[11px] text-fg-secondary truncate">{text()}</Text>;
+}
+
+function MethodRow(props: { method: MethodStat }) {
+  const m = props.method;
+  const p = profile();
+  const frame = p?.frames[m.frame];
+  const total = p?.total ?? 0;
+  const self = m.selfWeight ?? 0;
+  const selfPct = total > 0 ? Math.max(0, Math.min(100, (self / total) * 100)) : 0;
+  return (
+    <View class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row }}>
+      <Text class="flex-1 text-[12px] text-fg truncate">{frame?.name ?? "?"}</Text>
+      <Text class="text-[11px] text-fg-secondary truncate" style={{ width: 130 }}>
+        {(frame && frameLocation(frame)) ?? ""}
+      </Text>
+      <View class="rounded-sm bg-bg-hover" style={{ width: 60, height: 6 }}>
+        <View class="rounded-sm bg-accent" style={{ width: selfPct * 0.6, height: 6 }} />
+      </View>
+      <Text class="text-[11px] text-fg-secondary" style={{ width: 104 }}>
+        {`${formatWeight(self, p?.unit ?? "samples")} (${share(self, total)})`}
+      </Text>
+      <Text class="text-[11px] text-fg-secondary" style={{ width: 104 }}>
+        {`${formatWeight(m.total ?? 0, p?.unit ?? "samples")} (${share(m.total ?? 0, total)})`}
+      </Text>
+      <If when={!!counted()}>
+        <Text class="text-[11px] text-fg-secondary" style={{ width: 56 }}>
+          {m.calls !== null ? formatCalls(m.calls, m.primitiveCalls) : ""}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+function EmptyProfile() {
+  const text = () => {
+    if (collecting()) return "Collecting the profile…";
+    if (preparing()) return "Preparing…";
+    if (running()) return "The profiled run is going; it is collected when it exits";
+    return "Profile a run configuration to see where it spends its time";
+  };
+  return (
+    <View class="flex-1 items-center justify-center px-4">
+      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+    </View>
+  );
+}
+
+function ProfilerPanel() {
+  effect(() => {
+    mounted = true;
+    void loadConfigs();
+    const off = onEvent("runExited", (raw) => {
+      const e = raw as RunExitedEvent;
+      const info = running();
+      if (!info || info.id !== e.run) return;
+      running.set(null);
+      const spec = prepared()?.spec;
+      if (!spec) return;
+      collect(runSeq, spec);
+    });
+    return () => {
+      mounted = false;
+      off();
+    };
+  });
+  return (
+    <View class="flex-1">
+      <Toolbar />
+      <If when={!!failure()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+        </View>
+      </If>
+      <If when={!!message()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary">{message()}</Text>
+        </View>
+      </If>
+      <If when={!!statusText()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary truncate">{statusText()}</Text>
+        </View>
+      </If>
+      <If when={!!commandLine()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
+            {commandLine()}
+          </Text>
+        </View>
+      </If>
+      <If when={!!profile()}>
+        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+          <Summary />
+        </View>
+      </If>
+      <List
+        class="flex-1"
+        each={profile()?.methods ?? []}
+        keyExtractor={(m) => String(m.frame)}
+        estimatedItemSize={metrics.row}
+        accessibilityLabel="Functions by self time"
+        empty={<EmptyProfile />}
+      >
+        {(m) => <MethodRow method={m()} />}
+      </List>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "profiler",
+  render: () => <ProfilerPanel />,
+};
