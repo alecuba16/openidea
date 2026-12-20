@@ -78,6 +78,20 @@ reference view code, and `agent_respond` is not wired, so a session that asks pe
   registered and drawn (count 50 against the reference's 49 registrations).
 - **Settings depth**: search, per-node sections and a per-leaf reset.
 
+## Wave 6
+
+- **Side-by-side diff** in the Compare window: clicking a changed file opens two panes of that file,
+  the revision's text from `vcs_file_at` against the working tree from `fs_read_text`, laid out by
+  `vcs_diff_hunks`. Proven live for an added line (`+1 -0`, the new comment highlighted on the right)
+  and a modified line (both panes filled, modify ink). The row layout has seven unit tests, one of
+  which caught a real bug of mine: trailing common rows were counted as additions because the walk
+  had no left cursor past the last hunk.
+- One trap worth recording: the changed-file list is relative to the **git repository**, while every
+  document command resolves against the **project**. When the repository sits inside the project
+  (`fixtures/rust-app` in this worktree) the two disagree and `doc_open`/`fs_read_text` answer
+  `os error 2`. The index is the authority: `find_files` returns the absolute path the document API
+  accepts, and both the diff and the read go through it.
+
 ## Wave 5
 
 - **Inline (ghost) completion** is bound: the editor's `onInlineCompletionRequest` answers through
