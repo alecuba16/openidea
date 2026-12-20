@@ -14,16 +14,16 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Tool windows         | 49 registered                                            | 45 panels; `graphql` + 4 Flutter DevTools absent | **92% by name**    |
 | Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell, 5 missing           | **8% full**        |
 | Menu action ids      | 360 menu items                                           | 149 menu items dispatch                          | **41%**            |
-| Reference action ids | 2869                                                     | 147                                              | **5%**             |
-| Editor surfaces      | 51                                                       | 4 full, 5 partial, 42 absent                     | **8%**             |
-| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 46                                               | **3.5%**           |
+| Reference action ids | 2869                                                     | 161                                              | **5.6%**           |
+| Editor surfaces      | 51                                                       | 8 full, 5 partial, 38 absent                     | **16%**            |
+| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 123                                              | **9.5%**           |
 | Settings pages       | 27                                                       | 0                                                | **0%**             |
 | Shortcuts            | 418 strokes (macOS IntelliJ)                             | 78 ids bind                                      | **19%**            |
 | Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                    | **5% full**        |
 | Overlay primitives   | 16 audited                                               | 7                                                | **44%**            |
-| Context menus        | 153 files call `showContextMenu`                         | 0                                                | **0%**             |
+| Context menus        | 153 files call `showContextMenu`                         | primitive + stripe; panels in wave 4             | **started**        |
 | Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~19.7k LOC                                       | **3%**             |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~21.9k LOC                                       | **3.7%**           |
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -56,6 +56,31 @@ Also: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop` onl
 windows are shells that list data without their main action — `git`, `pullRequests`, `githubIssues`,
 `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` is the sharpest: 489 LOC against 2,188 of
 reference view code, and `agent_respond` is not wired, so a session that asks permission stalls.
+
+## Closed in waves 2 and 3
+
+Editor surfaces the audit rated absent or partial and which now answer: diagnostic squiggles,
+the hover tooltip and the completion popup, each proven live against rust-analyzer. The find bar
+exists and its readout is unit-tested; tabs are a wave-4 lane.
+
+- **Editor hooks bound** (`nsh/src/editor/lsp.ts`): `diagnostics`, `onHover` / `onHoverEnd`,
+  `onCompletionRequest` + `presentCompletions`, `onDefinitionRequest` + `presentDefinitionLink`.
+  Proven live against rust-analyzer on `fixtures/rust-app`: a hover popup carrying rust-analyzer's
+  own `no Drop` note, a completion list of the 8 real `Inventory` methods, an unused-import
+  squiggle from the server's diagnostics.
+- **Context menu primitive** (`nsh/src/ui/contextMenu.tsx`), `Overlay` anchored to the press point,
+  `MenuItem` / `Submenu` rows, one level. Proven live on the tool window stripe.
+- **Window header actions** on 7 windows (`git`, `pullRequests`, `githubIssues`, `nuget`,
+  `unitTests`, `remoteHost`, `compare`) plus the ⋮ menu that reuses the stripe's four ids.
+- **List picker** (`nsh/src/ui/pickOne.tsx`) rebuilt as an `Overlay` with a filter field, arrow
+  keys, Enter to pick and a single-key server search mode; Go to File / Class / Symbol now open one
+  overlay and narrow as you type, proven by opening `lib.rs` from the keyboard alone.
+- **Settings dialog** (`nsh/src/ui/settingsDialog.tsx`), schema-driven from `settings_get`, writing
+  leaves through `settings_set` (proved: `tabSize` 4 to 6 and back).
+- **Status bar** registry (id, align, priority, text, action, icon) with the caret bound to the
+  editor's selection, and the branch / info widgets carrying the reference's icons.
+- **Icons** 46 to 123, `fileIconFor` for 57 file types, drawn in the project tree, window headers
+  and the status bar.
 
 ## Fixed in this wave (bugs, not gaps)
 
