@@ -13,8 +13,8 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | -------------------- | -------------------------------------------------------- | ------------------------------------------------- | ------------------ |
 | Tool windows         | 49 registered                                            | 50 declared, all with a panel                     | **100% by name**   |
 | Window depth         | 49 windows                                               | 4 full, 33 partial, 7 shell; 8 with context menus | **8% full**        |
-| Menu action ids      | 360 menu items                                           | 149 menu items dispatch                           | **41%**            |
-| Reference action ids | 2869                                                     | 167                                               | **5.8%**           |
+| Menu action ids      | 372 menu items                                           | 162 menu items dispatch                           | **43.5%**          |
+| Reference action ids | 2821                                                     | 176                                               | **6.2%**           |
 | Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                     | **20%**            |
 | Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                               | **9.9%**           |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset        | **one surface**    |
@@ -23,7 +23,14 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Overlay primitives   | 16 audited                                               | 7                                                 | **44%**            |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                       | **started**        |
 | Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                                 | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~23.9k LOC                                        | **4%**             |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~26.9k LOC                                        | **4.5%**           |
+
+Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
+`crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
+ids that resolve to one of them. The reference action-id count moved from 2869 to 2821 because the
+reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
+changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
+77 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -56,6 +63,46 @@ Also: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop` onl
 windows are shells that list data without their main action — `git`, `pullRequests`, `githubIssues`,
 `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` is the sharpest: 489 LOC against 2,188 of
 reference view code, and `agent_respond` is not wired, so a session that asks permission stalls.
+
+## Wave 7
+
+Four panels lost their shell rating, each on real wire commands and each proven live on a served
+`openidea-server --web` against `fixtures/rust-app` (websocket frames watched, screenshots in the
+lane's scratch directory).
+
+- **Git** (`nsh/src/panels/git.tsx`, `gitModel.ts`): a commit row opens its details (`vcs_log_details`
+  for the message and containing branches, `vcs_commit_files` for the changed files) with a back
+  button, the reference's commit context menu (Copy Revision Number, Copy Commit Message, Create
+  Patch, Cherry-Pick, a Checkout submenu of containing branches plus `Revision '<id>'`, Reset to
+  Here, Revert, Undo Commit, Edit Message, New Branch, New Tag) and branch switching through a
+  filterable picker on `vcs_branches` + `vcs_checkout`. Proven live: details open with a real file
+  row, the menu shows all 12 labels, the picker lists branches, no accidental checkout.
+- **Terminal** (`terminal.tsx`, `terminalSessions.ts`): a tab strip of PTY sessions, one emulator per
+  session hidden rather than destroyed, `+` for a new one, a close per tab that kills its PTY, the
+  empty state when the last one closes, re-attach on remount through `term_list` + `term_attach` with
+  `reconcilePlan` binding panes to the tabs that already list them (a tool window switch no longer
+  duplicates a tab), and `terminalExited` dropping a tab whose shell exited.
+- **Problems** (`problems.tsx`, `problemsFilters.ts`, `problemsFixes.ts`): a quick fix per row from
+  the server's own code actions at the problem's own position, whichever file it is in
+  (`doc_open` when no tab holds it, `lsp_code_actions`, `lsp_apply_code_action`, `doc_snapshot` to
+  re-read the buffer, `doc_close` after), severity toggles and a text filter with Clear, and the
+  reference's copy gestures. Proven live: a missing import's fix applied, the file changed on disk
+  and the diagnostic left the panel.
+- **Structure and Usages** (`structure.tsx`, `structureView.ts`, `usages.tsx`, `usagesView.ts`): the
+  Structure window gains the reference's View Options menu anchored at its button (source order,
+  alphabetical, by kind, by visibility, Show Fields, Show Non-Public) and a type-to-filter field; the
+  Usages window gains Rerun (cancelling the stale request), the three toggles that map onto the real
+  `lsp_references` flags and Export to a text file in the scratches directory. Proven live: every
+  flag combination read off the websocket, the menu anchored at the Sort button, the export file
+  written.
+- **A wire bug fixed** (`nsh/src/actions/editorSurface.ts`, `problemsFixes.ts`): `lsp_code_actions`
+  takes `only: Vec<String>`, and a `null` argument fails deserialisation (`argument only: expected a
+  sequence`), so the callers send `[]` for every kind. `code.showIntentions` had shipped broken.
+- Refused in the modules' headers with reasons: Analyze Stack Trace and the inspection entries (no
+  menu-group commands on the wire), the Problems grouping switches, terminal split and in-terminal
+  find (no pane-splitting or search primitive), occurrence highlighting and a Usages preview pane.
+  The Usages option labels and "Copy Problem with Location" are this port's own words, not copied
+  reference strings, and say so where they are defined.
 
 ## Closed in wave 4
 
