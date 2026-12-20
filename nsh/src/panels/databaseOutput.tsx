@@ -228,7 +228,13 @@ function LineView(props: { line: OutputLine }) {
 function DatabaseOutputPanel() {
   effect(() => {
     void loadConsoles();
-    return onEvent("dbSourcesChanged", () => void loadConsoles());
+    const off = onEvent("dbSourcesChanged", () => void loadConsoles());
+    // A console run is a backend job: leaving the panel cancels it rather than
+    // letting it execute against the database with nowhere to show the output.
+    return () => {
+      off();
+      stopRun();
+    };
   });
   return (
     <View class="flex-1">

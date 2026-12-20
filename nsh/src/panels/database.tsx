@@ -931,7 +931,15 @@ function TablePageView() {
 function DatabasePanel() {
   effect(() => {
     void refresh();
-    return onEvent("dbSourcesChanged", () => void refresh());
+    const off = onEvent("dbSourcesChanged", () => void refresh());
+    // Leaving the panel must stop what it started: an in-flight query would keep
+    // running, and the open table page holds a cursor on the server.
+    return () => {
+      off();
+      stopQuery();
+      cancelPage();
+      releaseOpenPage();
+    };
   });
   const activeConnected = () => {
     const target = selectedTarget();

@@ -405,6 +405,9 @@ async function subscribe() {
     }
   });
   if (result.status === "error") {
+    // A failed or dropped subscription must be retryable: the stream dies with
+    // the socket, and one error here used to disable the panel for the session.
+    subscribed = false;
     failure.set(result.error.message);
     return;
   }

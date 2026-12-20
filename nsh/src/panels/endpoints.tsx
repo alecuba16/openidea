@@ -126,7 +126,9 @@ async function send() {
     failure.set(e instanceof Error ? e.message : String(e));
   } finally {
     if (request === id) request = null;
-    sending.set(false);
+    // Only the request that owns the flag may clear it: a Stop then Send
+    // leaves the first one's finally running after the second started.
+    if (request === null) sending.set(false);
     void loadHistory();
   }
 }
