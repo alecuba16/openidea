@@ -8,6 +8,7 @@
 import { Editor, type EditorRef } from "nsh/base";
 import { signal, Text, View } from "nsh";
 import { call, invoke } from "../platform/ipc";
+import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 
 type DocumentInfo = {
@@ -152,6 +153,15 @@ export function EditorArea() {
               onChange={(e) => {
                 const current = doc();
                 if (current) openDocument.set({ ...current, text: e.value, dirty: true });
+              }}
+              onSelectionChange={(e) => {
+                // The status bar's position widget reads this; the editor is the
+                // only thing that knows where the caret is.
+                const primary = e.selections[e.selections.length - 1];
+                if (!primary) return setCaret(null);
+                const { anchor, head } = primary;
+                const selected = anchor.line === head.line ? Math.abs(head.column - anchor.column) : 1;
+                setCaret({ line: head.line, col: head.column, selected });
               }}
             />
           </View>

@@ -7,12 +7,15 @@
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
 import { Image, Scroll, signal, Text, token, View } from "nsh";
-import { Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
 import { EditorArea } from "../editor/EditorArea";
+import { getAction, runAction } from "../platform/actions";
 import { panelFor } from "../panels/registry";
+import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
 import { byId, stripe, type Anchor, type ToolWindow } from "./toolWindows";
+import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusText, type StatusItem } from "./statusBar";
 
 /** Which tool window is active per anchor, and whether the panel is shown. */
 export const active = signal<Record<Anchor, string | null>>({
@@ -44,6 +47,24 @@ export function toggleWindow(window: ToolWindow) {
 }
 
 /**
+ * The stripe entry's context menu, as the reference's own stripe has: the
+ * tool-window actions that already exist, run through the registry so their
+ * shortcuts and enablement stay in one place. Titles are the actions' own
+ * (data), not strings to translate.
+ */
+function showStripeMenu(window: ToolWindow, at: { x: number; y: number }) {
+  void showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: ["toolwindow.hideSide", "toolwindow.maximize", "toolwindow.focusEditor", "toolwindow.closeContent"].map(
+      (id) => ({ value: id, label: getAction(id)?.title ?? id }),
+    ),
+  }).then((picked) => {
+    if (picked) void runAction(picked, window.id);
+  });
+}
+
+/**
  * A stripe entry: the reference's 16px icon, tinted by the theme's stripe ink
  * and by the accent when its panel is showing. A window without an icon asset
  * falls back to the first letter, which is still better than a gap.
@@ -57,6 +78,7 @@ function StripeButton(props: { window: ToolWindow }) {
       accessibilityLabel={props.window.title}
       accessibilityState={{ selected: selected() }}
       onPress={() => toggleWindow(props.window)}
+      onContextMenu={(e) => showStripeMenu(props.window, e.pagePosition)}
       tooltip={
         <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
           <Text class="text-[11px] text-fg-secondary">{props.window.title}</Text>
@@ -121,13 +143,46 @@ function TitleBar(props: { project: string; branch: string }) {
   );
 }
 
-function StatusBar(props: { branch: string; info: string }) {
+/**
+ * The status bar: one row of registered items per side, as the reference draws
+ * them. An item with nothing to say renders nothing, so an empty backend looks
+ * like an empty bar rather than a row of dashes.
+ */
+function StatusBar() {
+  const left = statusItems("left");
+  const right = statusItems("right");
   return (
-    <View class="flex-row items-center gap-4 px-3 bg-background" style={{ height: metrics.statusbar }}>
-      <Text class="text-[11px] text-fg-secondary">{props.branch}</Text>
+    <View class="flex-row items-center gap-3 px-3 bg-background" style={{ height: metrics.statusbar }}>
+      <Each of={left()} key={(item: StatusItem) => item.id}>
+        {(item: () => StatusItem) => <StatusEntry item={item()} />}
+      </Each>
       <View class="flex-1" />
-      <Text class="text-[11px] text-fg-secondary">{props.info}</Text>
+      <Each of={right()} key={(item: StatusItem) => item.id}>
+        {(item: () => StatusItem) => <StatusEntry item={item()} />}
+      </Each>
     </View>
+  );
+}
+
+/** One status item; a pressable one is a button, the rest are plain text. */
+function StatusEntry(props: { item: StatusItem }) {
+  const text = () => statusText(props.item);
+  const tint = () => (props.item.action ? "text-[11px] text-fg" : "text-[11px] text-fg-secondary");
+  return (
+    <If when={!!text()}>
+      <If when={!!props.item.action}>
+        <Button
+          accessibilityLabel={props.item.hint?.() ?? text()}
+          onPress={() => pressStatusItem(props.item)}
+          class="rounded-sm px-1"
+        >
+          <Text class={tint()}>{text()}</Text>
+        </Button>
+      </If>
+      <If when={!props.item.action}>
+        <Text class={tint()}>{text()}</Text>
+      </If>
+    </If>
   );
 }
 
@@ -165,6 +220,9 @@ function MissingPanel(props: { id: string }) {
 }
 
 export function Workbench(props: { project: string; branch: string; info: string }) {
+  // The bar reads the registry, so the two texts the shell owns are items too.
+  setStatusBranch(props.branch);
+  setStatusInfo(props.info);
   return (
     <View class="flex-1 bg-background">
       <TitleBar project={props.project} branch={props.branch} />
@@ -192,7 +250,7 @@ export function Workbench(props: { project: string; branch: string; info: string
         </View>
         <VerticalStripe side="right" />
       </View>
-      <StatusBar branch={props.branch} info={props.info} />
+      <StatusBar />
     </View>
   );
 }
