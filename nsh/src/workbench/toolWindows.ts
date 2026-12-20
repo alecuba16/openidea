@@ -56,6 +56,7 @@ export const toolWindows: ToolWindow[] = [
   { id: "sbt", title: "sbt", anchor: "right" },
   { id: "unityProject", title: "Unity Project", anchor: "right" },
   { id: "logcat", title: "Logcat", anchor: "bottom" },
+  { id: "notebook", title: "Notebook", anchor: "right" },
 ];
 
 export const byId = (id: string) => toolWindows.find((w) => w.id === id);

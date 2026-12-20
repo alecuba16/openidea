@@ -31,6 +31,7 @@ import git from "../../assets/icons/git.svg";
 import gradle from "../../assets/icons/gradle.svg";
 import hierarchy from "../../assets/icons/hierarchy.svg";
 import maven from "../../assets/icons/maven.svg";
+import notebook from "../../assets/icons/notebook.svg";
 import notifications from "../../assets/icons/notifications.svg";
 import plots from "../../assets/icons/plots.svg";
 import problems from "../../assets/icons/problems.svg";
@@ -69,6 +70,7 @@ const icons: Record<string, ImageAsset> = {
   gradle,
   hierarchy,
   maven,
+  notebook,
   notifications,
   plots,
   problems,
