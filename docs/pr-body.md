@@ -1,7 +1,5 @@
-# feat/nsh-shell: the nsh port of the workbench
-
-Draft body for the pull request. `docs/parity-status.md` is the honest scorecard; the four audits it
-cites are in `docs/audits/`.
+Related: l0ng-ai/openidea#11647. `docs/parity-status.md` is the honest scorecard; the four audits
+it cites are in `docs/audits/`.
 
 ## What and why
 
