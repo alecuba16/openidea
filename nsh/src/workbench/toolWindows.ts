@@ -40,6 +40,8 @@ export const toolWindows: ToolWindow[] = [
   { id: "terminal", title: "Terminal", anchor: "bottom" },
   { id: "run", title: "Run", anchor: "bottom" },
   { id: "unitTests", title: "Unit Tests", anchor: "bottom" },
+  { id: "pythonConsole", title: "Python Console", anchor: "bottom" },
+  { id: "pythonPackages", title: "Python Packages", anchor: "bottom" },
   { id: "debug", title: "Debug", anchor: "bottom" },
   { id: "build", title: "Build", anchor: "bottom" },
   { id: "problems", title: "Problems", anchor: "bottom" },

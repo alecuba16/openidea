@@ -28,6 +28,8 @@ import { panel as terminal } from "./terminal";
 import { panel as plots } from "./plots";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
+import { panel as pythonConsole } from "./pythonConsole";
+import { panel as pythonPackages } from "./pythonPackages";
 import { panel as pullRequests } from "./pullRequests";
 import { panel as remoteHost } from "./remoteHost";
 import { panel as run } from "./run";
@@ -72,5 +74,7 @@ addPanel(gradle);
 addPanel(plots);
 addPanel(remoteHost);
 addPanel(unitTests);
+addPanel(pythonConsole);
+addPanel(pythonPackages);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
