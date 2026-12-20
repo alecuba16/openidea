@@ -7,9 +7,10 @@
  * too. Only a `ready` answer is followed by `gh_pr_list`.
  *
  * Ported: the list with state, draft flag, author, review decision, branch pair
- * and diff size, filtered by state and by "mine". Not ported yet: checking a PR
- * out (`gh_pr_checkout`) and its diff view, which need the editor's branch state
- * and a diff surface this port has not built.
+ * and diff size, filtered by state and by "mine", and checking a PR out through
+ * the `github.checkoutPullRequest` action's `gh_pr_checkout`. Not ported yet:
+ * the PR's own diff view, which needs `gh_pr_prepare_diff` and a two-revision
+ * surface; the Compare window's diff works on the working copy, not on a PR.
  */
 import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
