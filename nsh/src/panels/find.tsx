@@ -270,3 +270,9 @@ export const panel: Panel = {
   id: "find",
   render: () => <FindPanel />,
 };
+
+/** Starts Find in Files with `query`, as Find in Path's menu entry does. */
+export function setPattern(query: string) {
+  pattern.set(query);
+  void search();
+}

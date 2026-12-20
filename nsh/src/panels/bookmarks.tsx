@@ -20,7 +20,7 @@ import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
 /** 0-based line plus what the user saw when they set it. */
-type Bookmark = {
+export type Bookmark = {
   path: string;
   line: number;
   /** Line text at the time it was set. */
@@ -34,7 +34,7 @@ type Bookmark = {
 
 const MNEMONICS = [..."1234567890", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
 
-const bookmarks = signal<readonly Bookmark[]>([]);
+export const bookmarks = signal<readonly Bookmark[]>([]);
 const loaded = signal(false);
 const failure = signal("");
 
@@ -103,6 +103,22 @@ async function remove(bookmark: Bookmark) {
   await persist(bookmarks().filter((b) => idOf(b) !== idOf(bookmark)));
 }
 
+/** Toggles the caret's line bookmark: the Navigate menu's entry point. */
+export async function toggleAtCaret() {
+  const doc = openDocument();
+  if (!doc) {
+    failure.set("No file is open");
+    return;
+  }
+  const line = await caretLine();
+  const existing = bookmarks().find((b) => b.path === doc.path && b.line === line);
+  if (existing) {
+    await remove(existing);
+    return;
+  }
+  await addHere();
+}
+
 function RowView(props: { bookmark: Bookmark }) {
   const name = () => props.bookmark.path.split("/").pop() ?? props.bookmark.path;
   const label = () => props.bookmark.description || props.bookmark.text.trim() || "(empty line)";
@@ -128,7 +144,7 @@ function RowView(props: { bookmark: Bookmark }) {
 }
 
 /** Opens the bookmarked file when it is not the open one, then reveals its line. */
-async function openBookmark(bookmark: Bookmark) {
+export async function openBookmark(bookmark: Bookmark) {
   const { openFile } = await import("../editor/EditorArea");
   if (openDocument()?.path !== bookmark.path) await openFile(bookmark.path);
   revealLine(bookmark.line);

@@ -6,10 +6,12 @@
  * to `openidea-server` starts on mount; the shell renders before the command
  * answers, as the Tauri window does.
  */
-import { computed, effect, keymap, mount, signal, Text, View } from "nsh";
+import { computed, effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
-import { registerDocumentActions, registerEditorActions, runAction } from "./src/platform/actions";
+import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
+import { registerNavigateActions } from "./src/actions/navigate";
+import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
 import { projectRoot } from "./src/panels/project";
@@ -26,10 +28,10 @@ async function boot() {
   try {
     registerDocumentActions();
     registerEditorActions();
-    // A focused text field keeps its own keys, so a shell-level `onKeyDown` never
-    // sees Save while the editor has the focus. `mod+s` is the reference's
-    // `Meta+S` / `Ctrl+S` for `file.save`.
-    keymap.bind("mod+s", () => void runAction("file.save"));
+    registerNavigateActions();
+    // The default keymap skips ids no one has registered, so a shortcut
+    // never lands on a dead action while a panel's actions are still landing.
+    bindDefaultKeymap();
     await connect("main");
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {
