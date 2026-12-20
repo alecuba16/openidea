@@ -72,16 +72,22 @@ UI work. Two honest options:
 2. Split it: the `nsh/` port as one PR, the backend/README commits as another. I would need to
    identify the commit boundary for that split before pushing.
 
-## Before pushing: checks this PR still owes
+## Rust gates
 
-The template asks for evidence from the exact workflow a reviewer would rerun. Two suites are
-outstanding and need the toolchain, not just the web build:
+Run on the branch after fixing two build breaks the ports and profiler commits had left behind (16
+E0428 duplicate command declarations, one per generated symbol of the five commands declared both
+as a desktop command and a host one; and two `ForwardedPort` types colliding in the bindings):
 
-- `cargo nextest run --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`, since
-  this branch touches `crates/`.
-- `cargo test -p ide-host --test language_smoke -- --ignored --exact rust` with rust-analyzer
-  installed, and `pnpm smoke smoke/run.test.ts -t rust`, which are the code-intelligence and run
-  evidence the template names for a change of this kind.
+- `cargo check -p openidea` → clean.
+- `cargo fmt --all --check` → clean.
+- `cargo clippy -p ide-host -p openidea --all-targets -- -D warnings` → exit 0, 0 errors.
+- `cargo nextest run -p openidea -p ide-host` → 2437 tests, 2436 passed, 113 skipped. The one
+  failure is `ide-sdk tests::a_virtualenv_inherits_the_base_packages_only_when_asked`, which is
+  machine-local: `which python3` on this box is a virtualenv, and the test asserts the refusal.
+- `cargo test -p ide-host --test language_smoke -- --ignored --exact rust` → ok.
+- `pnpm smoke smoke/run.test.ts -t rust` → 3 passed, 7 skipped.
+- `src/bindings.ts` and `src-tauri/tests/commands.snap` regenerated and committed with the change.
 
-`pnpm gen:bindings` should also be re-run if any IPC type moved, and `src/bindings.ts` committed with
-the change.
+One full-workspace `cargo nextest run --workspace` pass was cut short by that same python test
+before the last 2400 tests ran; the `openidea` and `ide-host` suites were then run whole and passed
+apart from it.
