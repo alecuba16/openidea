@@ -135,6 +135,7 @@ export function EditorArea() {
               lineNumbers
               softWrap={false}
               style={{ flex: 1 }}
+              autoFocus
               onChange={(e) => {
                 const current = doc();
                 if (current) openDocument.set({ ...current, text: e.value, dirty: true });

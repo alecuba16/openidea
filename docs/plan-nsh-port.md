@@ -132,15 +132,20 @@ tool window from the stripe with its Run button and empty state; and opened `Car
 editor with line numbers, syntax colouring and a tab titled with the file. So the native shell
 renders, its panels mount and its pointer path works.
 
-**One native defect found and not fixed here: typing into the editor does nothing.** Clicking a text
-line and typing leaves the text unchanged and the tab without `modified`; a fresh capture, and an
-untouched file on disk, confirmed it. It is specific to the editor, not the shell: typing into the Run
-window's configuration input in the same native window works (`probe` appeared). So key events reach
-the app and a plain input focuses, while `EditorArea`'s nsh `Editor` never takes the focus on click.
-`EditorProps` offers `autoFocus`, `EditorRef` offers `focus()`, and nsh's `pitfalls.md` says a tap
-focuses a `focusable` view, so the fix is a focus call on the editor when a document opens or on
-click. It is unverified which of those nsh needs, so no change was made blind; it is the first thing
-to fix before the desktop target is usable, and the one behaviour the web bundle cannot cover.
+**One native defect was found and fixed: typing into the editor did nothing.** Clicking a text line
+and typing left the text unchanged and the tab without `modified`. It was specific to the editor, not
+the shell: typing into the Run window's configuration input in the same native window worked, so key
+events reached the app and plain inputs focused, while `EditorArea`'s nsh `Editor` never took the
+focus on a click. Cause: nsh's editor types into an invisible native input sink and takes keys only
+while that sink has the focus (`docs/dev/editor.md`), and the editor was mounted without `autoFocus`.
+`EditorProps` documents `autoFocus` as "takes the focus when it appears", so `EditorArea` now passes
+it, and the editor appears with each document.
+
+Verified on the rebuilt app, frontmost, then the user's app restored: opening `Cargo.toml` and typing
+`FOCUSOK` put the text in the buffer and the tab showed `modified`; `mod+s` then wrote the buffer
+through `doc_edit` + `doc_save`, the file on disk contained the typed text (reverted afterwards), and
+the tab cleared its `modified` marker. Typing, editing, the save shortcut and the dirty state all work
+in the native window.
 
 Narrow widths are checked on the web bundle: 390x844 falls into the compact layout (bottom tab bar,
 no horizontal overflow), 820x640 and 1600x900 lay out the full workbench with no overflow.
