@@ -29,9 +29,11 @@ import { panel as problems } from "./problems";
 import { panel as project } from "./project";
 import { panel as pullRequests } from "./pullRequests";
 import { panel as run } from "./run";
+import { panel as sbt } from "./sbt";
 import { panel as services } from "./services";
 import { panel as structure } from "./structure";
 import { panel as todo } from "./todo";
+import { panel as unityProject } from "./unityProject";
 import { panel as usages } from "./usages";
 
 addPanel(project);
@@ -61,6 +63,8 @@ addPanel(documentation);
 addPanel(endpoints);
 addPanel(duplicates);
 addPanel(maven);
+addPanel(sbt);
+addPanel(unityProject);
 addPanel(plots);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
