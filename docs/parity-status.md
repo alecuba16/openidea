@@ -66,7 +66,7 @@ settings dialog in wave 4, the status bar registry in wave 4.
 5. **The status bar is two labels** (`Workbench.tsx:124-131`) against 71 reference status items.
 
 Also, at that measurement: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop`
-only), and seven windows were shells that list data without their main action — `git`, `pullRequests`,
+only), and seven windows were shells that list data without their main action: `git`, `pullRequests`,
 `githubIssues`, `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` was the sharpest: 489 LOC
 against 2,188 of reference view code, and `agent_respond` was not wired, so a session that asks
 permission stalled.
