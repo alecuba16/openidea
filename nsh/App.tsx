@@ -22,6 +22,7 @@ import { registerDebugActions } from "./src/actions/debug";
 import { registerCodeActions } from "./src/actions/code";
 import { registerDebugExtraActions } from "./src/actions/debugExtra";
 import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
+import { registerFindActions } from "./src/editor/findBar";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
 import "./src/panels";
@@ -48,6 +49,7 @@ async function boot() {
     registerCodeActions();
     registerDebugExtraActions();
     registerEditorSurfaceActions();
+    registerFindActions();
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
     bindDefaultKeymap();

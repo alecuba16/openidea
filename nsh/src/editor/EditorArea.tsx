@@ -19,6 +19,7 @@ import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { completions, definitionTarget, fileDiagnostics, hoverText, resendDiagnostics, watchDiagnostics } from "./lsp";
 import { editorFontSize } from "./zoom";
+import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
 import { getAction } from "../platform/actions";
@@ -397,8 +398,16 @@ export function EditorArea() {
         <View class="flex-1">
           <TabStrip />
           <View class="flex-1">
+            {/* Floats over the buffer's top-right, as the reference's does, so
+                opening it does not move the text the user is reading. */}
+            <View class="absolute top-1 right-1 z-10">
+              <FindBar />
+            </View>
             <Editor
-              ref={(node) => editor.set(node)}
+              ref={(node) => {
+                editor.set(node);
+                setFindTarget(node);
+              }}
               value={doc()?.text ?? ""}
               language={doc()?.language}
               readOnly={doc()?.readOnly}
@@ -406,6 +415,8 @@ export function EditorArea() {
               softWrap={false}
               // Zoom is the editor's alone: nsh cannot scale a native surface.
               fontSize={editorFontSize()}
+              search={editorSearch()}
+              onSearchChange={(e) => reportSearchResult(e.result)}
               style={{ flex: 1 }}
               autoFocus
               diagnostics={diagnostics()}
