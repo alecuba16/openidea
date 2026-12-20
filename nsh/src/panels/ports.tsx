@@ -200,7 +200,6 @@ function PortsPanel() {
           placeholder="Remote port, e.g. 3000"
           keyboardType="numeric"
           accessibilityLabel="Remote port"
-          invalid={invalid()}
           class={
             "flex-1 bg-bg-field border rounded-md px-2 py-1 text-[12px] text-fg " +
             (invalid() ? "border-danger" : "border-border")
