@@ -80,7 +80,7 @@ export function PickDialog() {
       style={{ width: 420, maxHeight: 480 }}
     >
       <If when={!!view()}>
-        <View class="gap-2 px-3 py-3">
+        <View class="gap-2 px-3 py-3" style={{ width: 420, maxHeight: 480 }}>
           <Text class="text-[12px] font-medium text-fg">{view()?.title ?? ""}</Text>
           <List
             class="flex-1"
