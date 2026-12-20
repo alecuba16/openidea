@@ -129,8 +129,11 @@ not built: a **list picker**. The reference opens a dialog listing branches, com
 configurations, data sources, or servers and runs the chosen one. nsh can host that: `Dialog` from
 `nsh/base` takes arbitrary children (checked in its demo, `website/demos/el-dialog.tsx`), `List` is
 already used by every panel, `AlertDialog` covers plain confirmations and short text prompts, and the
-workbench already knows how to draw overlay content. So a `pickOne<T>(title, items, render)` helper is
-a contained piece of work, and it converts a whole class of refusals into real features.
+workbench already knows how to draw overlay content. So the picker is now built: `nsh/src/ui/pickOne.tsx` exports
+`pickOne({ title, items: [{ key, label, detail?, value }] })`, which resolves the chosen value or
+`null`, and `PickDialog`, mounted once in `App.tsx`. Its release rule is tested
+(`pickOne.test.tsx`): a picker replaced by a later one releases its caller instead of leaving it
+waiting, which is the bug a dialog held in a signal invites.
 
 Ordered by how many ids it unlocks, the refusals are:
 
