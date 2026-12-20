@@ -31,7 +31,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the final commit of the branch:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (27 test files)
+- `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (29 test files)
 - `pnpm exec oxlint nsh/` → `0 warnings and 0 errors` (125 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 10 warnings, all 10 in
