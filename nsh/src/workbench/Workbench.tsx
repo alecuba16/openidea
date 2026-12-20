@@ -6,7 +6,7 @@
  * resolves from the theme's tokens; only sizes the user drags are inline.
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
-import { Image, signal, Text, token, View } from "nsh";
+import { Image, Scroll, signal, Text, token, View } from "nsh";
 import { Tooltip } from "nsh/base";
 import { EditorArea } from "../editor/EditorArea";
 import { panelFor } from "../panels/registry";
@@ -93,10 +93,17 @@ function VerticalStripe(props: { side: "left" | "right" }) {
       <If when={split().length > 0}>
         <View class="bg-border" style={{ height: 1, width: 20 }} />
       </If>
-      <View class="flex-1" />
-      <Each of={lower()} key={(w) => w.id}>
-        {(w) => <StripeButton window={w()} />}
-      </Each>
+      {/* The catalogue outgrew the stripe: fifteen bottom windows need more
+          height than a small window has, and the tail used to sit under the
+          status bar, unclickable. Scrolling the lower group keeps every entry
+          reachable at any window height instead of hiding the last ones. */}
+      <Scroll class="flex-1" style={{ width: metrics.stripe }} bounces={false}>
+        <View class="items-center gap-1">
+          <Each of={lower()} key={(w) => w.id}>
+            {(w) => <StripeButton window={w()} />}
+          </Each>
+        </View>
+      </Scroll>
     </View>
   );
 }
