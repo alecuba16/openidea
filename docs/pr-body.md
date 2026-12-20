@@ -155,3 +155,12 @@ in the bindings), fixed earlier on this branch.
 - `cargo test -p ide-host --test language_smoke -- --ignored --exact rust` → ok.
 - `pnpm smoke smoke/run.test.ts -t rust` → 3 passed, 7 skipped.
 - `src/bindings.ts` and `src-tauri/tests/commands.snap` regenerated and committed with the change.
+
+## CI on this PR
+
+`Language smoke` passed on the head commit (`a78d56a67`). In the first `CI` run every job passed
+except `Frontend`, whose `pnpm test` step failed one test out of 27,678:
+`src/features/dotnet/aspire.cli.test.ts` raised `ENOTEMPTY: directory not empty, rmdir
+/tmp/oi-nuget-*/ws` from its own sandbox teardown (`src/features/dotnet/cliTestkit.ts:101`), after the
+assertions had run. The branch touches neither that file nor its feature, and the file is skipped
+locally without SDK 10. The failed job and the three E2E jobs it cancelled were re-run.
