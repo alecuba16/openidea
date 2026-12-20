@@ -68,7 +68,7 @@ The menu bar is built from the backend's `menu_model`, which is the same spec th
 **the 13 menus, their submenus, separators, checkable items and plugin entries all appear, with the
 same labels and shortcuts**. What differs is what happens on choose.
 
-Of the 383 menu items, 120 now dispatch through a registered action instead of logging
+Of the 383 menu items, 144 now dispatch through a registered action instead of logging
 `no action registered for <id>`. They live in five modules, one per family, each documenting the ids
 it deliberately leaves out and why:
 
@@ -85,10 +85,19 @@ it deliberately leaves out and why:
   the picker-backed VCS entries (cherry-pick, revert, create patch, apply patch from clipboard).
 - `nsh/src/actions/editor.ts` — 16 menu ids: the Editor menu's tab, Copy Path/Reference, Context Info
   and Distraction Free entries, and all 11 `toolwindow.*` ids.
+- `nsh/src/actions/code.ts` — 8 menu ids: Rename (the LSP edit, applied without the preview dialog) and
+  the six continue/abort entries for a cherry-pick or revert in progress, gated on
+  `vcs_branch_info().operation`. Rename was proven on the wire against rust-analyzer: one pick returned an
+  edit over three files and `apply_workspace_edit` applied it.
+- `nsh/src/actions/debug.ts` and `debugExtra.ts` — 16 menu ids: resume, the three steps, pause and the line
+  breakpoint through the Debug window's own functions, then the entries whose DAP request the server exposes
+  as a command of its own (run to cursor, forced step over, smart step into, reset frame, evaluate, attach to
+  process, method breakpoints, HotSwap, the breakpoint list).
 - `nsh/src/platform/actions.ts` — 1 menu id: the document save action, alongside its non-menu peers.
 
 Counting is mechanical: `comm -12` of the `menu_model` id list against the `id:` literals the modules
-register. Three earlier statements in this file were wrong, and the live check that caught them was
+register. Only the coordinator's wiring in `App.tsx` makes any of it live: a module registered from its
+test alone dispatches nothing in the window. Three earlier statements in this file were wrong, and the live check that caught them was
 driving the served bundle rather than reading the registry: `shell.ts`, `tasks.ts` and `editor.ts`
 were registered only from their tests, so `App.tsx` never ran them and the window logged
 `no action registered` for every id they own. `App.tsx` now calls all five registrars before
