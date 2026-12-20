@@ -5,17 +5,20 @@
  * panel that already does the work, or stays unregistered rather than
  * pretending.
  *
- * The pickers the reference opens as overlays (Go to File / Class / Symbol,
- * Search Everywhere, Find Action, Recent Locations), Replace in Files,
- * structural search, type and method hierarchies and the macro recorder have
- * no nsh surface yet, so their ids are left unregistered; the menu keeps
- * warning about them until they are ported, which is honest about what the
- * app can do.
+ * The pickers the reference opens as overlays (Search Everywhere, Find Action,
+ * Recent Locations), Replace in Files, structural search, type and method
+ * hierarchies and the macro recorder have no nsh surface yet, so their ids are
+ * left unregistered; the menu keeps warning about them until they are ported,
+ * which is honest about what the app can do. Go to File / Class / Symbol are
+ * registered below: they ask for the fragment, then the list picker shows the
+ * index's own ranking.
  */
 import { registerActions, type Action } from "../platform/actions";
+import { pickOne } from "../ui/pickOne";
+import { AlertDialog } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { caretLine, openDocument } from "../editor/EditorArea";
+import { caretLine, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
@@ -44,6 +47,36 @@ async function jumpBookmark(dir: 1 | -1) {
       : ([...sorted].reverse().find((b) => key(b) < current) ?? sorted[sorted.length - 1]);
   if (next) await openBookmark(next);
 }
+
+/** Asks for one line of text; null on cancel. */
+async function askText(title: string, placeholder: string): Promise<string | null> {
+  const result = await AlertDialog.show({
+    title,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder, required: true, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  const text = result.value?.trim() ?? "";
+  return text || null;
+}
+
+/** The picked path, or null when there was nothing to pick. */
+async function pickPath(title: string, items: Array<{ key: string; label: string; value: string }>) {
+  return pickOne({ title, items, empty: "No matching files" });
+}
+
+type FileMatch = { path: string; relPath: string };
+type SymbolMatch = {
+  name: string;
+  kind: string;
+  container: string | null;
+  path: string;
+  relPath: string;
+  range: { start: { line: number; col: number } };
+};
 
 const actions: Action[] = [
   {
@@ -113,7 +146,58 @@ const actions: Action[] = [
       if (typeof query === "string" && query.trim()) setPattern(query);
     },
   },
+  {
+    id: "navigate.gotoFile",
+    title: "Go to File",
+    // A search field in the picker would be the reference's overlay; here the
+    // action opens the matches the index already ranks for the typed path.
+    run: async () => {
+      const query = await askText("Go to File", "path fragment");
+      if (!query) return;
+      const matches = await call(invoke<FileMatch[]>("find_files", { query, limit: 50 }));
+      const path = await pickPath(
+        "Go to File",
+        matches.map((m) => ({ key: m.path, label: m.relPath, value: m.path })),
+      );
+      if (path) await openFile(path);
+    },
+  },
+  {
+    id: "navigate.gotoClass",
+    title: "Go to Class",
+    run: async () => {
+      const query = await askText("Go to Class", "class name");
+      if (!query) return;
+      await pickSymbol("Go to Class", query, "types");
+    },
+  },
+  {
+    id: "navigate.gotoSymbol",
+    title: "Go to Symbol",
+    run: async () => {
+      const query = await askText("Go to Symbol", "symbol name");
+      if (!query) return;
+      await pickSymbol("Go to Symbol", query, "all");
+    },
+  },
 ];
+
+/** The symbol a Go to Class / Symbol pick landed on, opened at its declaration. */
+async function pickSymbol(title: string, query: string, filter: "all" | "types") {
+  const matches = await call(invoke<SymbolMatch[]>("find_symbols", { query, filter, limit: 50 }));
+  const picked = await pickOne({
+    title,
+    items: matches.map((m) => ({
+      key: `${m.path}:${m.range.start.line}:${m.name}`,
+      label: m.container ? `${m.container}.${m.name}` : m.name,
+      detail: `${m.kind} — ${m.relPath}`,
+      value: m,
+    })),
+  });
+  if (!picked) return;
+  await openFile(picked.path);
+  revealLine(picked.range.start.line);
+}
 
 export function registerNavigateActions(): () => void {
   return registerActions(actions);
