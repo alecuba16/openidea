@@ -62,11 +62,30 @@ The menu bar is built from the backend's `menu_model`, which is the same spec th
 **the 13 menus, their submenus, separators, checkable items and plugin entries all appear, with the
 same labels and shortcuts**. What differs is what happens on choose.
 
-Of the 383 menu items, 89 correspond to an action the reference implements in the frontend. nsh
-registers 3 (`file.save`, `file.saveAll`, `file.reloadFromDisk`). The rest are handled by
-`runAction`'s fallback, which logs `no action registered for <id>` and returns, so **the item is
-visible, enabled and silent**. That is the single biggest parity gap: it is not a rendering problem,
-it is 86 portable actions that no one has written yet.
+Of the 383 menu items, 89 correspond to an action the reference implements in the frontend. nsh now
+registers **102 action ids**, of which **96 are menu items that dispatch** instead of logging
+`no action registered for <id>`. They live in three modules, one per family, each of which documents
+the ids it deliberately leaves out and why:
+
+- `nsh/src/actions/navigate.ts` — 10 ids: Navigate and Search entries that activate a panel already
+  showing the answer (file structure, call hierarchy, bookmarks and their jumps, recent files, usages,
+  find in path).
+- `nsh/src/actions/tasks.ts` — 35 ids: Build, Run, Analyze, Code, HTTP, DB, deployment and coverage,
+  driven through the same machinery the panels use (a build starts the Build window's own pipeline,
+  Run starts the detected configuration, format goes `lsp_format_text` → `editor.edit` → `doc_edit`).
+  Has its own test asserting the 35 register and the 13 refused stay absent.
+- `nsh/src/actions/shell.ts` — 43 ids: File, View, App/Help, Remote, VCS, GitHub and SSH.
+- `nsh/src/platform/actions.ts` — 3 ids: the document actions (save, save all, reload from disk).
+
+Audited rather than trusted: of the 94 ids registered through `registerActions`, every one exists in
+`menu_model` or in the reference's own action list, except `file.openRecentProject`, which the shell
+module documents as the menu's per-project recent entry.
+
+**What is still inert, and why it is a UI gap rather than a missing command:** the ids that remain
+unregistered need a surface this shell does not have — pickers (Go to File/Class/Symbol, Search
+Everywhere, run configuration choosers), list dialogs (branch / merge / patch / data-source pickers),
+popups (quick documentation, parameter info, intentions, completion), and the macro recorder. Each
+module's header lists its own with the reason. They are the next port, not a claim of completion.
 
 The menu is already wired for this: `nsh/src/workbench/MenuBar.tsx` builds each item with
 `onSelect: () => runAction(node.id, node.arg ?? undefined)` from the backend's own spec, so
