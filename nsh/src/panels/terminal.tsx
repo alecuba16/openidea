@@ -36,6 +36,7 @@ function TerminalPanel() {
 
   let termRef: TerminalRef | null = null;
   let sessionId: number | null = null;
+  let closing = false;
 
   async function spawn() {
     let dir = "";
@@ -56,9 +57,13 @@ function TerminalPanel() {
     }
     sessionId = result.data.id;
     info.set(result.data);
+    // The panel may have gone while the spawn was in flight: `close` had nothing
+    // to kill then, so the shell it just started is killed here instead.
+    if (closing) void invoke("term_kill", { id: sessionId });
   }
 
   function close() {
+    closing = true;
     if (sessionId === null) return;
     const id = sessionId;
     sessionId = null;

@@ -466,6 +466,14 @@ function Notebook() {
   effect(() => {
     void projectRoot();
     void listNotebooks();
+    // Running a cell is a backend job: leaving the window cancels it instead of
+    // letting the kernel finish work whose output nobody will see.
+    return () => {
+      if (request === null) return;
+      const stale = request;
+      request = null;
+      void call(invoke<null>("cancel_request", { id: stale })).catch(() => {});
+    };
   });
   return (
     <View class="flex-1">
