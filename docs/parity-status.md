@@ -80,6 +80,20 @@ reference view code, and `agent_respond` is not wired, so a session that asks pe
 
 ## Wave 6
 
+- **Inlay hints** (`nsh/src/editor/inlayHints.ts`) as empty-range `EditorDecoration` labels: nsh's
+  editor has no hint prop, and its decoration `label` is documented for exactly this ("parameter
+  hints"). Proven live: `lsp_inlay_hints` is sent for the whole document and the hint text `: &Sku`,
+  which appears in no source line, is rendered. rust-analyzer answers type hints for this fixture
+  and no parameter-name hints, so the `sku:` case stays unshown.
+- **Code lens** as `EditorBlock` rows (`nsh/src/editor/codeLens.tsx`), press running the lens
+  command through `lsp_execute_command`. The command is proven sent; rust-analyzer returns no lenses
+  for this fixture, so no row could be captured live and its layout and press are unit-tested only.
+- **Document links** (`nsh/src/editor/documentLinks.ts`), with a Mod+press fallback to a link when no
+  definition answers. Command proven sent; the fixture has no link-bearing file, so the follow is
+  unit-tested only.
+- Decorations compose: diagnostics keep their own prop, hints go in `decorations`, lens in `blocks`,
+  so neither overwrites the other.
+
 - **Side-by-side diff** in the Compare window: clicking a changed file opens two panes of that file,
   the revision's text from `vcs_file_at` against the working tree from `fs_read_text`, laid out by
   `vcs_diff_hunks`. Proven live for an added line (`+1 -0`, the new comment highlighted on the right)
