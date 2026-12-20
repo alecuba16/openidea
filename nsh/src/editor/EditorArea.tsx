@@ -30,6 +30,9 @@ import {
   type SignatureHelpView,
 } from "./lsp";
 import { editorFontSize } from "./zoom";
+import { clearCodeLens, lensBlocks, LensBlockView, refreshCodeLens } from "./codeLens";
+import { clearInlayHints, inlayDecorations, refreshInlayHints } from "./inlayHints";
+import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLinks } from "./documentLinks";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
@@ -281,6 +284,9 @@ export async function saveFile(text: string) {
     await call(invoke<number>("doc_save", { doc: doc.id }));
     const saved = openDocument();
     if (saved && saved.id === doc.id) setOpenDocument({ ...saved, text, version, dirty: false });
+    // What the servers deduced from the file before the save is stale now.
+    void refreshInlayHints({ ...doc, text });
+    void refreshCodeLens(doc);
   } catch (e) {
     status.set(e instanceof Error ? e.message : String(e));
   }
@@ -458,6 +464,8 @@ function TabStrip() {
   );
 }
 
+/** The document whose hints and lenses were last asked for, so an edit does not ask again: the save and the diagnostics effects do. */
+const askedFor = signal<number | null>(null);
 export function EditorArea() {
   const doc = () => openDocument();
   const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
@@ -470,6 +478,32 @@ export function EditorArea() {
     // the Problems panel's does.
     if (connection() !== "connected") return;
     void resendDiagnostics();
+  });
+  effect(() => {
+    // Hints and lenses belong to one document: ask when another is focused
+    // (its text edits do not ask again, the save and the diagnostics below
+    // do), and show none when the editor empties out.
+    const current = doc();
+    if (!current) {
+      askedFor.set(null);
+      clearInlayHints();
+      clearCodeLens();
+      clearDocumentLinks();
+      return;
+    }
+    const askedForDoc = askedFor();
+    if (askedForDoc === current.id) return;
+    askedFor.set(current.id);
+    void refreshInlayHints(current);
+    void refreshCodeLens(current);
+    void refreshDocumentLinks(current);
+  });
+  effect(() => {
+    // A diagnostic the servers emit means the text they saw changed: their
+    // hints moved with it, so ask again while their answers are still fresh.
+    if (!diagnostics()) return;
+    const current = doc();
+    if (current) void refreshInlayHints(current);
   });
   return (
     <View class="flex-1 bg-card rounded-lg">
@@ -504,6 +538,11 @@ export function EditorArea() {
               style={{ flex: 1 }}
               autoFocus
               diagnostics={diagnostics()}
+              // The hints are the decorations; the diagnostics above are the
+              // editor's own prop, so neither list replaces the other.
+              decorations={inlayDecorations()}
+              blocks={lensBlocks()}
+              renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
               completion
               onChange={(e) => {
                 const current = doc();
@@ -596,9 +635,16 @@ export function EditorArea() {
                   return;
                 }
                 void definitionTarget(current.id, pos).then((target) => {
-                  if (!target) return;
-                  void openFile(target.path);
-                  revealLine(target.range.start.line);
+                  if (target) {
+                    void openFile(target.path);
+                    revealLine(target.range.start.line);
+                    return;
+                  }
+                  // No definition: a document link the server reported may
+                  // still cover the word, as the reference's editor falls back
+                  // to its links for the same press.
+                  const link = linkAt(documentLinks(), pos);
+                  if (link) void openLink(link, openFile, revealLine);
                 });
               }}
             />
