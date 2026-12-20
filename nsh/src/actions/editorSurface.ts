@@ -61,7 +61,9 @@ const showIntentions: Action = {
     if (!doc) return void notify({ kind: "info", text: "No file is open" });
     const pos = await caretPosition();
     const range = { start: pos, end: pos };
-    const actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: null }));
+    // `only` is a Rust Vec<String>: a null argument fails deserialisation
+    // ("expected a sequence"), so the empty list means every kind.
+    const actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [] }));
     const usable = actions.filter((a) => !a.disabledReason);
     if (!usable.length) return void notify({ kind: "info", text: "No actions here" });
     const picked = await pickOne<CodeAction>({
