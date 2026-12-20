@@ -55,7 +55,7 @@ OPENIDEA_TOKEN=<token from the server output> nsh run . --target macos
 
 WIP, on `feat/nsh-shell`. Ported so far: workbench frame, application menu,
 notifications, native editor over `doc_open`/`doc_edit`/`doc_save`, compact
-layout, and 38 of the 45 tool windows, each checked against its
+layout, and 42 of the 45 tool windows, each checked against its
 `src/features/<x>/` reference and driven against a real server:
 
 Project, Problems, Terminal, Git, Find, TODO (project and current-file scopes),
@@ -63,14 +63,18 @@ Agents, Find Usages, Structure, Bookmarks, Run, Build, Pull Requests, Coverage,
 Database, Compare, Hierarchy, Inspect Code, Notebook, Documentation, Endpoints,
 Duplicates, Plots, Debug, Commit, Services, Database Output, Maven, Gradle,
 sbt, Unity Project, Unit Tests, Remote Host, Python Console, Python Packages,
-Jupyter Variables, Flutter Widget Preview, Flutter Property Editor.
+Jupyter Variables, Flutter Widget Preview, Flutter Property Editor, GitHub Issues,
+GitHub Actions, Notifications.
 
 A window that is not ported says so; it does not draw an empty shell that looks
-finished. The rest have no server-side support and are deferred with evidence in
-`docs/plan-nsh-port.md`: Ports (desktop-only forwarding commands), Profiler (no
-sampling command or event), GitHub Issues and GitHub Actions (the reference shells
-out to `gh`), Notifications (frontend state, no event) and Logcat
-(`android_devices` is an always-empty stub, `android_logcat` is desktop-only).
+finished. Three of the 45 have no server-side support and are deferred with evidence in
+`docs/plan-nsh-port.md`: Ports (the forwarding commands are desktop-only),
+Profiler (its prepare/collect commands are desktop-only and no `ide-host` command
+reaches `ide_profiler`) and Logcat (`android_devices` is an always-empty stub and
+`android_logcat` is desktop-only). GitHub Issues, GitHub Actions and Notifications
+were wrongly deferred first: the GitHub commands are named `gh_*`, not `github_*`,
+and the Notifications window is filled from an in-process store rather than the
+backend, so all three are ported.
 
 Both targets are checked against a real `openidea-server`, not mocks: the web
 bundle served on port 8940 (project tree, `Cargo.toml` in the editor, Terminal

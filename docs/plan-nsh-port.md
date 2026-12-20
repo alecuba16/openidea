@@ -175,26 +175,40 @@ which windows can be ported at all:
 | `android*`                                                | 8          | preview and modules                          |
 | `coverage*`, `analysis_locate_duplicates`, `plots_delete` | small      | one command each plus the pairing stream     |
 
-Two windows have **no** wire support and are not ported by inventing one:
+Re-probing all six deferrals on the wire (protocol 5, `openidea-server --web --project .`)
+corrected two of them and confirmed three:
 
 - **Ports** (`remote.ports`): `remote_forwarded_ports`, `remote_forward_port`,
   `remote_stop_forwarding` are `#[desktop_command]` in `src-tauri/src/remote_dev.rs`, present in
   `src/bindings.ts` but absent from `ide-host`'s dispatcher, and no `IdeEvent` carries a forwarded
-  port. Probed live against a served server: all three answer
-  `{"ok":false,"error":{"kind":"unavailable"}}`, while a registered control command answers. A
-  list UI would be invented data, so it waits for server-side commands.
-- **Profiler**: no `profiler_*` command and no sampling event. Only heap capture/classes/compare
-  exist, so a flame graph has nothing to draw.
-- **GitHub Issues** and **GitHub Actions**: the reference calls `gh` itself; no `github_*` command
-  exists on any dispatcher, so there is nothing to list.
-- **Notifications**: no `notification*` command and no notification event; the window is filled from
-  frontend state the reference owns in-process, which a served client cannot reach.
-- **Logcat**: `android_logcat` is not registered on the server at all, and `android_devices` is in
-  the web dispatcher's always-empty stub list (`web_server/commands.rs`), so a device list would be
-  empty and a log stream would never open.
+  port. Live: `remote_forwarded_ports` answers `kind: unavailable`. A list UI would be invented
+  data, so it waits for server-side commands. **Confirmed blocked.**
+- **Profiler**: the reference does call `profiler_prepare`, `profiler_collect` and
+  `profiler_gc_before_stop`, but all three are `#[desktop_command]` in
+  `src-tauri/src/commands/profiler.rs`: they need `AppState`, a Tauri `Window` and
+  `ide_profiler` reached through them. Live: `profiler_prepare` answers `kind: unavailable`.
+  There is no `profiler_*` handler in `ide-host`, so the logic is not reachable from a served
+  client. **Confirmed blocked**; needs an `ide-host::ops` command, which is backend work.
+- **GitHub Issues** and **GitHub Actions**: my earlier note was wrong. The commands are named
+  `gh_*`, not `github_*`, and `ide-host`'s `github` domain registers
+  `gh_api`, `gh_availability`, `gh_account_repos`, `gh_pr_checkout`, `gh_pr_list` and
+  `gh_pr_prepare_diff`. Live, in a project window: `gh_availability` returns
+  `kind: ready, login: alecuba16, repo: l0ng-ai/openidea`, and `gh_api` rejects a malformed
+  request with `argument request: missing field endpoint`, which only a registered handler can
+  say. The reference reaches everything else (`issues`, `actions/runs`, `actions/runs/{id}/jobs`,
+  job logs, re-runs) through `gh_api`, so both windows are portable. **Wrongly deferred; porting.**
+- **Notifications**: no notification command and no notification event on the wire, but the window
+  never needed one: the reference fills it from `notificationStore`, in-process frontend state.
+  nsh already has the same thing in `src/platform/notifications.tsx` (a signal, `notify`,
+  `dismiss`, `NotificationStack`). Porting it from that store, with no invented backend.
+  **Portable; porting.**
+- **Logcat**: `android_logcat` is `#[desktop_command]` in `src-tauri/src/commands/android.rs`
+  (it needs `AppState` for cancellation), and live it answers `kind: unavailable` while
+  `android_devices` answers `[]` because the web dispatcher stubs it. Both halves are missing
+  server-side. **Confirmed blocked.**
 
-These four are deferred, not forgotten: each needs backend work first, and the port does not
-invent data to look complete.
+Three are deferred, not forgotten: each needs backend work first, and the port does not invent data
+to look complete. Three were wrongly deferred and are ported.
 
 ### Phase 4 - rich surfaces
 

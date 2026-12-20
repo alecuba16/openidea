@@ -86,3 +86,40 @@ favicon and touch icon, and `OpenIDEA.app` gets `AppIcon.icns`. Re-swept the 39 
 rebuilt bundle: no failed requests, no page errors.
 
 Commands that package the app no longer need `--icon`: the setting lives in `nsh.json`.
+
+## Three windows I had wrongly deferred
+
+The catalogue was audited twice for the 45 entries, but the deferral _reasons_ were only ever
+checked by name. Re-probing them on the wire (protocol 5, `openidea-server --web --project .`)
+found two were wrong and one was wrong in a different way:
+
+| claim                                               | reality                                                                                                                                                                                                       |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "no `github_*` command exists on any dispatcher"    | True and irrelevant: the commands are `gh_*`. `gh_availability` returns the repository and login, `gh_api` returns REST text. Ported GitHub Issues and GitHub Actions.                                        |
+| "no notification command and no notification event" | True, and the window never needed one: the reference fills it from an in-process store. nsh has the same store, so it is ported from that.                                                                    |
+| "no `profiler_*` command"                           | Confirmed: `profiler_prepare`/`profiler_collect` live in `src-tauri/src/commands/profiler.rs` as `#[desktop_command]` and answer `kind: unavailable`; `ide-host` never touches `ide_profiler`. Still blocked. |
+
+The lesson recorded here: **a name-prefix grep is not evidence.** `gh_*` versus `github_*` cost this
+port two windows, and the check that settles it is a live invoke, where a registered command answers
+a semantic error (`argument request: missing field endpoint`) and an unregistered one answers
+`command X is not available`.
+
+Ported in this pass, one file each, then verified together: `githubIssues.tsx` (state and quick
+filters, `repos/o/n/issues`, `search/issues` once the text is non-empty, PR rows from the issues
+endpoint filtered out), `githubActions.tsx` (runs, branch filter, jobs, job log, run-level re-run),
+`notifications.tsx` (history newest first, unread count, per-item and clear-all, actions). The
+notification store grew history beside the balloons: a balloon going away marks the record read
+instead of deleting it.
+
+Fixes I made to the workers' output after reviewing it, rather than accepting it:
+
+- The issues search joined raw terms with `+`, so a `&`, `#` or `+` in the query ended the `q`
+  parameter early. Each term now goes through `encodeURIComponent`.
+- A refused `openUrl` was swallowed by `.catch(() => {})`; it now reports through `notify`.
+- The balloon stack dismissed on any press of the balloon itself, which made its own action buttons
+  unusable. It now has a real dismiss button and renders each action as a button.
+- The notifications panel used `text-info`/`text-warning`/`text-danger`/`bg-bg-control`, none of
+  which are nsh tokens, and stacked rows outside a `List`, so a long history never scrolled.
+
+Verified on one served bundle on the `openidea` repo: 42 windows open, none showing a placeholder,
+no page errors, no failed requests.
