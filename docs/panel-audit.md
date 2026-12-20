@@ -73,3 +73,16 @@ share an accumulator, per-source console fetches whose completion order is the d
 render model, which nsh does not have.
 
 Result: `pnpm lint` covers `nsh/` alongside the rest of the repo, 0 errors and 0 warnings in `nsh/`.
+
+## The web bundle had no icon
+
+Every load of the served page asked for `favicon.ico` and got a 404, the one entry in the sweep's
+console output. `nsh` writes a favicon, an `apple-touch-icon` and the manifest's icons from the
+app's icon, and this app declared none, so the manifest shipped `"icons": []`.
+
+`nsh.json` now names `icon.png` (OpenIDEA's own 512 px icon, copied from `src-tauri/icons`), which
+both targets read: the web bundle carries `icons/32`, `180`, `192` and `512`, the page links the
+favicon and touch icon, and `OpenIDEA.app` gets `AppIcon.icns`. Re-swept the 39 panels on the
+rebuilt bundle: no failed requests, no page errors.
+
+Commands that package the app no longer need `--icon`: the setting lives in `nsh.json`.

@@ -5,6 +5,7 @@
   "build": 1,
   "singleInstance": true,
   "theme": "openidea-theme.json",
+  "icon": "icon.png",
   "capabilities": {
     "application": true,
     "network": {
