@@ -9,6 +9,7 @@
 import { computed, effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
+import { PickDialog } from "./src/ui/pickOne";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
 import { bindDefaultKeymap } from "./src/platform/keymap";
@@ -77,6 +78,7 @@ function App() {
         <Shell project={projectName()} branch={branch() || "main"} info={status()} />
       </If>
       <NotificationStack />
+      <PickDialog />
     </View>
   );
 }
