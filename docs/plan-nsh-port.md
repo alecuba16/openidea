@@ -121,10 +121,21 @@ Exit: open a file, edit with completion and diagnostics, run a command in a term
 
 ### Phase 3 - panels
 
-**Both targets build from the same source.** On the merged tree, `nsh package --target web` produces a
-16 MB static bundle (served by `openidea-server --web --web-dir`), and `nsh package --target macos`
-produces a 26 MB `OpenIDEA.app` (unsigned; `--sign` needed before distributing) from the same
-`src/`, with no per-target code. The web bundle is what has been driven in every runtime proof below.
+**Both targets build from the same source, and both have been run.** `nsh package --target web`
+produces a 16 MB static bundle (served by `openidea-server --web --web-dir`); `nsh package --target
+macos` produces a 26 MB `OpenIDEA.app` (unsigned; `--sign` needed before distributing) from the same
+`src/`, with no per-target code.
+
+The packaged app was launched against a served server (`OPENIDEA_SERVER=http://127.0.0.1:8933`) and
+rendered the real project tree and `connected` status in Islands Dark, at the window's own size. What
+that run did **not** prove: in-app interaction. nsh exposes no window to the accessibility tree (only
+an `AXMenuBar`), and the window sat behind another app, so clicks landed elsewhere and no panel was
+driven inside the native window. Panels are proven through the web bundle instead, which shares the
+same components. Keyboard/pointer behaviour inside the native shell is unverified and is the first
+thing to check before calling the desktop target finished.
+
+Narrow widths are checked on the web bundle: 390x844 falls into the compact layout (bottom tab bar,
+no horizontal overflow), 820x640 and 1600x900 lay out the full workbench with no overflow.
 
 Project tree (`Tree`), search (`Command` + `List`), problems, todo, VCS log, run/build consoles,
 database grid (`DataTable`), http client, coverage, services, dependencies.
