@@ -181,8 +181,12 @@ corrected two of them and confirmed three:
 - **Ports** (`remote.ports`): `remote_forwarded_ports`, `remote_forward_port`,
   `remote_stop_forwarding` are `#[desktop_command]` in `src-tauri/src/remote_dev.rs`, present in
   `src/bindings.ts` but absent from `ide-host`'s dispatcher, and no `IdeEvent` carries a forwarded
-  port. Live: `remote_forwarded_ports` answers `kind: unavailable`. A list UI would be invented
-  data, so it waits for server-side commands. **Confirmed blocked.**
+  port. Live: `remote_forwarded_ports` answers `kind: unavailable`. **Confirmed blocked**, and not
+  only for want of a command: `remote_forward_port` calls `connection(...)` for an SSH, container,
+  iroh or WSL tunnel held in the desktop's `AppState`, then `open_forward` to bind a local port on
+  _this_ machine. A served client sits on the other side of that connection, so the direction
+  inverts: the server would have to publish the port (a proxy through the web server or a new
+  event), which is a design decision, not a port.
 - **Profiler**: the reference does call `profiler_prepare`, `profiler_collect` and
   `profiler_gc_before_stop`, but all three are `#[desktop_command]` in
   `src-tauri/src/commands/profiler.rs`: they need `AppState`, a Tauri `Window` and
