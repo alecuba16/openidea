@@ -30,20 +30,26 @@ Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("..
 ids that resolve to one of them. The reference action-id count moved from 2869 to 2821 because the
 reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
 changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
-77 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
+76 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
 ## Two premises my own earlier numbers got wrong
 
 - The reference registers **49** tool windows, not 26. `registerToolWindow` calls span several lines,
-  so a single-line grep undercounts; the audit read the call blocks. Five have no nsh panel:
-  `graphql` and four Flutter DevTools windows. The 45-panel figure looked complete only because nsh
-  adds `notebook`, which is an editor kind in the reference, not a window.
-- The port has **147 of 2869** reference action ids (~5%), not "267 inert menu items" implying the
-  rest of the app was wired. Menu ids are one narrow slice of the action surface.
+  so a single-line grep undercounts; the audit read the call blocks. At that measurement five had no
+  nsh panel: `graphql` and four Flutter DevTools windows. The 45-panel figure looked complete only
+  because nsh adds `notebook`, which is an editor kind in the reference, not a window. Wave 4 declared
+  those five, so the port now covers all 50 by name.
+- The port had **147 of 2869** reference action ids (~5%) at that measurement, not "267 inert menu
+  items" implying the rest of the app was wired. Menu ids are one narrow slice of the action surface.
+  Wave 7 stands at 176 of 2821, counted above.
 
-## The five worst, in the order a user meets them
+## The five worst, as measured before wave 2
+
+Kept as written so the starting point stays on record. Each item is answered further down: the editor
+hooks in waves 2 and 3, context menus in wave 4 and wave 7, header actions in wave 4 and wave 7, the
+settings dialog in wave 4, the status bar registry in wave 4.
 
 1. **The editor cannot be used to write code.** No completion, no signature help, no diagnostics
    marks, no find in the buffer, no tabs. Root cause is narrow: `nsh/src/editor/EditorArea.tsx:143-156`
@@ -59,16 +65,18 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 4. **No settings UI.** 27 pages against zero; `file.settings` is bound to ⌘, and registered nowhere.
 5. **The status bar is two labels** (`Workbench.tsx:124-131`) against 71 reference status items.
 
-Also: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop` only), and seven
-windows are shells that list data without their main action — `git`, `pullRequests`, `githubIssues`,
-`nuget`, `unitTests`, `remoteHost`, `compare`. `agents` is the sharpest: 489 LOC against 2,188 of
-reference view code, and `agent_respond` is not wired, so a session that asks permission stalls.
+Also, at that measurement: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop`
+only), and seven windows were shells that list data without their main action — `git`, `pullRequests`,
+`githubIssues`, `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` was the sharpest: 489 LOC
+against 2,188 of reference view code, and `agent_respond` was not wired, so a session that asks
+permission stalled.
 
 ## Wave 7
 
-Four panels lost their shell rating, each on real wire commands and each proven live on a served
-`openidea-server --web` against `fixtures/rust-app` (websocket frames watched, screenshots in the
-lane's scratch directory).
+Five panels gained operations their reference window has, each on real wire commands and each proven
+live on a served `openidea-server --web` against `fixtures/rust-app` (websocket frames watched,
+screenshots in the lane's scratch directory). `git` was the one rated a shell in
+`docs/audits/panel-depth.md`.
 
 - **Git** (`nsh/src/panels/git.tsx`, `gitModel.ts`): a commit row opens its details (`vcs_log_details`
   for the message and containing branches, `vcs_commit_files` for the changed files) with a back

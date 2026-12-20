@@ -91,7 +91,7 @@ Terminal.
 ## Review focus
 
 - `docs/parity-status.md` states what is still missing, with numbers: 10 full / 5 partial / 36 absent
-  of 51 editor surfaces, 77 bound keys still answering nothing (each listed in
+  of 51 editor surfaces, 76 bound keys still answering nothing (each listed in
   `nsh/src/platform/keymap.test.ts` so the set can only shrink), and context menus on 8 of 50 panels.
   The action-id coverage is counted there against the reference tree rather than restated here.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors

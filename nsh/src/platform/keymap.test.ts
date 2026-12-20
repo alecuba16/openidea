@@ -32,9 +32,10 @@ test("every default binding either has an action or is a known gap", () => {
   ];
   // The keys that still answer nothing, all for the same reason: the surface
   // they belong to is not ported (tabs, splits, completion and other popups,
-  // refactor dialogs, settings, multi-window). Listed explicitly so a new dead
-  // binding fails here instead of shipping quietly, and so this set only ever
-  // shrinks. Counting: 77 dead of 166 bindings after this wave.
+  // refactor dialogs, multi-window). Listed explicitly so a new dead binding
+  // fails here instead of shipping quietly, and so this set only ever shrinks.
+  // Counting: 76 dead of 166 bindings after this wave. `file.settings` left the
+  // set when the settings dialog gave it an action.
   const known = new Set([
     "code.completion",
     "code.cyclicExpandWord",
@@ -71,7 +72,6 @@ test("every default binding either has an action or is a known gap", () => {
     "file.openProject",
     "file.projectStructure",
     "file.saveAs",
-    "file.settings",
     "find.replaceInPath",
     "layout.restoreCurrent",
     "localHistory.recentChanges",
