@@ -22,6 +22,12 @@ dialogs) and **the editor**.
 | Editor  | CodeMirror 6 with 8 MB of extensions, LSP features, multi-cursor, fold, etc. | plain native `Editor` over `doc_*`, save only | **deliberate, see Editor**       |
 | Compact | `narrowWindow` phone composition                                             | compact shell with 5 tabs                     | **complete for its scope**       |
 
+Corrected measurement, and why it matters: my first pass compared `menu_model` against only two
+reference id sources (`shellActions.ts` and `features/*/index.ts`) and concluded 89 menu items were
+portable. That was wrong. `src/platform/ideaActions.ts` carries a third map of 313 IDEA action ids,
+and with it **all 267 remaining inert items are real reference work, none is noise**. The gap is three
+times the first estimate, so the numbers below are the corrected ones.
+
 ## How each number is produced
 
 ```bash
@@ -115,6 +121,26 @@ one of the 166 ids exists in it, and 18 keystroke forms the reference uses have 
 Shift/Ctrl chords, `Alt Alt+Up`, mouse buttons, swipe) and were dropped rather than approximated. Two
 deliberate refusals: `vcs.operations` on Ctrl+V (it would break pasting) and full screen on
 Ctrl+Cmd+F (nsh refuses that keystroke).
+
+## Dialogs: the missing component, and what it unblocks
+
+Most of the ids still unregistered are not missing commands. They need one component this shell has
+not built: a **list picker**. The reference opens a dialog listing branches, commits, patches,
+configurations, data sources, or servers and runs the chosen one. nsh can host that: `Dialog` from
+`nsh/base` takes arbitrary children (checked in its demo, `website/demos/el-dialog.tsx`), `List` is
+already used by every panel, `AlertDialog` covers plain confirmations and short text prompts, and the
+workbench already knows how to draw overlay content. So a `pickOne<T>(title, items, render)` helper is
+a contained piece of work, and it converts a whole class of refusals into real features.
+
+Ordered by how many ids it unlocks, the refusals are:
+
+| What it needs                                             | Ids blocked | Examples                                                                         |
+| --------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
+| list picker (`pickOne`)                                   | ~34         | `vcs.merge`, `vcs.unstash`, `run.runContext`, `db.newDataSource`, `deployment.*` |
+| inline editor surface (completion, intentions, quick doc) | ~45         | `code.completion`, `code.quickJavaDoc`, `code.parameterInfo`                     |
+| multi-tab / split editor                                  | ~14         | `editor.splitRight`, `editor.nextTab`, `editor.pinTab`                           |
+| macro recorder                                            | 5           | `macro.startRecording`, `macro.playBack`                                         |
+| text prompt (already possible with `AlertDialog` input)   | ~8          | `file.newScratchFile`, `templates.saveFileAsTemplate`                            |
 
 ## Dialogs and settings: absent
 
