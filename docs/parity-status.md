@@ -112,27 +112,6 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   The Usages option labels and "Copy Problem with Location" are this port's own words, not copied
   reference strings, and say so where they are defined.
 
-## Closed in wave 4
-
-- **Editor tabs** (`nsh/src/editor/tabs.ts`, `EditorArea.tsx`): documents are a list with a focused
-  index, the strip shows one tab per file with its icon and close button, and the reference's tab
-  actions (`editor.nextTab`, `editor.prevTab`, `editor.closeTab` and the close family) run through
-  `nsh/src/actions/editorTabs.ts`. Proven live: three files open as three tabs.
-- **In-buffer find and replace** (`nsh/src/editor/findBar.tsx`) on the native editor's `search` and
-  `onSearchChange`: ⌘F floats the bar over the buffer's top-right without moving the text, the
-  readout counts matches (`1 of 31` on `lib.rs`), ⌘R adds the replace row, and the matching,
-  highlighting and wrapping are the editor's own.
-- **Quick documentation and context actions** (`nsh/src/actions/editorSurface.ts`): F1 shows
-  rust-analyzer's markdown for the symbol at the caret (proven: `InventoryError` with its variants
-  and `no Drop`), the intentions picker lists and applies the server's own code actions.
-- **Editor zoom** (`nsh/src/editor/zoom.ts`): the reference's ⌃⌥= / ⌃⌥- / reset keys move the
-  buffer's font size through a fixed table; proven by pixel diff against a no-op control.
-- **Panel context menus** on 8 panels, the project tree first: New File, New Folder, Rename,
-  Delete, Copy Path, Copy File Name, Reload from Disk, Open in Terminal, each on a working command.
-- **Tool windows complete by name**: `graphql` and the four Flutter DevTools windows are declared,
-  registered and drawn (count 50 against the reference's 49 registrations).
-- **Settings depth**: search, per-node sections and a per-leaf reset.
-
 ## Wave 6
 
 - **Inlay hints** (`nsh/src/editor/inlayHints.ts`) as empty-range `EditorDecoration` labels: nsh's
@@ -192,6 +171,38 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   `lsp_signature_help`, `lsp_call_hierarchy`, `lsp_type_hierarchy`, `lsp_inlay_hints`,
   `lsp_code_lens` and the refactor family were all unbound. That is the wave-5 work.
 
+## Closed in wave 4
+
+- **Editor tabs** (`nsh/src/editor/tabs.ts`, `EditorArea.tsx`): documents are a list with a focused
+  index, the strip shows one tab per file with its icon and close button, and the reference's tab
+  actions (`editor.nextTab`, `editor.prevTab`, `editor.closeTab` and the close family) run through
+  `nsh/src/actions/editorTabs.ts`. Proven live: three files open as three tabs.
+- **In-buffer find and replace** (`nsh/src/editor/findBar.tsx`) on the native editor's `search` and
+  `onSearchChange`: ⌘F floats the bar over the buffer's top-right without moving the text, the
+  readout counts matches (`1 of 31` on `lib.rs`), ⌘R adds the replace row, and the matching,
+  highlighting and wrapping are the editor's own.
+- **Quick documentation and context actions** (`nsh/src/actions/editorSurface.ts`): F1 shows
+  rust-analyzer's markdown for the symbol at the caret (proven: `InventoryError` with its variants
+  and `no Drop`), the intentions picker lists and applies the server's own code actions.
+- **Editor zoom** (`nsh/src/editor/zoom.ts`): the reference's ⌃⌥= / ⌃⌥- / reset keys move the
+  buffer's font size through a fixed table; proven by pixel diff against a no-op control.
+- **Panel context menus** on 8 panels, the project tree first: New File, New Folder, Rename,
+  Delete, Copy Path, Copy File Name, Reload from Disk, Open in Terminal, each on a working command.
+- **Tool windows complete by name**: `graphql` and the four Flutter DevTools windows are declared,
+  registered and drawn (count 50 against the reference's 49 registrations).
+- **Settings depth**: search, per-node sections and a per-leaf reset.
+
+## Fixed in wave 4 (bugs, not gaps)
+
+- `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts`: 94 ids dispatched only from tests,
+  so the window logged `no action registered` for all of them.
+- 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
+  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
+  that wave and 76 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  can only shrink.
+- `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
+- Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
+
 ## Closed in waves 2 and 3
 
 Editor surfaces the audit rated absent or partial and which now answer, counted from
@@ -219,17 +230,6 @@ tab context menu; zoom has no wheel gesture and no size indicator). That is 10 f
   editor's selection, and the branch / info widgets carrying the reference's icons.
 - **Icons** 46 to 123, `fileIconFor` for 57 file types, drawn in the project tree, window headers
   and the status bar.
-
-## Fixed in this wave (bugs, not gaps)
-
-- `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts`: 94 ids dispatched only from tests,
-  so the window logged `no action registered` for all of them.
-- 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
-  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 76 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
-  can only shrink.
-- `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
-- Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
 
 ## What parity actually requires
 
