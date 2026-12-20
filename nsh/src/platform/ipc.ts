@@ -36,6 +36,10 @@ type Pending = {
 
 let socket: WebSocket | null = null;
 let nextId = 1;
+/** Reconnect attempts since the last successful hello. */
+let retries = 0;
+/** Enough for a server restart; a dead backend is not chased forever. */
+const RECONNECT_LIMIT = 8;
 
 /**
  * An id for a cancellable request.
@@ -191,6 +195,7 @@ export function connect(windowLabel = "main"): Promise<void> {
   return new Promise((resolve, reject) => {
     const greeted = () => {
       ws.send(JSON.stringify({ type: "hello", window: windowLabel }));
+      retries = 0;
       resolve();
     };
     ws.onopen = greeted;
@@ -204,9 +209,33 @@ export function connect(windowLabel = "main"): Promise<void> {
     };
     ws.onclose = () => {
       socket = null;
-      if (status() !== "superseded") status.set("reconnecting");
+      if (status() === "superseded") return;
+      status.set("reconnecting");
+      scheduleReconnect(windowLabel);
     };
   });
+}
+
+/**
+ * Reconnects after the socket drops.
+ *
+ * A server restart or a sleeping laptop used to leave the app connected to
+ * nothing until a reload: every command answered `unavailable` while the status
+ * said `reconnecting` and nothing retried. The delay doubles up to 8s and stops
+ * after `RECONNECT_LIMIT` tries; panels that follow `status()` refetch when it
+ * turns `connected` again.
+ */
+function scheduleReconnect(windowLabel: string) {
+  if (retries >= RECONNECT_LIMIT) return;
+  const delay = Math.min(500 * 2 ** retries, 8000);
+  retries += 1;
+  setTimeout(() => {
+    if (socket || status() === "superseded") return;
+    void connect(windowLabel).catch(() => {
+      // `connect` already reported `reconnecting`; the next attempt follows from
+      // the close handler, so a failure here needs no handling of its own.
+    });
+  }, delay);
 }
 
 /** Runs one backend command, as `bindings.ts`' `commands.*` do. */
