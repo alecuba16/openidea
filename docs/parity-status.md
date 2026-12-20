@@ -92,6 +92,19 @@ reference view code, and `agent_respond` is not wired, so a session that asks pe
   Two mistakes of my own during the proof, both worth recording: `lsp_prepare_rename` refuses with
   "No references found at position" when the caret sits on the `fn` keyword rather than inside the
   name, and Control+A on macOS moves to line start, so it appends instead of replacing.
+- **Call hierarchy** answers: the Hierarchy window queries `lsp_call_hierarchy` and navigates a row
+  to its file and line. Proven live: ctrl+alt+h lists four real callers of `Inventory::add`, and the
+  Callees direction shows the root alone. Type hierarchy asks `lsp_type_hierarchy`; rust-analyzer
+  refuses it, and the window says so rather than showing an empty tree.
+- **Signature help** (`code.parameterInfo`) shows the server's signature at the caret with the
+  active parameter emphasised.
+- **Agent permission prompts**: `agent_respond` was never called, so a session asking permission
+  stalled forever. The panel now pins the request above the composer and answers with the
+  backend's own option ids (`null` cancels); the transcript renders through `TextView`'s markdown
+  instead of plain text.
+- **Find bar Escape** was broken: a `keymap.bind` did not reach it while the editor held the focus,
+  so the bar stayed open. It is an `Overlay` anchored to the editor now, which takes Escape
+  natively; proven closed after Escape.
 - The backend exposes far more than the port calls: `lsp_rename`, `lsp_prepare_rename`,
   `lsp_signature_help`, `lsp_call_hierarchy`, `lsp_type_hierarchy`, `lsp_inlay_hints`,
   `lsp_code_lens` and the refactor family were all unbound. That is the wave-5 work.
