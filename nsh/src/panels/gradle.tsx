@@ -1,0 +1,443 @@
+/**
+ * The Gradle tool window: the projects tree from `build_model`, and the
+ * launch of a Gradle task with its streamed console.
+ *
+ * The tree is the desktop `build-tools` feature's Gradle view reduced to its
+ * wire-verified core: each build's root project with Tasks (grouped as IDEA
+ * groups them, `other` last; the root also lists the main build's other
+ * projects' bare task names), the run configurations `run_configs` lists for
+ * the build, and the subprojects. Double-pressing a task starts it as a
+ * `gradle` run configuration through `run_start`, whose `onOutput` channel
+ * streams the console over the shared socket; `run_stop` ends it.
+ *
+ * Not ported yet, deliberately rather than faked: Reload / `build_sync`, the
+ * Offline / Skip Tests toggles (they only shape `--offline` / `-x test`), the
+ * Dependency Analyzer (`gradle_dependencies` is its per-configuration report,
+ * and `resolvableConfigurations` only exists after a sync), the Execute Task
+ * popup, linked-build management and the build-file change banner. The other
+ * `gradle_*` commands are editor or settings features of the desktop app, not
+ * this window.
+ */
+import { effect, signal, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+
+type GradleTask = { name: string; group: string; description: string | null };
+
+type GradleProject = {
+  /** Gradle path: `:` for the root, `:app`, `:libs:core`. */
+  path: string;
+  name: string;
+  dir: string;
+  tasks: GradleTask[];
+  /** The build's `Test` tasks; null before Gradle reports the project. */
+  testTasks?: { name: string }[] | null;
+  /** Nested-build identity path (`:lib` for `includeBuild`); null for the opened build. */
+  build?: string | null;
+};
+
+type GradleModel = {
+  /** Project-relative directory of the build (where `settings.gradle` is). */
+  dir: string;
+  projects: GradleProject[];
+  /** `gradlew` of the build, else `gradle`. */
+  command: string;
+  /** First line of the last sync's failure, when the model is stale. */
+  syncError: string | null;
+  stale: boolean;
+};
+
+type RunConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string | null;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+} & Record<string, unknown>;
+
+type RunInfo = { id: number; name: string; running: boolean };
+type OutputChunk = { kind: "stdout" | "stderr" | "system"; text: string };
+type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
+
+type Node =
+  | { kind: "project"; key: string; build: GradleModel; project: GradleProject }
+  | { kind: "tasks"; key: string; build: GradleModel; project: GradleProject }
+  | { kind: "taskGroup"; key: string; build: GradleModel; project: GradleProject; group: string; tasks: GradleTask[] }
+  | { kind: "task"; key: string; build: GradleModel; project: GradleProject; task: GradleTask }
+  | { kind: "runs"; key: string; build: GradleModel; configs: RunConfig[] }
+  | { kind: "run"; key: string; config: RunConfig };
+
+const builds = signal<readonly GradleModel[]>([]);
+const configs = signal<readonly RunConfig[]>([]);
+const expanded = signal<Record<string, boolean>>({});
+const selected = signal<string | null>(null);
+const failure = signal("");
+const running = signal<RunInfo | null>(null);
+/** The configuration the Rerun button restarts. */
+const lastStarted = signal<RunConfig | null>(null);
+const lines = signal<readonly { key: number; kind: OutputChunk["kind"]; text: string }[]>([]);
+
+let nextKey = 1;
+/** Partial line per stream, kept until its closing newline arrives. */
+const pending = new Map<OutputChunk["kind"], string>();
+const MAX_LINES = 4000;
+
+const projectKey = (build: GradleModel, project: GradleProject) => JSON.stringify([build.dir, project.path]);
+
+const normalizeDir = (cwd: string | null | undefined) =>
+  (cwd ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\/?/, "")
+    .replace(/\/+$/, "");
+
+/** `:app:test` for task `test` of `:app`; plain `test` in the root project. */
+function taskPath(project: GradleProject, task: string): string {
+  return project.path === ":" ? task : `${project.path}:${task}`;
+}
+
+/** IDEA's grouping: alphabetical groups with `other` last, tasks alphabetical. */
+function taskGroups(project: GradleProject, build: GradleModel) {
+  // A bare task name runs across the main build's projects; included builds need a path.
+  const all =
+    project.path === ":"
+      ? [project, ...build.projects.filter((p) => p.path !== ":" && !p.build)].flatMap((p) => p.tasks)
+      : project.tasks;
+  const seen = new Set<string>();
+  const groups = new Map<string, GradleTask[]>();
+  for (const task of all) {
+    if (seen.has(task.name)) continue;
+    seen.add(task.name);
+    const group = task.group || "other";
+    groups.set(group, [...(groups.get(group) ?? []), task]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === "other" ? 1 : b === "other" ? -1 : a.localeCompare(b)))
+    .map(([group, tasks]) => ({ group, tasks: [...tasks].sort((a, b) => a.name.localeCompare(b.name)) }));
+}
+
+/** Direct subprojects of `path`; an `include(":a:b")` without `:a` shows under the root. */
+function subprojects(build: GradleModel, path: string): GradleProject[] {
+  return build.projects.filter((p) => {
+    if (p.path === path || p.path === ":") return false;
+    const parent = p.path.slice(0, p.path.lastIndexOf(":")) || ":";
+    if (parent === path) return true;
+    return path === ":" && !build.projects.some((q) => q.path === parent);
+  });
+}
+
+/** Run configurations owned by the build: `gradle` configs run in its directory. */
+function buildRuns(build: GradleModel, all: readonly RunConfig[]): RunConfig[] {
+  const dir = normalizeDir(build.dir);
+  const inside = (cwd: string) => {
+    const c = normalizeDir(cwd);
+    const abs = dir && (c === dir || c.endsWith(`/${dir}`));
+    return abs || (dir ? c === dir || c.startsWith(`${dir}/`) : c === "");
+  };
+  return all.filter((c) => c.kind === "gradle" && inside(c.cwd ?? ""));
+}
+
+/** Whether a task is one of the build's `Test` tasks or named like one (the desktop's `isTest`). */
+function isTestTask(build: GradleModel, task: string): boolean {
+  const at = task.lastIndexOf(":");
+  const name = task.slice(at + 1);
+  const path = at < 0 ? null : at === 0 ? ":" : task.slice(0, at);
+  const synced = build.projects.some(
+    (p) => (path === null || p.path === path) && !!p.testTasks?.some((t) => t.name === name),
+  );
+  return synced || /(^|:)(test|check|build|integrationTest)$/.test(task);
+}
+
+/** The run configuration a task starts (the desktop's `gradleTaskConfig`). */
+function taskConfig(build: GradleModel, project: GradleProject, tasks: string[]): RunConfig {
+  const args = tasks.map((task) => (task.startsWith(":") ? task : taskPath(project, task)));
+  return {
+    id: `gradle:task:${JSON.stringify([build.dir, project.path])}:${tasks.join(" ")}`,
+    name: `${project.name} [${tasks.join(",")}]`,
+    kind: "gradle",
+    command: build.command,
+    args,
+    cwd: build.dir || null,
+    env: {},
+    detected: false,
+    isTest: args.some((task) => isTestTask(build, task)),
+    debugAdapter: null,
+  };
+}
+
+/** Splits a chunk into complete lines, buffering the unterminated tail. */
+function append(kind: OutputChunk["kind"], text: string) {
+  let rest = (pending.get(kind) ?? "") + text;
+  const done: { key: number; kind: OutputChunk["kind"]; text: string }[] = [];
+  let at = rest.indexOf("\n");
+  while (at !== -1) {
+    done.push({ key: nextKey++, kind, text: rest.slice(0, at) });
+    rest = rest.slice(at + 1);
+    at = rest.indexOf("\n");
+  }
+  pending.set(kind, rest);
+  if (!done.length) return;
+  lines.update((all) => {
+    const next = [...all, ...done];
+    return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+  });
+}
+
+async function start(config: RunConfig) {
+  if (running()) return;
+  failure.set("");
+  lines.set([]);
+  pending.clear();
+  lastStarted.set(config);
+  const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
+    const c = chunk as OutputChunk;
+    if (typeof c?.text === "string") append(c.kind ?? "stdout", c.text);
+  });
+  if (result.status === "error") {
+    failure.set(result.error.message);
+    return;
+  }
+  running.set(result.data);
+}
+
+async function stop() {
+  const info = running();
+  if (!info) return;
+  try {
+    await call(invoke<null>("run_stop", { id: info.id }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+function load() {
+  failure.set("");
+  void call(invoke<{ gradle?: GradleModel[] }>("build_model"))
+    .then((m) => builds.set(m.gradle ?? []))
+    .catch((e) => failure.set(e instanceof Error ? e.message : String(e)));
+  void call(invoke<RunConfig[]>("run_configs"))
+    .then((list) => configs.set(list))
+    .catch(() => {});
+}
+
+function roots(): Node[] {
+  return builds().flatMap((build) => {
+    const root = build.projects.find((p) => p.path === ":") ?? build.projects[0];
+    return root ? [{ kind: "project", key: projectKey(build, root), build, project: root }] : [];
+  });
+}
+
+function children(node: Node): Node[] | null {
+  switch (node.kind) {
+    case "project": {
+      const out: Node[] = [{ kind: "tasks", key: `${node.key}:tasks`, build: node.build, project: node.project }];
+      if (node.project.path === ":") {
+        const runs = buildRuns(node.build, configs());
+        if (runs.length) out.push({ kind: "runs", key: `${node.key}:runs`, build: node.build, configs: runs });
+      }
+      for (const sub of subprojects(node.build, node.project.path))
+        out.push({ kind: "project", key: projectKey(node.build, sub), build: node.build, project: sub });
+      return out;
+    }
+    case "tasks":
+      return taskGroups(node.project, node.build).map(({ group, tasks }) => ({
+        kind: "taskGroup",
+        key: `${node.key}:${group}`,
+        build: node.build,
+        project: node.project,
+        group,
+        tasks,
+      }));
+    case "taskGroup":
+      return node.tasks.map((task) => ({
+        kind: "task",
+        key: `${node.key}:${task.name}`,
+        build: node.build,
+        project: node.project,
+        task,
+      }));
+    case "runs":
+      return node.configs.map((config) => ({ kind: "run", key: `${node.key}:${config.id}`, config }));
+    default:
+      return null;
+  }
+}
+
+function label(node: Node): string {
+  switch (node.kind) {
+    case "project":
+      return node.project.name;
+    case "tasks":
+      return "Tasks";
+    case "taskGroup":
+      return node.group;
+    case "task":
+      return node.task.name;
+    case "runs":
+      return "Run Configurations";
+    case "run":
+      return node.config.name;
+  }
+}
+
+/** The rows a user sees: the roots and each expanded node's children under it. */
+function visible(): { node: Node; depth: number }[] {
+  const rows: { node: Node; depth: number }[] = [];
+  const walk = (nodes: Node[], depth: number) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (expanded()[node.key]) walk(children(node) ?? [], depth + 1);
+    }
+  };
+  walk(roots(), 0);
+  return rows;
+}
+
+function toggle(node: Node) {
+  const open = !expanded()[node.key];
+  expanded.update((e) => ({ ...e, [node.key]: open }));
+}
+
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function RowView(props: { node: Node; depth: number; isSelected: () => boolean }) {
+  const node = props.node;
+  const kids = () => (node.kind === "task" || node.kind === "run" ? false : !!children(node)?.length);
+  const open = () => !!expanded()[node.key];
+  return (
+    <View
+      class={
+        "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
+        (props.isSelected() ? "bg-bg-tree-selected" : "")
+      }
+      style={{ height: metrics.row, paddingLeft: 8 + props.depth * 12 }}
+      onPress={(e) => {
+        selected.set(node.key);
+        if (e.clickCount === 2) {
+          if (node.kind === "task") void start(taskConfig(node.build, node.project, [node.task.name]));
+          else if (node.kind === "run") void start(node.config);
+          else if (kids()) toggle(node);
+        } else if (kids()) toggle(node);
+      }}
+    >
+      {kids() ? <Chevron open={open()} /> : <View class="w-[10px]" />}
+      <Text class="text-[12px] truncate text-fg">{label(node)}</Text>
+      {node.kind === "task" ? (
+        <If when={node.task.description}>
+          <Text class="text-[11px] text-fg-muted truncate flex-1">{node.task.description}</Text>
+        </If>
+      ) : null}
+    </View>
+  );
+}
+
+function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) {
+  const line = props.line;
+  const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
+  return (
+    <View class="px-1" style={{ minHeight: metrics.row }}>
+      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+        {line.text || " "}
+      </Text>
+    </View>
+  );
+}
+
+function GradlePanel() {
+  effect(() => {
+    load();
+    const off = onEvent("runExited", (event) => {
+      const e = event as RunExitedEvent;
+      if (running()?.id !== e.run) return;
+      running.set(null);
+    });
+    return off;
+  });
+  const syncError = () =>
+    builds()
+      .find((b) => b.syncError)
+      ?.syncError?.split("\n")[0] ?? "";
+  return (
+    <View class="flex-1">
+      <If when={!!failure()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+        </View>
+      </If>
+      <If when={!!syncError()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary truncate">{syncError()}</Text>
+        </View>
+      </If>
+      <View class="flex-1">
+        <If when={!!builds().length} else={<Text class="p-2 text-[12px] text-fg-secondary">No Gradle project</Text>}>
+          <List
+            each={visible()}
+            keyExtractor={(row) => row.node.key}
+            style={{ flex: 1 }}
+            empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+          >
+            {(row) => (
+              <RowView node={row().node} depth={row().depth} isSelected={() => selected() === row().node.key} />
+            )}
+          </List>
+        </If>
+      </View>
+      <View
+        style={{ height: metrics.toolwindowHeader }}
+        class="flex-row items-center gap-2 px-2 border-t border-border"
+      >
+        <Text class="text-[11px] text-fg-secondary truncate flex-1">
+          {running() ? running()?.name : "Double-press a task or run configuration to run it"}
+        </Text>
+        <If
+          when={!!running()}
+          else={
+            <Button
+              accessibilityLabel="Rerun"
+              disabled={!lastStarted()}
+              onPress={() => void start(lastStarted()!)}
+              class="px-2 py-1 rounded-md bg-accent"
+            >
+              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
+            </Button>
+          }
+        >
+          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </If>
+      </View>
+      <List
+        each={lines()}
+        keyExtractor={(line) => String(line.key)}
+        estimatedItemSize={metrics.row}
+        initialScrollAtEnd
+        style={{ height: 180 }}
+        class="bg-bg-editor"
+        contentClass="p-1"
+        accessibilityLabel="Gradle console"
+        empty={
+          <View class="flex-1 items-center justify-center">
+            <Text class="text-[12px] text-fg-secondary">Gradle output appears here</Text>
+          </View>
+        }
+      >
+        {(line) => <LineView line={line()} />}
+      </List>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "gradle",
+  render: () => <GradlePanel />,
+};

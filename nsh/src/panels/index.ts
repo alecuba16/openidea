@@ -19,6 +19,7 @@ import { panel as duplicates } from "./duplicates";
 import { panel as find } from "./find";
 import { panel as agents } from "./agents";
 import { panel as git } from "./git";
+import { panel as gradle } from "./gradle";
 import { panel as hierarchy } from "./hierarchy";
 import { panel as inspection } from "./inspection";
 import { panel as maven } from "./maven";
@@ -65,6 +66,7 @@ addPanel(duplicates);
 addPanel(maven);
 addPanel(sbt);
 addPanel(unityProject);
+addPanel(gradle);
 addPanel(plots);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
