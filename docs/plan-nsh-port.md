@@ -178,15 +178,24 @@ which windows can be ported at all:
 Re-probing all six deferrals on the wire (protocol 5, `openidea-server --web --project .`)
 corrected two of them and confirmed three:
 
-- **Ports** (`remote.ports`): `remote_forwarded_ports`, `remote_forward_port`,
-  `remote_stop_forwarding` are `#[desktop_command]` in `src-tauri/src/remote_dev.rs`, present in
-  `src/bindings.ts` but absent from `ide-host`'s dispatcher, and no `IdeEvent` carries a forwarded
-  port. Live: `remote_forwarded_ports` answers `kind: unavailable`. **Confirmed blocked**, and not
-  only for want of a command: `remote_forward_port` calls `connection(...)` for an SSH, container,
-  iroh or WSL tunnel held in the desktop's `AppState`, then `open_forward` to bind a local port on
-  _this_ machine. A served client sits on the other side of that connection, so the direction
-  inverts: the server would have to publish the port (a proxy through the web server or a new
-  event), which is a design decision, not a port.
+- **Ports** (`remote.ports`): was the one deferral that needed a design, not just a command. The
+  desktop forwards a remote port to `127.0.0.1:<port>` on _this_ machine, from an SSH, container,
+  iroh or WSL tunnel held in its `AppState`. A served client sits on the other side of that
+  connection, so it can neither open the tunnel nor reach the server's loopback. The answer is the
+  web server as the publishing mechanism, which is now built:
+  - `crates/ide-host/src/ops/ports.rs` provides `ports_forwarded`, `ports_forward` and
+    `ports_stop`. Tunnels live in a `PortForwards` registry on `Host`, keyed by
+    `(SSH configuration, remote port)`, so asking twice returns the first tunnel instead of opening
+    a second one.
+  - `crates/ide-host/src/web_server/mod.rs` serves `GET`/`POST /api/port/<remote_port>/<rest>`:
+    it finds the tunnel, forwards the method, path and query, strips `host`, `connection`,
+    `upgrade` and `cookie` (the session cookie authenticates against this server, never against
+    the forwarded service), strips the `token` query parameter, and streams the body in both
+    directions. Unknown port: 404. Unreachable upstream: 502. It sits behind the same auth gate as
+    `/api/ws`, so a forwarded port is not exposed to an unauthenticated caller.
+    The client opens `http://<server>/api/port/<remote_port>/` and the server does the rest. Five
+    tests cover it, including that the session cookie does not leak.
+
 - **Profiler**: was blocked, now served. The desktop's three commands were
   `#[desktop_command]` because they read `AppState` and a Tauri window; everything they need is
   on `Host`, so `crates/ide-host/src/ops/profiler.rs` now provides `profiler_prepare`,
@@ -213,9 +222,9 @@ corrected two of them and confirmed three:
   with the install hint, which the panel shows.
 
 Everything the UI could reach is now ported. Profiler and Logcat needed their commands moved from
-`src-tauri` into `ide-host` (done, see above); Ports needed a publishing mechanism that a browser
-client can reach, which is the web server's new `/api/port/<n>/...` proxy. Nothing here is deferred
-any more, and nothing was invented to look complete.
+`src-tauri` into `ide-host`; Ports needed a publishing mechanism a browser client can reach, which is
+the web server's `/api/port/<n>/...` proxy. All three are done, nothing here is deferred any more,
+and nothing was invented to look complete.
 
 ### Phase 4 - rich surfaces
 

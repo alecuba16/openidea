@@ -34,6 +34,7 @@ import { panel as nuget } from "./nuget";
 import { panel as notifications } from "./notifications";
 import { panel as terminal } from "./terminal";
 import { panel as plots } from "./plots";
+import { panel as ports } from "./ports";
 import { panel as profiler } from "./profiler";
 import { panel as problems } from "./problems";
 import { panel as project } from "./project";
@@ -94,5 +95,6 @@ addPanel(flutterWidgetPreview);
 addPanel(jupyterVariables);
 addPanel(logcat);
 addPanel(profiler);
+addPanel(ports);
 
 export { addPanel, panelFor, registeredPanels } from "./registry";
