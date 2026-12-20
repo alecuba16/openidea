@@ -96,7 +96,7 @@ Terminal.
   The action-id coverage is counted there against the reference tree rather than restated here.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors
   (no nsh dialog surface), `lsp_hierarchy_members` (Java-only), NuGet install (desktop-only helper),
-  and per-row PR checkout (the panel has no selection state).
+  and the pull request's own diff view (`gh_pr_prepare_diff` is unbound; checking a PR out is wired).
 - `nsh/` is linted by the repo gate. Its panel directory carries four rule overrides with the reason
   beside each: six `await`s inside loops are ordered work, and `react/static-components`,
   `react/immutability`, `react/globals` assume React's re-run-the-body model, which nsh does not have.
