@@ -9,11 +9,12 @@
  * shell's interactions differ from `Tree`'s: a single press on a file opens it,
  * and only a double press on a directory expands it.
  */
-import { effect, signal, Text, View, List } from "nsh";
+import { effect, signal, Text, View, List, Image, token } from "nsh";
 import type { Panel } from "./types";
 import { call, invoke } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+import { fileIconFor, folderIcon } from "../workbench/icons";
 
 /** The project's root path; the shell sets it after `window_take_launch` or `open_project`. */
 export const projectRoot = signal<string | null>(null);
@@ -118,6 +119,9 @@ function RowView(props: { row: Row; isSelected: () => boolean }) {
   // IDEA's "excluded" look: ignored / excluded entries are dimmed.
   const dim = entry.ignored || entry.excluded || entry.hidden;
   const nameClass = "text-[12px] truncate " + (dim ? "text-fg-muted" : "text-fg");
+  // A file-type icon keeps its own palette; the folder's is the theme's icon ink.
+  const iconSrc = dir ? folderIcon() : fileIconFor(entry.name);
+  const iconTint = dir ? "fg-icon" : undefined;
   return (
     <View
       class={
@@ -136,6 +140,7 @@ function RowView(props: { row: Row; isSelected: () => boolean }) {
       }}
     >
       {dir ? <Chevron open={open()} /> : <View class="w-[10px]" />}
+      <Image src={iconSrc} style={{ width: 16, height: 16, ...(iconTint ? { tintColor: token(iconTint) } : {}) }} />
       <Text class={nameClass}>{entry.name}</Text>
       <If when={loading()}>
         <Text class="text-[11px] text-fg-muted">…</Text>

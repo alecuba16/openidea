@@ -34,7 +34,7 @@ export type StatusItem = {
 const items = signal<readonly StatusItem[]>([
   // The two the shell already showed, kept first so the bar never looks emptier
   // than before this registry existed.
-  { id: "workbench.branch", align: "left", priority: 10, text: () => branch() },
+  { id: "workbench.branch", align: "left", priority: 10, text: () => branch(), icon: "branch" },
   // The editor's position, as IDEA shows it: line:column, with the selection
   // count when there is one. 1-based for the user, 0-based on the wire.
   {
@@ -61,7 +61,7 @@ const items = signal<readonly StatusItem[]>([
     priority: 20,
     text: () => encoding(),
   },
-  { id: "workbench.info", align: "right", priority: 0, text: () => info() },
+  { id: "workbench.info", align: "right", priority: 0, text: () => info(), icon: "info" },
 ]);
 
 /** The open document's line ending and encoding, set by the editor when it opens one. */
