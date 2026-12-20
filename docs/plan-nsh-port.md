@@ -126,13 +126,19 @@ produces a 16 MB static bundle (served by `openidea-server --web --web-dir`); `n
 macos` produces a 26 MB `OpenIDEA.app` (unsigned; `--sign` needed before distributing) from the same
 `src/`, with no per-target code.
 
-The packaged app was launched against a served server (`OPENIDEA_SERVER=http://127.0.0.1:8933`) and
-rendered the real project tree and `connected` status in Islands Dark, at the window's own size. What
-that run did **not** prove: in-app interaction. nsh exposes no window to the accessibility tree (only
-an `AXMenuBar`), and the window sat behind another app, so clicks landed elsewhere and no panel was
-driven inside the native window. Panels are proven through the web bundle instead, which shares the
-same components. Keyboard/pointer behaviour inside the native shell is unverified and is the first
-thing to check before calling the desktop target finished.
+The packaged app runs against a served server (`OPENIDEA_SERVER=http://127.0.0.1:8934`). Driven by
+pointer in Islands Dark at 1200x832, it: rendered the project tree and `connected`; opened the Run
+tool window from the stripe with its Run button and empty state; and opened `Cargo.lock` in the
+editor with line numbers, syntax colouring and a tab titled with the file. So the native shell
+renders, its panels mount and its pointer path works.
+
+**One native defect found and not yet fixed: typing into the editor does nothing.** Clicking a text
+line and typing leaves the text unchanged and the tab without `modified`; a stale capture first made
+this look like a stale-bundle artefact, a fresh capture (and an untouched file on disk) confirmed it.
+`EditorArea` renders nsh's `Editor` with `onChange` but no `autoFocus`, and nsh exposes only an
+`AXMenuBar` to the accessibility tree (no window, no elements), so this is either focus not reaching
+the editor on click or a missing focus call. It is the first thing to fix before the desktop target
+can be called usable, and it is the one behaviour the web bundle cannot cover.
 
 Narrow widths are checked on the web bundle: 390x844 falls into the compact layout (bottom tab bar,
 no horizontal overflow), 820x640 and 1600x900 lay out the full workbench with no overflow.
