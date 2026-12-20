@@ -21,6 +21,7 @@ import { panel as pullRequests } from "./pullRequests";
 import { panel as run } from "./run";
 import { panel as structure } from "./structure";
 import { panel as todo } from "./todo";
+import { panel as usages } from "./usages";
 
 addPanel(project);
 addPanel(problems);
@@ -28,6 +29,7 @@ addPanel(terminal);
 addPanel(git);
 addPanel(find);
 addPanel(todo);
+addPanel(usages);
 addPanel(structure);
 addPanel(bookmarks);
 addPanel(run);
