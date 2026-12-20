@@ -8,34 +8,36 @@
  * previous search through `cancel_request`, as the protocol intends.
  *
  * Results are grouped by file with a count, and a row opens its file at the
- * line. Not ported yet, deliberately rather than faked: occurrence highlighting
- * in the editor, a preview pane, the line's own text (the command returns
- * locations, not their content) and the reference's search options (include
- * declaration, scope, libraries).
+ * line. The reference's search options are ported where they map onto the
+ * command's real flags: Include Declaration (`includeDeclaration`), Whole
+ * Project (`projectWide`) and Search in Libraries (`libraries`, Java). A
+ * re-run keeps the previous result on screen while the new one is in flight.
+ *
+ * Export writes the report to the scratches directory, asking for the file
+ * name: no save-dialog command exists for this client, and the desktop's
+ * `plugin_web_save_file` is desktop-only, so the reference's arbitrary-path
+ * export cannot be reproduced here. `lsp_references` answers locations, not
+ * the searched symbol's name, so the report's label is scope-only rather than
+ * the reference's `Usages of 'x'`. Not ported, deliberately rather than
+ * faked: occurrence highlighting in the editor and a preview pane.
  */
 import { effect, signal, Clipboard, List, Text, View } from "nsh";
+import { Button, Checkbox, Tooltip } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import {
+  DEFAULT_OPTIONS,
+  referenceArgs,
+  usagesReportText,
+  exportFileName,
+  type Location,
+  type References,
+  type SearchOptions,
+} from "./usagesView";
 import type { Panel } from "./types";
-
-type Pos = { line: number; col: number };
-type Range = { start: Pos; end: Pos };
-
-type Location = {
-  /** File path, or the URI itself for a virtual document. */
-  path: string;
-  range: Range;
-  /** Set for non-`file:` targets, e.g. `jdt://contents/…`. */
-  uri?: string | null;
-};
-
-type References = {
-  locations: Location[];
-  /** Why the search may have missed usages, when the server reports it. */
-  incomplete: string | null;
-};
 
 /** One result row: a file header, or one usage inside it. */
 type Row = { kind: "file"; path: string; count: number } | { kind: "usage"; path: string; location: Location };
@@ -45,6 +47,7 @@ const incomplete = signal<string | null>(null);
 const searched = signal(false);
 const loading = signal(false);
 const failure = signal("");
+const options = signal<SearchOptions>({ ...DEFAULT_OPTIONS });
 
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
 let request: number | null = null;
@@ -64,13 +67,15 @@ async function load() {
   }
   const id = nextRequestId();
   request = id;
+  // The previous result stays on screen while the new one is in flight, as
+  // the reference's rerun does, rather than blanking the list.
   loading.set(true);
   failure.set("");
   try {
     const pos = await caretPosition();
     const result = await invokeStream<References>(
       "lsp_references",
-      { request: id, doc: doc.id, pos, includeDeclaration: false, projectWide: true, libraries: false },
+      { request: id, doc: doc.id, pos, ...referenceArgs(options()) },
       "onPartial",
       (frame) => {
         if (request !== id) return;
@@ -206,6 +211,98 @@ function EmptyUsages() {
   );
 }
 
+/**
+ * The reference's Export to Text File: no save dialog exists for this client,
+ * so the report goes to the scratches directory under the name the user types.
+ * `lsp_references` answers locations, not the searched symbol's name, so the
+ * label is scope-only rather than a file name posing as a symbol.
+ */
+async function exportToFile() {
+  const name = await askFileName(exportFileName("", options()));
+  if (!name) return;
+  try {
+    const dir = await call(invoke<string>("fs_scratches_dir", {}));
+    const path = `${dir.replace(/\/$/, "")}/${name.replace(/^\/+/, "").replace(/[/\\:*?"<>|]/g, "_")}`;
+    const text = usagesReportText("", locations(), options());
+    await call(invoke("fs_delete", { path, permanently: true })).catch(() => {});
+    await call(invoke("fs_create_file_bytes", { path, data: toBase64(text) }));
+    notify({ kind: "info", text: `Usages exported to ${path}` });
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot export the usages: ${e instanceof Error ? e.message : String(e)}` });
+  }
+}
+
+const toBase64 = (text: string) => {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+};
+
+/** One line of text through the same alert the VCS actions use; null on cancel or empty. */
+async function askFileName(defaultName: string): Promise<string | null> {
+  const { AlertDialog } = await import("nsh/base");
+  const result = await AlertDialog.show({
+    title: "Export to Text File",
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder: "file name", required: true, selectTextOnFocus: true, defaultValue: defaultName },
+  });
+  if (result.action !== "ok") return null;
+  const text = result.value?.trim() ?? "";
+  return text || null;
+}
+
+function HeaderButton(props: { label: string; title: string; disabled?: boolean; onPress: () => void }) {
+  return (
+    <Button
+      accessibilityLabel={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      tooltip={
+        <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+          <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
+        </Tooltip>
+      }
+      class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover disabled:text-fg-secondary"
+    >
+      {props.label}
+    </Button>
+  );
+}
+
+/** The reference's search options, each mapped onto a real `lsp_references` flag. */
+function OptionToggle(props: { label: string; hint: string; on: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <Checkbox
+      checked={props.on}
+      accessibilityLabel={props.label}
+      accessibilityHint={props.hint}
+      onChange={(e) => props.onChange(e.checked)}
+      class="gap-1"
+      indicatorClass="border border-border rounded-sm"
+    >
+      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+    </Checkbox>
+  );
+}
+
+function UsagesHeader() {
+  return (
+    <>
+      <HeaderButton label="Rerun" title="Rerun Find Usages" disabled={!openDocument()} onPress={() => void load()} />
+      <HeaderButton
+        label="Export"
+        title="Export to Text File…"
+        disabled={loading() || locations().length === 0}
+        onPress={() => void exportToFile()}
+      />
+    </>
+  );
+}
+
 function UsagesPanel() {
   // Follows the editor: another document shown means another symbol at the caret.
   effect(() => {
@@ -217,6 +314,35 @@ function UsagesPanel() {
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
         <Summary />
+      </View>
+      <View class="flex-row items-center gap-3 px-2" style={{ height: metrics.row }}>
+        <OptionToggle
+          label="Include Declaration"
+          hint="The declaration itself counts as a usage"
+          on={options().includeDeclaration}
+          onChange={(next) => {
+            options.update((o) => ({ ...o, includeDeclaration: next }));
+            void load();
+          }}
+        />
+        <OptionToggle
+          label="Whole Project"
+          hint="Also search project files outside the language server's analysis scope"
+          on={options().projectWide}
+          onChange={(next) => {
+            options.update((o) => ({ ...o, projectWide: next }));
+            void load();
+          }}
+        />
+        <OptionToggle
+          label="Search in Libraries"
+          hint="Also search the dependencies and the JDK"
+          on={options().libraries}
+          onChange={(next) => {
+            options.update((o) => ({ ...o, libraries: next }));
+            void load();
+          }}
+        />
       </View>
       <If when={!!failure()}>
         <View class="px-2">
@@ -243,4 +369,5 @@ function UsagesPanel() {
 export const panel: Panel = {
   id: "usages",
   render: () => <UsagesPanel />,
+  header: () => <UsagesHeader />,
 };
