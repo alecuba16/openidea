@@ -181,4 +181,14 @@ function ComparePanel() {
 export const panel: Panel = {
   id: "compare",
   render: () => <ComparePanel />,
+  header: () => (
+    <Button
+      accessibilityLabel="Refresh comparison"
+      disabled={!revision().trim() || loading()}
+      onPress={() => void compare()}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover"
+    >
+      <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+    </Button>
+  ),
 };

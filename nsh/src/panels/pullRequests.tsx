@@ -14,6 +14,7 @@
 import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
+import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -210,10 +211,6 @@ function PullRequestsPanel() {
         >
           <Text class={mineOnly() ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>mine</Text>
         </Button>
-        <View class="flex-1" />
-        <Button accessibilityLabel="Refresh pull requests" onPress={() => void refresh()} class="px-2 rounded-md">
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-        </Button>
       </View>
       <If when={!!failure()}>
         <View class="px-2">
@@ -233,7 +230,29 @@ function PullRequestsPanel() {
   );
 }
 
+function PrHeader() {
+  return (
+    <>
+      <Button
+        accessibilityLabel="Refresh pull requests"
+        onPress={() => void refresh()}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Checkout pull request"
+        onPress={() => void runAction("github.checkoutPullRequest")}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Checkout…</Text>
+      </Button>
+    </>
+  );
+}
+
 export const panel: Panel = {
   id: "pullRequests",
   render: () => <PullRequestsPanel />,
+  header: () => <PrHeader />,
 };

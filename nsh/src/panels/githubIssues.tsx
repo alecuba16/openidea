@@ -309,13 +309,6 @@ function IssuesPanel() {
           accessibilityLabel="Search issues"
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
         />
-        <Button
-          accessibilityLabel="Refresh issues"
-          onPress={() => void run()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-        </Button>
       </View>
       <View class="flex-row flex-wrap items-center gap-1 px-2 pb-1">
         <Each of={STATE_FILTERS} key={(filter) => filter}>
@@ -385,4 +378,13 @@ function IssuesPanel() {
 export const panel: Panel = {
   id: "githubIssues",
   render: () => <IssuesPanel />,
+  header: () => (
+    <Button
+      accessibilityLabel="Refresh issues"
+      onPress={() => void run()}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover"
+    >
+      <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+    </Button>
+  ),
 };

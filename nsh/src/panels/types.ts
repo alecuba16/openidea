@@ -27,6 +27,8 @@ export type Panel = {
   id: string;
   /** The panel's content; drawn inside the tool window's island. */
   render: () => JSX.Element;
+  /** Actions for the tool window's title row, right of the title. */
+  header?: () => JSX.Element;
 };
 
 /** Commands the shell exposes to panels: the backend, and opening a file. */

@@ -22,7 +22,7 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke, nextRequestId } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { projectRoot } from "./project";
 let scanSeq = 0;
@@ -46,6 +46,27 @@ type FileEntry = {
 
 type Package = { id: string; version: string; transitive: boolean };
 
+/** A `dotnet list package --outdated --format:json` report, as `dotnet` writes it. */
+type OutdatedJson = {
+  projects: Array<{
+    frameworks?: Array<{ topLevelPackages?: Array<{ id: string; latestVersion: string; resolvedVersion: string }> }>;
+  }>;
+};
+
+/** The shell configuration `run_start` takes, the shape the Run window uses. */
+type ShellConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+} & Record<string, unknown>;
+
 type Project = {
   /** Absolute, `/`-separated path of the `.*proj` file. */
   path: string;
@@ -64,6 +85,9 @@ const failure = signal("");
 const expanded = signal<Record<string, boolean>>({});
 const selected = signal<string | null>(null);
 const loading = signal(false);
+/** Newest `latestVersion` per package, from the last update check. */
+const outdated = signal<Record<string, string>>({});
+const checking = signal(false);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
@@ -252,13 +276,89 @@ function toggle(project: Project) {
   expanded.update((e) => ({ ...e, [project.path]: !e[project.path] }));
 }
 
+/** The newest `latestVersion` per package id across all projects. */
+function parseOutdated(json: string): Record<string, string> {
+  let report: OutdatedJson;
+  try {
+    report = JSON.parse(json);
+  } catch {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const project of report.projects ?? [])
+    for (const framework of project.frameworks ?? [])
+      for (const pkg of framework.topLevelPackages ?? []) {
+        const prev = out[pkg.id];
+        if (!prev || compareVersions(pkg.latestVersion, prev) > 0) out[pkg.id] = pkg.latestVersion;
+      }
+  return out;
+}
+
+/** Dot-separated numerics compared field by field; prerelease loses to its release. */
+function compareVersions(a: string, b: string): number {
+  const strip = (v: string) => v.split("-")[0]?.split(".") ?? [];
+  const [ap, bp] = [strip(a), strip(b)];
+  for (let i = 0; i < Math.max(ap.length, bp.length); i++) {
+    const d = (Number(ap[i]) || 0) - (Number(bp[i]) || 0);
+    if (d) return d;
+  }
+  return (a.includes("-") ? -1 : 0) - (b.includes("-") ? -1 : 0);
+}
+
+/** Runs `dotnet list package --outdated` per project and records the newest latest per package. */
+async function checkUpdates() {
+  const root = projectRoot();
+  if (!root || !projects().length || checking()) return;
+  checking.set(true);
+  failure.set("");
+  try {
+    const found: Record<string, string> = {};
+    for (const project of projects()) {
+      // One dotnet invocation per project, as the desktop's refresh does.
+      // oxlint-disable-next-line no-await-in-loop -- invocations are sequential; each report is parsed before the next starts.
+      const out = await runDotnet(["list", dirName(project.path), "package", "--outdated", "--format:json"], root);
+      for (const [id, version] of Object.entries(parseOutdated(out))) found[id] = version;
+    }
+    outdated.set(found);
+  } catch (e) {
+    failure.set(msg(e));
+  } finally {
+    checking.set(false);
+  }
+}
+
+/** `dotnet` through `run_start`, its stdout collected; the Run window's configuration shape. */
+async function runDotnet(args: string[], cwd: string): Promise<string> {
+  const config: ShellConfig = {
+    id: `nuget-outdated:${crypto.randomUUID()}`,
+    name: `dotnet ${args[0]}`,
+    kind: "shell",
+    command: "dotnet",
+    args,
+    cwd,
+    env: { DOTNET_CLI_UI_LANGUAGE: "en" },
+    detected: true,
+    isTest: false,
+    debugAdapter: null,
+  };
+  let out = "";
+  const result = await invokeStream<unknown>("run_start", { config, request: null }, "onOutput", (chunk) => {
+    const c = chunk as { kind?: string; text?: string };
+    // `--format:json` output only stays parseable without the run's own chatter.
+    if (typeof c?.text === "string" && c.kind === "stdout") out += c.text;
+  });
+  if (result.status === "error") throw new Error(result.error.message);
+  return out;
+}
+
 function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
 function RowView(props: { row: Row }) {
   const row = props.row;
-  if (row.kind === "package")
+  if (row.kind === "package") {
+    const latest = () => outdated()[row.pkg.id.toLowerCase()] ?? null;
     return (
       <View
         class={
@@ -274,11 +374,15 @@ function RowView(props: { row: Row }) {
         <If when={!!row.pkg.version}>
           <Text class="text-[11px] text-fg-secondary truncate">{row.pkg.version}</Text>
         </If>
+        <If when={!!latest()}>
+          <Text class="text-[11px] text-warning truncate">{`→ ${latest()}`}</Text>
+        </If>
         <If when={row.pkg.transitive}>
           <Text class="text-[11px] text-fg-muted">(transitive)</Text>
         </If>
       </View>
     );
+  }
   const project = row.project;
   const open = () => !!expanded()[project.path];
   return (
@@ -349,4 +453,14 @@ function NugetPanel() {
 export const panel: Panel = {
   id: "nuget",
   render: () => <NugetPanel />,
+  header: () => (
+    <Button
+      accessibilityLabel="Check for package updates"
+      disabled={!projects().length || checking() || loading()}
+      onPress={() => void checkUpdates()}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover"
+    >
+      <Text class="text-[11px] text-fg-secondary">{checking() ? "Checking…" : "Check Updates"}</Text>
+    </Button>
+  ),
 };

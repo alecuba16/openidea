@@ -168,20 +168,24 @@ function StatusBar() {
 function StatusEntry(props: { item: StatusItem }) {
   const text = () => statusText(props.item);
   const tint = () => (props.item.action ? "text-[11px] text-fg" : "text-[11px] text-fg-secondary");
+  const icon = () => iconFor(props.item.icon ?? "");
   return (
     <If when={!!text()}>
-      <If when={!!props.item.action}>
-        <Button
-          accessibilityLabel={props.item.hint?.() ?? text()}
-          onPress={() => pressStatusItem(props.item)}
-          class="rounded-sm px-1"
-        >
+      <View class="flex-row items-center gap-1">
+        {icon() ? <Image src={icon()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} /> : null}
+        <If when={!!props.item.action}>
+          <Button
+            accessibilityLabel={props.item.hint?.() ?? text()}
+            onPress={() => pressStatusItem(props.item)}
+            class="rounded-sm px-1"
+          >
+            <Text class={tint()}>{text()}</Text>
+          </Button>
+        </If>
+        <If when={!props.item.action}>
           <Text class={tint()}>{text()}</Text>
-        </Button>
-      </If>
-      <If when={!props.item.action}>
-        <Text class={tint()}>{text()}</Text>
-      </If>
+        </If>
+      </View>
     </If>
   );
 }
@@ -190,10 +194,34 @@ function StatusEntry(props: { item: StatusItem }) {
 function ToolWindowPanel(props: { anchor: Anchor }) {
   const id = () => active()[props.anchor] ?? "";
   const title = () => byId(id())?.title ?? id();
+  const icon = () => iconFor(id());
+  const header = () => panelFor(id())?.header?.() ?? null;
   return (
     <View class="flex-1">
-      <View class="flex-row items-center px-2" style={{ height: metrics.toolwindowHeader }}>
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+        {icon() ? <Image src={icon()} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} /> : null}
         <Text class="text-[12px] font-semibold text-fg">{title()}</Text>
+        <View class="flex-1" />
+        <If when={!!header()}>
+          <View class="flex-row items-center gap-1">{header()}</View>
+        </If>
+        <View
+          role="button"
+          accessibilityLabel="More tool window actions"
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: metrics.toolwindowHeader - 8, height: metrics.toolwindowHeader - 8 }}
+          onPress={(e) => {
+            const window = byId(id());
+            if (window) showStripeMenu(window, e.pagePosition);
+          }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">More actions</Text>
+            </Tooltip>
+          }
+        >
+          <Text class="text-[14px] text-fg-secondary">⋮</Text>
+        </View>
       </View>
       <View class="flex-1">
         <Each of={[id()]} key={(value) => value}>

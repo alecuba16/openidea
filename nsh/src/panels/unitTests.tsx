@@ -97,8 +97,8 @@ async function loadConfigs() {
   }
 }
 
-async function start(config: RunConfig) {
-  if (running()) return;
+async function start(config: RunConfig): Promise<RunInfo | null> {
+  if (running()) return null;
   failure.set("");
   lines.set([]);
   pending.clear();
@@ -109,14 +109,55 @@ async function start(config: RunConfig) {
   });
   if (result.status === "error") {
     failure.set(result.error.message);
-    return;
+    return null;
   }
   running.set(result.data);
+  return result.data;
+}
+
+/** Resolvers of the run a Run All sequence is waiting on, by run id. */
+const exitWaiters = new Map<number, (exited: boolean) => void>();
+
+/** Set by Stop so a Run All sequence does not start the next run. */
+let runAllStopped = false;
+
+/** Runs whose exit arrived before their Run All waiter was registered. */
+const exitedEarly = new Set<number>();
+
+function waitForExit(id: number): Promise<boolean> {
+  if (exitedEarly.delete(id)) return Promise.resolve(true);
+  return new Promise((resolve) => exitWaiters.set(id, resolve));
+}
+
+/** Runs every test configuration in turn; each ends before the next starts. */
+async function runAll() {
+  if (running()) return;
+  const all = groups().flatMap((group) => group.configs);
+  if (!all.length) {
+    failure.set("No test configurations found");
+    return;
+  }
+  runAllStopped = false;
+  for (const config of all) {
+    // A run the user stopped must not queue up the next one.
+    // oxlint-disable-next-line no-await-in-loop -- runs are sequential by design; each must end before the next starts.
+    const info = await start(config);
+    if (!info) break;
+    // oxlint-disable-next-line no-await-in-loop -- same sequential contract.
+    const exited = await waitForExit(info.id);
+    if (!exited || runAllStopped) break;
+  }
 }
 
 async function stop() {
   const info = running();
   if (!info) return;
+  runAllStopped = true;
+  const waiter = exitWaiters.get(info.id);
+  if (waiter) {
+    exitWaiters.delete(info.id);
+    waiter(false);
+  }
   try {
     await call(invoke<null>("run_stop", { id: info.id }));
   } catch (e) {
@@ -184,6 +225,13 @@ function UnitTestsPanel() {
     void loadConfigs();
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
+      const waiter = exitWaiters.get(e.run);
+      if (waiter) {
+        exitWaiters.delete(e.run);
+        waiter(true);
+      } else {
+        exitedEarly.add(e.run);
+      }
       if (running()?.id !== e.run) return;
       running.set(null);
     });
@@ -252,4 +300,14 @@ function UnitTestsPanel() {
 export const panel: Panel = {
   id: "unitTests",
   render: () => <UnitTestsPanel />,
+  header: () => (
+    <Button
+      accessibilityLabel="Run all tests"
+      disabled={!!running() || !groups().length}
+      onPress={() => void runAll()}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover"
+    >
+      <Text class="text-[11px] text-fg-secondary">Run All</Text>
+    </Button>
+  ),
 };

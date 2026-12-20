@@ -9,6 +9,7 @@
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
+import { runAction } from "../platform/actions";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -229,6 +230,34 @@ function CommitBox() {
   );
 }
 
+function HeaderButton(props: { label: string; title: string; onPress: () => void }) {
+  return (
+    <Button
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      tooltip={
+        <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+          <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
+        </Tooltip>
+      }
+      class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover disabled:text-fg-secondary"
+    >
+      {props.label}
+    </Button>
+  );
+}
+
+function GitHeader() {
+  return (
+    <>
+      <HeaderButton label="Refresh" title="Refresh status and log" onPress={() => void refresh()} />
+      <HeaderButton label="Fetch" title="Fetch" onPress={() => void runAction("vcs.fetch")} />
+      <HeaderButton label="Pull" title="Pull" onPress={() => void runAction("vcs.pull")} />
+      <HeaderButton label="Push" title="Push" onPress={() => void runAction("vcs.push")} />
+    </>
+  );
+}
+
 function GitPanel() {
   void refresh();
   effect(() => onEvent("vcsChanged", () => void refresh()));
@@ -250,4 +279,5 @@ function GitPanel() {
 export const panel: Panel = {
   id: "git",
   render: () => <GitPanel />,
+  header: () => <GitHeader />,
 };

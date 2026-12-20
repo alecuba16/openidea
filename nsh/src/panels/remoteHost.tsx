@@ -19,7 +19,10 @@
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
+import { runAction } from "../platform/actions";
+import { notify } from "../platform/notifications";
+import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -48,6 +51,21 @@ type Settings = {
 };
 
 type Target = { id: string; label: string; connection: FsConnection };
+
+type FileStamp = { size: number; mtime: number | null };
+
+type SyncEntry = {
+  /** Project-relative, `/`-separated. */
+  path: string;
+  remotePath: string;
+  local: FileStamp | null;
+  remote: FileStamp | null;
+  status: "localOnly" | "remoteOnly" | "localNewer" | "remoteNewer" | "different" | "same";
+};
+
+type SyncStep = { path: string; action: "upload" | "download" | "deleteRemote" | "deleteLocal" };
+
+type TransferReport = { files: number; skipped: number; errors: unknown[] };
 
 const targets = signal<readonly Target[]>([]);
 const selectedId = signal<string | null>(null);
@@ -141,6 +159,60 @@ async function openFile(entry: RemoteEntry) {
   }
 }
 
+/** `localNewer`/`different` upload, `remoteNewer`/`remoteOnly` download, `same` skips; the reference's defaults. */
+function defaultSyncAction(status: SyncEntry["status"]): SyncStep["action"] | null {
+  switch (status) {
+    case "localOnly":
+    case "localNewer":
+    case "different":
+      return "upload";
+    case "remoteOnly":
+    case "remoteNewer":
+      return "download";
+    default:
+      return null;
+  }
+}
+
+/** The deployment server of the current target, when it is one. */
+function currentDeploymentServerId(): string | null {
+  const target = selected();
+  if (!target?.id.startsWith("deployment:")) return null;
+  return target.id.slice("deployment:".length);
+}
+
+/** Compares the project with the deployed copy, then syncs every difference with the reference's default actions. */
+async function syncWithDeployed() {
+  const server = currentDeploymentServerId();
+  const root = projectRoot();
+  if (!server || !root) {
+    notify({ kind: "info", text: "Select a deployment server target first" });
+    return;
+  }
+  failure.set("");
+  try {
+    const request = nextRequestId();
+    const entries = await call(invoke<SyncEntry[]>("deploy_compare", { path: root, server, request }));
+    const steps = entries.flatMap((entry) => {
+      const action = defaultSyncAction(entry.status);
+      return action ? [{ path: entry.path, action }] : [];
+    });
+    if (!steps.length) {
+      notify({ kind: "info", text: "Everything already matches the deployed copy" });
+      return;
+    }
+    const report = await call(invoke<TransferReport>("deploy_sync", { steps, server, request: nextRequestId() }));
+    const failed = report.errors.length;
+    notify(
+      failed
+        ? { kind: "warn", text: `Sync: ${report.files} file(s), ${failed} failed` }
+        : { kind: "info", text: `Sync: ${report.files} file(s)` },
+    );
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
 function toggle(entry: RemoteEntry) {
   const open = !expanded()[entry.path];
   expanded.update((e) => ({ ...e, [entry.path]: open }));
@@ -225,9 +297,6 @@ function RemoteHostPanel() {
         >
           <Text class="text-[12px] text-fg truncate">{selected()?.label ?? "No target"}</Text>
         </Button>
-        <Button accessibilityLabel="Refresh" onPress={() => void refresh()} class="px-2 py-1 rounded-md bg-bg-control">
-          <Text class="text-[11px] text-fg">Refresh</Text>
-        </Button>
         <Button
           accessibilityLabel="Parent Folder"
           disabled={!root() || root() === "/"}
@@ -267,4 +336,37 @@ function RemoteHostPanel() {
 export const panel: Panel = {
   id: "remoteHost",
   render: () => <RemoteHostPanel />,
+  header: () => (
+    <>
+      <Button
+        accessibilityLabel="Refresh remote listing"
+        onPress={() => void refresh()}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Upload changed files to the deployed copy"
+        onPress={() => void runAction("deployment.uploadTo")}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Upload…</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Download changed files from the deployed copy"
+        onPress={() => void runAction("deployment.downloadFrom")}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Download…</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Sync with the deployed copy"
+        disabled={!currentDeploymentServerId() || !projectRoot()}
+        onPress={() => void syncWithDeployed()}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Sync</Text>
+      </Button>
+    </>
+  ),
 };
