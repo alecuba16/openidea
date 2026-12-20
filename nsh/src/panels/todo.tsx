@@ -1,21 +1,21 @@
 /**
  * The TODO tool window: the project's TODO/FIXME/HACK/XXX items, grouped by file.
  *
- * Ported from `src/features/todo`, reduced to the project scan: `search_start`
- * with the keyword regex `buildTodoQuery` builds (`src/platform/todo.ts`), its
- * matches filtered by the same comment-marker rules as `itemsFromMatches`. The
- * stripe button and its layout key stay the shell's own copy of the tool-window
- * list, so no other file changes to add this panel.
+ * Ported from `src/features/todo`, with its two on-demand scopes: Project (the
+ * default) and Current File, which scans only the open document through the
+ * same `search_start` with a `{ kind: "files", paths: [path] }` scope, as the
+ * reference's `todoSearchScope` builds it for the tab. Matches are filtered by
+ * the same comment-marker rules as `itemsFromMatches`.
  *
- * Not ported yet, deliberately rather than faked: the Current File, Scope Based
- * and Changes tabs (each needs editor or VCS wiring this port has not built)
+ * Not ported yet, deliberately rather than faked: the Scope Based and Changes
+ * tabs (each needs the custom-scope or VCS wiring this port has not built)
  * and the live rescans on file events. The panel scans on demand, with the
  * reference's default patterns and settings.
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke, invokeStream } from "../platform/ipc";
-import { openFile } from "../editor/EditorArea";
+import { openDocument, openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -100,6 +100,8 @@ const files = signal<readonly FileTodos[]>([]);
 const scanning = signal(false);
 const failure = signal("");
 const scannedOnce = signal(false);
+/** Which tab is shown; Project is the default, as in the reference. */
+const scope = signal<"project" | "file">("project");
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
@@ -107,15 +109,27 @@ let requestSeq = 1;
 
 async function scan() {
   if (scanning()) return;
+  const doc = openDocument();
+  if (scope() === "file" && !doc) {
+    // The reference's Current File tab with nothing open: no scope to scan.
+    stop();
+    files.set([]);
+    scannedOnce.set(true);
+    return;
+  }
   stop();
   files.set([]);
   failure.set("");
   scanning.set(true);
   scannedOnce.set(true);
+  const query = {
+    ...QUERY,
+    scope: scope() === "file" ? { kind: "files", paths: [doc!.path] } : QUERY.scope,
+  };
   const id = requestSeq++;
   request = id;
   try {
-    const result = await invokeStream<null>("search_start", { request: id, query: QUERY }, "onEvent", (event) => {
+    const result = await invokeStream<null>("search_start", { request: id, query }, "onEvent", (event) => {
       if (request !== id) return;
       const e = event as SearchEvent;
       if (e.type !== "file") return;
@@ -129,6 +143,15 @@ async function scan() {
     if (request === id) request = null;
     scanning.set(false);
   }
+}
+
+/** Switches the tab, rescanning at once so the tab never shows the other scope's rows. */
+async function switchScope(next: "project" | "file") {
+  if (scope() === next) return;
+  scope.set(next);
+  // A running scan would make `scan` bail out and leave the old rows under the new tab.
+  stop();
+  await scan();
 }
 
 function stop() {
@@ -201,11 +224,17 @@ function RowView(props: { row: Row }) {
 }
 
 function EmptyTodo() {
+  const text = () => {
+    if (!scannedOnce()) return "Scan the project for TODOs";
+    if (scope() === "file")
+      return openDocument()
+        ? `No TODOs in ${openDocument()!.path.split("/").pop() ?? openDocument()!.path}`
+        : "No file is open";
+    return "No TODOs in the project";
+  };
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">
-        {scannedOnce() ? "No TODOs in the project" : "Scan the project for TODOs"}
-      </Text>
+      <Text class="text-[12px] text-fg-secondary">{text()}</Text>
     </View>
   );
 }
@@ -214,13 +243,30 @@ function TodoPanel() {
   // The scan is the panel's own, so an unopened panel costs nothing; the
   // running one dies with the panel.
   effect(() => cleanup(stop));
+  const active = () => scope();
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+        <Button
+          accessibilityLabel="Project"
+          selected={active() === "project"}
+          onPress={() => void switchScope("project")}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        >
+          <Text class="text-[11px] text-fg">Project</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Current File"
+          selected={active() === "file"}
+          onPress={() => void switchScope("file")}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        >
+          <Text class="text-[11px] text-fg">Current File</Text>
+        </Button>
+        <View class="flex-1" />
         <Button accessibilityLabel="Scan" onPress={() => void scan()} class="px-2 py-1 rounded-md bg-accent">
           <Text class="text-[11px] text-fg-on-accent">Scan</Text>
         </Button>
-        <View class="flex-1" />
         <StatusLine />
       </View>
       <If when={failure()} else={null}>
@@ -228,17 +274,25 @@ function TodoPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
-        class="flex-1"
-        each={rows()}
-        keyExtractor={(row) =>
-          row.kind === "file" ? `f:${row.file.path}` : `i:${row.item.path}:${row.item.line}:${row.index}`
-        }
-        empty={<EmptyTodo />}
-        accessibilityLabel="TODOs"
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
+      {/*
+       * The list is keyed by scope: a new one on tab switch builds fresh cells,
+       * so the other tab's rows can never linger under this one's results.
+       */}
+      <Each of={[scope()]} key={(s) => s}>
+        {() => (
+          <List
+            class="flex-1"
+            each={rows()}
+            keyExtractor={(row) =>
+              row.kind === "file" ? `f:${row.file.path}` : `i:${row.item.path}:${row.item.line}:${row.index}`
+            }
+            empty={<EmptyTodo />}
+            accessibilityLabel="TODOs"
+          >
+            {(row) => <RowView row={row()} />}
+          </List>
+        )}
+      </Each>
     </View>
   );
 }
