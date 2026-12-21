@@ -11,9 +11,11 @@
  * left unregistered; the menu keeps warning about them until they are ported,
  * which is honest about what the app can do. Go to File / Class / Symbol are
  * registered below: they ask for the fragment, then the list picker shows the
- * index's own ranking.
+ * index's own ranking. Go to Line:Column asks for `line[:column]` and moves the
+ * caret there, as the reference's own dialog does.
  */
 import { registerActions, type Action } from "../platform/actions";
+import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -59,6 +61,20 @@ async function jumpBookmark(dir: 1 | -1) {
 /** Why an action that needs the open buffer did nothing. */
 function notifyNoFile() {
   notify({ kind: "info", text: "No file is open" });
+}
+
+/**
+ * The reference's own `parseLineCol`: `line[:column]` or `line[,column]`, both
+ * 1-based, and null when the text is anything else. The result is 0-based, the
+ * shape the editor's positions take.
+ */
+export function parseLineCol(text: string): { line: number; col: number } | null {
+  const m = /^\s*(\d+)\s*(?:[:,]\s*(\d+))?\s*$/.exec(text);
+  if (!m) return null;
+  const line = Number(m[1]);
+  const col = m[2] ? Number(m[2]) : 1;
+  if (line < 1 || col < 1) return null;
+  return { line: line - 1, col: col - 1 };
 }
 
 type FileMatch = { path: string; relPath: string };
@@ -196,6 +212,45 @@ const actions: Action[] = [
     id: "navigate.gotoSymbol",
     title: "Go to Symbol",
     run: () => void pickSymbol("Go to Symbol", "all"),
+  },
+  {
+    id: "navigate.gotoLine",
+    title: "Go to Line:Column",
+    // ⌘L. The reference's parser takes `line[:column]`, both 1-based; the
+    // native editor's `goToLine` takes a 0-based line and no column, so the
+    // column goes through the selection.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) return notifyNoFile();
+      const line = await caretLine();
+      const result = await AlertDialog.show({
+        title: "Go to Line:Column",
+        actions: [
+          { id: "ok", label: "OK", role: "default" },
+          { id: "cancel", label: "Cancel", role: "cancel" },
+        ],
+        input: {
+          placeholder: "line[:column]",
+          required: true,
+          selectTextOnFocus: true,
+          defaultValue: `${line + 1}`,
+        },
+      });
+      if (result.action !== "ok") return;
+      const parsed = parseLineCol(result.value ?? "");
+      if (!parsed) return notify({ kind: "warn", text: "Enter a line as 12 or 12:5" });
+      const { editorRef } = await import("../editor/EditorArea");
+      const editor = editorRef();
+      if (!editor) return;
+      const lines = doc.text.split("\n").length;
+      const target = Math.min(parsed.line, lines - 1);
+      if (parsed.col > 0) {
+        const pos = { line: target, column: parsed.col };
+        editor.setSelections([{ anchor: pos, head: pos }]);
+      } else {
+        revealLine(target);
+      }
+    },
   },
   {
     id: "navigate.declaration",

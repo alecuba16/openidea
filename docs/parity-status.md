@@ -30,7 +30,7 @@ Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("..
 ids that resolve to one of them. The reference action-id count moved from 2869 to 2821 because the
 reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
 changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
-76 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
+72 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -198,7 +198,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 76 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 72 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -247,7 +247,7 @@ migrated" is **no**, and it cannot be: 46.2k LOC of `nsh/src` against 614k in th
 | Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
 | Menu items                                      | 360 distinct action ids                     | 163 resolve at runtime                                  | **45%**                                     |
 | Reference action ids                            | 2854 namespaced ids                         | 176 declared                                            | **6.2%**                                    |
-| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 90 answer, 76 dead                | **23% of the reference's bound ids answer** |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 94 answer, 72 dead                | **24% of the reference's bound ids answer** |
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |

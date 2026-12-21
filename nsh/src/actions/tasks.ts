@@ -21,10 +21,8 @@
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * (the native editor folds by line or recursively, not by level),
  * `code.moveStatementUp/Down` / `code.moveElementLeft/Right` (syntax-tree
- * moves), `code.completion` / `code.smartTypeCompletion` (the native editor
- * completes as its keys do; `showCompletions` is not the same surface),
- * `code.cyclicExpandWord(Backward)`, `code.extendSelection` /
- * `code.shrinkSelection` (semantic selection growing), `code.pasteFromHistory`
+ * moves), `code.smartTypeCompletion` (the native editor's `showCompletions`
+ * takes no kind), `code.cyclicExpandWord(Backward)`, `code.pasteFromHistory`
  * / `code.pasteAsPlainText` (clipboard history / plain paste beyond the
  * native paste), `code.generate` / `code.implementMethods` /
  * `code.overrideMethods` (the code-actions menu narrowed by kind, a dialog
@@ -596,6 +594,33 @@ export function registerTaskActions(): () => void {
           if (inner) editor.fold(inner.startLine);
         })();
       },
+    },
+    {
+      id: "code.completion",
+      title: "Basic Completion",
+      run: () => {
+        // `showCompletions` asks the editor's own completion surface at the
+        // caret (trigger `invoked`), which is the path typing already uses.
+        void (async () => {
+          const { editorRef } = await import("../editor/EditorArea");
+          const editor = editorRef();
+          if (!editor) {
+            notify({ kind: "info", text: "No file is open" });
+            return;
+          }
+          editor.showCompletions();
+        })();
+      },
+    },
+    {
+      id: "code.extendSelection",
+      title: "Extend Selection",
+      run: () => editorRun("expandSelection"),
+    },
+    {
+      id: "code.shrinkSelection",
+      title: "Shrink Selection",
+      run: () => editorRun("shrinkSelection"),
     },
     {
       id: "http.showToolWindow",

@@ -34,14 +34,14 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 76 dead of 166 bindings after this wave. `file.settings` left the
-  // set when the settings dialog gave it an action.
+  // Counting: 72 dead of 166 bindings after this wave. `file.settings` left the
+  // set when the settings dialog gave it an action; `code.completion`,
+  // `code.extendSelection`, `code.shrinkSelection` and `navigate.gotoLine` left
+  // when they were bound to the native editor's own commands.
   const known = new Set([
-    "code.completion",
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
     "code.expressionTypeInfo",
-    "code.extendSelection",
     "code.generate",
     "code.implementMethods",
     "code.insertLiveTemplate",
@@ -55,7 +55,6 @@ test("every default binding either has an action or is a known gap", () => {
     "code.pasteFromHistory",
     "code.quickDefinition",
     "code.showErrorDescription",
-    "code.shrinkSelection",
     "code.smartTypeCompletion",
     "code.surroundWith",
     "code.surroundWithLiveTemplate",
@@ -79,7 +78,6 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.customRegion",
     "navigate.findAction",
     "navigate.forward",
-    "navigate.gotoLine",
     "navigate.gotoTest",
     "navigate.lastEditLocation",
     "navigate.methodHierarchy",
