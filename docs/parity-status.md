@@ -231,6 +231,68 @@ tab context menu; zoom has no wheel gesture and no size indicator). That is 10 f
 - **Icons** 46 to 123, `fileIconFor` for 57 file types, drawn in the project tree, window headers
   and the status bar.
 
+## Wave 8 parity check: measured answer
+
+Re-measured on `08c229fb7` against reference `20484f0c9` with five independent read-only audits
+(full reports under `$JCODE_SCRATCH_DIR/parity/w8/`: `panel-depth.md`, `editor-surfaces.md`,
+`actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
+migrated" is **no**, and it cannot be: 46.2k LOC of `nsh/src` against 614k in the reference.
+
+| Axis                                            | Reference                                   | nsh                                                     | Coverage                                    |
+| ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- | ------------------------------------------- |
+| Tool windows by id                              | 50 static ids + dynamic `plugin.*`          | 50 declared, 50 `addPanel` calls                        | **100% of the static ids**                  |
+| Window depth (rubric: "primary job doable")     | 50 windows                                  | 20 full, 29 partial, 1 shell, 1 missing (`plugin.*`)    | **39% full**                                |
+| Window depth (wave 7 rubric: "every operation") | 50 windows                                  | 3 full, 44 partial, 3 shell                             | **6% full**                                 |
+| Editor surfaces                                 | 61 (51 wave-3 list + 10 found now)          | 12 full, 18 partial, 31 absent                          | **20% full**                                |
+| Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
+| Menu items                                      | 360 distinct action ids                     | 163 resolve at runtime                                  | **45%**                                     |
+| Reference action ids                            | 2854 namespaced ids                         | 176 declared                                            | **6.2%**                                    |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 90 answer, 76 dead                | **23% of the reference's bound ids answer** |
+| Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
+| Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
+| UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
+| Editor kinds / banners                          | 41 kinds, 19 banners                        | 0, 0                                                    | **0%**                                      |
+| Icons                                           | 1305 SVGs                                   | 129                                                     | **9.9%**                                    |
+| Themes                                          | 5 built-ins + plugin themes                 | 3 generated, light/dark only at runtime                 | **2 of 5**                                  |
+| Dialogs asked by chrome                         | 17                                          | 8 in reduced form                                       | **47%**                                     |
+
+Two caveats worth keeping honest. The 39% window figure and the wave 7 6% figure rate the same
+code: wave 7 required every operation of a window, wave 8 accepts the primary job. Neither is a
+regression; they are different bars, so the number to quote must name the bar. And the keymap
+"420 strokes" is mine (top-level arrays only, `intellij-macos.ts`), against the 418 in the older
+row; the difference is a const-referenced array counted either once or twice.
+
+The reconciliation: the committed tables above still say 51 editor surfaces (10/5/36), 62 feature
+dirs (3/29/30), 162 menu ids and 418 strokes. The re-measure gives 61 editor surfaces (12/18/31),
+63 feature entries (1/38/24), 163 menu ids at runtime and 553 keymap ids. Where they disagree the
+counted value replaces the estimate; the docs above keep the wave-7 text as the dated record.
+
+### What is still missing, ranked by visibility
+
+1. **No image, hex, media or Markdown viewer**: a PNG shows nothing, a README shows raw text
+   (`src/features/viewers/index.ts:239,245,251,257`).
+2. **Editor splits, sticky scroll, breadcrumbs, editor context menu**: one buffer, one view
+   (`src/editor/core/view/EditorArea.tsx:310-349`, `cm/stickyScroll.ts:1-6`,
+   `core/contextMenus.ts:54`).
+3. **Gutter work**: no breakpoint, VCS change bar, blame, bookmark, run or colour-preview gutter,
+   and no diagnostics overview ruler (`src/features/debugger/editor/breakpointGutter.ts:1-5`,
+   `src/editor/core/cm/lanes.ts:2-8`).
+4. **`nuget` is the one shell**: it lists versions and cannot search, install, update or remove
+   (`src/features/dotnet/edit.ts:25-31` vs `nsh/src/panels/nuget.tsx:15`).
+5. **No plugin system**: no plugins page, no plugin views, no plugin themes
+   (`src/features/plugins/settingsPages.ts:29`, `views/viewWindows.tsx:192`).
+6. **No project trust dialog** (`src/features/project-trust/index.tsx:30`).
+7. **Search Everywhere and Run Anything** do not exist, and `Shift Shift` cannot be spelled in
+   nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
+8. **Status bar is 5 items of 23**: no run config, memory indicator, LSP status, interpreter,
+   recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
+9. **`code.completion` on Ctrl+Space is a dead key** even though typing completion works
+   (`nsh/src/platform/keymap.ts:61`, dead set `nsh/src/platform/keymap.test.ts:38-115`), and
+   Cmd+L (Go to Line), Cmd+G, Shift+Enter, Ctrl+Shift+J are unbound.
+10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
+    have no editor kind (0 of 41), and every list-valued settings page is read-only
+    (`nsh/src/ui/settingsDialog.tsx:14-17`).
+
 ## What parity actually requires
 
 Written before wave 2 and left in place as the plan of record. What each item became: hooks are
