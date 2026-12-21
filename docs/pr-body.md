@@ -158,22 +158,20 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-`Language smoke` passed, and `CI` passed in full on the previous head (`3bf8d763c`, attempt 3). The
-only commit after it, `95d33e6ee`, changes `docs/pr-body.md` alone and re-runs the same checks.
-Four jobs failed or timed out on the way there, none in code this branch touches, and each was
-re-run rather than patched around:
+On the head commit `bd1a9cbb9`, `CI` passed on the first attempt (all jobs green) and `Language
+smoke` passed. Two earlier heads of the same code needed re-runs, and none of the failures were in
+code this branch touches:
 
-- `Frontend` failed one test out of 27,678 on the first attempt: `src/features/dotnet/aspire.cli.test.ts`
-  raised `ENOTEMPTY: directory not empty, rmdir /tmp/oi-nuget-*/ws` from its own sandbox teardown
+- `Frontend` failed one test out of 27,678: `src/features/dotnet/aspire.cli.test.ts` raised
+  `ENOTEMPTY: directory not empty, rmdir /tmp/oi-nuget-*/ws` from its own sandbox teardown
   (`src/features/dotnet/cliTestkit.ts:101`) after its assertions had run. The branch touches neither
   that file, its feature nor the testkit, and the file is skipped locally without SDK 10.
 - `Rust (ubuntu-latest)` failed `ide-ai::model_services anthropic_model_list_follows_pagination` with
   `Provider request failed` from its own loopback mock (`crates/ide-ai/tests/model_services.rs:235`).
-  The crate is untouched by the branch and the suite passes 10/10 locally; the job passed on re-run.
-- `E2E (1/4)` on the head before that hit the job's 45 minute timeout while its shard was still
-  passing tests (397 of 465 done, no failure). The same shard passes on re-run, and a main-branch run
-  (`50600962358`) hit the same timeout, so it is CI timing rather than this change.
-- `Rust (windows-latest)` hit its 75 minute timeout once (it took 71 minutes to pass on an earlier
-  head) and passed on re-run.
+  The crate is untouched by the branch and the suite passes 10/10 locally.
+- `E2E (1/4)` hit the job's 45 minute timeout once while its shard was still passing tests (397 of
+  465 done, no failure). A main-branch run (`50600962358`) hit the same timeout, so it is CI timing.
+- `Rust (windows-latest)` hit its 75 minute timeout once (it takes about 71 minutes to pass) and
+  passed on re-run.
 
 `PR check` is skipped on drafts by design, so its absence is expected while this PR is a draft.
