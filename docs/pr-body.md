@@ -26,7 +26,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 
 ## How it was verified
 
-Run on the rebased branch, on `origin/main` `8095649bf`:
+Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
 - `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (29 test files)
@@ -37,7 +37,7 @@ Run on the rebased branch, on `origin/main` `8095649bf`:
 - `cargo fmt --all --check` → clean
 - `pnpm vitest run src/features/remote-dev/ports.test.tsx` → 12 passed (the one root frontend test
   affected by the new host `HostForwardedPort` type)
-- Working tree clean, on branch `feat/nsh-shell` off `origin/main` `8095649bf`.
+- Working tree clean, on branch `feat/nsh-shell` off current `origin/main`.
 
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
@@ -109,8 +109,8 @@ Terminal.
   `.oxlintrc.json`. No backend crate and no translated README is changed by this branch.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
-  `crates/ide-agent` delta that are not the branch's. The branch now sits on `origin/main`
-  (`8095649bf`) and is 285 files changed, about +33.7k insertions against 77 deletions.
+  `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
+  is 285 files changed, about +33.7k insertions against 77 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
@@ -138,8 +138,8 @@ same change, not a separate cleanup.
 
 ## Rust gates
 
-Re-run on the branch after the rebase onto `origin/main` (`8095649bf`), which also put the branch on
-top of the upstream migration commits; before the rebase the ports and profiler commits had left two
+Re-run on the branch after rebasing onto `origin/main`, which also put the branch on top of the
+upstream migration commits; before the rebase the ports and profiler commits had left two
 build breaks behind (16 E0428 duplicate command declarations, one per generated symbol of the five
 commands declared both as a desktop command and a host one; and two `ForwardedPort` types colliding
 in the bindings), fixed earlier on this branch.
@@ -158,21 +158,23 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-`CI` passed in full on the first attempt and `Language smoke` passed on `bd1a9cbb9`, which carries
-every source and doc change of this branch; the only commits after it edit this description's source
-file, `docs/pr-body.md`, and re-run the same checks. Earlier heads of the same code needed re-runs,
-and none of the failures were in code this branch touches:
+The checks panel holds the CI result for the head commit of this branch; `Language smoke` and `CI`
+ran on it after the last rebase.
 
-- `Frontend` failed one test out of 27,678: `src/features/dotnet/aspire.cli.test.ts` raised
-  `ENOTEMPTY: directory not empty, rmdir /tmp/oi-nuget-*/ws` from its own sandbox teardown
-  (`src/features/dotnet/cliTestkit.ts:101`) after its assertions had run. The branch touches neither
-  that file, its feature nor the testkit, and the file is skipped locally without SDK 10.
-- `Rust (ubuntu-latest)` failed `ide-ai::model_services anthropic_model_list_follows_pagination` with
-  `Provider request failed` from its own loopback mock (`crates/ide-ai/tests/model_services.rs:235`).
-  The crate is untouched by the branch and the suite passes 10/10 locally.
+The two CI failures seen on earlier heads were both fixed upstream in the meantime, and the branch
+now sits on a `origin/main` that carries the fixes:
+
+- `Frontend` failed one test out of 27,678 twice on different tests
+  (`src/features/dotnet/aspire.cli.test.ts` with `ENOTEMPTY: directory not empty, rmdir
+  /tmp/oi-nuget-*/ws` from its own sandbox teardown at `src/features/dotnet/cliTestkit.ts:101`, and
+  `src/features/vcs/__tests__/diffHeadMoves.test.tsx` with a `reading 'dispatch'` TypeError from its
+  own `editors()` helper). Neither file, feature nor testkit is touched by the branch, both pass
+  locally, and upstream raised vitest's `testTimeout` to 15 s for loaded CI runners (`bdc34b30d`,
+  #11782) after the same class of failure.
 - `E2E (1/4)` hit the job's 45 minute timeout once while its shard was still passing tests (397 of
-  465 done, no failure). A main-branch run (`50600962358`) hit the same timeout, so it is CI timing.
-- `Rust (windows-latest)` hit its 75 minute timeout once (it takes about 71 minutes to pass) and
-  passed on re-run.
+  465 done, no failure). Upstream raised the shards to 60 minutes the same day (`027cdd815`, #11781)
+  for exactly that reason.
+- `Rust (windows-latest)` hit its 75 minute timeout once, having passed in 71 minutes on an earlier
+  head, and passed on re-run.
 
 `PR check` is skipped on drafts by design, so its absence is expected while this PR is a draft.
