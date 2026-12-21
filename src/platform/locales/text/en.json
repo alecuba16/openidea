@@ -9760,5 +9760,9 @@
   "APK built": "APK built",
   "App Bundle built": "App Bundle built",
   "Clean Project": "Clean Project",
-  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant."
+  "The project has no Android application module with a build variant.": "The project has no Android application module with a build variant.",
+  "Read only": "Read only",
+  "Select Repository": "Select Repository",
+  "Follow External Repository": "Follow External Repository",
+  "Unfollow External Repository": "Unfollow External Repository"
 }
