@@ -158,9 +158,10 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On the head commit `bd1a9cbb9`, `CI` passed on the first attempt (all jobs green) and `Language
-smoke` passed. Two earlier heads of the same code needed re-runs, and none of the failures were in
-code this branch touches:
+`CI` passed in full on the first attempt and `Language smoke` passed on `bd1a9cbb9`, which carries
+every source and doc change of this branch; the only commits after it edit this description's source
+file, `docs/pr-body.md`, and re-run the same checks. Earlier heads of the same code needed re-runs,
+and none of the failures were in code this branch touches:
 
 - `Frontend` failed one test out of 27,678: `src/features/dotnet/aspire.cli.test.ts` raised
   `ENOTEMPTY: directory not empty, rmdir /tmp/oi-nuget-*/ws` from its own sandbox teardown
