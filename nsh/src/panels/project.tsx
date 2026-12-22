@@ -48,6 +48,13 @@ type Row = { entry: FileEntry; depth: number };
 const children = signal<Record<string, FileEntry[] | null>>({});
 const expanded = signal<Record<string, boolean>>({});
 const selected = signal<string | null>(null);
+/** Set by a reveal, so the tree scrolls the row it just selected into view. */
+const revealTarget = signal<string | null>(null);
+let listRef: {
+  scrollToIndex: (options: { index: number; viewPosition?: number; animated?: boolean }) => void;
+} | null = null;
+/** Whether the list is mounted; a reveal waiting on the panel renders once this flips. */
+const listReady = signal(false);
 const error = signal("");
 
 function isDir(entry: FileEntry): boolean {
@@ -122,6 +129,47 @@ function folderOf(entry: FileEntry): string {
 /** Sibling name for a `New…` pick: the folder plus what the user typed. */
 export function childPath(dir: string, name: string): string {
   return `${dir.replace(/\/$/, "")}/${name}`;
+}
+
+/**
+ * The directories above `path` inside `root`, outermost first; `null` when
+ * `path` is outside the root. The root itself is never in the list.
+ */
+export function ancestorDirs(root: string, path: string): string[] | null {
+  const base = root.replace(/\/$/, "");
+  if (path !== base && !path.startsWith(`${base}/`)) return null;
+  const inner = path.slice(base.length + 1);
+  if (!inner) return [];
+  const parts = inner.split("/").slice(0, -1);
+  const dirs: string[] = [];
+  let dir = base;
+  for (const part of parts) {
+    dir = `${dir}/${part}`;
+    dirs.push(dir);
+  }
+  return dirs;
+}
+
+/**
+ * Reveals `path` in the tree, as the reference's Select In does: every folder
+ * above it expands (its children loaded), the path becomes the selected row.
+ * Returns whether the path is inside the project root.
+ */
+export async function revealInTree(path: string): Promise<boolean> {
+  const root = projectRoot();
+  if (!root) return false;
+  const dirs = ancestorDirs(root, path);
+  if (!dirs) return false;
+  // The root's own children may not be read yet when the panel never rendered.
+  await load(root);
+  for (const dir of dirs) {
+    expanded.update((e) => ({ ...e, [dir]: true }));
+    // oxlint-disable-next-line no-await-in-loop -- each folder's children must load before the next folder is drawn
+    await load(dir);
+  }
+  selected.set(path);
+  revealTarget.set(path);
+  return true;
 }
 
 /** Asks for a name and creates the file; the tree reloads its folder when it lands. */
@@ -326,6 +374,10 @@ function ProjectTree() {
           each={rows()}
           keyExtractor={(row) => row.entry.path}
           style={{ flex: 1 }}
+          ref={(r) => {
+            listRef = r;
+            listReady.set(!!r);
+          }}
           empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
         >
           {(row) => <RowView row={row()} isSelected={() => selected() === row().entry.path} />}
@@ -347,4 +399,14 @@ export const panel: Panel = {
 effect(() => {
   const root = projectRoot();
   if (root) void load(root);
+});
+
+// A reveal scrolls its row in once the tree has laid the rows out.
+effect(() => {
+  const target = revealTarget();
+  if (!target || !listReady() || !listRef) return;
+  const index = visible().findIndex((row) => row.entry.path === target);
+  if (index === -1) return;
+  listRef.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+  revealTarget.set(null);
 });

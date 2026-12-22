@@ -16,6 +16,7 @@
  * action registry's own titles.
  */
 import { registerActions, registeredActions, runAction, type Action } from "../platform/actions";
+import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
@@ -24,6 +25,7 @@ import { caretLine, caretPosition, openDocument, openFile, revealLine } from "..
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
+import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy } from "../panels/hierarchy";
 
@@ -269,6 +271,33 @@ const actions: Action[] = [
       } else {
         revealLine(target);
       }
+    },
+  },
+  {
+    id: "navigate.selectIn",
+    title: "Select In…",
+    // Alt+F1. The reference pops the Select In chooser; this port has two
+    // destinations, so it skips the chooser and reveals the active file in the
+    // Project tree, the target the reference's own path argument selects.
+    run: async ({ arg }) => {
+      const path = typeof arg === "string" ? arg : openDocument()?.path;
+      if (!path) return notifyNoFile();
+      showWindow("project");
+      if (!(await revealInTree(path))) {
+        notify({ kind: "info", text: "File is outside the project view" });
+      }
+    },
+  },
+  {
+    id: "navigate.showFilePath",
+    title: "File Path",
+    // There is no reveal-in-file-manager command in this port; the path is the
+    // useful part, so the action copies it.
+    run: async ({ arg }) => {
+      const path = typeof arg === "string" ? arg : openDocument()?.path;
+      if (!path) return notifyNoFile();
+      await Clipboard.writeText(path);
+      notify({ kind: "info", text: path });
     },
   },
   {
