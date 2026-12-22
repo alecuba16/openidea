@@ -8,8 +8,8 @@
  * Not registered, and why:
  * - file.new / newProject / openFile / openInNewWindow / openProject: the
  *   platform exposes no file or folder picker, so "New File…" and "Open…"
- *   have no honest form here (Open Recent below is, because the menu passes
- *   the path as `arg`).
+ *   have no honest form here (`file.openRecentProject` is registered above,
+ *   because the menu passes the path as `arg`).
  * - file.newUntitled: the reference gates its body on the desktop build.
  * - file.renameProject: `project_rename` renames the open project, but this
  *   shell has no project-name UI to offer before that.
@@ -56,6 +56,7 @@ import { openSettings } from "../ui/settingsDialog";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { openDocument, openFile } from "../editor/EditorArea";
+import { openRecentProject } from "../platform/session";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 
@@ -134,14 +135,7 @@ const actions: Action[] = [
   {
     id: "file.openRecentProject",
     title: "Open Recent Project",
-    run: ({ arg }) => {
-      const path = typeof arg === "string" ? arg : null;
-      if (!path) {
-        notify({ kind: "error", text: "No project path passed" });
-        return;
-      }
-      void call(invoke("open_project", { path }));
-    },
+    run: ({ arg }) => openRecentProject(arg),
   },
   {
     id: "file.newScratchFile",

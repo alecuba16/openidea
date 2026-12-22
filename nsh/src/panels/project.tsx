@@ -393,38 +393,45 @@ function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
-function RowView(props: { row: Row; isSelected: () => boolean }) {
-  const { entry, depth } = props.row;
-  const dir = isDir(entry);
-  const open = () => !!expanded()[entry.path];
-  const loading = () => dir && open() && children()[entry.path] === null;
+function RowView(props: { row: () => Row; isSelected: () => boolean }) {
+  // The list recycles its cells, so the row is read where it is used, not
+  // destructured once: a project switch reuses these cells for other files.
+  const entry = () => props.row().entry;
+  const depth = () => props.row().depth;
+  const dir = () => isDir(entry());
+  const open = () => !!expanded()[entry().path];
+  const loading = () => dir() && open() && children()[entry().path] === null;
   // IDEA's "excluded" look: ignored / excluded entries are dimmed.
-  const dim = entry.ignored || entry.excluded || entry.hidden;
-  const nameClass = "text-[12px] truncate " + (dim ? "text-fg-muted" : "text-fg");
+  const dim = () => entry().ignored || entry().excluded || entry().hidden;
+  const nameClass = () => "text-[12px] truncate " + (dim() ? "text-fg-muted" : "text-fg");
   // A file-type icon keeps its own palette; the folder's is the theme's icon ink.
-  const iconSrc = dir ? folderIcon() : fileIconFor(entry.name);
-  const iconTint = dir ? "fg-icon" : undefined;
+  const iconSrc = () => (dir() ? folderIcon() : fileIconFor(entry().name));
+  const iconTint = () => (dir() ? "fg-icon" : undefined);
   return (
     <View
       class={
         "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
         (props.isSelected() ? "bg-bg-tree-selected" : "")
       }
-      style={{ height: metrics.row, paddingLeft: 8 + depth * 12 }}
+      style={{ height: metrics.row, paddingLeft: 8 + depth() * 12 }}
       onPress={(e) => {
-        selected.set(entry.path);
+        const current = entry();
+        selected.set(current.path);
         if (e.clickCount === 2) {
-          if (dir) toggle(entry.path);
-          else void openFile(entry.path);
-        } else if (!dir) {
-          void openFile(entry.path);
+          if (dir()) toggle(current.path);
+          else void openFile(current.path);
+        } else if (!dir()) {
+          void openFile(current.path);
         }
       }}
-      onContextMenu={(e) => showRowMenu(entry, e.pagePosition)}
+      onContextMenu={(e) => showRowMenu(entry(), e.pagePosition)}
     >
-      {dir ? <Chevron open={open()} /> : <View class="w-[10px]" />}
-      <Image src={iconSrc} style={{ width: 16, height: 16, ...(iconTint ? { tintColor: token(iconTint) } : {}) }} />
-      <Text class={nameClass}>{entry.name}</Text>
+      {dir() ? <Chevron open={open()} /> : <View class="w-[10px]" />}
+      <Image
+        src={iconSrc()}
+        style={{ width: 16, height: 16, ...(iconTint() ? { tintColor: token(iconTint()!) } : {}) }}
+      />
+      <Text class={nameClass()}>{entry().name}</Text>
       <If when={loading()}>
         <Text class="text-[11px] text-fg-muted">…</Text>
       </If>
@@ -468,7 +475,7 @@ function ProjectTree() {
           }}
           empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
         >
-          {(row) => <RowView row={row()} isSelected={() => selected() === row().entry.path} />}
+          {(row) => <RowView row={row} isSelected={() => selected() === row().entry.path} />}
         </List>
       </If>
       <If when={!!error()}>
@@ -483,10 +490,19 @@ export const panel: Panel = {
   render: () => <ProjectTree />,
 };
 
-// The root's children load as soon as the root is known.
+// The root's children load as soon as the root is known, and a new project starts
+// from a clean tree: expansions, selection and cached listings belong to the one
+// that closed.
+let loadedRoot: string | null = null;
 effect(() => {
   const root = projectRoot();
-  if (root) void load(root);
+  if (!root || root === loadedRoot) return;
+  loadedRoot = root;
+  children.set({});
+  expanded.set({});
+  selected.set(null);
+  error.set("");
+  void load(root);
 });
 
 // A reveal scrolls its row in once the tree has laid the rows out.

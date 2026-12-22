@@ -4,6 +4,7 @@ import { registerCodeActions } from "../actions/code";
 import { registerDebugActions } from "../actions/debug";
 import { registerDebugExtraActions } from "../actions/debugExtra";
 import { registerEditorSurfaceActions } from "../actions/editorSurface";
+import { registerFindActions } from "../editor/findBar";
 import { registerEditorActions2 } from "../actions/editor";
 import { registerEditorTabActions } from "../actions/editorTabs";
 import { registerNavigateActions } from "../actions/navigate";
@@ -11,7 +12,7 @@ import { registerProjectActions } from "../actions/project";
 import { registerShellMenuActions } from "../actions/shell";
 import { registerTaskActions } from "../actions/tasks";
 import { registerDocumentActions, registerEditorActions } from "./actions";
-import { unboundShortcuts } from "./keymap";
+import { defaultBindings, unboundShortcuts } from "./keymap";
 
 // A shortcut bound to no action is a key that does nothing and says nothing.
 // This test makes the set explicit and small: it fails when a binding whose
@@ -31,12 +32,13 @@ test("every default binding either has an action or is a known gap", () => {
     registerDebugActions(),
     registerDebugExtraActions(),
     registerEditorSurfaceActions(),
+    registerFindActions(),
   ];
   // The keys that still answer nothing, all for the same reason: the surface
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 23 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 20 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -77,8 +79,12 @@ test("every default binding either has an action or is a known gap", () => {
   // method mode over the type hierarchy's levels, `view.quickSwitchScheme` when
   // the appearance picker could switch the three schemes, `run.runContext` /
   // `run.debugContext` when a Cargo file's target could be derived from the
-  // backend's own lookup, and `navigate.gotoTest` when the test naming
-  // conventions were ported and the index could be asked by name.
+  // backend's own lookup, `navigate.gotoTest` when the test naming conventions
+  // were ported and the index could be asked by name, `navigate.customRegion`
+  // when the language definitions could name a file's comment tokens,
+  // `find.replaceInPath` when the panel grew a Replace All over
+  // `replace_in_files`, and `code.unwrap` when the syntax tree's caret chain
+  // could be listed and applied.
   const known = new Set([
     "code.insertLiveTemplate",
     "code.moveElementLeft",
@@ -87,16 +93,13 @@ test("every default binding either has an action or is a known gap", () => {
     "code.smartTypeCompletion",
     "code.surroundWith",
     "code.surroundWithLiveTemplate",
-    "code.unwrap",
     "editor.nextSplitter",
     "editor.prevSplitter",
     "editor.splitRight",
     "editor.toggleColumnSelection",
     "file.openProject",
     "file.projectStructure",
-    "find.replaceInPath",
     "localHistory.recentChanges",
-    "navigate.customRegion",
     "refactor.safeDelete",
     "run.updateApplication",
     "window.next",
@@ -114,8 +117,33 @@ test("every default binding either has an action or is a known gap", () => {
   const stale = answering.filter((id) => unbound.includes(id));
   expect(`${stale.join(",")}`).toBe("");
   // And the ones this wave fixed must stay fixed.
-  for (const id of ["find.inFile", "find.replaceInFile", "navigate.declaration"]) {
+  for (const id of [
+    "find.inFile",
+    "find.replaceInFile",
+    "navigate.declaration",
+    "find.replaceInPath",
+    "navigate.customRegion",
+    "code.unwrap",
+  ]) {
     expect(getAction(id)?.id === id).toBe(true);
   }
   undo.forEach((u) => u());
+});
+
+// nsh hands the focused text field the keys that type, move the caret or delete,
+// so a binding on one of them never fires while the editor has focus. The chords
+// below are only useful from the editor, so they must ask for the key back; a
+// missing option is a shortcut that silently does nothing where it is used.
+test("the chords nsh gives the editor ask for the key back", () => {
+  const needAlways = ["navigate.findAction", "navigate.gotoLine", "code.unwrap"];
+  // The editor also binds mod+l itself (select line), so it needs overFocused too.
+  const needOverFocused = ["navigate.gotoLine"];
+  for (const id of needAlways) {
+    const found = defaultBindings().find((b) => b.id === id);
+    expect(`${id}:${found?.always === true}`).toBe(`${id}:true`);
+  }
+  for (const id of needOverFocused) {
+    const found = defaultBindings().find((b) => b.id === id);
+    expect(`${id}:${found?.overFocused === true}`).toBe(`${id}:true`);
+  }
 });

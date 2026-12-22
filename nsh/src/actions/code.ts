@@ -14,7 +14,8 @@
  *   its pipeline is prepare, ask, apply, and that it runs here.
  * - The `code.*` ids (folding levels, completion, live templates, intentions
  *   and quick popups) are covered by `tasks.ts`, which owns the Code menu;
- *   `code.parameterInfo` lives in `editorSurface.ts`, with the editor.
+ *   `code.parameterInfo` lives in `editorSurface.ts`, with the editor, and
+ *   `code.unwrap` runs here on the syntax tree.
  * - `svn.*` besides cleanup/copyUrl: lock, unlock, relocate, switchUrl,
  *   merge, browse, export and properties take a path list or a repository URL
  *   the reference asks for in a dialog (`focusedPaths`, `promptText`); no
@@ -29,10 +30,112 @@ import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
-import { caretPosition, openDocument, backendTextUpdated, setOpenDocument } from "../editor/EditorArea";
+import { caretPosition, editorRef, openDocument, backendTextUpdated, setOpenDocument } from "../editor/EditorArea";
+import { pickOne } from "../ui/pickOne";
+import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
 
 type BranchInfo = { operation: string | null };
+
+type SyntaxNode = {
+  kind: string;
+  range: { start: { line: number; col: number }; end: { line: number; col: number } };
+  field: string | null;
+};
+type NodeAt = { node: SyntaxNode; ancestors: SyntaxNode[] };
+
+/** Offset (UTF-16) of a line/column position of `text`, as the protocol counts. */
+function posToOffset(text: string, pos: { line: number; col: number }): number {
+  let offset = 0;
+  for (let i = 0; i < pos.line; i++) {
+    const at = text.indexOf("\n", offset);
+    if (at === -1) return text.length;
+    offset = at + 1;
+  }
+  return Math.min(offset + pos.col, text.length);
+}
+
+/**
+ * Code › Unwrap/Remove, as the reference's `unwrapAtCaret`: the syntax-tree
+ * chain at the caret says which statements or clauses around it can be
+ * unwrapped; one option applies at once, several go through the picker.
+ */
+async function unwrapAtCaret(): Promise<void> {
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  let tree = false;
+  try {
+    tree = (await call(invoke<{ tree: boolean }>("syntax_support", { language: doc.language }))).tree;
+  } catch {
+    tree = false;
+  }
+  if (!tree) {
+    notify({ kind: "info", text: "Unwrap/Remove is not available for this language" });
+    return;
+  }
+  const text = await editor.value();
+  const caret = await caretPosition();
+  // The tree is the backend's, so its buffer must hold the editor's text before
+  // the chain's offsets can apply here (the reference's `sync.whenIdle`).
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  let version = snap.version;
+  if (snap.text !== text) {
+    version = await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: snap.version,
+        changes: { changes: [{ from: 0, to: snap.text.length, insert: text }] },
+      }),
+    );
+  }
+  const at = await call(
+    invoke<NodeAt | null>("syntax_node_at", { doc: doc.id, range: { start: caret, end: caret }, request: null }),
+  ).catch(() => null);
+  if (!at) return;
+  const chain: ChainNode[] = [at.node, ...at.ancestors].map((n) => ({
+    kind: n.kind,
+    from: posToOffset(text, n.range.start),
+    to: posToOffset(text, n.range.end),
+    field: n.field,
+  }));
+  const options = unwrapOptions(text, chain);
+  if (!options.length) {
+    notify({ kind: "info", text: "Nothing to unwrap here" });
+    return;
+  }
+  let chosen = options[0]!;
+  if (options.length > 1) {
+    const picked = await pickOne({
+      title: "Choose the Statement to Unwrap/Remove",
+      items: options.map((o, i) => ({ key: `${i}`, label: o.label, value: o })),
+    });
+    if (!picked) return;
+    chosen = picked;
+    // The buffer may have changed while the picker was up; offsets would corrupt it.
+    if ((await editor.value()) !== text) return;
+  }
+  const [from, to] = await Promise.all([editor.offsetToPosition(chosen.from), editor.offsetToPosition(chosen.to)]);
+  editor.edit([{ range: { start: from, end: to }, text: chosen.insert }]);
+  const caretOffset = chosen.from + /^\s*/.exec(chosen.insert)![0]!.length;
+  const caretAfter = await editor.offsetToPosition(caretOffset);
+  editor.setSelections([{ anchor: caretAfter, head: caretAfter }]);
+  // The backend's buffer must follow the edit before any save, or it is lost.
+  const after = await editor.value();
+  const newVersion = await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: version,
+      changes: { changes: [{ from: 0, to: text.length, insert: after }] },
+    }),
+  );
+  const saved = openDocument();
+  if (saved) setOpenDocument({ ...saved, text: after, version: newVersion, dirty: true });
+  backendTextUpdated(after);
+}
 
 /** The operation the repo is in, or null: what gates continue/abort. */
 async function operation(): Promise<string | null> {
@@ -134,6 +237,11 @@ async function renameSymbol(): Promise<void> {
 }
 
 const actions: Action[] = [
+  {
+    id: "code.unwrap",
+    title: "Unwrap/Remove…",
+    run: () => unwrapAtCaret(),
+  },
   {
     id: "refactor.rename",
     title: "Rename…",

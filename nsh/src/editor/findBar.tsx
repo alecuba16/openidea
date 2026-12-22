@@ -12,6 +12,9 @@ import { computed, Overlay, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { EditorRef, EditorSearch, EditorSearchResult } from "nsh/base";
 import { registerActions, type Action } from "../platform/actions";
+import { active, shown } from "../workbench/Workbench";
+import { byId } from "../workbench/toolWindows";
+import { enterReplaceMode } from "../panels/find";
 
 /** What the bar holds. It outlives the bar being closed, so a repeated search is one keystroke. */
 type FindState = {
@@ -108,9 +111,26 @@ async function replaceEvery() {
   await target()?.replaceAll(s.replacement);
 }
 
+/** Reveals a tool window, as `navigate.ts` does for its own entries. */
+function showWindow(id: string) {
+  const window = byId(id);
+  if (!window) return;
+  const anchor = window.anchor;
+  active.update((a) => ({ ...a, [anchor]: id }));
+  shown.update((s) => ({ ...s, [anchor]: true }));
+}
+
 const actions: Action[] = [
   { id: "find.inFile", title: "Find in File", run: () => open(false) },
   { id: "find.replaceInFile", title: "Replace in File", run: () => open(true) },
+  {
+    id: "find.replaceInPath",
+    title: "Replace in Path",
+    run: () => {
+      showWindow("find");
+      enterReplaceMode();
+    },
+  },
   { id: "find.next", title: "Find Next", run: () => run("findNext") },
   { id: "find.previous", title: "Find Previous", run: () => run("findPrevious") },
 ];

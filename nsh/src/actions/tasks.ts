@@ -30,7 +30,7 @@
  * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
  * are not exposed by the native editor), `code.rearrange` (the
  * `REARRANGE_LANGUAGES` reordering, which no ported server runs),
- * `code.unwrap` (unwrap actions), `db.newDataSource` / `db.openConsole` (properties dialog and query
+ * `db.newDataSource` / `db.openConsole` (properties dialog and query
  * console inputs), and the `deployment.*` entries that need the Deployment
  * dialog or a mapping editor, plus `compareWith` / `syncWith` (a two-phase
  * comparison against a server this shell cannot show).

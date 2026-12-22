@@ -6,7 +6,7 @@
  * to `openidea-server` starts on mount; the shell renders before the command
  * answers, as the Tauri window does.
  */
-import { computed, effect, mount, signal, Text, View } from "nsh";
+import { effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
@@ -27,11 +27,10 @@ import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
 import { registerFindActions } from "./src/editor/findBar";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
+import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
-import { projectRoot } from "./src/panels/project";
 import { Shell } from "./src/workbench/Shell";
 
-const project = signal<string | null>(null);
 const branch = signal("");
 const error = signal("");
 const ready = signal(false);
@@ -59,9 +58,9 @@ async function boot() {
     await connect("main");
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {
-      project.set(launch.project);
-      projectRoot.set(launch.project);
-      await call(invoke("open_project", { path: launch.project }));
+      // The launch switch is the shell's first paint, not a user action, so
+      // no notification comes with it.
+      await openProject(launch.project, false);
     }
     await installMenu();
     ready.set(true);
@@ -71,11 +70,7 @@ async function boot() {
   }
 }
 
-const projectName = computed(() => {
-  const path = project();
-  if (!path) return "";
-  return path.split("/").filter(Boolean).pop() ?? path;
-});
+const project = projectName;
 
 function Welcome() {
   return (

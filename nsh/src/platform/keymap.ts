@@ -14,19 +14,24 @@ import { getAction, runAction } from "./actions";
 
 // One owner per keystroke: nsh's keymap has no contexts, so where the reference
 // splits a key between focused views, the global winner from its own comments stays.
-type Binding = { id: string; keys: string[] };
+// `always` is for the chords nsh hands to the focused text field as its own key
+// (anything that types, moves the caret or deletes): they mean the same thing in
+// the editor and in a dialog, so the binding takes them back.
+type Binding = { id: string; keys: string[]; always?: boolean; overFocused?: boolean };
 
 const bindings: Binding[] = [
   // Navigate
   { id: "navigate.gotoClass", keys: ["mod+o"] },
   { id: "navigate.gotoFile", keys: ["mod+shift+o"] },
   { id: "navigate.gotoSymbol", keys: ["mod+alt+o"] },
-  { id: "navigate.findAction", keys: ["mod+shift+a"] },
+  // Shifted letters are still the editor's own keys, so the palette takes theirs back.
+  { id: "navigate.findAction", keys: ["mod+shift+a"], always: true },
   { id: "navigate.recentFiles", keys: ["mod+e"] },
   { id: "navigate.recentLocations", keys: ["mod+shift+e"] },
   { id: "navigate.back", keys: ["mod+[", "mod+alt+left"] },
   { id: "navigate.forward", keys: ["mod+]", "mod+alt+right"] },
-  { id: "navigate.gotoLine", keys: ["mod+l"] },
+  // The editor binds mod+l (select line) itself, so the binding comes first.
+  { id: "navigate.gotoLine", keys: ["mod+l"], always: true, overFocused: true },
   { id: "navigate.declaration", keys: ["mod+b"] },
   { id: "navigate.implementation", keys: ["mod+alt+b"] },
   { id: "navigate.typeDeclaration", keys: ["mod+shift+b", "ctrl+shift+b"] },
@@ -89,7 +94,8 @@ const bindings: Binding[] = [
   { id: "analyze.inspectFile", keys: ["alt+shift+i"] },
   { id: "code.showErrorDescription", keys: ["mod+f1"] },
   { id: "code.pasteFromHistory", keys: ["mod+shift+v"] },
-  { id: "code.unwrap", keys: ["mod+shift+delete"] },
+  // Delete is the editor's own key, so this one only fires with `always`.
+  { id: "code.unwrap", keys: ["mod+shift+delete"], always: true },
   { id: "code.foldSelection", keys: ["mod+."] },
   { id: "editor.toggleColumnSelection", keys: ["mod+shift+8"] },
   { id: "code.cyclicExpandWord", keys: ["alt+/"] },
@@ -206,12 +212,21 @@ const bindings: Binding[] = [
 
 export function bindDefaultKeymap(): () => void {
   const undo: (() => void)[] = [];
-  for (const { id, keys } of bindings) {
+  for (const { id, keys, always, overFocused } of bindings) {
     if (!getAction(id)) continue;
     const run = () => void runAction(id);
-    undo.push(keymap.bind(Object.fromEntries(keys.map((k) => [k, run]))));
+    const options = {
+      ...(always ? { when: "always" as const } : {}),
+      ...(overFocused ? { overFocused: true } : {}),
+    };
+    undo.push(keymap.bind(Object.fromEntries(keys.map((k) => [k, run])), options));
   }
   return () => undo.forEach((unbind) => unbind());
+}
+
+/** The default bindings, for the test that pins the ones nsh hands to the editor. */
+export function defaultBindings(): Array<{ id: string; keys: string[]; always?: boolean; overFocused?: boolean }> {
+  return bindings.map((b) => ({ ...b }));
 }
 
 /**

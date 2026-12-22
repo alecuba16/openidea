@@ -41,6 +41,7 @@ import { showHierarchy, type HierarchyItem } from "../panels/hierarchy";
 import { memberAt, methodSignature, methodStop, superMethodTargets } from "../editor/structureNav";
 import { resolveGotoTest, rustTestModuleOffset, splitName } from "../editor/testNaming";
 import { relatedItems } from "../editor/relatedFiles";
+import { customRegions, type CustomRegion, type RegionCommentTokens } from "../editor/customRegion";
 import type { OutlineItem } from "../panels/structureView";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
@@ -182,6 +183,46 @@ async function gotoTest() {
           })),
         });
   if (target) await open(target.path, target.line);
+}
+
+type LanguageInfo = { id: string; lineComment: string | null; blockComment: [string, string] | null };
+
+/** Fetched once; the language list is static while the app runs. */
+let languageTokens: Promise<LanguageInfo[]> | null = null;
+
+/** The open document's language's comment tokens, or none when unknown. */
+async function commentTokens(language: string): Promise<RegionCommentTokens> {
+  languageTokens ??= call(invoke<LanguageInfo[]>("languages", {})).catch(() => {
+    languageTokens = null;
+    return [] as LanguageInfo[];
+  });
+  const info = (await languageTokens).find((l) => l.id === language);
+  if (!info) return {};
+  return {
+    line: info.lineComment ?? undefined,
+    block: info.blockComment ? { open: info.blockComment[0], close: info.blockComment[1] } : undefined,
+  };
+}
+
+/** Navigate › Custom Folding (⌥⌘.): the file's regions; picking one reveals its start line. */
+async function gotoCustomRegion() {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const tokens = await commentTokens(doc.language);
+  const regions = customRegions(doc.text, tokens);
+  if (!regions.length) return notify({ kind: "info", text: "No custom folding regions in this file" });
+  const reveal = (r: CustomRegion) => revealLine(r.startLine - 1);
+  if (regions.length === 1) return reveal(regions[0]!);
+  const picked = await pickOne<CustomRegion>({
+    title: "Custom Folding Regions",
+    items: regions.map((r) => ({
+      key: String(r.startLine),
+      label: r.name || "(no description)",
+      detail: `:${r.startLine}`,
+      value: r,
+    })),
+  });
+  if (picked) reveal(picked);
 }
 
 /** Next / Previous Method: the outline's methods and types, walked from the caret. */
@@ -431,6 +472,13 @@ const actions: Action[] = [
     run: () => gotoTest(),
   },
   {
+    id: "navigate.customRegion",
+    title: "Custom Folding…",
+    // ⌥⌘. One region reveals directly; several go through the picker, as the
+    // reference's own popup does.
+    run: () => gotoCustomRegion(),
+  },
+  {
     id: "navigate.relatedSymbol",
     title: "Related Symbol",
     // The C family's other side (header ↔ source) through the index's own file
@@ -626,26 +674,6 @@ const actions: Action[] = [
     id: "navigate.typeDeclaration",
     title: "Go to Type Declaration",
     run: () => goto("typeDefinition", "Go to Type Declaration"),
-  },
-  {
-    id: "find.inFile",
-    title: "Find in Files",
-    // ⌘F. There is no in-buffer find widget in this port; the Find tool window
-    // is the search surface that exists, so the key opens it rather than doing
-    // nothing at all.
-    run: async () => {
-      showWindow("find");
-    },
-  },
-  {
-    id: "find.replaceInFile",
-    title: "Replace in Files",
-    // ⌘R. Replace is not ported (see the Find panel's header); the key reveals
-    // the search panel instead of silently falling through.
-    run: () => {
-      showWindow("find");
-      notify({ kind: "info", text: "Replace is not ported yet; the Find window is open" });
-    },
   },
   {
     id: "toolwindow.project",
