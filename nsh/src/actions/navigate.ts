@@ -21,7 +21,16 @@ import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { caretLine, caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import {
+  caretLine,
+  caretPosition,
+  edits,
+  goToPlace,
+  navigation,
+  openDocument,
+  openFile,
+  revealLine,
+} from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
@@ -116,6 +125,8 @@ async function goto(kind: "declaration" | "implementation" | "typeDefinition", t
   if (!target) return;
   await openFile(target.path);
   revealLine(target.range.start.line);
+  // A jump is a navigation even inside one file, as the reference records it.
+  navigation.update({ path: target.path, line: target.range.start.line, col: target.range.start.col }, true);
 }
 
 const actions: Action[] = [
@@ -271,6 +282,8 @@ const actions: Action[] = [
       } else {
         revealLine(target);
       }
+      // Go to Line is a jump, so the place it left stays reachable with Back.
+      navigation.update({ path: doc.path, line: target, col: parsed.col }, true);
     },
   },
   {
@@ -298,6 +311,48 @@ const actions: Action[] = [
       if (!path) return notifyNoFile();
       await Clipboard.writeText(path);
       notify({ kind: "info", text: path });
+    },
+  },
+  {
+    id: "navigate.back",
+    title: "Back",
+    // Cmd+[ / Cmd+Alt+Left. The reference's `back()` walks the same history
+    // this port now records from file switches and Go to Line.
+    run: async () => {
+      const place = navigation.back();
+      if (!place) return notify({ kind: "info", text: "No earlier location" });
+      await goToPlace(place);
+    },
+  },
+  {
+    id: "navigate.forward",
+    title: "Forward",
+    run: async () => {
+      const place = navigation.forward();
+      if (!place) return notify({ kind: "info", text: "No later location" });
+      await goToPlace(place);
+    },
+  },
+  {
+    id: "navigate.lastEditLocation",
+    title: "Last Edit Location",
+    // Cmd+Shift+Backspace, repeating walks back through older edits as the
+    // reference does. The caret is where the walk starts from.
+    run: async () => {
+      const doc = openDocument();
+      const caret = doc ? { path: doc.path, ...(await caretPosition()) } : null;
+      const place = edits.back(caret);
+      if (!place) return notify({ kind: "info", text: "No earlier edit" });
+      await goToPlace(place);
+    },
+  },
+  {
+    id: "navigate.nextEditLocation",
+    title: "Next Edit Location",
+    run: async () => {
+      const place = edits.forward();
+      if (!place) return notify({ kind: "info", text: "No later edit" });
+      await goToPlace(place);
     },
   },
   {

@@ -38,6 +38,7 @@ import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
 import { getAction } from "../platform/actions";
 import { appendAndFocus, closeAt, focusedIndex, focusTab, indexOfPath, openDocuments, type DocumentInfo } from "./tabs";
+import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 
 export { focusTab };
 
@@ -55,6 +56,13 @@ const status = signal("");
 
 /** The editor's ref, used to reveal a position when a panel opens a file. */
 const editor = signal<EditorRef | null>(null);
+
+/** Back / Forward places and the edits Last Edit Location walks, as the reference keeps them. */
+export const navigation = new NavigationHistory();
+export const edits = new EditHistory();
+
+/** The caret the editor last reported, so an edit records where it actually happened. */
+let lastCaret: { line: number; col: number } = { line: 0, col: 0 };
 
 /** What the hover popup shows and where (the hovered word's box), or null when it is closed. */
 const hover = signal<{ text: string | null; diagnostics: string[]; bounds: Bounds } | null>(null);
@@ -170,6 +178,32 @@ export function revealLine(line: number) {
   editor()?.goToLine(line);
 }
 
+/**
+ * Puts the caret at `place` in the focused document, scrolling it into view.
+ * The editor has no goToLineColumn, so a column goes through the selection.
+ */
+export function revealPlace(place: Place) {
+  const ref = editor();
+  if (!ref) return;
+  if (place.col > 0) {
+    const pos = { line: place.line, column: place.col };
+    ref.setSelections([{ anchor: pos, head: pos }]);
+  } else {
+    ref.goToLine(place.line);
+  }
+}
+
+/**
+ * Moves to `place`, as a Back / Forward walk does. `back` and `forward` have
+ * already moved `index` onto the entry, so this refreshes it in place instead
+ * of recording a new one, which would drop the stack ahead of it.
+ */
+export async function goToPlace(place: Place) {
+  await openTab(place.path);
+  revealPlace(place);
+  navigation.update(place);
+}
+
 /** The caret, 0-based line and column, or the top-left of the buffer with no selection. */
 export async function caretPosition(): Promise<{ line: number; col: number }> {
   const selections = await editor()?.selections();
@@ -211,6 +245,22 @@ export function focusedTabIndex(): number {
   return focusedIndex();
 }
 
+/**
+ * Switches to tab `index` as a user gesture (a click, Next / Previous Tab). The
+ * reference counts a tab switch as a navigation, so the place left stays
+ * reachable with Back; an internal focus change (closing a tab, saving a dirty
+ * one) uses `focusTab` and records nothing.
+ */
+export function selectTab(index: number) {
+  const doc = openDocuments()[index];
+  if (!doc) return;
+  focusTab(index);
+  // The editor puts the caret of a freshly shown buffer at its start; an edit
+  // before the first selection report must not record the previous file's.
+  lastCaret = { line: 0, col: 0 };
+  navigation.update({ path: doc.path, line: 0, col: 0 }, true);
+}
+
 /** How many tabs are open, for the actions that walk the strip. */
 export function openTabCount(): number {
   return openDocuments().length;
@@ -242,8 +292,20 @@ export function closeFile() {
  * keeps its edits and its backend handle. A new tab lands at the end, focused.
  */
 export async function openFile(path: string) {
+  await openTab(path);
+  // A file switch is a navigation, as the reference's `update` treats a tab
+  // change: the place left behind stays reachable with Back.
+  navigation.update({ path, line: 0, col: 0 }, true);
+}
+
+/** Opens `path` without touching the navigation history; `openFile` records it. */
+async function openTab(path: string) {
   const open = indexOfPath(path);
-  if (open !== -1) return focusTab(open);
+  if (open !== -1) {
+    focusTab(open);
+    lastCaret = { line: 0, col: 0 };
+    return;
+  }
   status.set("opening");
   try {
     const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
@@ -398,7 +460,7 @@ function Tab(props: { index: number }) {
         role="tab"
         accessibilityLabel={doc()?.path}
         accessibilityState={{ selected: focused() }}
-        onPress={() => focusTab(props.index)}
+        onPress={() => selectTab(props.index)}
         onAuxClick={(e) => {
           if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
         }}
@@ -547,6 +609,9 @@ export function EditorArea() {
               onChange={(e) => {
                 const current = doc();
                 if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
+                // A user edit is a Last Edit Location candidate, as the reference's
+                // `onUserEdit` records: where the caret was when the text changed.
+                if (current) edits.record({ path: current.path, ...lastCaret });
               }}
               onSelectionChange={(e) => {
                 // The status bar's position widget reads this; the editor is the
@@ -556,6 +621,11 @@ export function EditorArea() {
                 const { anchor, head } = primary;
                 const selected = anchor.line === head.line ? Math.abs(head.column - anchor.column) : 1;
                 setCaret({ line: head.line, col: head.column, selected });
+                lastCaret = { line: head.line, col: head.column };
+                // A caret move keeps the current history entry up to date without
+                // adding one: only jumps record entries, so typing fills nothing.
+                const open = doc();
+                if (open) navigation.update({ path: open.path, ...lastCaret });
                 // While the popup is up it follows the caret inside the call;
                 // outside any call the empty answer closes it.
                 if (signature()) void presentSignatureHelp();

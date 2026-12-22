@@ -13,10 +13,10 @@ import { registerActions, type Action } from "../platform/actions";
 import {
   closeAllTabsGuarded,
   closeOtherTabsGuarded,
-  focusTab,
   focusedTabIndex,
   openTabCount,
   release,
+  selectTab,
 } from "../editor/EditorArea";
 
 const actions: Action[] = [
@@ -43,7 +43,7 @@ const actions: Action[] = [
     run: () => {
       const count = openTabCount();
       if (count < 2) return;
-      focusTab((focusedTabIndex() + 1) % count);
+      selectTab((focusedTabIndex() + 1) % count);
     },
   },
   {
@@ -52,7 +52,7 @@ const actions: Action[] = [
     run: () => {
       const count = openTabCount();
       if (count < 2) return;
-      focusTab((focusedTabIndex() - 1 + count) % count);
+      selectTab((focusedTabIndex() - 1 + count) % count);
     },
   },
 ];

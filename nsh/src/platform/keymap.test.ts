@@ -34,15 +34,16 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 66 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 63 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
   // the native editor's own commands; `code.optimizeImports` left when it got the
   // servers' `source.organizeImports` pipeline, `navigate.findAction` when the
-  // action registry's titles became searchable, and `navigate.selectIn` and
+  // action registry's titles became searchable, `navigate.selectIn` and
   // `navigate.showFilePath` when the project tree could be revealed and the path
-  // copied.
+  // copied, and `navigate.back` / `navigate.forward` / `navigate.lastEditLocation`
+  // when the navigation and edit histories were ported.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
@@ -76,11 +77,8 @@ test("every default binding either has an action or is a known gap", () => {
     "find.replaceInPath",
     "layout.restoreCurrent",
     "localHistory.recentChanges",
-    "navigate.back",
     "navigate.customRegion",
-    "navigate.forward",
     "navigate.gotoTest",
-    "navigate.lastEditLocation",
     "navigate.methodHierarchy",
     "navigate.nextMethod",
     "navigate.previousMethod",
