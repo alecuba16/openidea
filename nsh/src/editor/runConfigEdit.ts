@@ -111,3 +111,15 @@ export function newConfig(
     debugAdapter: null,
   };
 }
+
+/** What a save sends: the user configurations in the draft, and the detected ones
+ *  that were in the loaded list and are gone from it. */
+export function savePayload<C extends { id: string; detected: boolean }>(
+  draft: readonly C[],
+  loaded: readonly C[],
+): { configs: C[]; removedDetectedIds: string[] } {
+  return {
+    configs: draft.filter((c) => !c.detected),
+    removedDetectedIds: loaded.filter((c) => c.detected && !draft.some((n) => n.id === c.id)).map((c) => c.id),
+  };
+}

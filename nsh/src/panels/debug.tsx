@@ -446,7 +446,8 @@ async function loadFrames(id: number, threadId: number, stopReason?: string) {
   const top = frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
   // A breakpoint stop spends a temporary breakpoint on the frame it hit; a
   // step or pause landing there does not, as the reference's consumeTemporary.
-  if (top && (!stopReason || stopReason === "breakpoint")) void consumeTemporaryAtStop(frames);
+  if (top && (!stopReason || stopReason === "breakpoint" || stopReason === "function breakpoint"))
+    void consumeTemporaryAtStop(frames);
   if (top) selectFrame(id, top.id);
 }
 

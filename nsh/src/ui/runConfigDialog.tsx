@@ -8,14 +8,16 @@
  * Not ported, said plainly: folders and drag-and-drop ordering, templates,
  * the per-type fields (module, JDK, build policy, coverage, before-launch
  * tasks), env files, and `.vscode/launch.json` import. A field this port does
- * not show is kept as loaded, so editing a detected config's name or command
- * round-trips the rest through `extras`.
+ * not show is kept as loaded, so editing a detected config round-trips the
+ * rest through `extras`. Editing one turns it into a user configuration that
+ * overrides the detection, as the reference does; untouched detected configs
+ * are never written.
  */
 import { computed, signal, type JSX, Text, Scroll, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { argsText, copyName, envText, newConfig, parseArgs, parseEnv } from "../editor/runConfigEdit";
+import { argsText, copyName, envText, newConfig, parseArgs, parseEnv, savePayload } from "../editor/runConfigEdit";
 import { configs as runConfigs, reloadConfigs } from "../panels/run";
 
 type RunConfig = ReturnType<typeof runConfigs>[number];
@@ -46,19 +48,15 @@ export async function openRunConfigEditor(id?: string) {
   open.set(true);
 }
 
-/** Closes the editor without saving. */
-export function closeRunConfigEditor() {
-  open.set(false);
-}
-
 /** The configs with `id` replaced by `patch`, keeping the rest. */
-export function replaceConfig(list: readonly RunConfig[], id: string, patch: Partial<RunConfig>): readonly RunConfig[] {
+function replaceConfig(list: readonly RunConfig[], id: string, patch: Partial<RunConfig>): readonly RunConfig[] {
   return list.map((c) => (c.id === id ? ({ ...c, ...patch } as RunConfig) : c));
 }
 
-/** Saves the draft: the whole list goes back to the server, which keeps the
- *  user ones and suppresses the detected ones that were removed. */
-export async function saveRunConfigs(list: readonly RunConfig[], removedDetected: readonly string[]) {
+/** Saves the draft: the user configurations go to the server (detected ones are
+ *  regenerated, so only those the user made), which suppresses the detected
+ *  ones that were removed. */
+async function saveRunConfigs(list: readonly RunConfig[], removedDetected: readonly string[]) {
   await call(invoke("run_save_configs", { configs: list, removedDetectedIds: [...removedDetected] }));
   await reloadConfigs();
 }
@@ -77,7 +75,9 @@ export function RunConfigDialog() {
   const edit = (patch: Partial<RunConfig>) => {
     const current = selected();
     if (!current) return;
-    draft.set(replaceConfig(draft(), current.id, patch));
+    // Edited, a detected configuration becomes the user's own: the backend
+    // never writes detections, and one is regenerated from the project.
+    draft.set(replaceConfig(draft(), current.id, { ...patch, detected: false }));
   };
   const add = () => {
     const list = draft();
@@ -120,10 +120,8 @@ export function RunConfigDialog() {
     saving.set(true);
     failure.set("");
     try {
-      const before = runConfigs();
-      const now = draft();
-      const removed = before.filter((c) => c.detected && !now.some((n) => n.id === c.id)).map((c) => c.id);
-      await saveRunConfigs(now, removed);
+      const payload = savePayload(draft(), runConfigs());
+      await saveRunConfigs(payload.configs, payload.removedDetectedIds);
       open.set(false);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -197,7 +195,6 @@ export function RunConfigDialog() {
                 <Input
                   value={selected()?.kind ?? ""}
                   accessibilityLabel="Configuration kind"
-                  readonly={!!selected()?.detected}
                   onChange={(e: { value: string }) => edit({ kind: e.value })}
                 />
               </Field>
@@ -239,7 +236,7 @@ export function RunConfigDialog() {
               </Field>
               <If when={!!selected()?.detected}>
                 <Text class="text-[11px] text-fg-secondary">
-                  A detected configuration is regenerated; saving this one keeps its values as an override.
+                  Detected from the project. Changes are saved as a user configuration that overrides it.
                 </Text>
               </If>
             </View>

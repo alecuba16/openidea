@@ -3,7 +3,7 @@
  * `platform/commandLine.ts` and `features/run/EditConfigsDialog.tsx` cases.
  */
 import { expect, test } from "nsh/test";
-import { argsText, copyName, envText, newConfig, parseArgs, parseEnv, quoteArg } from "./runConfigEdit";
+import { argsText, copyName, envText, newConfig, parseArgs, parseEnv, quoteArg, savePayload } from "./runConfigEdit";
 
 test("parseArgs splits on whitespace with quoting and escapes", () => {
   expect(parseArgs("--run main.py")).toEqual(["--run", "main.py"]);
@@ -42,4 +42,38 @@ test("newConfig gives a unique user id", () => {
   expect(created.id).toBe("user:shell:run-2");
   expect(created).toMatchObject({ name: "Run", kind: "shell", command: "", args: [], cwd: null, env: {} });
   expect(created.detected).toBe(false);
+});
+
+test("a save sends the user configurations, never the detected ones", () => {
+  const loaded = [
+    { id: "npm:dev", detected: true },
+    { id: "user:1", detected: false },
+  ];
+  const payload = savePayload(loaded, loaded);
+  expect(payload.configs.map((c) => c.id)).toEqual(["user:1"]);
+  expect(payload.removedDetectedIds).toEqual([]);
+});
+
+test("removing a detected configuration suppresses its id", () => {
+  const loaded = [
+    { id: "npm:dev", detected: true },
+    { id: "user:1", detected: false },
+  ];
+  const payload = savePayload([loaded[1]!], loaded);
+  expect(payload.configs.map((c) => c.id)).toEqual(["user:1"]);
+  expect(payload.removedDetectedIds).toEqual(["npm:dev"]);
+});
+
+test("editing a detected configuration into a user one overrides the detection", () => {
+  const loaded = [{ id: "npm:dev", detected: true }];
+  const payload = savePayload([{ id: "npm:dev", detected: false }], loaded);
+  expect(payload.configs.map((c) => c.id)).toEqual(["npm:dev"]);
+  expect(payload.removedDetectedIds).toEqual([]);
+});
+
+test("a new user configuration is added and no detection is touched", () => {
+  const loaded = [{ id: "npm:dev", detected: true }];
+  const payload = savePayload([...loaded, { id: "user:new", detected: false }], loaded);
+  expect(payload.configs.map((c) => c.id)).toEqual(["user:new"]);
+  expect(payload.removedDetectedIds).toEqual([]);
 });
