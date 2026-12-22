@@ -36,7 +36,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 34 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 31 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -65,10 +65,12 @@ test("every default binding either has an action or is a known gap", () => {
   // caret's expression, `project.copyElement` when the tree's selected row could
   // be copied beside itself, `file.saveAs` when the open buffer could be copied
   // to a new name through `doc_copy_as`, and `navigate.relatedSymbol` when a
-  // C-family file could find its header or source through the index.
+  // C-family file could find its header or source through the index,
+  // `debug.forceStepInto` when the desktop's own mapping of it to a step in was
+  // copied (DAP has no ignore-filters flag), and `code.cyclicExpandWord` /
+  // `code.cyclicExpandWordBackward` when hippie completion could run on the
+  // editor's text through the native editor's offsets.
   const known = new Set([
-    "code.cyclicExpandWord",
-    "code.cyclicExpandWordBackward",
     "code.generate",
     "code.insertLiveTemplate",
     "code.moveElementLeft",
@@ -79,7 +81,6 @@ test("every default binding either has an action or is a known gap", () => {
     "code.surroundWith",
     "code.surroundWithLiveTemplate",
     "code.unwrap",
-    "debug.forceStepInto",
     "editor.nextSplitter",
     "editor.prevSplitter",
     "editor.splitRight",

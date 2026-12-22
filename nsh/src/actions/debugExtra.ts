@@ -9,10 +9,10 @@
  *
  * The entries drive the same session the Debug window shows
  * (`currentSession`) rather than a second session table of this module's own.
+ * `debug.forceStepInto` is in `debug.ts` beside the other steps: DAP has no
+ * "ignore stepping filters" flag, so the reference itself maps it to a step in.
  *
  * Left unregistered, because nothing real can run them here:
- * `debug.forceStepInto`
- * (no host command; the desktop maps it to a plain step into),
  * `debug.toggleFieldWatchpoint`
  * (needs the frame's variable to watch, which this shell cannot pick),
  * `run.updateApplication` (HotSwap of a running JVM app through the run

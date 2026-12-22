@@ -22,7 +22,7 @@
  * (the native editor folds by line or recursively, not by level),
  * `code.moveElementLeft/Right` (syntax-tree moves; `code.moveStatementUp/Down`
  * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
- * takes no kind), `code.cyclicExpandWord(Backward)`, `code.pasteFromHistory`
+ * takes no kind), `code.pasteFromHistory`
  * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`),
  * `code.generate` (the code-actions menu narrowed by kind;
  * `code.implementMethods` and `code.overrideMethods` are in `editorSurface.ts`),
@@ -46,7 +46,9 @@ import { pickOne } from "../ui/pickOne";
 import { call, invoke, invokeStream, nextRequestId, IpcError } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, setOpenDocument } from "../editor/EditorArea";
+import { openDocuments } from "../editor/tabs";
 import { diagnosticsOf, problemsAt } from "../editor/lsp";
+import { expandAt, type ExpandSession } from "../editor/wordCompletion";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
@@ -84,7 +86,9 @@ function requireWindow(id: string): boolean {
   return false;
 }
 
-/** Runs one editor command on the open buffer; without one there is nothing to run it on. */
+/**
+ * Runs one editor command on the open buffer; without one there is nothing to run it on.
+ */
 async function editorRun(command: EditorCommand): Promise<void> {
   const { editorRef } = await import("../editor/EditorArea");
   const editor = editorRef();
@@ -93,6 +97,46 @@ async function editorRun(command: EditorCommand): Promise<void> {
     return;
   }
   editor.run(command);
+}
+
+/** The word-expansion session of each document, so repeated presses cycle. */
+const expandSessions = new Map<number, ExpandSession>();
+
+/**
+ * Cyclic Expand Word: the caret's word prefix completed from the open file's
+ * own words (and the other open editors'), cycling on repeated presses. The
+ * native editor has no hippie completion, so this runs it on the text it shows.
+ */
+async function expandWordAtCaret(direction: "backward" | "forward"): Promise<void> {
+  const { editorRef } = await import("../editor/EditorArea");
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const selections = await editor.selections();
+  const primary = selections[selections.length - 1];
+  if (!primary) return;
+  const text = await editor.value();
+  const caret = await editor.positionToOffset(primary.head);
+  const others = openDocuments()
+    .filter((d) => d.id !== doc.id)
+    .map((d) => d.text);
+  const next = expandAt(text, caret, direction, others, expandSessions.get(doc.id) ?? null);
+  if (next.hint !== null) {
+    expandSessions.delete(doc.id);
+    notify({ kind: "info", text: next.hint });
+    return;
+  }
+  expandSessions.set(doc.id, next.session);
+  const [from, to] = await Promise.all([editor.offsetToPosition(next.from), editor.offsetToPosition(next.to)]);
+  editor.edit([{ range: { start: from, end: to }, text: next.insert }]);
+  const caretAfter = await editor.offsetToPosition(next.caret);
+  editor.setSelections([{ anchor: caretAfter, head: caretAfter }]);
+  // The backend's buffer takes the text at save, as the editor's own typing does.
+  const saved = openDocument();
+  if (saved && saved.id === doc.id) setOpenDocument({ ...saved, text: next.text, dirty: true });
 }
 
 /**
@@ -574,6 +618,16 @@ export function registerTaskActions(): () => void {
           backendTextUpdated(after);
         })();
       },
+    },
+    {
+      id: "code.cyclicExpandWord",
+      title: "Cyclic Expand Word",
+      run: () => void expandWordAtCaret("backward"),
+    },
+    {
+      id: "code.cyclicExpandWordBackward",
+      title: "Cyclic Expand Word Backward",
+      run: () => void expandWordAtCaret("forward"),
     },
     {
       id: "code.autoIndentLines",

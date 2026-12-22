@@ -69,6 +69,16 @@ const actions: Action[] = [
     },
   },
   {
+    id: "debug.forceStepInto",
+    title: "Force Step Into",
+    // DAP has no "ignore stepping filters" flag, so the reference itself steps
+    // into what the adapter's launch options allow: the same step as Step Into.
+    run: async () => {
+      if (!currentSession()) return noSession();
+      await step("into");
+    },
+  },
+  {
     id: "debug.stepOut",
     title: "Step Out",
     run: async () => {
