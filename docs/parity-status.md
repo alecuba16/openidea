@@ -334,7 +334,9 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    block reduced to the symbol's type in the popup the pointer's hover already uses; the reference
    builds its own popup from the same text) and `navigate.superMethod` (⌘U, up to three levels of
    supertypes through `lsp_type_hierarchy`, then the files' outlines; servers without a type
-   hierarchy answer nothing, which is why rust-analyzer gets no super method here),
+   hierarchy answer nothing, which is why rust-analyzer gets no super method here, and a hit in
+   a library source the server provides, a `jdt://` document, is reported rather than opened
+   because this port has no viewer for virtual documents),
    `debug.quickEvaluate` (the selection, else the expression at the caret from the line's text,
    evaluated with the "watch" context and shown in a notification; the reference shows a value
    hint and reads an operator's expression from its parse tree, which this editor does not
