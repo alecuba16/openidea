@@ -242,6 +242,44 @@ function BookmarksPanel() {
   );
 }
 
+/**
+ * Toggles the caret's line bookmark with a mnemonic the user picks, as the
+ * reference's chooser does. An existing bookmark on the line is removed, which
+ * is the plain toggle; a new one takes the chosen mnemonic.
+ */
+export async function toggleAtCaretWithMnemonic(): Promise<void> {
+  const doc = openDocument();
+  if (!doc) return;
+  const line = await caretLine();
+  const existing = bookmarks().find((b) => b.path === doc.path && b.line === line);
+  if (existing) {
+    await remove(existing);
+    return;
+  }
+  const { pickOne } = await import("../ui/pickOne");
+  const used = new Set(
+    bookmarks()
+      .map((b) => b.mnemonic)
+      .filter(Boolean),
+  );
+  const picked = await pickOne<string>({
+    title: "Bookmark Mnemonic",
+    items: MNEMONICS.map((m) => ({
+      key: m,
+      label: m,
+      detail: used.has(m) ? "in use" : undefined,
+      value: m,
+    })),
+  });
+  if (!picked) return;
+  const text = doc.text.split("\n")[line] ?? "";
+  const taken = bookmarks().find((b) => b.mnemonic === picked);
+  const next = { path: doc.path, line, text, created: Date.now(), mnemonic: picked };
+  // A mnemonic is unique across the project, so taking one frees the bookmark holding it.
+  await persist([...bookmarks().filter((b) => b.mnemonic !== picked && idOf(b) !== idOf(next)), next]);
+  if (taken) failure.set(`Bookmark ${picked} moved to this line`);
+}
+
 export const panel: Panel = {
   id: "bookmarks",
   render: () => <BookmarksPanel />,

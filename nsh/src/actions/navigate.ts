@@ -33,7 +33,7 @@ import {
 } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
-import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
+import { bookmarks, openBookmark, toggleAtCaret, toggleAtCaretWithMnemonic } from "../panels/bookmarks";
 import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy } from "../panels/hierarchy";
@@ -176,6 +176,13 @@ const actions: Action[] = [
       }
       void toggleAtCaret();
     },
+  },
+  {
+    id: "navigate.toggleBookmarkWithMnemonic",
+    title: "Toggle Bookmark with Mnemonic",
+    // The reference opens a chooser for one of the 36 mnemonics; this reuses the
+    // Bookmarks window's table, so the pick and the allocation agree.
+    run: () => void toggleAtCaretWithMnemonic(),
   },
   { id: "navigate.nextBookmark", title: "Next Bookmark", run: () => void jumpBookmark(1) },
   { id: "navigate.prevBookmark", title: "Previous Bookmark", run: () => void jumpBookmark(-1) },
