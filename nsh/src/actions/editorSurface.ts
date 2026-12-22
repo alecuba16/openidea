@@ -1,13 +1,14 @@
 /**
  * Editor keys the port answers with a surface of its own, where the reference's
  * key had nothing behind it before: quick documentation at the caret, the
- * server's context actions and the two narrower member menus, and the editor's
- * zoom.
+ * server's context actions, the two narrower member menus, the refactor family
+ * and the editor's zoom.
  *
  * Only what is on a real wire is here. The reference's `code.quickDefinition`
- * (a peek popup), the refactor dialogs and the selection-expansion family stay
- * unregistered and listed in `keymap.test.ts`, because nsh has no popup that
- * peeks a definition in place and no refactor command.
+ * (a peek popup), its Rename and Safe Delete refactorings (which need dialogs)
+ * and the selection-expansion family stay unregistered and listed in
+ * `keymap.test.ts`: nsh has no popup that peeks a definition in place, and the
+ * refactor pickers work off code actions the server answers.
  */
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
@@ -24,6 +25,13 @@ import {
   setOpenDocument,
 } from "../editor/EditorArea";
 import { resetZoom, zoomIn, zoomOut } from "../editor/zoom";
+import {
+  cannotPerform,
+  classifyAction,
+  REFACTORINGS,
+  refactoring,
+  type RefactoringId,
+} from "../editor/refactorCatalog";
 import { pickOne } from "../ui/pickOne";
 
 /**
@@ -129,6 +137,52 @@ const overrideMethods: Action = {
 };
 
 /**
+ * One IDEA refactoring, narrowed from the server's code actions by
+ * `classifyAction`. The reference's Refactor menu keeps a picker per family and
+ * asks the server with the kind that family declares; this does the same through
+ * the shared code-action runner.
+ */
+function refactorAction(id: RefactoringId): Action {
+  const r = refactoring(id)!;
+  return {
+    id: r.action,
+    title: r.label,
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) return void notify({ kind: "info", text: "No file is open" });
+      if (doc.readOnly) {
+        return void notify({ kind: "info", text: cannotPerform("The file is read-only") });
+      }
+      const pos = await caretPosition();
+      await runCodeActions(
+        { start: pos, end: pos },
+        (action) => classifyAction(action) === id,
+        r.label.replace(/…$/, ""),
+        cannotPerform(r.reason(false)),
+      );
+    },
+  };
+}
+
+/**
+ * Refactor This (Ctrl+T): the whole refactor family as one picker over the
+ * server's actions, each row saying which IDEA refactoring it is.
+ */
+const refactorThis: Action = {
+  id: "refactor.thisMenu",
+  title: "Refactor This…",
+  run: async () => {
+    const pos = await caretPosition();
+    await runCodeActions(
+      { start: pos, end: pos },
+      (action) => classifyAction(action) !== null,
+      "Refactor This",
+      "Nothing to refactor here",
+    );
+  },
+};
+
+/**
  * The reference's `code.showIntentions`: the server's fixes and refactors for
  * the caret, as a picker, applied through the same command the save-time path
  * uses. No action id is invented: the list and the apply both go through
@@ -186,6 +240,8 @@ const actions: Action[] = [
   showIntentions,
   implementMethods,
   overrideMethods,
+  refactorThis,
+  ...REFACTORINGS.map((r) => refactorAction(r.id)),
   parameterInfo,
   { id: "view.zoomIn", title: "Zoom In", run: zoomIn },
   { id: "view.zoomOut", title: "Zoom Out", run: zoomOut },

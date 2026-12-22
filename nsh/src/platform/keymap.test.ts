@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 55 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 46 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -49,8 +49,10 @@ test("every default binding either has an action or is a known gap", () => {
   // `code.showErrorDescription` when the editor's diagnostics reached the caret's
   // problems, `debug.showExecutionPoint` when the Debug window could open the
   // stopped frame's source, `db.openConsole` when the Database window's SQL
-  // field could take the focus, and `code.implementMethods` / `code.overrideMethods`
-  // when the server's code actions could be narrowed to those two families.
+  // field could take the focus, `code.implementMethods` / `code.overrideMethods`
+  // when the server's code actions could be narrowed to those two families, and
+  // the refactor family (`refactor.thisMenu`, extract/inline/move/changeSignature)
+  // when the refactor catalog mapped server actions onto IDEA's refactorings.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
@@ -88,16 +90,7 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.superMethod",
     "navigate.toggleBookmarkWithMnemonic",
     "project.copyElement",
-    "refactor.changeSignature",
-    "refactor.extractConstant",
-    "refactor.extractField",
-    "refactor.extractMethod",
-    "refactor.extractParameter",
-    "refactor.extractVariable",
-    "refactor.inline",
-    "refactor.move",
     "refactor.safeDelete",
-    "refactor.thisMenu",
     "run.debugContext",
     "run.editConfigs",
     "run.runContext",
