@@ -17,24 +17,29 @@ import { iconFor } from "./icons";
 import { byId, stripe, type Anchor, type ToolWindow } from "./toolWindows";
 import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusText, type StatusItem } from "./statusBar";
 
-/** Which tool window is active per anchor, and whether the panel is shown. */
-export const active = signal<Record<Anchor, string | null>>({
+/** The layout the shell starts with, and what Restore Current Layout goes back to. */
+export const DEFAULT_ACTIVE: Readonly<Record<Anchor, string | null>> = {
   left: "project",
   right: null,
   bottom: null,
-});
-export const shown = signal<Record<Anchor, boolean>>({
+};
+export const DEFAULT_SHOWN: Readonly<Record<Anchor, boolean>> = {
   left: true,
   right: false,
   bottom: false,
-});
-
-/** Sizes the user drags; the dock model replaces them later. */
-export const sizes = signal<Record<Anchor, number>>({
+};
+export const DEFAULT_SIZES: Readonly<Record<Anchor, number>> = {
   left: 300,
   right: 300,
   bottom: 260,
-});
+};
+
+/** Which tool window is active per anchor, and whether the panel is shown. */
+export const active = signal<Record<Anchor, string | null>>({ ...DEFAULT_ACTIVE });
+export const shown = signal<Record<Anchor, boolean>>({ ...DEFAULT_SHOWN });
+
+/** Sizes the user drags; the dock model replaces them later. */
+export const sizes = signal<Record<Anchor, number>>({ ...DEFAULT_SIZES });
 
 export function toggleWindow(window: ToolWindow) {
   const anchor = window.anchor;

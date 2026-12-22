@@ -36,7 +36,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 31 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 28 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -67,16 +67,18 @@ test("every default binding either has an action or is a known gap", () => {
   // to a new name through `doc_copy_as`, and `navigate.relatedSymbol` when a
   // C-family file could find its header or source through the index,
   // `debug.forceStepInto` when the desktop's own mapping of it to a step in was
-  // copied (DAP has no ignore-filters flag), and `code.cyclicExpandWord` /
+  // copied (DAP has no ignore-filters flag), `code.cyclicExpandWord` /
   // `code.cyclicExpandWordBackward` when hippie completion could run on the
-  // editor's text through the native editor's offsets.
+  // editor's text through the native editor's offsets, `code.generate` when the
+  // server's code actions could be narrowed to the generate family, and
+  // `layout.restoreCurrent` when the default layout became a named constant,
+  // and `code.quickDefinition` when the hover popup could show the target's
+  // source.
   const known = new Set([
-    "code.generate",
     "code.insertLiveTemplate",
     "code.moveElementLeft",
     "code.moveElementRight",
     "code.pasteFromHistory",
-    "code.quickDefinition",
     "code.smartTypeCompletion",
     "code.surroundWith",
     "code.surroundWithLiveTemplate",
@@ -88,7 +90,6 @@ test("every default binding either has an action or is a known gap", () => {
     "file.openProject",
     "file.projectStructure",
     "find.replaceInPath",
-    "layout.restoreCurrent",
     "localHistory.recentChanges",
     "navigate.customRegion",
     "navigate.gotoTest",

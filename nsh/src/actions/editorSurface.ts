@@ -4,11 +4,10 @@
  * server's context actions, the two narrower member menus, the refactor family
  * and the editor's zoom.
  *
- * Only what is on a real wire is here. The reference's `code.quickDefinition`
- * (a peek popup), its Rename and Safe Delete refactorings (which need dialogs)
- * and the selection-expansion family stay unregistered and listed in
- * `keymap.test.ts`: nsh has no popup that peeks a definition in place, and the
- * refactor pickers work off code actions the server answers.
+ * Only what is on a real wire is here. Quick Definition peeks the target's
+ * source in the hover popup rather than the reference's own definition editor,
+ * and the refactor pickers work off code actions the server answers; the
+ * selection-expansion family stays unregistered and listed in `keymap.test.ts`.
  */
 import { Clipboard } from "nsh";
 import { registerActions, type Action } from "../platform/actions";
@@ -22,6 +21,7 @@ import {
   openDocument,
   revealLine,
   showHoverAtCaret,
+  showQuickDefinitionAtCaret,
   showTypeInfoAtCaret,
   showSignatureHelpAtCaret,
   signatureHelpShown,
@@ -49,6 +49,22 @@ const quickDocumentation: Action = {
     if (!doc) return void notify({ kind: "info", text: "No file is open" });
     const shown = await showHoverAtCaret();
     if (!shown) notify({ kind: "info", text: "Nothing to document here" });
+  },
+};
+
+/**
+ * The reference's `code.quickDefinition`: the definition's source at the caret
+ * in a peek popup. This port shows it in the hover popup, which takes markdown
+ * rather than an editor of its own.
+ */
+const quickDefinition: Action = {
+  id: "code.quickDefinition",
+  title: "Quick Definition",
+  run: async () => {
+    const doc = openDocument();
+    if (!doc) return void notify({ kind: "info", text: "No file is open" });
+    const shown = await showQuickDefinitionAtCaret();
+    if (!shown) notify({ kind: "info", text: "No definition found" });
   },
 };
 
@@ -104,12 +120,34 @@ export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
 /** The reference's `OVERRIDE_TITLE`. */
 export const OVERRIDE_TITLE = /\boverride\b/i;
+/** The reference's `GENERATE_TITLE`: the same assist is worded by language and server. */
+export const GENERATE_TITLE =
+  /^(generate|implement|override|declare missing methods\b|declare implicit (copy|move)\b|add (test for\b|methods to .+ implement\b|missing|derive|impl|getter|setter|constructor)|create (constructor|getter|setter))/i;
+/** The reference's `GENERATE_KIND`: kinds say it whatever the language of the title. */
+export const GENERATE_KIND = /^source\.(addTest$|generate(\.|$))/;
 
 /** java-analyzer's localized assist names itself in `data.id`. */
 export function hasImplementMethodsId(action: { data?: unknown }): boolean {
   const data = action.data;
   return typeof data === "object" && data !== null && (data as { id?: unknown }).id === "implement_methods";
 }
+
+/** The reference's `isGenerateAction`: the kind, the Java assist's data id, or the title. */
+export function isGenerateAction(action: { title: string; kind?: string | null; data?: unknown }): boolean {
+  return GENERATE_KIND.test(action.kind ?? "") || hasImplementMethodsId(action) || GENERATE_TITLE.test(action.title);
+}
+
+const generate: Action = {
+  id: "code.generate",
+  title: "Generate…",
+  // The reference narrows the server's code actions to the generate family and
+  // falls back to its per-language generate entries; this port has no such
+  // grammar-driven generator, so the server's actions are the whole list.
+  run: async () => {
+    const pos = await caretPosition();
+    await runCodeActions({ start: pos, end: pos }, isGenerateAction, "Generate", "Nothing to generate here");
+  },
+};
 
 const implementMethods: Action = {
   id: "code.implementMethods",
@@ -274,7 +312,9 @@ function stepDiagnostic(dir: 1 | -1): Action["run"] {
 
 const actions: Action[] = [
   quickDocumentation,
+  quickDefinition,
   showIntentions,
+  generate,
   implementMethods,
   overrideMethods,
   pasteAsPlainText,

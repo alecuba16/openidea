@@ -266,6 +266,40 @@ export async function showTypeInfoAtCaret(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Code > Quick Definition: the source of the symbol at the caret, the lines
+ * around its definition, in the same popup the pointer's hover uses. The
+ * reference peeks it in place from the server's resolved target; this reads the
+ * target file's text, since the hover popup takes markdown rather than an editor
+ * of its own. Returns whether there was anything to show.
+ */
+export async function showQuickDefinitionAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const target = await definitionTarget(doc.id, { line: pos.line, col: pos.col });
+  if (!target) return false;
+  let text: string;
+  try {
+    text = await call(invoke<string>("fs_read_text", { path: target.path }));
+  } catch {
+    return false;
+  }
+  const lines = text.split("\n");
+  // The definition's own line, with the lines around it as the reference's
+  // peek shows a few; a range larger than that is cut to its first lines.
+  const start = Math.max(target.range.start.line - 2, 0);
+  const end = Math.min(Math.max(target.range.end.line + 2, start + 6), lines.length - 1);
+  const snippet = lines.slice(start, end + 1).join("\n");
+  if (!snippet.trim()) return false;
+  const fenced = doc.language ? `\`\`\`${doc.language}\n${snippet}\n\`\`\`` : `\`${snippet}\``;
+  hover.set({ text: fenced, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
 /** The focused tab's index, for the actions that walk the strip. */
 export function focusedTabIndex(): number {
   return focusedIndex();

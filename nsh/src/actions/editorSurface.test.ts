@@ -4,7 +4,15 @@
  */
 import { expect, test } from "nsh/test";
 import { getAction } from "../platform/actions";
-import { hasImplementMethodsId, IMPLEMENT_TITLE, OVERRIDE_TITLE, registerEditorSurfaceActions } from "./editorSurface";
+import {
+  GENERATE_KIND,
+  GENERATE_TITLE,
+  hasImplementMethodsId,
+  IMPLEMENT_TITLE,
+  isGenerateAction,
+  OVERRIDE_TITLE,
+  registerEditorSurfaceActions,
+} from "./editorSurface";
 
 test("Implement Methods keeps the server's implement and missing-member actions", () => {
   for (const title of [
@@ -29,11 +37,34 @@ test("Override Methods keeps only the actions that say override", () => {
   expect(OVERRIDE_TITLE.test("Implement interface")).toBe(false);
 });
 
+test("Generate keeps the generate family, by kind, data id or title", () => {
+  for (const action of [
+    { title: "anything", kind: "source.generate" },
+    { title: "anything", kind: "source.addTest" },
+    { title: "anything", kind: null, data: { id: "implement_methods" } },
+    { title: "Generate constructor" },
+    { title: "Add getter" },
+    { title: "Override methods" },
+    { title: "Declare missing methods" },
+  ])
+    expect(isGenerateAction(action)).toBe(true);
+  for (const action of [
+    { title: "Extract method", kind: "refactor.extract" },
+    { title: "Organize imports", kind: "source.organizeImports" },
+    { title: "Quick Fix", kind: "quickfix" },
+  ])
+    expect(isGenerateAction(action)).toBe(false);
+  expect(GENERATE_KIND.test("source.generate.impl")).toBe(true);
+  expect(GENERATE_TITLE.test("generate test")).toBe(true);
+});
+
 test("registers both member menus", () => {
   const undo = registerEditorSurfaceActions();
   expect(getAction("code.implementMethods")?.id).toBe("code.implementMethods");
   expect(getAction("code.overrideMethods")?.id).toBe("code.overrideMethods");
+  expect(getAction("code.generate")?.id).toBe("code.generate");
   undo();
   expect(getAction("code.implementMethods")).toBeUndefined();
   expect(getAction("code.overrideMethods")).toBeUndefined();
+  expect(getAction("code.generate")).toBeUndefined();
 });

@@ -23,14 +23,13 @@
  * `code.moveElementLeft/Right` (syntax-tree moves; `code.moveStatementUp/Down`
  * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.pasteFromHistory`
- * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`),
- * `code.generate` (the code-actions menu narrowed by kind;
- * `code.implementMethods` and `code.overrideMethods` are in `editorSurface.ts`),
- * `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
+ * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`, as are
+ * `code.generate` and the other code-action menus), `code.insertLiveTemplate` /
+ * `code.saveAsLiveTemplate` /
  * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
- * `code.parameterInfo` / `code.showIntentions` / `code.quickDefinition` /
- * `code.quickDocumentation` / `code.quickTypeDefinition` (popup overlays;
- * `code.expressionTypeInfo` is in `editorSurface.ts`), `code.expandDocComments` /
+ * `code.parameterInfo` / `code.showIntentions` / `code.quickTypeDefinition`
+ * (popup overlays; `code.quickDocumentation`, `code.quickDefinition` and
+ * `code.expressionTypeInfo` are in `editorSurface.ts`), `code.expandDocComments` /
  * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
  * are not exposed by the native editor), `code.rearrange` (the
  * `REARRANGE_LANGUAGES` reordering, which no ported server runs),

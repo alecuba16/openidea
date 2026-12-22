@@ -34,7 +34,7 @@ import { registerActions, type Action } from "../platform/actions";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
-import { active, shown, sizes } from "../workbench/Workbench";
+import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "../workbench/Workbench";
 import { byId, type Anchor } from "../workbench/toolWindows";
 import { projectRoot } from "../panels/project";
 
@@ -397,6 +397,21 @@ const actions: Action[] = [
     id: "toolwindow.resizeDown",
     title: "Stretch to Bottom",
     run: () => resize("down"),
+  },
+  {
+    id: "layout.restoreCurrent",
+    title: "Restore Current Layout",
+    // Shift+F12. The reference restores the active saved layout, else the
+    // default one; this port stores no named layouts, so its default layout is
+    // the one it restores, as the reference does when none is active.
+    run: () => {
+      active.set({ ...DEFAULT_ACTIVE });
+      shown.set({ ...DEFAULT_SHOWN });
+      sizes.set({ ...DEFAULT_SIZES });
+      hiddenLayout = null;
+      maximized.anchor = null;
+      restoreSize.clear();
+    },
   },
 ];
 
