@@ -382,9 +382,8 @@ const actions: Action[] = [
   {
     id: "navigate.recentLocations",
     title: "Recent Locations",
-    // Cmd+Shift+E. The reference opens a searchable popup fed by its navigation
-    // history; this port has the history but no recent-popup surface, so the
-    // same entries go into the picker, newest first.
+    // Cmd+Shift+E. No recent-popup surface here, so the same history goes in the
+    // picker, newest first.
     run: async () => {
       const entries = [...navigation.entries].reverse();
       if (!entries.length) return notify({ kind: "info", text: "No recent locations" });

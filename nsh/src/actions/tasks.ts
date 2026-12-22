@@ -738,9 +738,8 @@ export function registerTaskActions(): () => void {
     {
       id: "db.openConsole",
       title: "Query Console",
-      // Cmd+Shift+L. The reference opens the data source's own console tab; this
-      // port has one SQL field in the Database window, so the action reveals the
-      // window and puts the caret there.
+      // Cmd+Shift+L. One SQL field here, not a console tab per data source, so the
+      // action reveals the Database window and puts the caret in that field.
       run: async () => {
         showWindow("database");
         const { openQueryConsole } = await import("../panels/database");
