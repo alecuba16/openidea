@@ -41,7 +41,7 @@ type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
 
 type Line = { key: number; kind: OutputChunk["kind"]; text: string };
 
-const configs = signal<readonly RunConfig[]>([]);
+export const configs = signal<readonly RunConfig[]>([]);
 const selectedId = signal<string | null>(null);
 const failure = signal("");
 const running = signal<RunInfo | null>(null);
@@ -71,6 +71,10 @@ function append(kind: OutputChunk["kind"], text: string) {
     const next = [...all, ...done];
     return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
   });
+}
+
+export async function reloadConfigs() {
+  await loadConfigs();
 }
 
 async function loadConfigs() {
@@ -109,6 +113,12 @@ async function stop() {
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
+}
+
+/** Opens the configurations editor on the panel's selection, as Edit does. */
+async function editConfigs() {
+  const { openRunConfigEditor } = await import("../ui/runConfigDialog");
+  openRunConfigEditor(selectedId() ?? undefined);
 }
 
 /** The menu's Run entry point: the selected configuration, as the panel's Run button. */
@@ -197,6 +207,13 @@ function RunPanel() {
           onChange={(e) => selectedId.set(e.value)}
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
         />
+        <Button
+          accessibilityLabel="Edit configurations"
+          onPress={() => void editConfigs()}
+          class="px-2 py-1 rounded-md bg-bg-control"
+        >
+          <Text class="text-[11px] text-fg">Edit</Text>
+        </Button>
         <If
           when={!!running()}
           else={

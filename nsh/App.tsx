@@ -11,6 +11,7 @@ import { connect, invoke, status, call } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
+import { RunConfigDialog } from "./src/ui/runConfigDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
@@ -102,6 +103,7 @@ function App() {
       <NotificationStack />
       <PickDialog />
       <SettingsDialog />
+      <RunConfigDialog />
       <ContextMenuHost />
     </View>
   );

@@ -43,6 +43,7 @@ test("registers the task-family menu actions", () => {
     "http.newRequest",
     "run.chooseConfig",
     "run.chooseDebugConfig",
+    "run.editConfigs",
     "db.openConsole",
     "db.showToolWindow",
     "deployment.browseRemoteHost",
@@ -56,7 +57,6 @@ test("registers the task-family menu actions", () => {
   // The ids with no real surface stay unregistered rather than stubbed.
   const unregistered = [
     "build.cmake",
-    "run.editConfigs",
     "run.updateApplication",
     "analyze.stackTrace",
     "code.expandToLevel1",

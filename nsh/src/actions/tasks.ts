@@ -13,8 +13,8 @@
  * `build.xcode` / `build.flutter` / `build.rs` (the Build tool window runs one
  * build at a time through `build_run`; these menu entries run their own kind,
  * which `BuildKind` does not carry), `run.chooseConfig` /
- * `run.chooseDebugConfig` (configuration picker overlays), `run.editConfigs`
- * (configuration editor dialog), `run.runContext` / `run.debugContext` (the
+ * `run.chooseDebugConfig` (configuration picker overlays), `run.runContext` /
+ * `run.debugContext` (the
  * per-file config the editor service derives; this shell has no context
  * configs), `run.updateApplication` (HotSwap of a running JVM app, which the
  * debug panel does not expose), `analyze.stackTrace` (a dialog), the
@@ -50,7 +50,8 @@ import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
-import { chooseConfig, startSelected as startRun } from "../panels/run";
+import { chooseConfig, reloadConfigs, selectedConfig, startSelected as startRun } from "../panels/run";
+import { openRunConfigEditor } from "../ui/runConfigDialog";
 import { chooseDebugConfig, startSelected as startDebug } from "../panels/debug";
 import { startSelected as startProfile } from "../panels/profiler";
 import { inspectScope } from "../panels/inspection";
@@ -388,6 +389,18 @@ export function registerTaskActions(): () => void {
       id: "run.stop",
       title: "Stop",
       run: () => stopRuns(),
+    },
+    {
+      id: "run.editConfigs",
+      title: "Edit Configurations…",
+      // Opens the configurations editor on the chosen configuration, or on the
+      // run panel's selection when there is no argument.
+      run: async (ctx) => {
+        requireWindow("run");
+        await reloadConfigs();
+        const id = typeof ctx.arg === "string" ? ctx.arg : selectedConfig()?.id;
+        openRunConfigEditor(id);
+      },
     },
     {
       id: "run.chooseConfig",
