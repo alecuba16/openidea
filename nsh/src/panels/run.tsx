@@ -130,6 +130,30 @@ export function selectedConfig(): RunConfig | null {
   return selected();
 }
 
+/**
+ * Picks a configuration by name for the Choose Configuration action, as the
+ * reference's picker does, and makes it the panel's selection. Returns the pick,
+ * or null when the list is empty or the user dismissed it.
+ */
+export async function chooseConfig(): Promise<RunConfig | null> {
+  await loadConfigs();
+  const list = configs();
+  if (!list.length) return null;
+  const { pickOne } = await import("../ui/pickOne");
+  const picked = await pickOne<RunConfig>({
+    title: "Run Configuration",
+    items: list.map((config) => ({
+      key: config.id,
+      label: config.name,
+      detail: [config.kind, config.command, ...config.args].filter(Boolean).join(" "),
+      value: config,
+    })),
+  });
+  if (!picked) return null;
+  selectedId.set(picked.id);
+  return picked;
+}
+
 function LineView(props: { line: Line }) {
   const line = props.line;
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";

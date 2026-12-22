@@ -49,8 +49,8 @@ import { caretPosition, openDocument, openFile, setOpenDocument } from "../edito
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
-import { startSelected as startRun } from "../panels/run";
-import { startSelected as startDebug } from "../panels/debug";
+import { chooseConfig, startSelected as startRun } from "../panels/run";
+import { chooseDebugConfig, startSelected as startDebug } from "../panels/debug";
 import { startSelected as startProfile } from "../panels/profiler";
 import { inspectScope } from "../panels/inspection";
 import { locateDuplicates } from "../panels/duplicates";
@@ -387,6 +387,24 @@ export function registerTaskActions(): () => void {
       id: "run.stop",
       title: "Stop",
       run: () => stopRuns(),
+    },
+    {
+      id: "run.chooseConfig",
+      title: "Choose Run Configuration",
+      // Ctrl+Alt+R. The reference opens a picker over `run_configs`; this reuses
+      // the run panel's own list and makes the pick its selection.
+      run: async () => {
+        requireWindow("run");
+        if (!(await chooseConfig())) notify({ kind: "info", text: "No run configurations found" });
+      },
+    },
+    {
+      id: "run.chooseDebugConfig",
+      title: "Choose Debug Configuration",
+      run: async () => {
+        requireWindow("debug");
+        if (!(await chooseDebugConfig())) notify({ kind: "info", text: "No debug configurations found" });
+      },
     },
     {
       id: "analyze.inspectCode",

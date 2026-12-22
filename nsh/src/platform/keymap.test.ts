@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 62 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 60 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -43,8 +43,9 @@ test("every default binding either has an action or is a known gap", () => {
   // action registry's titles became searchable, `navigate.selectIn` and
   // `navigate.showFilePath` when the project tree could be revealed and the path
   // copied, `navigate.back` / `navigate.forward` / `navigate.lastEditLocation` when
-  // the navigation and edit histories were ported, and `navigate.recentLocations`
-  // when that history fed the picker.
+  // the navigation and edit histories were ported, `navigate.recentLocations`
+  // when that history fed the picker, and `run.chooseConfig` / `run.chooseDebugConfig`
+  // when the run and debug panels' own config lists became pickers.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
@@ -97,8 +98,6 @@ test("every default binding either has an action or is a known gap", () => {
     "refactor.move",
     "refactor.safeDelete",
     "refactor.thisMenu",
-    "run.chooseConfig",
-    "run.chooseDebugConfig",
     "run.debugContext",
     "run.editConfigs",
     "run.runContext",

@@ -318,6 +318,32 @@ export async function startSelected(): Promise<void> {
   await start();
 }
 
+/**
+ * Picks a debug configuration, as Choose Debug Configuration does in the
+ * reference. Only configurations that name a debug adapter are offered, which
+ * is the set the panel's own Select lists.
+ */
+export async function chooseDebugConfig(): Promise<RunConfig | null> {
+  failure.set("");
+  const all = await loadConfigs();
+  debugConfigs.set(all);
+  const configs = all.filter((c) => !!c.debugAdapter);
+  if (!configs.length) return null;
+  const { pickOne } = await import("../ui/pickOne");
+  const picked = await pickOne<RunConfig>({
+    title: "Debug Configuration",
+    items: configs.map((config) => ({
+      key: config.id,
+      label: config.name,
+      detail: [config.kind, config.debugAdapter].filter(Boolean).join(" "),
+      value: config,
+    })),
+  });
+  if (!picked) return null;
+  selectedConfigId.set(picked.id);
+  return picked;
+}
+
 async function start() {
   if (starting()) return;
   const root = projectRoot();
