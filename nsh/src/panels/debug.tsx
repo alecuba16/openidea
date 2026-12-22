@@ -483,11 +483,17 @@ export async function showExecutionPoint(): Promise<boolean> {
   return true;
 }
 
-/** Evaluates `expression` in the selected frame, as the Debug window's Evaluate field does. */
-export async function evaluate(expression: string) {
+/**
+ * Evaluates `expression` in the selected frame, as the Debug window's Evaluate
+ * field does. `context` is the DAP evaluation context: "watch" allows a call
+ * the selected frame cannot make under "repl" / "hover".
+ */
+export async function evaluate(expression: string, context?: string) {
   const s = activeSession();
   if (!s) throw new Error("No debug session");
-  return call(invoke<Variable>("debug_evaluate", { session: s.id, frameId: s.selectedFrame, expression }));
+  const args = { session: s.id, frameId: s.selectedFrame, expression };
+  if (!context) return call(invoke<Variable>("debug_evaluate", args));
+  return call(invoke<Variable>("debug_evaluate_in", { ...args, context }));
 }
 
 /** Resumes (or another step kind) on the session's stopped thread. */

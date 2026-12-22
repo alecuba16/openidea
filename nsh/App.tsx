@@ -14,6 +14,7 @@ import { SettingsDialog } from "./src/ui/settingsDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
+import { registerProjectActions } from "./src/actions/project";
 import { registerShellMenuActions } from "./src/actions/shell";
 import { registerTaskActions } from "./src/actions/tasks";
 import { registerEditorActions2 } from "./src/actions/editor";
@@ -41,6 +42,7 @@ async function boot() {
     registerDocumentActions();
     registerEditorActions();
     registerNavigateActions();
+    registerProjectActions();
     registerShellMenuActions();
     registerTaskActions();
     registerEditorActions2();

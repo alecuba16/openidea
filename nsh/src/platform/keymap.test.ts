@@ -7,6 +7,7 @@ import { registerEditorSurfaceActions } from "../actions/editorSurface";
 import { registerEditorActions2 } from "../actions/editor";
 import { registerEditorTabActions } from "../actions/editorTabs";
 import { registerNavigateActions } from "../actions/navigate";
+import { registerProjectActions } from "../actions/project";
 import { registerShellMenuActions } from "../actions/shell";
 import { registerTaskActions } from "../actions/tasks";
 import { registerDocumentActions, registerEditorActions } from "./actions";
@@ -21,6 +22,7 @@ test("every default binding either has an action or is a known gap", () => {
     registerDocumentActions(),
     registerEditorActions(),
     registerNavigateActions(),
+    registerProjectActions(),
     registerShellMenuActions(),
     registerTaskActions(),
     registerEditorActions2(),
@@ -71,7 +73,6 @@ test("every default binding either has an action or is a known gap", () => {
     "code.surroundWithLiveTemplate",
     "code.unwrap",
     "debug.forceStepInto",
-    "debug.quickEvaluate",
     "debug.toggleTemporaryBreakpoint",
     "editor.nextSplitter",
     "editor.prevSplitter",
@@ -87,7 +88,6 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.gotoTest",
     "navigate.methodHierarchy",
     "navigate.relatedSymbol",
-    "project.copyElement",
     "refactor.safeDelete",
     "run.debugContext",
     "run.editConfigs",

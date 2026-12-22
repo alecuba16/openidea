@@ -131,6 +131,34 @@ export function childPath(dir: string, name: string): string {
   return `${dir.replace(/\/$/, "")}/${name}`;
 }
 
+/** `Foo.kt` → `["Foo", ".kt"]`; a name with no extension keeps all of it. */
+export function splitExtension(name: string): [string, string] {
+  const i = name.lastIndexOf(".");
+  if (i <= 0) return [name, ""];
+  return [name.slice(0, i), name.slice(i)];
+}
+
+/**
+ * Finding-style non-conflicting name, as the reference's `uniqueName` picks the
+ * Copy dialog's default: `Foo.kt` → `Foo copy.kt` → `Foo copy 2.kt`, and a Java
+ * source keeps a name its type can take: `Foo.java` → `FooCopy.java`.
+ */
+export function uniqueName(name: string, taken: (candidate: string) => boolean, isDir = false): string {
+  if (!taken(name)) return name;
+  const [stem, ext] = isDir ? [name, ""] : splitExtension(name);
+  const java = ext === ".java";
+  for (let n = 1; ; n++) {
+    const suffix = n > 1 ? (java ? `${n}` : ` ${n}`) : "";
+    const candidate = java ? `${stem}Copy${suffix}${ext}` : `${stem} copy${suffix}${ext}`;
+    if (!taken(candidate)) return candidate;
+  }
+}
+
+/** The tree's selected row, for the actions that act on the selection. */
+export function selectedPath(): string | null {
+  return selected();
+}
+
 /**
  * The directories above `path` inside `root`, outermost first; `null` when
  * `path` is outside the root. The root itself is never in the list.
@@ -211,6 +239,33 @@ async function renameEntry(entry: FileEntry) {
   } catch (e) {
     notify({ kind: "error", text: message(e) });
   }
+}
+
+/**
+ * Copies `path` into its own folder under a name the user picks, the reference's
+ * Copy dialog reduced to the name field: no destination picker and no "Open copy
+ * in editor" box, so the copy always lands beside the original.
+ */
+export async function copyEntry(path: string): Promise<string | null> {
+  const parent = path.split("/").slice(0, -1).join("/") || "/";
+  const own = path.split("/").pop() ?? path;
+  const siblings = new Set((children()[parent] ?? []).map((e) => e.name));
+  const name = await askName(
+    "Copy",
+    "new name",
+    uniqueName(own, (candidate) => siblings.has(candidate)),
+  );
+  if (!name || name === own) return null;
+  const to = childPath(parent, name);
+  try {
+    await call(invoke("fs_copy", { from: path, to }));
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+    return null;
+  }
+  reload(parent);
+  await revealInTree(to);
+  return to;
 }
 
 /** Asks the confirmation the reference's dialog asks, then deletes (trash when there is one). */

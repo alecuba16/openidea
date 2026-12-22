@@ -11,6 +11,7 @@ test("registers the remaining debug menu actions", () => {
     "debug.smartStepInto",
     "debug.resetFrame",
     "debug.evaluate",
+    "debug.quickEvaluate",
     "debug.attachToProcess",
     "debug.showExecutionPoint",
     "debug.viewBreakpoints",
@@ -20,7 +21,6 @@ test("registers the remaining debug menu actions", () => {
   for (const id of registered) expect(getAction(id)?.id).toBe(id);
   // The ids with no real surface stay unregistered rather than stubbed.
   const unregistered = [
-    "debug.quickEvaluate",
     "debug.forceStepInto",
     "debug.toggleTemporaryBreakpoint",
     "debug.toggleFieldWatchpoint",

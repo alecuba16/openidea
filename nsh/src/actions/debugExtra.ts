@@ -11,8 +11,7 @@
  * (`currentSession`) rather than a second session table of this module's own.
  *
  * Left unregistered, because nothing real can run them here:
- * `debug.quickEvaluate` (evaluates the selection, and the shell's editor
- * surface does not hand an action the selected text), `debug.forceStepInto`
+ * `debug.forceStepInto`
  * (no host command; the desktop maps it to a plain step into),
  * `debug.toggleTemporaryBreakpoint` (the wire's Breakpoint carries no
  * temporary flag, so it could not be honoured), `debug.toggleFieldWatchpoint`
@@ -25,7 +24,8 @@ import { pickOne } from "../ui/pickOne";
 import { AlertDialog } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { caretLine, openDocument } from "../editor/EditorArea";
+import { caretLine, caretPosition, editorRef, openDocument } from "../editor/EditorArea";
+import { expressionAt } from "../editor/expressionAt";
 import { currentSession, evaluate, showExecutionPoint, startSelected as startDebugSession } from "../panels/debug";
 import { projectRoot } from "../panels/project";
 import { active, shown } from "../workbench/Workbench";
@@ -60,6 +60,17 @@ async function askText(title: string, placeholder: string): Promise<string | nul
   if (result.action !== "ok") return null;
   const text = result.value?.trim() ?? "";
   return text || null;
+}
+
+/** The selection, else the expression at the caret, as Quick Evaluate seeds it. */
+async function quickEvaluateSeed(): Promise<string> {
+  const ref = editorRef();
+  if (!ref) return "";
+  const selected = (await ref.selectedText()).trim();
+  if (selected) return selected;
+  const pos = await caretPosition();
+  const line = (await ref.value()).split("\n")[pos.line] ?? "";
+  return expressionAt(line, pos.col, true)?.text ?? "";
 }
 
 /** Why an action did nothing, said rather than swallowed. */
@@ -288,6 +299,18 @@ const actions: Action[] = [
       const expression = await askText("Evaluate Expression", "expression");
       if (!expression) return;
       const result = await evaluate(expression);
+      notify({ kind: "info", text: result.value, timeoutMs: 8000 });
+    },
+  },
+  {
+    id: "debug.quickEvaluate",
+    title: "Quick Evaluate Expression",
+    run: async () => {
+      if (noPausedSession()) return;
+      const expression = await quickEvaluateSeed();
+      if (!expression) return void notify({ kind: "info", text: "Nothing to evaluate at the caret" });
+      // "watch" allows the call the caret names; the reference evaluates the same way.
+      const result = await evaluate(expression, "watch");
       notify({ kind: "info", text: result.value, timeoutMs: 8000 });
     },
   },
