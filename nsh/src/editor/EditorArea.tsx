@@ -17,6 +17,7 @@ import { Image, token } from "nsh";
 import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
 import { setCaret } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
+import { definitionSnippet } from "./definitionPeek";
 import {
   completions,
   definitionTarget,
@@ -288,12 +289,7 @@ export async function showQuickDefinitionAtCaret(): Promise<boolean> {
   } catch {
     return false;
   }
-  const lines = text.split("\n");
-  // The definition's own line, with the lines around it as the reference's
-  // peek shows a few; a range larger than that is cut to its first lines.
-  const start = Math.max(target.range.start.line - 2, 0);
-  const end = Math.min(Math.max(target.range.end.line + 2, start + 6), lines.length - 1);
-  const snippet = lines.slice(start, end + 1).join("\n");
+  const snippet = definitionSnippet(text, target.range.start.line, target.range.end.line);
   if (!snippet.trim()) return false;
   const fenced = doc.language ? `\`\`\`${doc.language}\n${snippet}\n\`\`\`` : `\`${snippet}\``;
   hover.set({ text: fenced, diagnostics: [], bounds: box.pageBounds });
