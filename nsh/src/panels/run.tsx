@@ -8,10 +8,11 @@
  * resets the buttons.
  *
  * Not ported yet, deliberately rather than faked: stdin input, PTY
- * configurations rendered as a terminal, env editing, rerun, multiple
- * sessions with tabs, and build output routing. `run_stdin` exists on the
- * backend but this console has no input line, so a program that waits on
- * stdin shows its prompt and nothing more until stopped.
+ * configurations rendered as a terminal, rerun, multiple sessions with tabs,
+ * and build output routing. `run_stdin` exists on the backend but this console
+ * has no input line, so a program that waits on stdin shows its prompt and
+ * nothing more until stopped. Configurations themselves are edited in
+ * `RunConfigDialog` (the header's Edit button), not here.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select } from "nsh/base";

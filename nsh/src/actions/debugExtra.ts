@@ -13,8 +13,7 @@
  * Left unregistered, because nothing real can run them here:
  * `debug.forceStepInto`
  * (no host command; the desktop maps it to a plain step into),
- * `debug.toggleTemporaryBreakpoint` (the wire's Breakpoint carries no
- * temporary flag, so it could not be honoured), `debug.toggleFieldWatchpoint`
+ * `debug.toggleFieldWatchpoint`
  * (needs the frame's variable to watch, which this shell cannot pick),
  * `run.updateApplication` (HotSwap of a running JVM app through the run
  * window), and the macro.* ids (no macro recorder).

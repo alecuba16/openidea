@@ -10,19 +10,21 @@
  * requests the server exposes as commands of their own) are registered there.
  *
  * Left unregistered, because the panel has no surface for them:
- * `debug.quickEvaluate` (evaluates the selection, which the shell's editor
- * surface does not hand an action), `debug.forceStepInto` (no host command;
- * the desktop maps it to a plain step into), `debug.showExecutionPoint` and
- * `debug.toggleTemporaryBreakpoint` / `debug.toggleFieldWatchpoint` (the wire
- * carries no temporary flag, and the frame variable to watch cannot be picked
- * here), and on the Run side `run.chooseConfig` / `run.chooseDebugConfig` /
- * `run.editConfigs` (configuration picker and editor dialogs), `run.runContext`
- * / `run.debugContext` (per-file context configurations), `run.updateApplication`
- * (HotSwap).
+ * `debug.forceStepInto` (no host command; the desktop maps it to a plain step
+ * into), `debug.toggleFieldWatchpoint` (the frame variable to watch cannot be
+ * picked here), and on the Run side `run.runContext` / `run.debugContext`
+ * (per-file context configurations the editor service derives) and
+ * `run.updateApplication` (HotSwap).
  */
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
-import { currentSession, pause, step, toggleBreakpointAtCaret } from "../panels/debug";
+import {
+  currentSession,
+  pause,
+  step,
+  toggleBreakpointAtCaret,
+  toggleTemporaryBreakpointAtCaret,
+} from "../panels/debug";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 
@@ -87,6 +89,14 @@ const actions: Action[] = [
     title: "Toggle Line Breakpoint",
     run: async () => {
       await toggleBreakpointAtCaret();
+      showWindow("debug");
+    },
+  },
+  {
+    id: "debug.toggleTemporaryBreakpoint",
+    title: "Toggle Temporary Line Breakpoint",
+    run: async () => {
+      await toggleTemporaryBreakpointAtCaret();
       showWindow("debug");
     },
   },

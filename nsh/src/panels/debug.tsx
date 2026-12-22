@@ -12,17 +12,28 @@
  *
  * Not ported yet, deliberately rather than faked: editor breakpoint gutter
  * marks and their condition/logpoint editing (no editor integration here;
- * the list only toggles and shows states), watches, expression evaluation
- * input for non-attached adapters, memory/disassembly/streams/exception
- * filter panes, session tab pinning and rerun, child-session re-parenting
- * beyond display, and ANSI styling of console output (plain text only).
+ * the breakpoint list toggles at the caret's line and shows states), watches,
+ * expression evaluation input for non-attached adapters,
+ * memory/disassembly/streams/exception filter panes, session tab pinning and
+ * rerun, child-session re-parenting beyond display, and ANSI styling of
+ * console output (plain text only). Breakpoints live in this window's store for
+ * the session, not in localStorage, so a restart starts with none.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
-import { openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
+import {
+  breakpointsOf,
+  consumeTemporary,
+  toBackend,
+  toggleAt,
+  toggleTemporaryAt,
+  type BreakpointEntry,
+  type BreakpointMap,
+} from "./breakpoints";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -111,8 +122,20 @@ const selectedFrameVars = signal<readonly Variable[]>([]);
 const starting = signal(false);
 const debugConfigs = signal<readonly RunConfig[]>([]);
 const selectedConfigId = signal<string | null>(null);
-/** Breakpoint list of the open document: line, enabled, last verification state. */
-const breakpoints = signal<readonly { line: number; enabled: boolean; state: BreakpointState | null }[]>([]);
+/** Breakpoints of the open project: the store's per-file lists and their last verification states. */
+const breakpoints = signal<BreakpointMap>({});
+const breakpointStates = signal<Readonly<Record<string, BreakpointState[]>>>({});
+
+/** The open document's own breakpoints, with the state the server last reported. */
+const openBreakpoints = computed(() => {
+  const doc = openDocument();
+  if (!doc) return [];
+  const states = breakpointStates()[doc.path] ?? [];
+  return breakpointsOf(breakpoints(), doc.path).map((b) => ({
+    ...b,
+    state: states.find((st) => st.line === b.line) ?? null,
+  }));
+});
 
 let nextKey = 1;
 const MAX_CONSOLE_LINES = 2000;
@@ -412,7 +435,7 @@ async function loadThreads(id: number) {
   }
 }
 
-async function loadFrames(id: number, threadId: number) {
+async function loadFrames(id: number, threadId: number, stopReason?: string) {
   let frames: Frame[] = [];
   try {
     frames = await call(invoke<Frame[]>("debug_stack_trace", { session: id, threadId }));
@@ -421,6 +444,9 @@ async function loadFrames(id: number, threadId: number) {
   }
   setSession(id, { frames });
   const top = frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
+  // A breakpoint stop spends a temporary breakpoint on the frame it hit; a
+  // step or pause landing there does not, as the reference's consumeTemporary.
+  if (top && (!stopReason || stopReason === "breakpoint")) void consumeTemporaryAtStop(frames);
   if (top) selectFrame(id, top.id);
 }
 
@@ -513,45 +539,56 @@ async function resumeAction(kind: "resume" | "over" | "into" | "out") {
   }
 }
 
-/** Toggle at the caret of the open document, mirroring the desktop's flush through `debug_set_breakpoints`. */
+/**
+ * Pushes one file's list to the backend and records its verification states.
+ * `debug_set_breakpoints` replaces the file's list, so the whole file goes each
+ * time, as the desktop flushes a window's list.
+ */
+async function syncFile(path: string, list: readonly BreakpointEntry[]) {
+  try {
+    const states = await call(
+      invoke<BreakpointState[]>("debug_set_breakpoints", { path, breakpoints: list.map(toBackend) }),
+    );
+    breakpointStates.update((all) => ({ ...all, [path]: states }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Applies `next` to the store and syncs the file it changed. */
+async function writeBreakpoints(next: BreakpointMap, path: string) {
+  breakpoints.set(next);
+  await syncFile(path, breakpointsOf(next, path));
+}
+
+/** Toggle a plain breakpoint on the caret's line of the open document. */
 async function toggleBreakpoint() {
+  await setBreakpointAtCaret((map, path, line) => toggleAt(map, path, line));
+}
+
+/** Toggle a temporary breakpoint on the caret's line, as Toggle Temporary Breakpoint does. */
+export async function toggleTemporaryBreakpointAtCaret() {
+  await setBreakpointAtCaret((map, path, line) => toggleTemporaryAt(map, path, line));
+}
+
+/** The shared body of both toggles: the open document's caret line, then the store. */
+async function setBreakpointAtCaret(toggle: (map: BreakpointMap, path: string, line: number) => BreakpointMap) {
   const doc = openDocument();
   if (!doc) {
     failure.set("No file is open, so there is no line to break on");
     return;
   }
-  // The editor's caret is not reachable from a panel; the first non-empty line
-  // stands in for the gutter click.
-  const lines = doc.text.split("\n");
-  const line = lines.findIndex((l) => l.trim());
-  const list = [...breakpoints()];
-  const at = list.findIndex((b) => b.line === line);
-  if (at >= 0) list.splice(at, 1);
-  else list.push({ line, enabled: true, state: null });
-  list.sort((a, b) => a.line - b.line);
-  breakpoints.set(list);
-  try {
-    const states = await call(
-      invoke<BreakpointState[]>("debug_set_breakpoints", {
-        path: doc.path,
-        breakpoints: list.map((b) => ({
-          line: b.line,
-          condition: null,
-          hitCondition: null,
-          logMessage: null,
-          enabled: b.enabled,
-        })),
-      }),
-    );
-    breakpoints.set(
-      list.map((b) => {
-        const state = states.find((st) => st.line === b.line) ?? null;
-        return { ...b, state };
-      }),
-    );
-  } catch (e) {
-    failure.set(e instanceof Error ? e.message : String(e));
-  }
+  const line = (await caretPosition()).line;
+  await writeBreakpoints(toggle(breakpoints(), doc.path, line), doc.path);
+}
+
+/** A suspend hit the top frame: a temporary breakpoint there is spent, as IDEA's is. */
+async function consumeTemporaryAtStop(frames: readonly Frame[]) {
+  const top = frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
+  if (!top?.path) return;
+  const { map, consumed } = consumeTemporary(breakpoints(), top.path, top.line);
+  if (!consumed) return;
+  await writeBreakpoints(map, top.path);
 }
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
@@ -759,7 +796,7 @@ function BreakpointList() {
         <Text class="text-[11px] font-medium text-fg">Breakpoints</Text>
       </View>
       <List
-        each={breakpoints()}
+        each={openBreakpoints()}
         keyExtractor={(b) => `b:${b.line}`}
         estimatedItemSize={metrics.row}
         style={{ height: 4 * metrics.row }}
@@ -772,6 +809,9 @@ function BreakpointList() {
             <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
               {`:${b().line + 1}`}
             </Text>
+            <If when={b().temporary}>
+              <Text class="text-[11px] text-fg-secondary">temporary</Text>
+            </If>
             <If when={!!b().state} else={<Text class="text-[11px] text-fg-secondary">not verified yet</Text>}>
               <Text class={`text-[11px] ${b().state!.verified ? "text-fg-secondary" : "text-destructive"}`}>
                 {b().state!.message ?? (b().state!.verified ? "verified" : "unverified")}
@@ -857,7 +897,7 @@ function DebugPanel() {
           });
           active.set(e.session);
           void loadThreads(e.session);
-          void loadFrames(e.session, payload.threadId);
+          void loadFrames(e.session, payload.threadId, payload.reason);
           break;
         case "continued":
           setSession(e.session, { status: "running", frames: [], selectedFrame: null, stoppedThread: null });
