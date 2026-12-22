@@ -349,8 +349,10 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    `find_files_named`; the reference's provider registry for component files, Python stubs and
    framework counterparts is not ported) and `run.editConfigs` (the Run window's Edit button and
    the Configurations editor: name, kind, command, arguments, working directory and environment
-   over `run_save_configs`; the reference's dialog also has folders, templates, per-type fields
-   and `.vscode/launch.json` import) and `debug.toggleTemporaryBreakpoint` (the project's
+   over `run_save_configs`; only user configurations are written, an edited detected one becomes
+   a user override, and removed detections are suppressed; the reference's dialog also has
+   folders, templates, per-type fields and `.vscode/launch.json` import) and
+   `debug.toggleTemporaryBreakpoint` (the project's
    breakpoints are a per-file map with a `temporary` flag, toggled at the editor's caret line, and
    a breakpoint stop spends the temporary one that the top frame hit; the reference also keeps
    the list in localStorage across a restart, which this port does not). Still unbound: Cmd+G
