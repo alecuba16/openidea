@@ -33,6 +33,7 @@ test("registers the task-family menu actions", () => {
     "code.unfoldAll",
     "code.foldToggle",
     "code.foldSelection",
+    "code.optimizeImports",
     "code.collapseBlock",
     "code.completion",
     "code.extendSelection",
@@ -59,7 +60,6 @@ test("registers the task-family menu actions", () => {
     "code.insertLiveTemplate",
     "code.quickDocumentation",
     "code.rearrange",
-    "code.optimizeImports",
     "db.newDataSource",
     "deployment.configure",
   ];

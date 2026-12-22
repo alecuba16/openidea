@@ -34,9 +34,7 @@
  * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
  * are not exposed by the native editor), `code.rearrange` (the
  * `REARRANGE_LANGUAGES` reordering, which no ported server runs),
- * `code.unwrap` (unwrap actions), `code.optimizeImports` (`source.removeUnusedImports`
- * + `source.organizeImports` through a code-actions dialog; see `cleanup`
- * below), `db.newDataSource` / `db.openConsole` (properties dialog and query
+ * `code.unwrap` (unwrap actions), `db.newDataSource` / `db.openConsole` (properties dialog and query
  * console inputs), and the `deployment.*` entries that need the Deployment
  * dialog or a mapping editor, plus `compareWith` / `syncWith` (a two-phase
  * comparison against a server this shell cannot show).
@@ -438,6 +436,23 @@ export function registerTaskActions(): () => void {
       id: "code.reformat",
       title: "Reformat Code",
       run: () => reformat(),
+    },
+    {
+      id: "code.optimizeImports",
+      title: "Optimize Imports",
+      run: async () => {
+        if (!openDocument()) {
+          notify({ kind: "info", text: "No file is open" });
+          return;
+        }
+        // The reference runs `source.organizeImports` (removing unused imports
+        // where the server offers it); the fix-all kind is the backup, since
+        // some servers publish the cleanup only in that group.
+        const organized = await applyKind("source.organizeImports");
+        const applied = organized || (await applyKind("source.fixAll"));
+        if (applied) await refreshDocument();
+        else notify({ kind: "info", text: "No import cleanup offered for this file" });
+      },
     },
     {
       id: "code.commentLine",

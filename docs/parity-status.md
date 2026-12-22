@@ -30,7 +30,7 @@ Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("..
 ids that resolve to one of them. The reference action-id count moved from 2869 to 2821 because the
 reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
 changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
-72 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
+70 of 166 bound ids, and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -198,7 +198,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 72 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 70 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -247,7 +247,7 @@ migrated" is **no**, and it cannot be: 46.2k LOC of `nsh/src` against 614k in th
 | Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
 | Menu items                                      | 360 distinct action ids                     | 163 resolve at runtime                                  | **45%**                                     |
 | Reference action ids                            | 2854 namespaced ids                         | 176 declared                                            | **6.2%**                                    |
-| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 94 answer, 72 dead                | **24% of the reference's bound ids answer** |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 96 answer, 70 dead                | **25% of the reference's bound ids answer** |
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
@@ -286,9 +286,12 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
 8. **Status bar is 5 items of 23**: no run config, memory indicator, LSP status, interpreter,
    recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
-9. **`code.completion` on Ctrl+Space is a dead key** even though typing completion works
-   (`nsh/src/platform/keymap.ts:61`, dead set `nsh/src/platform/keymap.test.ts:38-115`), and
-   Cmd+L (Go to Line), Cmd+G, Shift+Enter, Ctrl+Shift+J are unbound.
+9. **70 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
+   extract family, `code.generate` / `code.surroundWith` / `code.insertLiveTemplate`, the
+   split/window ids, and the configuration pickers. Closed since this list was written:
+   `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
+   `navigate.gotoLine` (Cmd+L), `navigate.findAction` (Cmd+Shift+A) and `code.optimizeImports`
+   (Ctrl+Alt+O) now answer. Still unbound: Cmd+G (find next), Shift+Enter, Ctrl+Shift+J.
 10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
     have no editor kind (0 of 41), and every list-valued settings page is read-only
     (`nsh/src/ui/settingsDialog.tsx:14-17`).

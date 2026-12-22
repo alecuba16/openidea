@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { getAction } from "../platform/actions";
+import { getAction, registeredActions } from "../platform/actions";
 import { parseLineCol, registerNavigateActions } from "./navigate";
 
 // The reference's `parseLineCol` (`src/editor/core/view/GotoLineDialog.tsx`):
@@ -17,4 +17,15 @@ test("registers navigate.gotoLine", () => {
   expect(getAction("navigate.gotoLine")?.id).toBe("navigate.gotoLine");
   undo();
   expect(getAction("navigate.gotoLine")).toBeUndefined();
+});
+
+test("Find Action lists the registered actions that carry a title", () => {
+  const undo = registerNavigateActions();
+  expect(getAction("navigate.findAction")?.title).toBe("Find Action");
+  const titled = registeredActions().filter((a) => a.title);
+  expect(titled.length).toBeGreaterThan(0);
+  // Every row the picker draws carries the id it would run.
+  for (const action of titled) expect(getAction(action.id)?.id).toBe(action.id);
+  undo();
+  expect(getAction("navigate.findAction")).toBeUndefined();
 });

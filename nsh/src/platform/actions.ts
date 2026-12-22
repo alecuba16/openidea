@@ -38,6 +38,11 @@ export function getAction(id: string): Action | undefined {
   return actions.get(id);
 }
 
+/** Every registered action, in registration order, for the Find Action picker. */
+export function registeredActions(): Action[] {
+  return [...actions.values()];
+}
+
 export const runningActions = running;
 
 /** Runs an action by id; an unknown id is reported, never swallowed. */

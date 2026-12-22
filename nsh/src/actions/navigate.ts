@@ -5,16 +5,17 @@
  * panel that already does the work, or stays unregistered rather than
  * pretending.
  *
- * The pickers the reference opens as overlays (Search Everywhere, Find Action,
+ * The pickers the reference opens as overlays (Search Everywhere,
  * Recent Locations), Replace in Files, structural search, type and method
  * hierarchies and the macro recorder have no nsh surface yet, so their ids are
  * left unregistered; the menu keeps warning about them until they are ported,
  * which is honest about what the app can do. Go to File / Class / Symbol are
  * registered below: they ask for the fragment, then the list picker shows the
  * index's own ranking. Go to Line:Column asks for `line[:column]` and moves the
- * caret there, as the reference's own dialog does.
+ * caret there, as the reference's own dialog does, and Find Action searches the
+ * action registry's own titles.
  */
-import { registerActions, type Action } from "../platform/actions";
+import { registerActions, registeredActions, runAction, type Action } from "../platform/actions";
 import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
@@ -212,6 +213,24 @@ const actions: Action[] = [
     id: "navigate.gotoSymbol",
     title: "Go to Symbol",
     run: () => void pickSymbol("Go to Symbol", "all"),
+  },
+  {
+    id: "navigate.findAction",
+    title: "Find Action",
+    // ⇧⌘A. The reference searches every registered action by title; this port's
+    // registry holds its own titles, so the picker narrows locally over them.
+    run: async () => {
+      const rows = registeredActions()
+        .filter((a) => a.title)
+        .map((a) => ({ key: a.id, label: a.title ?? a.id, detail: a.id, value: a.id }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      const picked = await pickOne<string>({
+        title: "Find Action",
+        items: rows,
+        empty: "No matching action",
+      });
+      if (picked) await runAction(picked);
+    },
   },
   {
     id: "navigate.gotoLine",
