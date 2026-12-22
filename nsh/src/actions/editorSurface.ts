@@ -1,7 +1,8 @@
 /**
  * Editor keys the port answers with a surface of its own, where the reference's
  * key had nothing behind it before: quick documentation at the caret, the
- * server's context actions, and the editor's zoom.
+ * server's context actions and the two narrower member menus, and the editor's
+ * zoom.
  *
  * Only what is on a real wire is here. The reference's `code.quickDefinition`
  * (a peek popup), the refactor dialogs and the selection-expansion family stay
@@ -45,6 +46,86 @@ type CodeAction = {
   kind: string | null;
   disabledReason: string | null;
   isPreferred: boolean;
+  /** The server's own payload, where java-analyzer names its `implement_methods` assist. */
+  data?: unknown;
+};
+
+/**
+ * Runs the server's code actions for `range`, keeping the ones `keep` accepts and
+ * showing the rest as a picker. Shared by Show Context Actions and the two
+ * narrower menus, as the reference's `runKindAction` narrows the same list.
+ */
+async function runCodeActions(
+  range: { start: { line: number; col: number }; end: { line: number; col: number } },
+  keep: (action: CodeAction) => boolean,
+  title: string,
+  none: string,
+) {
+  const doc = openDocument();
+  if (!doc) return void notify({ kind: "info", text: "No file is open" });
+  // `only` is a Rust Vec<String>: a null argument fails deserialisation
+  // ("expected a sequence"), so the empty list means every kind.
+  const actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [] }));
+  const usable = actions.filter((a) => !a.disabledReason && keep(a));
+  if (!usable.length) return void notify({ kind: "info", text: none });
+  const picked = await pickOne<CodeAction>({
+    title,
+    items: usable.map((a) => ({
+      key: a.title,
+      label: a.title,
+      detail: a.kind ?? undefined,
+      value: a,
+    })),
+  });
+  if (!picked) return;
+  await call(invoke("lsp_apply_code_action", { doc: doc.id, action: picked })).catch(() =>
+    notify({ kind: "error", text: "The server could not apply that action" }),
+  );
+  // The server edited the backend buffer, so the editor has to re-read it.
+  const fresh = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  const { backendTextUpdated } = await import("../editor/EditorArea");
+  setOpenDocument({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
+  backendTextUpdated(fresh.text);
+}
+
+/** The reference's `IMPLEMENT_TITLE`: servers word the same assist differently. */
+export const IMPLEMENT_TITLE =
+  /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
+/** The reference's `OVERRIDE_TITLE`. */
+export const OVERRIDE_TITLE = /\boverride\b/i;
+
+/** java-analyzer's localized assist names itself in `data.id`. */
+export function hasImplementMethodsId(action: { data?: unknown }): boolean {
+  const data = action.data;
+  return typeof data === "object" && data !== null && (data as { id?: unknown }).id === "implement_methods";
+}
+
+const implementMethods: Action = {
+  id: "code.implementMethods",
+  title: "Implement Methods…",
+  run: async () => {
+    const pos = await caretPosition();
+    await runCodeActions(
+      { start: pos, end: pos },
+      (a) => hasImplementMethodsId(a) || IMPLEMENT_TITLE.test(a.title),
+      "Implement Members",
+      "Nothing to implement",
+    );
+  },
+};
+
+const overrideMethods: Action = {
+  id: "code.overrideMethods",
+  title: "Override Methods…",
+  run: async () => {
+    const pos = await caretPosition();
+    await runCodeActions(
+      { start: pos, end: pos },
+      (a) => OVERRIDE_TITLE.test(a.title),
+      "Override Members",
+      "Nothing to override",
+    );
+  },
 };
 
 /**
@@ -57,33 +138,8 @@ const showIntentions: Action = {
   id: "code.showIntentions",
   title: "Show Context Actions",
   run: async () => {
-    const doc = openDocument();
-    if (!doc) return void notify({ kind: "info", text: "No file is open" });
     const pos = await caretPosition();
-    const range = { start: pos, end: pos };
-    // `only` is a Rust Vec<String>: a null argument fails deserialisation
-    // ("expected a sequence"), so the empty list means every kind.
-    const actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [] }));
-    const usable = actions.filter((a) => !a.disabledReason);
-    if (!usable.length) return void notify({ kind: "info", text: "No actions here" });
-    const picked = await pickOne<CodeAction>({
-      title: "Context Actions",
-      items: usable.map((a) => ({
-        key: a.title,
-        label: a.title,
-        detail: a.kind ?? undefined,
-        value: a,
-      })),
-    });
-    if (!picked) return;
-    await call(invoke("lsp_apply_code_action", { doc: doc.id, action: picked })).catch(() =>
-      notify({ kind: "error", text: "The server could not apply that action" }),
-    );
-    // The server edited the backend buffer, so the editor has to re-read it.
-    const fresh = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
-    const { backendTextUpdated } = await import("../editor/EditorArea");
-    setOpenDocument({ ...doc, text: fresh.text, version: fresh.version, dirty: true });
-    backendTextUpdated(fresh.text);
+    await runCodeActions({ start: pos, end: pos }, () => true, "Context Actions", "No actions here");
   },
 };
 
@@ -128,6 +184,8 @@ function stepDiagnostic(dir: 1 | -1): Action["run"] {
 const actions: Action[] = [
   quickDocumentation,
   showIntentions,
+  implementMethods,
+  overrideMethods,
   parameterInfo,
   { id: "view.zoomIn", title: "Zoom In", run: zoomIn },
   { id: "view.zoomOut", title: "Zoom Out", run: zoomOut },

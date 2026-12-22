@@ -24,9 +24,9 @@
  * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.cyclicExpandWord(Backward)`, `code.pasteFromHistory`
  * / `code.pasteAsPlainText` (clipboard history / plain paste beyond the
- * native paste), `code.generate` / `code.implementMethods` /
- * `code.overrideMethods` (the code-actions menu narrowed by kind, a dialog
- * surface), `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
+ * native paste), `code.generate` (the code-actions menu narrowed by kind;
+ * `code.implementMethods` and `code.overrideMethods` are in `editorSurface.ts`),
+ * `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
  * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
  * `code.parameterInfo` / `code.showIntentions` /
  * `code.expressionTypeInfo` / `code.quickDefinition` / `code.quickDocumentation`

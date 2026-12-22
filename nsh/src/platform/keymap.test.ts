@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 57 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 55 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -48,18 +48,17 @@ test("every default binding either has an action or is a known gap", () => {
   // when the run and debug panels' own config lists became pickers,
   // `code.showErrorDescription` when the editor's diagnostics reached the caret's
   // problems, `debug.showExecutionPoint` when the Debug window could open the
-  // stopped frame's source, and `db.openConsole` when the Database window's SQL
-  // field could take the focus.
+  // stopped frame's source, `db.openConsole` when the Database window's SQL
+  // field could take the focus, and `code.implementMethods` / `code.overrideMethods`
+  // when the server's code actions could be narrowed to those two families.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
     "code.expressionTypeInfo",
     "code.generate",
-    "code.implementMethods",
     "code.insertLiveTemplate",
     "code.moveElementLeft",
     "code.moveElementRight",
-    "code.overrideMethods",
     "code.pasteAsPlainText",
     "code.pasteFromHistory",
     "code.quickDefinition",
