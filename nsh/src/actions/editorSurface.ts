@@ -10,12 +10,14 @@
  * `keymap.test.ts`: nsh has no popup that peeks a definition in place, and the
  * refactor pickers work off code actions the server answers.
  */
+import { Clipboard } from "nsh";
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
 import { call, invoke } from "../platform/ipc";
 import {
   caretPosition,
   caretLine,
+  editorRef,
   closeSignatureHelp,
   openDocument,
   revealLine,
@@ -198,6 +200,25 @@ const showIntentions: Action = {
 };
 
 /**
+ * Paste as Plain Text: the clipboard's text as it is, without the platform's
+ * rich paste. The native editor's `insert` types it at the caret, which is the
+ * plain-paste path this port has.
+ */
+const pasteAsPlainText: Action = {
+  id: "code.pasteAsPlainText",
+  title: "Paste as Plain Text",
+  run: async () => {
+    const doc = openDocument();
+    const ref = editorRef();
+    if (!doc || !ref) return void notify({ kind: "info", text: "No file is open" });
+    if (doc.readOnly) return void notify({ kind: "info", text: "The file is read-only" });
+    const text = await Clipboard.readText();
+    if (!text) return void notify({ kind: "info", text: "The clipboard holds no text" });
+    ref.insert(text);
+  },
+};
+
+/**
  * The reference's `code.parameterInfo`: the signature of the call the caret is
  * in, in a small popup under the caret that follows it inside the call and
  * closes on Escape or a move out of any call. A second press closes it, as the
@@ -240,6 +261,7 @@ const actions: Action[] = [
   showIntentions,
   implementMethods,
   overrideMethods,
+  pasteAsPlainText,
   refactorThis,
   ...REFACTORINGS.map((r) => refactorAction(r.id)),
   parameterInfo,

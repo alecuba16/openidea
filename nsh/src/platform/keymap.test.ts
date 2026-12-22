@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 44 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 43 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -54,7 +54,8 @@ test("every default binding either has an action or is a known gap", () => {
   // the refactor family (`refactor.thisMenu`, extract/inline/move/changeSignature)
   // when the refactor catalog mapped server actions onto IDEA's refactorings, and
   // `navigate.nextMethod` / `navigate.previousMethod` when the document outline
-  // could be walked.
+  // could be walked, and `code.pasteAsPlainText` when the native editor's insert
+  // gave the plain-paste path.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
@@ -63,7 +64,6 @@ test("every default binding either has an action or is a known gap", () => {
     "code.insertLiveTemplate",
     "code.moveElementLeft",
     "code.moveElementRight",
-    "code.pasteAsPlainText",
     "code.pasteFromHistory",
     "code.quickDefinition",
     "code.smartTypeCompletion",

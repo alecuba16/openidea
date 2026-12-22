@@ -23,8 +23,8 @@
  * `code.moveElementLeft/Right` (syntax-tree moves; `code.moveStatementUp/Down`
  * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.cyclicExpandWord(Backward)`, `code.pasteFromHistory`
- * / `code.pasteAsPlainText` (clipboard history / plain paste beyond the
- * native paste), `code.generate` (the code-actions menu narrowed by kind;
+ * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`),
+ * `code.generate` (the code-actions menu narrowed by kind;
  * `code.implementMethods` and `code.overrideMethods` are in `editorSurface.ts`),
  * `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
  * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
