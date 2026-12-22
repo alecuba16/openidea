@@ -50,7 +50,7 @@ import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
-import { chooseConfig, reloadConfigs, selectedConfig, startSelected as startRun } from "../panels/run";
+import { chooseConfig, selectedConfig, startSelected as startRun } from "../panels/run";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
 import { chooseDebugConfig, startSelected as startDebug } from "../panels/debug";
 import { startSelected as startProfile } from "../panels/profiler";
@@ -397,9 +397,8 @@ export function registerTaskActions(): () => void {
       // run panel's selection when there is no argument.
       run: async (ctx) => {
         requireWindow("run");
-        await reloadConfigs();
         const id = typeof ctx.arg === "string" ? ctx.arg : selectedConfig()?.id;
-        openRunConfigEditor(id);
+        await openRunConfigEditor(id);
       },
     },
     {

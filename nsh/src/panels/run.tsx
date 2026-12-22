@@ -119,7 +119,7 @@ async function stop() {
 /** Opens the configurations editor on the panel's selection, as Edit does. */
 async function editConfigs() {
   const { openRunConfigEditor } = await import("../ui/runConfigDialog");
-  openRunConfigEditor(selectedId() ?? undefined);
+  await openRunConfigEditor(selectedId() ?? undefined);
 }
 
 /** The menu's Run entry point: the selected configuration, as the panel's Run button. */

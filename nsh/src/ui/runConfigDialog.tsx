@@ -30,12 +30,18 @@ const saving = signal(false);
 
 const selected = computed(() => draft().find((c) => c.id === selectedId()) ?? null);
 
-/** Opens the editor on a configuration by id, or on the list's first one. */
-export function openRunConfigEditor(id?: string) {
-  draft.set([...runConfigs()]);
-  selectedId.set(id ?? runConfigs()[0]?.id ?? null);
+/** Selects a row, dropping the typed arguments and environment of the last one. */
+function select(id: string | null) {
+  selectedId.set(id);
   argsDraft.set(null);
   envDraft.set(null);
+}
+
+/** Opens the editor on a configuration by id, or on the list's first one. */
+export async function openRunConfigEditor(id?: string) {
+  await reloadConfigs();
+  draft.set([...runConfigs()]);
+  select(id ?? runConfigs()[0]?.id ?? null);
   failure.set("");
   open.set(true);
 }
@@ -82,7 +88,7 @@ export function RunConfigDialog() {
       list.map((c) => c.id),
     );
     draft.set([...list, created as RunConfig]);
-    selectedId.set(created.id);
+    select(created.id);
   };
   const duplicate = () => {
     const current = selected();
@@ -100,14 +106,14 @@ export function RunConfigDialog() {
       detected: false,
     } as RunConfig;
     draft.set([...list, copy]);
-    selectedId.set(copy.id);
+    select(copy.id);
   };
   const remove = () => {
     const current = selected();
     if (!current) return;
     const list = draft().filter((c) => c.id !== current.id);
     draft.set(list);
-    selectedId.set(list[0]?.id ?? null);
+    select(list[0]?.id ?? null);
   };
   const save = async () => {
     if (saving()) return;
@@ -164,7 +170,7 @@ export function RunConfigDialog() {
                 {(c: () => RunConfig) => (
                   <Button
                     accessibilityLabel={c().name}
-                    onPress={() => selectedId.set(c().id)}
+                    onPress={() => select(c().id)}
                     class={c().id === selectedId() ? "rounded-sm bg-accent-soft px-2 py-1" : "rounded-sm px-2 py-1"}
                   >
                     <Text class="text-[12px] text-fg truncate">{`${c().name}${c().detected ? " (detected)" : ""}`}</Text>
