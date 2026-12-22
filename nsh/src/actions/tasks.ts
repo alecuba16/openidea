@@ -13,10 +13,8 @@
  * `build.xcode` / `build.flutter` / `build.rs` (the Build tool window runs one
  * build at a time through `build_run`; these menu entries run their own kind,
  * which `BuildKind` does not carry), `run.chooseConfig` /
- * `run.chooseDebugConfig` (configuration picker overlays), `run.runContext` /
- * `run.debugContext` (the
- * per-file config the editor service derives; this shell has no context
- * configs), `run.updateApplication` (HotSwap of a running JVM app, which the
+ * `run.chooseDebugConfig` (configuration picker overlays),
+ * `run.updateApplication` (HotSwap of a running JVM app, which the
  * debug panel does not expose), `analyze.stackTrace` (a dialog), the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * (the native editor folds by line or recursively, not by level),
@@ -51,9 +49,11 @@ import { expandAt, type ExpandSession } from "../editor/wordCompletion";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
-import { chooseConfig, selectedConfig, startSelected as startRun } from "../panels/run";
+import { chooseConfig, selectedConfig, startSelected as startRun, startConfig } from "../panels/run";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
-import { chooseDebugConfig, startSelected as startDebug } from "../panels/debug";
+import { chooseDebugConfig, startSelected as startDebug, startConfigDebug } from "../panels/debug";
+import { projectRoot } from "../panels/project";
+import { chooseContext, type CargoTargetLookup, type ContextRunConfig } from "../editor/contextRun";
 import { startSelected as startProfile } from "../panels/profiler";
 import { inspectScope } from "../panels/inspection";
 import { locateDuplicates } from "../panels/duplicates";
@@ -333,6 +333,44 @@ async function transfer(direction: "upload" | "download") {
 }
 
 /**
+ * Runs or debugs the open file's context configuration, as the reference's
+ * `runContextAction` does. Only Cargo targets are derivable here, so any other
+ * file has no configuration to offer.
+ */
+async function runContext(debug: boolean): Promise<void> {
+  if (!requireWindow(debug ? "debug" : "run")) return;
+  const doc = openDocument();
+  if (!doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const root = projectRoot();
+  if (!root || !/\.rs$/.test(doc.path)) {
+    notify({ kind: "info", text: "No run configuration for this file" });
+    return;
+  }
+  const lookup = await call(
+    invoke<CargoTargetLookup | null>("run_cargo_targets", { file: doc.path, request: nextRequestId() }),
+  );
+  const choice = chooseContext(doc.path, root, lookup);
+  if (choice.outcome === "none") {
+    notify({ kind: "info", text: "No run configuration for this file" });
+    return;
+  }
+  // A produced configuration is temporary here, not stored as one of `run_configs`; it is used directly.
+  const config =
+    choice.outcome === "single"
+      ? choice.config
+      : await pickOne<ContextRunConfig>({
+          title: debug ? "Choose Configuration to Debug" : "Choose Configuration to Run",
+          items: choice.items,
+        });
+  if (!config) return;
+  if (debug) await startConfigDebug(config);
+  else await startConfig(config);
+}
+
+/**
  * Registers the menu actions this module owns. The returned disposer removes
  * them, as `registerActions` builds it.
  */
@@ -432,6 +470,16 @@ export function registerTaskActions(): () => void {
       id: "run.stop",
       title: "Stop",
       run: () => stopRuns(),
+    },
+    {
+      id: "run.runContext",
+      title: "Run Context Configuration",
+      run: () => runContext(false),
+    },
+    {
+      id: "run.debugContext",
+      title: "Debug Context Configuration",
+      run: () => runContext(true),
     },
     {
       id: "run.editConfigs",

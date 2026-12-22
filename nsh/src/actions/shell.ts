@@ -22,8 +22,7 @@
  *   cache-invalidation command.
  * - file.toggleReadOnly: the reference flips a model flag; on web it would
  *   need `fs_set_writable`, whose default direction is not a toggle's.
- * - view.quickSwitchScheme / zoomIn / zoomOut / resetZoom: no scheme picker
- *   and no webview zoom API.
+ * - view.zoomIn / zoomOut / resetZoom: no webview zoom API.
  * - view.showBytecode: the editor only opens real files.
  * - view.toggleZenMode: no chrome to hide.
  * - window.*: native window management is Tauri-only; the web backend's
@@ -193,6 +192,14 @@ const actions: Action[] = [
     id: "view.toggleTheme",
     title: "Toggle Theme",
     run: () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+  },
+  {
+    id: "view.quickSwitchScheme",
+    title: "Quick Switch Scheme…",
+    run: async () => {
+      const scheme = await pickOne({ title: "Switch Scheme", items: schemeChoiceItems(colorScheme()) });
+      if (scheme) setColorScheme(scheme);
+    },
   },
   {
     id: "app.about",
@@ -753,6 +760,32 @@ async function setLineEnding(lineEnding: "lf" | "cr" | "crLf") {
   }
   await call(invoke("doc_set_line_ending", { doc: doc.id, lineEnding }));
   notify({ kind: "info", text: `Line separators set to ${lineEnding}` });
+}
+
+/** A color scheme this shell can switch to. */
+export type SchemeChoice = "light" | "dark" | "system";
+
+/**
+ * The reference's Quick Switch reduced to its Theme section: only the
+ * effective appearance is readable, so Follow System never carries the marker.
+ */
+export function schemeChoiceItems(effective: "light" | "dark"): {
+  key: SchemeChoice;
+  label: string;
+  detail?: string;
+  value: SchemeChoice;
+}[] {
+  const rows: [SchemeChoice, string][] = [
+    ["light", "Light"],
+    ["dark", "Dark"],
+    ["system", "Follow System"],
+  ];
+  return rows.map(([value, label]) => ({
+    key: value,
+    label,
+    detail: value === effective ? "Current" : undefined,
+    value,
+  }));
 }
 
 /** A one-out-of-many choice, in the shell's list picker. */

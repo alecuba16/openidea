@@ -89,8 +89,7 @@ async function loadConfigs() {
   }
 }
 
-async function start() {
-  const config = selected();
+async function start(config: RunConfig | null) {
   if (!config || running()) return;
   failure.set("");
   lines.set([]);
@@ -125,7 +124,12 @@ async function editConfigs() {
 /** The menu's Run entry point: the selected configuration, as the panel's Run button. */
 export async function startSelected(): Promise<void> {
   await loadConfigs();
-  await start();
+  await start(selected());
+}
+
+/** Starts a given configuration directly, the context action's entry. */
+export async function startConfig(config: RunConfig): Promise<void> {
+  await start(config);
 }
 
 /** The menu's Stop, when this panel's own run is the one to stop. */
@@ -221,7 +225,7 @@ function RunPanel() {
             <Button
               accessibilityLabel="Run"
               disabled={!selected()}
-              onPress={() => void start()}
+              onPress={() => void start(selected())}
               class="px-2 py-1 rounded-md bg-accent"
             >
               <Text class="text-[11px] text-fg-on-accent">Run</Text>

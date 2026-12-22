@@ -35,10 +35,11 @@ import {
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret, toggleAtCaretWithMnemonic } from "../panels/bookmarks";
-import { revealInTree } from "../panels/project";
+import { projectRoot, revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy, type HierarchyItem } from "../panels/hierarchy";
 import { memberAt, methodSignature, methodStop, superMethodTargets } from "../editor/structureNav";
+import { resolveGotoTest, rustTestModuleOffset, splitName } from "../editor/testNaming";
 import { relatedItems } from "../editor/relatedFiles";
 import type { OutlineItem } from "../panels/structureView";
 
@@ -115,6 +116,69 @@ async function gotoRelated() {
         });
   if (!target) return;
   await openFile(target.path);
+}
+
+/** Test / Test Subject (⇧⌘T), as the reference's `gotoTestOrSubject`, without its file templates and roots. */
+async function gotoTest() {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const name = doc.path.split("/").pop() ?? doc.path;
+  const { stem } = splitName(name);
+  const root = projectRoot();
+  const relLabel = (p: string) =>
+    root && p.startsWith(root + "/") ? p.slice(root.length + 1, p.lastIndexOf("/")) : p.slice(0, p.lastIndexOf("/"));
+  const open = async (path: string, line?: number) => {
+    await openFile(path);
+    if (line !== undefined) revealPlace({ path, line, col: 0 });
+  };
+  const { lookFor, candidates } = await resolveGotoTest(doc.path, (n) =>
+    call(invoke<string[]>("find_files_named", { name: n })),
+  );
+  if (lookFor === "subject") {
+    if (!candidates.length) return notify({ kind: "info", text: "No test subject found" });
+    const target =
+      candidates.length === 1
+        ? candidates[0]!
+        : await pickOne<string>({
+            title: `Choose Test Subject for ${stem} (${candidates.length} found)`,
+            items: candidates.map((p) => ({
+              key: p,
+              label: p.split("/").pop() ?? p,
+              detail: relLabel(p),
+              value: p,
+            })),
+          });
+    if (target) await open(target);
+    return;
+  }
+  // Rust unit tests live in the file's own `#[cfg(test)]` module; the offset is a line by newline count.
+  const mod = doc.path.endsWith(".rs") ? rustTestModuleOffset(doc.text) : null;
+  const items: Array<{ path: string; line?: number; label: string; detail: string }> = candidates.map((p) => ({
+    path: p,
+    label: p.split("/").pop() ?? p,
+    detail: relLabel(p),
+  }));
+  if (mod !== null)
+    items.unshift({
+      path: doc.path,
+      line: doc.text.slice(0, mod).split("\n").length - 1,
+      label: "mod tests",
+      detail: `${name} (#[cfg(test)])`,
+    });
+  if (!items.length) return notify({ kind: "info", text: "No test found" });
+  const target =
+    items.length === 1
+      ? items[0]!
+      : await pickOne<(typeof items)[number]>({
+          title: `Choose Test for ${stem} (${items.length} found)`,
+          items: items.map((it) => ({
+            key: `${it.path}:${it.line ?? ""}`,
+            label: it.label,
+            detail: it.detail,
+            value: it,
+          })),
+        });
+  if (target) await open(target.path, target.line);
 }
 
 /** Next / Previous Method: the outline's methods and types, walked from the caret. */
@@ -356,6 +420,12 @@ const actions: Action[] = [
     id: "navigate.gotoClass",
     title: "Go to Class",
     run: () => void pickSymbol("Go to Class", "types"),
+  },
+  {
+    id: "navigate.gotoTest",
+    title: "Test",
+    // ⇧⌘T. One match opens it; several ask; a Rust file offers its own #[cfg(test)] module too.
+    run: () => gotoTest(),
   },
   {
     id: "navigate.relatedSymbol",

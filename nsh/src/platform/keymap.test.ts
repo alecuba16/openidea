@@ -36,7 +36,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 27 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 23 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -74,7 +74,11 @@ test("every default binding either has an action or is a known gap", () => {
   // `layout.restoreCurrent` when the default layout became a named constant,
   // `code.quickDefinition` when the hover popup could show the target's
   // source, and `navigate.methodHierarchy` when the hierarchy window grew a
-  // method mode over the type hierarchy's levels.
+  // method mode over the type hierarchy's levels, `view.quickSwitchScheme` when
+  // the appearance picker could switch the three schemes, `run.runContext` /
+  // `run.debugContext` when a Cargo file's target could be derived from the
+  // backend's own lookup, and `navigate.gotoTest` when the test naming
+  // conventions were ported and the index could be asked by name.
   const known = new Set([
     "code.insertLiveTemplate",
     "code.moveElementLeft",
@@ -93,12 +97,8 @@ test("every default binding either has an action or is a known gap", () => {
     "find.replaceInPath",
     "localHistory.recentChanges",
     "navigate.customRegion",
-    "navigate.gotoTest",
     "refactor.safeDelete",
-    "run.debugContext",
-    "run.runContext",
     "run.updateApplication",
-    "view.quickSwitchScheme",
     "window.next",
     "window.nextTab",
     "window.previous",

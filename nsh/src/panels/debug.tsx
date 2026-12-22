@@ -367,6 +367,18 @@ export async function chooseDebugConfig(): Promise<RunConfig | null> {
   return picked;
 }
 
+/** Starts a given configuration's debugger, the context action's entry. */
+export async function startConfigDebug(rc: RunConfig): Promise<void> {
+  const root = projectRoot();
+  failure.set("");
+  const launch = launchConfigFor(rc, root ?? ".");
+  if (!launch) {
+    failure.set("Choose a configuration with a debugger");
+    return;
+  }
+  await launchAndAdopt(launch);
+}
+
 async function start() {
   if (starting()) return;
   const root = projectRoot();
@@ -388,6 +400,12 @@ async function start() {
     failure.set("Choose a configuration with a debugger");
     return;
   }
+  await launchAndAdopt(launch);
+}
+
+/** `debug_start` plus the session adoption its early events need, shared by both entry points. */
+async function launchAndAdopt(launch: LaunchConfig): Promise<void> {
+  if (starting()) return;
   starting.set(true);
   pendingStarts++;
   try {
