@@ -82,6 +82,21 @@ export function fileDiagnostics(path: Accessor<string>): Accessor<EditorDiagnost
   });
 }
 
+/**
+ * The problems whose range holds `at`, worst severity first, as Show Error
+ * Description asks for: the reference's `diagnosticsAt` keeps the same set.
+ */
+export function problemsAt(list: readonly EditorDiagnostic[], at: { line: number; column: number }) {
+  const before = (a: { line: number; column: number }, b: { line: number; column: number }) =>
+    a.line < b.line || (a.line === b.line && a.column <= b.column);
+  return list.filter((d) => before(d.range.start, at) && before(at, d.range.end));
+}
+
+/** The diagnostics of `path` right now, for an action that runs outside a component. */
+export function diagnosticsOf(path: string): EditorDiagnostic[] {
+  return fileDiagnostics(() => path)();
+}
+
 /** Maps a backend `Diagnostic` to the editor's shape: columns become UTF-16 positions, the flags become tags. */
 export function toEditorDiagnostic(d: BackendDiagnostic): EditorDiagnostic {
   const tags: ("unnecessary" | "deprecated")[] = [];

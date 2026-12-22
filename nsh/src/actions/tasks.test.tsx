@@ -38,6 +38,7 @@ test("registers the task-family menu actions", () => {
     "code.completion",
     "code.extendSelection",
     "code.shrinkSelection",
+    "code.showErrorDescription",
     "http.showToolWindow",
     "http.newRequest",
     "run.chooseConfig",

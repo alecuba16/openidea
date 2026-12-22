@@ -20,15 +20,15 @@
  * debug panel does not expose), `analyze.stackTrace` (a dialog), the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * (the native editor folds by line or recursively, not by level),
- * `code.moveStatementUp/Down` / `code.moveElementLeft/Right` (syntax-tree
- * moves), `code.smartTypeCompletion` (the native editor's `showCompletions`
+ * `code.moveElementLeft/Right` (syntax-tree moves; `code.moveStatementUp/Down`
+ * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.cyclicExpandWord(Backward)`, `code.pasteFromHistory`
  * / `code.pasteAsPlainText` (clipboard history / plain paste beyond the
  * native paste), `code.generate` / `code.implementMethods` /
  * `code.overrideMethods` (the code-actions menu narrowed by kind, a dialog
  * surface), `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
  * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
- * `code.parameterInfo` / `code.showIntentions` / `code.showErrorDescription` /
+ * `code.parameterInfo` / `code.showIntentions` /
  * `code.expressionTypeInfo` / `code.quickDefinition` / `code.quickDocumentation`
  * / `code.quickTypeDefinition` (popup overlays), `code.expandDocComments` /
  * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
@@ -46,6 +46,7 @@ import { pickOne } from "../ui/pickOne";
 import { call, invoke, invokeStream, nextRequestId, IpcError } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, setOpenDocument } from "../editor/EditorArea";
+import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
@@ -667,6 +668,24 @@ export function registerTaskActions(): () => void {
       id: "code.moveStatementDown",
       title: "Move Statement Down",
       run: () => editorRun("moveLinesDown"),
+    },
+    {
+      id: "code.showErrorDescription",
+      title: "Error Description",
+      // Cmd+F1. The reference shows the problems at the caret; this asks the
+      // diagnostics the editor already holds, so it needs no request of its own.
+      run: async () => {
+        const doc = openDocument();
+        if (!doc) return notify({ kind: "info", text: "No file is open" });
+        const pos = await caretPosition();
+        const at = problemsAt(diagnosticsOf(doc.path), { line: pos.line, column: pos.col });
+        if (!at.length) return notify({ kind: "info", text: "No problems at the caret" });
+        const worst = at[0].severity ?? "error";
+        notify({
+          kind: worst === "error" ? "error" : worst === "warning" ? "warn" : "info",
+          text: [...new Set(at.map((d) => d.message))].join("\n"),
+        });
+      },
     },
     {
       id: "http.showToolWindow",

@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   applyDiagnosticsEvent,
   fileDiagnostics,
+  problemsAt,
   signatureParts,
   sliceRange,
   toEditorCompletionItem,
@@ -101,6 +102,20 @@ test("an event that is not a diagnostics event changes nothing", () => {
   applyDiagnosticsEvent({ type: "other" });
   applyDiagnosticsEvent(null);
   expect(fileDiagnostics(() => "/a.rs")().length).toBe(before);
+});
+
+test("problemsAt keeps the diagnostics whose range holds the caret", () => {
+  const at = (line: number, column: number) => ({ line, column });
+  const list = [
+    { range: { start: at(1, 4), end: at(1, 9) }, message: "inside", severity: "error" as const },
+    { range: { start: at(2, 0), end: at(2, 3) }, message: "next line", severity: "warning" as const },
+  ];
+  expect(problemsAt(list, at(1, 5)).map((d) => d.message)).toEqual(["inside"]);
+  // Both ends count: an empty range marks the caret sitting right at its edge.
+  expect(problemsAt(list, at(1, 4)).map((d) => d.message)).toEqual(["inside"]);
+  expect(problemsAt(list, at(1, 9)).map((d) => d.message)).toEqual(["inside"]);
+  expect(problemsAt(list, at(1, 10))).toEqual([]);
+  expect(problemsAt(list, at(0, 0))).toEqual([]);
 });
 
 test("a backend completion item maps to the editor's shape", () => {
