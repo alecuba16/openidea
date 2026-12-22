@@ -38,6 +38,7 @@ import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy, type HierarchyItem } from "../panels/hierarchy";
 import { memberAt, methodStop, superMethodTargets } from "../editor/structureNav";
+import { relatedItems } from "../editor/relatedFiles";
 import type { OutlineItem } from "../panels/structureView";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
@@ -89,6 +90,30 @@ export function parseLineCol(text: string): { line: number; col: number } | null
   const col = m[2] ? Number(m[2]) : 1;
   if (line < 1 || col < 1) return null;
   return { line: line - 1, col: col - 1 };
+}
+
+/** Related Symbol: the open file's C-family counterpart, else a note that nothing relates. */
+async function gotoRelated() {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const items = await relatedItems(doc.path, (name) =>
+    call(invoke<string[]>("find_files_named", { name: name.split("/").pop() ?? name })),
+  );
+  if (!items.length) return notify({ kind: "info", text: "No related file found" });
+  const target =
+    items.length === 1
+      ? items[0]!
+      : await pickOne<(typeof items)[number]>({
+          title: "Related Symbol",
+          items: items.map((it) => ({
+            key: it.path,
+            label: it.path.split("/").pop() ?? it.path,
+            detail: it.group,
+            value: it,
+          })),
+        });
+  if (!target) return;
+  await openFile(target.path);
 }
 
 /** Next / Previous Method: the outline's methods and types, walked from the caret. */
@@ -299,6 +324,13 @@ const actions: Action[] = [
     id: "navigate.gotoClass",
     title: "Go to Class",
     run: () => void pickSymbol("Go to Class", "types"),
+  },
+  {
+    id: "navigate.relatedSymbol",
+    title: "Related Symbol",
+    // The C family's other side (header ↔ source) through the index's own file
+    // names; one hit opens, several ask, and nothing else is related here.
+    run: () => void gotoRelated(),
   },
   {
     id: "navigate.gotoSymbol",
