@@ -87,7 +87,6 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.gotoTest",
     "navigate.methodHierarchy",
     "navigate.relatedSymbol",
-    "navigate.superMethod",
     "project.copyElement",
     "refactor.safeDelete",
     "run.debugContext",

@@ -5,10 +5,10 @@
  * panel that already does the work, or stays unregistered rather than
  * pretending.
  *
- * The pickers the reference opens as overlays (Search Everywhere,
- * Recent Locations), Replace in Files, structural search, type and method
- * hierarchies and the macro recorder have no nsh surface yet, so their ids are
- * left unregistered; the menu keeps warning about them until they are ported,
+ * The pickers the reference opens as overlays (Search Everywhere, Recent
+ * Locations), Replace in Files, structural search, the method hierarchy and the
+ * macro recorder have no nsh surface yet, so their ids are left unregistered;
+ * the menu keeps warning about them until they are ported,
  * which is honest about what the app can do. Go to File / Class / Symbol are
  * registered below: they ask for the fragment, then the list picker shows the
  * index's own ranking. Go to Line:Column asks for `line[:column]` and moves the
@@ -19,7 +19,7 @@ import { registerActions, registeredActions, runAction, type Action } from "../p
 import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import {
   caretLine,
@@ -36,8 +36,8 @@ import { byId } from "../workbench/toolWindows";
 import { bookmarks, openBookmark, toggleAtCaret, toggleAtCaretWithMnemonic } from "../panels/bookmarks";
 import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
-import { showHierarchy } from "../panels/hierarchy";
-import { methodStop } from "../editor/structureNav";
+import { showHierarchy, type HierarchyItem } from "../panels/hierarchy";
+import { memberAt, methodStop, superMethodTargets } from "../editor/structureNav";
 import type { OutlineItem } from "../panels/structureView";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
@@ -103,6 +103,65 @@ async function gotoMethod(dir: 1 | -1) {
 
 type FileMatch = { path: string; relPath: string };
 type Location = { path: string; range: { start: { line: number; col: number } } };
+
+/** Opens `path` as a backend document only for `fn`'s call, as the Hierarchy window does. */
+async function withDocument<T>(docId: number, docPath: string, path: string, fn: (doc: number) => Promise<T>) {
+  if (path === docPath) return fn(docId);
+  const doc = await call(invoke<{ id: number }>("doc_open", { path }));
+  try {
+    return await fn(doc.id);
+  } finally {
+    void call(invoke<null>("doc_close", { doc: doc.id })).catch(() => {});
+  }
+}
+
+/**
+ * Super Method (⌘U): the nearest supertype's declaration of the caret's
+ * method, through the type hierarchy's supertypes and the files' outlines.
+ */
+async function superMethod() {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const caret = await caretPosition();
+  const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+  const { method, type } = memberAt(outline, caret);
+  if (!method || !type) return notify({ kind: "info", text: "No method at the caret" });
+  const targets = await superMethodTargets(doc.path, type.selection_range.start, method.name, {
+    supertypes: (path, pos) =>
+      withDocument(doc.id, doc.path, path, (id) =>
+        call(
+          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+            request: nextRequestId(),
+            doc: id,
+            pos,
+            direction: "incoming",
+          }),
+        ),
+      ),
+    outline: (path) =>
+      withDocument(doc.id, doc.path, path, (id) => call(invoke<OutlineItem[]>("doc_outline", { doc: id }))),
+  });
+  if (!targets.length) return notify({ kind: "info", text: "No super method found" });
+  const target =
+    targets.length === 1
+      ? targets[0]!
+      : await pickOne<(typeof targets)[number]>({
+          title: "Super Method",
+          items: targets.map((t) => ({
+            key: `${t.location.path}:${t.location.range.start.line}`,
+            label: `${t.owner.name}.${t.method.name}`,
+            detail: t.location.path.split("/").pop() ?? t.location.path,
+            value: t,
+          })),
+        });
+  if (!target) return;
+  await openFile(target.location.path);
+  revealLine(target.location.range.start.line);
+  navigation.update(
+    { path: target.location.path, line: target.location.range.start.line, col: target.location.range.start.col },
+    true,
+  );
+}
 type SymbolMatch = {
   name: string;
   kind: string;
@@ -316,6 +375,11 @@ const actions: Action[] = [
     id: "navigate.previousMethod",
     title: "Previous Method",
     run: () => gotoMethod(-1),
+  },
+  {
+    id: "navigate.superMethod",
+    title: "Super Method",
+    run: () => superMethod(),
   },
   {
     id: "navigate.selectIn",
