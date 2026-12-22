@@ -14,11 +14,11 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Tool windows         | 49 registered                                            | 50 declared, all with a panel                | **100% by name**   |
 | Window depth         | 49 windows                                               | 3 full, 44 partial, 3 shell of 50 re-audited | **6% full**        |
 | Menu action ids      | 360 distinct action ids                                  | 204 resolve to a registered action           | **56.7%**          |
-| Reference action ids | 2821                                                     | 197                                          | **7.0%**           |
+| Reference action ids | 2821                                                     | 203                                          | **7.2%**           |
 | Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                | **20%**            |
 | Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                          | **9.9%**           |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset   | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 135 of 166 bound ids answer                  | **23%**            |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 138 of 166 bound ids answer                  | **23%**            |
 | Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                | **5% full**        |
 | Overlay primitives   | 16 audited                                               | 7                                            | **44%**            |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                  | **started**        |
@@ -37,10 +37,10 @@ can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
-Re-measured on this tree after the shortcut wave, same commands: 197 namespaced ids in
-`nsh/src/actions/*.ts` (250 across `nsh/src`, tests excluded), **204 of 360** menu ids resolve to a
-registered action (runtime probe, not the static id list), and **135 of 166** bound shortcuts
-answer, 31 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`; these are
+Re-measured on this tree after the shortcut wave, same commands: 203 namespaced ids in
+`nsh/src/actions/*.ts` (250 across `nsh/src`, tests excluded), **210 of 360** menu ids resolve to a
+registered action (runtime probe, not the static id list), and **138 of 166** bound shortcuts
+answer, 28 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`; these are
 the current ones. The earlier 190 / 264 figures were stale: re-counted at what was then HEAD
 (`366ef67297`) the same rule gives 188 and 250, so the pair was not measured on the tree it was
 committed to.
@@ -209,7 +209,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 31 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 28 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -248,7 +248,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 (full reports under `$JCODE_SCRATCH_DIR/parity/w8/`: `panel-depth.md`, `editor-surfaces.md`,
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be: 46.2k LOC of `nsh/src` against 614k in the reference.
-The menu-ids and action-ids rows carry the later re-measure (204 of 360 and 197); the other rows
+The menu-ids and action-ids rows carry the later re-measure (210 of 360 and 203); the other rows
 are the `08c229fb7` figures.
 
 | Axis                                            | Reference                                   | nsh                                                     | Coverage                                    |
@@ -259,8 +259,8 @@ are the `08c229fb7` figures.
 | Editor surfaces                                 | 61 (51 wave-3 list + 10 found now)          | 12 full, 18 partial, 31 absent                          | **20% full**                                |
 | Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
 | Menu items                                      | 360 distinct action ids                     | 204 resolve at runtime                                  | **56.7%**                                   |
-| Reference action ids                            | 2854 namespaced ids                         | 197 declared                                            | **7.0%**                                    |
-| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 135 answer, 31 dead               | **25% of the reference's bound ids answer** |
+| Reference action ids                            | 2854 namespaced ids                         | 203 declared                                            | **7.1%**                                    |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 138 answer, 28 dead               | **25% of the reference's bound ids answer** |
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
@@ -299,7 +299,7 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
 8. **Status bar is 5 items of 23**: no run config, memory indicator, LSP status, interpreter,
    recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
-9. **31 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
+9. **28 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
    extract family, `code.generate` / `code.surroundWith` / `code.insertLiveTemplate`, the
    split/window ids, and the configuration pickers. Closed since this list was written:
    `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
@@ -360,7 +360,13 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    reference itself maps it that way), and `code.cyclicExpandWord` /
    `code.cyclicExpandWordBackward` (Alt+/ and Alt+Shift+/, the caret's word prefix completed from
    the open file's words and the other open editors', cycling on repeated presses; the native
-   editor has no hippie completion, so the action runs it on the text the editor shows). Still
+   editor has no hippie completion, so the action runs it on the text the editor shows),
+   `code.generate` (the server's code actions narrowed to the generate family by kind, title or
+   java-analyzer's `implement_methods` data id; the reference's per-language generate entries are
+   not ported), `code.quickDefinition` (the definition's target read with `fs_read_text` and shown
+   as a few lines in the hover popup; the reference peeks it in an editor of its own) and
+   `layout.restoreCurrent` (Shift+F12, the default layout: this port stores no named layouts, so
+   the default is the one it restores, as the reference does when none is active). Still
    unbound: Cmd+G (find next), Shift+Enter, Ctrl+Shift+J.
 10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
     have no editor kind (0 of 41), and every list-valued settings page is read-only
