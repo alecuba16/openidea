@@ -83,3 +83,14 @@ export function chooseContext(file: string, root: string, lookup: CargoTargetLoo
     })),
   };
 }
+
+/** Drops configurations without a debug adapter; a bench has none, so the reference's Debug menu hides it. */
+export function debuggable(choice: ContextChoice): ContextChoice {
+  if (choice.outcome === "none") return choice;
+  const can = (config: ContextRunConfig) => !!config.debugAdapter;
+  if (choice.outcome === "single") return can(choice.config) ? choice : { outcome: "none" };
+  const items = choice.items.filter((item) => can(item.value));
+  if (!items.length) return { outcome: "none" };
+  if (items.length === 1) return { outcome: "single", config: items[0]!.value };
+  return { outcome: "many", items };
+}

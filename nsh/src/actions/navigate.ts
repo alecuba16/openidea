@@ -125,8 +125,11 @@ async function gotoTest() {
   const name = doc.path.split("/").pop() ?? doc.path;
   const { stem } = splitName(name);
   const root = projectRoot();
-  const relLabel = (p: string) =>
-    root && p.startsWith(root + "/") ? p.slice(root.length + 1, p.lastIndexOf("/")) : p.slice(0, p.lastIndexOf("/"));
+  const relLabel = (p: string) => {
+    // The folder, project-relative; as the reference's relLabel, an outside path stays absolute.
+    const dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+    return root && dir.startsWith(root + "/") ? dir.slice(root.length + 1) : dir;
+  };
   const open = async (path: string, line?: number) => {
     await openFile(path);
     if (line !== undefined) revealPlace({ path, line, col: 0 });

@@ -369,6 +369,7 @@ export async function chooseDebugConfig(): Promise<RunConfig | null> {
 
 /** Starts a given configuration's debugger, the context action's entry. */
 export async function startConfigDebug(rc: RunConfig): Promise<void> {
+  if (starting()) return;
   const root = projectRoot();
   failure.set("");
   const launch = launchConfigFor(rc, root ?? ".");

@@ -5,7 +5,7 @@
  * chooser outcomes.
  */
 import { expect, test } from "nsh/test";
-import { chooseContext, contextConfig, type CargoTarget, type CargoTargetLookup } from "./contextRun";
+import { chooseContext, contextConfig, debuggable, type CargoTarget, type CargoTargetLookup } from "./contextRun";
 
 const ROOT = "/repo";
 const target = (kind: CargoTarget["kind"], name: string, manifestPath: string, packageName = "app"): CargoTarget => ({
@@ -88,4 +88,19 @@ test("the chooser offers several targets with their labels and details", () => {
   expect(choice.items.map((i) => i.label)).toEqual(["cargo run app", "cargo run cli"]);
   expect(choice.items[1]?.detail).toBe("cargo run --package app --bin cli");
   expect(choice.items[0]?.value.cwd).toBeNull();
+});
+
+test("debug drops the targets without a debug adapter, and none is left for a lone bench", () => {
+  const bench = chooseContext(`${ROOT}/benches/scan.rs`, ROOT, lookup([target("bench", "scan", `${ROOT}/Cargo.toml`)]));
+  expect(debuggable(bench)).toEqual({ outcome: "none" });
+  const mixed = chooseContext(
+    `${ROOT}/src/main.rs`,
+    ROOT,
+    lookup([target("bin", "app", `${ROOT}/Cargo.toml`), target("bench", "scan", `${ROOT}/Cargo.toml`)]),
+  );
+  const debug = debuggable(mixed);
+  expect(debug.outcome).toBe("single");
+  if (debug.outcome !== "single") return;
+  expect(debug.config.name).toBe("cargo run app");
+  expect(debuggable({ outcome: "none" })).toEqual({ outcome: "none" });
 });

@@ -12,8 +12,7 @@
  * `build.cmake` / `build.gradle` / `build.gradle.kts` / `build.sbt` /
  * `build.xcode` / `build.flutter` / `build.rs` (the Build tool window runs one
  * build at a time through `build_run`; these menu entries run their own kind,
- * which `BuildKind` does not carry), `run.chooseConfig` /
- * `run.chooseDebugConfig` (configuration picker overlays),
+ * which `BuildKind` does not carry),
  * `run.updateApplication` (HotSwap of a running JVM app, which the
  * debug panel does not expose), `analyze.stackTrace` (a dialog), the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
@@ -53,7 +52,7 @@ import { chooseConfig, selectedConfig, startSelected as startRun, startConfig } 
 import { openRunConfigEditor } from "../ui/runConfigDialog";
 import { chooseDebugConfig, startSelected as startDebug, startConfigDebug } from "../panels/debug";
 import { projectRoot } from "../panels/project";
-import { chooseContext, type CargoTargetLookup, type ContextRunConfig } from "../editor/contextRun";
+import { chooseContext, debuggable, type CargoTargetLookup, type ContextRunConfig } from "../editor/contextRun";
 import { startSelected as startProfile } from "../panels/profiler";
 import { inspectScope } from "../panels/inspection";
 import { locateDuplicates } from "../panels/duplicates";
@@ -352,9 +351,17 @@ async function runContext(debug: boolean): Promise<void> {
   const lookup = await call(
     invoke<CargoTargetLookup | null>("run_cargo_targets", { file: doc.path, request: nextRequestId() }),
   );
-  const choice = chooseContext(doc.path, root, lookup);
+  const offered = chooseContext(doc.path, root, lookup);
+  // A bench has no debug adapter, so the reference's Debug menu hides it.
+  const choice = debug ? debuggable(offered) : offered;
   if (choice.outcome === "none") {
-    notify({ kind: "info", text: "No run configuration for this file" });
+    const text =
+      debug && offered.outcome !== "none"
+        ? "This target has no debugger"
+        : lookup && !lookup.complete
+          ? "Cargo targets could not be read"
+          : "No run configuration for this file";
+    notify({ kind: "info", text });
     return;
   }
   // A produced configuration is temporary here, not stored as one of `run_configs`; it is used directly.
@@ -367,7 +374,9 @@ async function runContext(debug: boolean): Promise<void> {
         });
   if (!config) return;
   if (debug) await startConfigDebug(config);
-  else await startConfig(config);
+  // The console holds one run; the panel's Run button is disabled while it lasts.
+  else if ((await startConfig(config)) === "busy")
+    notify({ kind: "info", text: "Stop the running process before starting another" });
 }
 
 /**

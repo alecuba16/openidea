@@ -375,7 +375,8 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    generated theme and no view modes; only the effective appearance is readable, so Follow System
    never carries the Current marker), `run.runContext` / `run.debugContext` (a Rust file's Cargo
    target derived from `run_cargo_targets` the reference's `cargoTargetProduction` way, one target
-   run directly and several offered in a picker; the reference also derives targets for Go, Python,
+   run directly and several offered in a picker, Debug dropping a bench target because it has no
+   debug adapter; the reference also derives targets for Go, Python,
    JVM and script files and picks tests and elements inside a file, which this port has no lookup
    for) and `navigate.gotoTest` (the reference's naming conventions per language plus the Rust
    `#[cfg(test)]` module as a candidate, resolved through `find_files_named`; this port has no

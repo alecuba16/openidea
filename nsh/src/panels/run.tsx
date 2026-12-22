@@ -42,6 +42,9 @@ type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
 
 type Line = { key: number; kind: OutputChunk["kind"]; text: string };
 
+/** Why `start` did or did not launch: the console holds one run, and its button is disabled meanwhile. */
+export type StartOutcome = "started" | "busy" | "failed";
+
 export const configs = signal<readonly RunConfig[]>([]);
 const selectedId = signal<string | null>(null);
 const failure = signal("");
@@ -89,8 +92,9 @@ async function loadConfigs() {
   }
 }
 
-async function start(config: RunConfig | null) {
-  if (!config || running()) return;
+async function start(config: RunConfig | null): Promise<StartOutcome> {
+  if (!config) return "failed";
+  if (running()) return "busy";
   failure.set("");
   lines.set([]);
   pending.clear();
@@ -100,9 +104,10 @@ async function start(config: RunConfig | null) {
   });
   if (result.status === "error") {
     failure.set(result.error.message);
-    return;
+    return "failed";
   }
   running.set(result.data);
+  return "started";
 }
 
 async function stop() {
@@ -127,9 +132,9 @@ export async function startSelected(): Promise<void> {
   await start(selected());
 }
 
-/** Starts a given configuration directly, the context action's entry. */
-export async function startConfig(config: RunConfig): Promise<void> {
-  await start(config);
+/** Starts a given configuration directly, the context action's entry; `busy` when the console is taken. */
+export async function startConfig(config: RunConfig): Promise<StartOutcome> {
+  return start(config);
 }
 
 /** The menu's Stop, when this panel's own run is the one to stop. */
