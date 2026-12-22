@@ -324,7 +324,8 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    `code.implementMethods` / `code.overrideMethods` (narrowed from the server's own code actions,
    as the reference does; no separate dialog, the picker already there) and the refactor family
    `refactor.thisMenu` / extract / inline / move / changeSignature (the reference's catalog ported;
-   Rename and Safe Delete stay out: they need its dialogs) and `navigate.nextMethod` /
+   Safe Delete stays out: it needs its dialog, and Rename is registered on its own name prompt
+   rather than through the catalog) and `navigate.nextMethod` /
    `navigate.previousMethod` (the document outline's methods and types, walked from the caret)
    `code.pasteAsPlainText` (the clipboard's text inserted at the caret through the native
    editor's own insert) and `navigate.toggleBookmarkWithMnemonic` (a picker over the Bookmarks

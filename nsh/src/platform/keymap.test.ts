@@ -62,8 +62,9 @@ test("every default binding either has an action or is a known gap", () => {
   // when the hover's code block could be reduced to the type,
   // `navigate.superMethod` when the type hierarchy's supertypes could be walked,
   // `debug.quickEvaluate` when the editor handed an action the selection and the
-  // caret's expression, and `project.copyElement` when the tree's selected row
-  // could be copied beside itself.
+  // caret's expression, `project.copyElement` when the tree's selected row could
+  // be copied beside itself, and `file.saveAs` when the open buffer could be
+  // copied to a new name through `doc_copy_as`.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
