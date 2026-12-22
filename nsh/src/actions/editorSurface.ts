@@ -22,6 +22,7 @@ import {
   openDocument,
   revealLine,
   showHoverAtCaret,
+  showTypeInfoAtCaret,
   showSignatureHelpAtCaret,
   signatureHelpShown,
   setOpenDocument,
@@ -219,6 +220,21 @@ const pasteAsPlainText: Action = {
 };
 
 /**
+ * Expression Type Info (Ctrl+Shift+P): the hover's code block reduced to the
+ * type of the symbol at the caret, in the hover popup this port already has.
+ */
+const expressionTypeInfo: Action = {
+  id: "code.expressionTypeInfo",
+  title: "Expression Type Info",
+  run: async () => {
+    const doc = openDocument();
+    if (!doc) return void notify({ kind: "info", text: "No file is open" });
+    const shown = await showTypeInfoAtCaret();
+    if (!shown) notify({ kind: "info", text: "No type information found" });
+  },
+};
+
+/**
  * The reference's `code.parameterInfo`: the signature of the call the caret is
  * in, in a small popup under the caret that follows it inside the call and
  * closes on Escape or a move out of any call. A second press closes it, as the
@@ -262,6 +278,7 @@ const actions: Action[] = [
   implementMethods,
   overrideMethods,
   pasteAsPlainText,
+  expressionTypeInfo,
   refactorThis,
   ...REFACTORINGS.map((r) => refactorAction(r.id)),
   parameterInfo,

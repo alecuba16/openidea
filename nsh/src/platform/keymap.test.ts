@@ -60,7 +60,6 @@ test("every default binding either has an action or is a known gap", () => {
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
-    "code.expressionTypeInfo",
     "code.generate",
     "code.insertLiveTemplate",
     "code.moveElementLeft",

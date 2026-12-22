@@ -39,6 +39,7 @@ import { showContextMenu } from "../ui/contextMenu";
 import { getAction } from "../platform/actions";
 import { appendAndFocus, closeAt, focusedIndex, focusTab, indexOfPath, openDocuments, type DocumentInfo } from "./tabs";
 import { EditHistory, NavigationHistory, type Place } from "./navHistory";
+import { extractTypeInfo } from "./typeInfo";
 
 export { focusTab };
 
@@ -237,6 +238,30 @@ export async function showHoverAtCaret(): Promise<boolean> {
   if (seq !== hoverSeq || !text) return false;
   hoverRequest = null;
   hover.set({ text, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
+/**
+ * View > Expression Type Info: the hover's code block, reduced to the type, in
+ * the same popup the pointer's hover uses. Returns whether there was a type.
+ */
+export async function showTypeInfoAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const seq = ++hoverSeq;
+  const request = nextRequestId();
+  hoverRequest = request;
+  const raw = await hoverText(doc.id, pos, request);
+  if (seq !== hoverSeq) return false;
+  const info = extractTypeInfo(raw);
+  if (!info) return false;
+  hoverRequest = null;
+  const fenced = info.language ? `\`\`\`${info.language}\n${info.text}\n\`\`\`` : `\`${info.text}\``;
+  hover.set({ text: fenced, diagnostics: [], bounds: box.pageBounds });
   return true;
 }
 

@@ -28,9 +28,9 @@
  * `code.implementMethods` and `code.overrideMethods` are in `editorSurface.ts`),
  * `code.insertLiveTemplate` / `code.saveAsLiveTemplate` /
  * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
- * `code.parameterInfo` / `code.showIntentions` /
- * `code.expressionTypeInfo` / `code.quickDefinition` / `code.quickDocumentation`
- * / `code.quickTypeDefinition` (popup overlays), `code.expandDocComments` /
+ * `code.parameterInfo` / `code.showIntentions` / `code.quickDefinition` /
+ * `code.quickDocumentation` / `code.quickTypeDefinition` (popup overlays;
+ * `code.expressionTypeInfo` is in `editorSurface.ts`), `code.expandDocComments` /
  * `code.collapseDocComments` (the fold kinds that mark doc-comment regions
  * are not exposed by the native editor), `code.rearrange` (the
  * `REARRANGE_LANGUAGES` reordering, which no ported server runs),
