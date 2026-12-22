@@ -30,6 +30,7 @@ import {
   openDocument,
   openFile,
   revealLine,
+  revealPlace,
 } from "../editor/EditorArea";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
@@ -37,7 +38,7 @@ import { bookmarks, openBookmark, toggleAtCaret, toggleAtCaretWithMnemonic } fro
 import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy, type HierarchyItem } from "../panels/hierarchy";
-import { memberAt, methodStop, superMethodTargets } from "../editor/structureNav";
+import { memberAt, methodSignature, methodStop, superMethodTargets } from "../editor/structureNav";
 import { relatedItems } from "../editor/relatedFiles";
 import type { OutlineItem } from "../panels/structureView";
 
@@ -129,10 +130,27 @@ async function gotoMethod(dir: 1 | -1) {
 type FileMatch = { path: string; relPath: string };
 type Location = { path: string; range: { start: { line: number; col: number } } };
 
-/** Opens `path` as a backend document only for `fn`'s call, as the Hierarchy window does. */
+/**
+ * A server document URI (jdt's library sources are `jdt://…`) rather than a
+ * file on disk; a drive letter stays a path.
+ */
+export function isVirtualUri(path: string): boolean {
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]+):/.exec(path);
+  if (!m) return false;
+  const scheme = m[1]!.toLowerCase();
+  return scheme !== "file" || (!path.startsWith("jdt:") && !path.startsWith("plugin-diff:/") && /\.class$/i.test(path));
+}
+
+/**
+ * Opens `path` as a backend document only for `fn`'s call, as the Hierarchy
+ * window does. A virtual document (a library source the server provides, not a
+ * file on disk) goes through `doc_open_virtual`.
+ */
 async function withDocument<T>(docId: number, docPath: string, path: string, fn: (doc: number) => Promise<T>) {
   if (path === docPath) return fn(docId);
-  const doc = await call(invoke<{ id: number }>("doc_open", { path }));
+  const doc = isVirtualUri(path)
+    ? await call(invoke<{ id: number }>("doc_open_virtual", { uri: path }))
+    : await call(invoke<{ id: number }>("doc_open", { path }));
   try {
     return await fn(doc.id);
   } finally {
@@ -150,22 +168,28 @@ async function superMethod() {
   const caret = await caretPosition();
   const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
   const { method, type } = memberAt(outline, caret);
-  if (!method || !type) return notify({ kind: "info", text: "No method at the caret" });
-  const targets = await superMethodTargets(doc.path, type.selection_range.start, method.name, {
-    supertypes: (path, pos) =>
-      withDocument(doc.id, doc.path, path, (id) =>
-        call(
-          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
-            request: nextRequestId(),
-            doc: id,
-            pos,
-            direction: "incoming",
-          }),
+  if (!method) return notify({ kind: "info", text: "No method at the caret" });
+  if (!type) return notify({ kind: "info", text: "No type around the method to find its supertypes" });
+  const targets = await superMethodTargets(
+    doc.path,
+    type.selection_range.start,
+    methodSignature(method.name, method.detail),
+    {
+      supertypes: (path, pos) =>
+        withDocument(doc.id, doc.path, path, (id) =>
+          call(
+            invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+              request: nextRequestId(),
+              doc: id,
+              pos,
+              direction: "incoming",
+            }),
+          ),
         ),
-      ),
-    outline: (path) =>
-      withDocument(doc.id, doc.path, path, (id) => call(invoke<OutlineItem[]>("doc_outline", { doc: id }))),
-  });
+      outline: (path) =>
+        withDocument(doc.id, doc.path, path, (id) => call(invoke<OutlineItem[]>("doc_outline", { doc: id }))),
+    },
+  );
   if (!targets.length) return notify({ kind: "info", text: "No super method found" });
   const target =
     targets.length === 1
@@ -180,12 +204,13 @@ async function superMethod() {
           })),
         });
   if (!target) return;
+  if (isVirtualUri(target.location.path)) {
+    return notify({ kind: "info", text: `${target.owner.name}.${target.method.name} lives outside the project` });
+  }
+  const at = target.location.range.start;
   await openFile(target.location.path);
-  revealLine(target.location.range.start.line);
-  navigation.update(
-    { path: target.location.path, line: target.location.range.start.line, col: target.location.range.start.col },
-    true,
-  );
+  revealPlace({ path: target.location.path, line: at.line, col: at.col });
+  navigation.update({ path: target.location.path, line: at.line, col: at.col }, true);
 }
 type SymbolMatch = {
   name: string;

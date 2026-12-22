@@ -124,10 +124,16 @@ type BackendHover = { contents: Markup; range: { start: Pos; end: Pos } | null }
 
 /** The hover of the symbol at `pos`, as plain text (the popup renders no markup); null when the server has none. The caller owns `request` and cancels it when the pointer moves on. */
 export async function hoverText(doc: number, pos: Pos, request: number): Promise<string | null> {
+  const contents = await hoverContents(doc, pos, request);
+  const value = contents?.value.trim();
+  return value ? value : null;
+}
+
+/** The hover's markup with its kind, for callers that read a plaintext answer differently. */
+export async function hoverContents(doc: number, pos: Pos, request: number): Promise<Markup | null> {
   try {
     const hover = await call(invoke<BackendHover>("lsp_hover", { request, doc, pos }));
-    const value = hover?.contents.value.trim();
-    return value ? value : null;
+    return hover?.contents ?? null;
   } catch {
     return null;
   }

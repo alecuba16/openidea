@@ -18,6 +18,7 @@ import { caretLine, openDocument, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { notify } from "../platform/notifications";
 import type { Panel } from "./types";
 
 /** 0-based line plus what the user saw when they set it. */
@@ -277,7 +278,7 @@ export async function toggleAtCaretWithMnemonic(): Promise<void> {
   const next = { path: doc.path, line, text, created: Date.now(), mnemonic: picked };
   // A mnemonic is unique across the project, so taking one frees the bookmark holding it.
   await persist([...bookmarks().filter((b) => b.mnemonic !== picked && idOf(b) !== idOf(next)), next]);
-  if (taken) failure.set(`Bookmark ${picked} moved to this line`);
+  if (taken) notify({ kind: "info", text: `Bookmark ${picked} moved to this line` });
 }
 
 export const panel: Panel = {

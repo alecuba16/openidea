@@ -250,12 +250,14 @@ export async function copyEntry(path: string): Promise<string | null> {
   const parent = path.split("/").slice(0, -1).join("/") || "/";
   const own = path.split("/").pop() ?? path;
   const siblings = new Set((children()[parent] ?? []).map((e) => e.name));
+  // A dotted folder keeps its whole name as the stem, so its kind decides.
+  const isDirectory = (children()[parent] ?? []).some((e) => e.path === path && isDir(e));
   // The source name counts as taken even when the folder has not been read yet,
   // so accepting the suggested name never silently does nothing.
   const name = await askName(
     "Copy",
     "new name",
-    uniqueName(own, (candidate) => candidate === own || siblings.has(candidate)),
+    uniqueName(own, (candidate) => candidate === own || siblings.has(candidate), isDirectory),
   );
   if (!name || name === own) return null;
   const to = childPath(parent, name);

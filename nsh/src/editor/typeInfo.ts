@@ -1,7 +1,8 @@
 /**
  * Expression Type Info: the type of the symbol at the caret, taken from the
  * language server's hover code block, ported from the reference's
- * `editor/lsp/typeInfo.ts` (the pure part; the popup is the hover one nsh has).
+ * `editor/lsp/typeInfo.ts` (the pure part; the popup is the hover one nsh has,
+ * and a plaintext hover takes its first line as the reference does).
  */
 
 export interface TypeInfo {
@@ -31,14 +32,18 @@ export function typeFromSignature(signature: string): string {
   return sig;
 }
 
-/** Extracts the type shown by Expression Type Info from hover markdown, or null. */
-export function extractTypeInfo(value: string | null | undefined): TypeInfo | null {
-  if (!value || !value.trim()) return null;
-  const blocks = [...value.matchAll(FENCE)]
+/** Extracts the type shown by Expression Type Info from the hover's markup, or null. */
+export function extractTypeInfo(markup: { kind: string; value: string } | null | undefined): TypeInfo | null {
+  if (!markup || !markup.value.trim()) return null;
+  if (markup.kind !== "markdown") {
+    const first = markup.value.split(/\r?\n/).find((l) => l.trim());
+    return first ? { text: typeFromSignature(first), language: null } : null;
+  }
+  const blocks = [...markup.value.matchAll(FENCE)]
     .map((b) => ({ language: b[1] || null, code: b[2]!.trim() }))
     .filter((b) => b.code);
   const block = blocks.find((b) => !PATH_ONLY.test(b.code)) ?? blocks[0];
   if (block) return { text: typeFromSignature(block.code), language: block.language };
-  const inline = /`([^`]+)`/.exec(value);
+  const inline = /`([^`]+)`/.exec(markup.value);
   return inline ? { text: typeFromSignature(inline[1]!), language: null } : null;
 }

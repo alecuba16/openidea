@@ -21,6 +21,7 @@ import {
   completions,
   definitionTarget,
   fileDiagnostics,
+  hoverContents,
   hoverText,
   inlineCompletion,
   resendDiagnostics,
@@ -255,9 +256,9 @@ export async function showTypeInfoAtCaret(): Promise<boolean> {
   const seq = ++hoverSeq;
   const request = nextRequestId();
   hoverRequest = request;
-  const raw = await hoverText(doc.id, pos, request);
+  const contents = await hoverContents(doc.id, pos, request);
   if (seq !== hoverSeq) return false;
-  const info = extractTypeInfo(raw);
+  const info = extractTypeInfo(contents);
   if (!info) return false;
   hoverRequest = null;
   const fenced = info.language ? `\`\`\`${info.language}\n${info.text}\n\`\`\`` : `\`${info.text}\``;

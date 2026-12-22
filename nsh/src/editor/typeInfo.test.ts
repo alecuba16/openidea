@@ -1,10 +1,12 @@
 /**
  * Expression Type Info's extraction from hover markup, ported from the
- * reference's `editor/lsp/typeInfo.test.ts` (nsh's hover text is always
- * markdown, so the plaintext markup branch is not ported).
+ * reference's `editor/lsp/typeInfo.test.ts`, including the plaintext hover
+ * whose first line is the type.
  */
 import { expect, test } from "nsh/test";
 import { extractTypeInfo, typeFromSignature } from "./typeInfo";
+
+const md = (value: string) => ({ kind: "markdown", value });
 
 test("splits the type off variable signatures", () => {
   expect(typeFromSignature("(local var) x: number")).toBe("number");
@@ -20,15 +22,21 @@ test("splits the type off variable signatures", () => {
 });
 
 test("reads the signature block of a hover, skipping module paths", () => {
-  expect(extractTypeInfo("```rust\ncrate::util\n```\n\n```rust\nlet n: usize\n```\n---\nDocs")).toEqual({
+  expect(extractTypeInfo(md("```rust\ncrate::util\n```\n\n```rust\nlet n: usize\n```\n---\nDocs"))).toEqual({
     text: "usize",
     language: "rust",
   });
-  expect(extractTypeInfo("```typescript\nconst a: string[]\n```")).toEqual({
+  expect(extractTypeInfo(md("```typescript\nconst a: string[]\n```"))).toEqual({
     text: "string[]",
     language: "typescript",
   });
-  expect(extractTypeInfo("Just prose with `T` inline")).toEqual({ text: "T", language: null });
-  expect(extractTypeInfo("   ")).toBeNull();
+  expect(extractTypeInfo(md("Just prose with `T` inline"))).toEqual({ text: "T", language: null });
+  expect(extractTypeInfo(md("   "))).toBeNull();
   expect(extractTypeInfo(null)).toBeNull();
+});
+
+test("a plaintext hover takes its first non-empty line", () => {
+  expect(extractTypeInfo({ kind: "plaintext", value: "\nint x\nmore" })).toEqual({ text: "int x", language: null });
+  expect(extractTypeInfo({ kind: "plaintext", value: "  x: bool  \n" })).toEqual({ text: "bool", language: null });
+  expect(extractTypeInfo({ kind: "plaintext", value: "\n\n" })).toBeNull();
 });
