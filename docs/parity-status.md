@@ -38,7 +38,7 @@ can only shrink.
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
 Re-measured on this tree after the shortcut wave, same commands: 193 namespaced ids in
-`nsh/src/actions/*.ts` (252 across `nsh/src`, tests excluded), **201 of 360** menu ids resolve to a
+`nsh/src/actions/*.ts` (250 across `nsh/src`, tests excluded), **201 of 360** menu ids resolve to a
 registered action (runtime probe, not the static id list), and **128 of 166** bound shortcuts
 answer, 38 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`; these are
 the current ones. The earlier 190 / 264 figures were stale: re-counted at what was then HEAD
