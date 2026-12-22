@@ -6,7 +6,7 @@
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
 import { openDocument } from "../editor/EditorArea";
-import { copyEntry, projectRoot, selectedPath } from "../panels/project";
+import { copyBufferAs, copyEntry, projectRoot, selectedPath } from "../panels/project";
 
 /** Copy… (F5): the tree's selected row, else the open file, copies beside itself. */
 async function copyElement() {
@@ -16,11 +16,23 @@ async function copyElement() {
   await copyEntry(path);
 }
 
+/** Save As…: the open file copied to a new name, keeping its unsaved edits. */
+async function saveAs() {
+  const doc = openDocument();
+  if (!doc) return void notify({ kind: "info", text: "No file is open" });
+  await copyBufferAs(doc);
+}
+
 const actions: Action[] = [
   {
     id: "project.copyElement",
     title: "Copy…",
     run: () => copyElement(),
+  },
+  {
+    id: "file.saveAs",
+    title: "Save As…",
+    run: () => saveAs(),
   },
 ];
 

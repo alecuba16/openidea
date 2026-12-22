@@ -270,6 +270,35 @@ export async function copyEntry(path: string): Promise<string | null> {
   return to;
 }
 
+/**
+ * Save As for an open file: copies the buffer (unsaved edits included, as the
+ * reference's editor-service copy does) to a new name in the same folder and
+ * opens it. `doc_copy_as` refuses a target that is already open and never
+ * replaces a file on disk, so the refusal is reported rather than forced.
+ */
+export async function copyBufferAs(doc: { id: number; path: string }): Promise<string | null> {
+  const parent = doc.path.split("/").slice(0, -1).join("/") || "/";
+  const own = doc.path.split("/").pop() ?? doc.path;
+  const siblings = new Set((children()[parent] ?? []).map((e) => e.name));
+  const name = await askName(
+    "Save As",
+    "new name",
+    uniqueName(own, (candidate) => candidate === own || siblings.has(candidate)),
+  );
+  if (!name || name === own) return null;
+  const to = childPath(parent, name);
+  try {
+    const copied = await call(invoke<boolean>("doc_copy_as", { doc: doc.id, path: to }));
+    if (!copied) return null;
+  } catch (e) {
+    notify({ kind: "error", text: message(e) });
+    return null;
+  }
+  await openFile(to);
+  reload(parent);
+  return to;
+}
+
 /** Asks the confirmation the reference's dialog asks, then deletes (trash when there is one). */
 async function deleteEntry(entry: FileEntry) {
   const result = await AlertDialog.show({
