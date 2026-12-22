@@ -52,7 +52,7 @@ function showWindow(id: string) {
 }
 
 /** Opens the Hierarchy window on the caret's symbol in `mode`, as the reference's `showHierarchy` does. */
-async function showHierarchyAction(next: "call" | "type") {
+async function showHierarchyAction(next: "call" | "type" | "method") {
   if (!openDocument()) return notifyNoFile();
   const pos = await caretPosition();
   showWindow("hierarchy");
@@ -265,6 +265,13 @@ const actions: Action[] = [
     id: "navigate.typeHierarchy",
     title: "Type Hierarchy",
     run: () => void showHierarchyAction("type"),
+  },
+  {
+    id: "navigate.methodHierarchy",
+    title: "Method Hierarchy",
+    // ⌘⇧H. The class hierarchy of the method's class, each class marked by
+    // whether it declares the method, as the reference's method mode does.
+    run: () => void showHierarchyAction("method"),
   },
   {
     id: "navigate.showBookmarks",

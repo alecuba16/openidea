@@ -3,6 +3,7 @@
  * panel draws. Separate so the shape is testable without the backend.
  */
 import type { HierarchyDirection, HierarchyItem, HierarchyMode, Pos } from "./hierarchy";
+import { outlineSignature } from "../editor/structureNav";
 
 /** Position-unique key of an item: the same symbol always has the same one. */
 export function itemKey(item: HierarchyItem): string {
@@ -103,4 +104,27 @@ export function enclosingDeclaration(
     return enclosingDeclaration(item.children, pos, kinds) ?? (kinds.has(item.kind) ? item : null);
   }
   return null;
+}
+
+/** What a method hierarchy marks a class with: it declares the method, or inherits it. */
+export type MethodPresence = "defines" | "absent";
+
+/** The methods a method hierarchy roots on. */
+export const METHOD_KINDS = new Set(["method"]);
+
+/**
+ * The method at (or around) the caret and the type declaring it, as the
+ * reference's `methodRoot`. `inMethod` is the method's own position, which the
+ * server can resolve the declaring type from when no outline type encloses it.
+ */
+export function methodRoot(
+  outline: readonly OutlineItem[],
+  caret: Pos,
+): { name: string; pos: Pos; method: string; inMethod: Pos } | null {
+  const method = enclosingDeclaration(outline, caret, METHOD_KINDS);
+  if (!method) return null;
+  const type = enclosingDeclaration(outline, method.selection_range.start, TYPE_KINDS);
+  const inMethod = method.selection_range.start;
+  if (!type) return { name: method.name, pos: inMethod, method: outlineSignature(method), inMethod };
+  return { name: type.name, pos: type.selection_range.start, method: outlineSignature(method), inMethod };
 }

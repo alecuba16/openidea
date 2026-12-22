@@ -36,7 +36,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 28 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 27 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -72,8 +72,9 @@ test("every default binding either has an action or is a known gap", () => {
   // editor's text through the native editor's offsets, `code.generate` when the
   // server's code actions could be narrowed to the generate family, and
   // `layout.restoreCurrent` when the default layout became a named constant,
-  // and `code.quickDefinition` when the hover popup could show the target's
-  // source.
+  // `code.quickDefinition` when the hover popup could show the target's
+  // source, and `navigate.methodHierarchy` when the hierarchy window grew a
+  // method mode over the type hierarchy's levels.
   const known = new Set([
     "code.insertLiveTemplate",
     "code.moveElementLeft",
@@ -93,7 +94,6 @@ test("every default binding either has an action or is a known gap", () => {
     "localHistory.recentChanges",
     "navigate.customRegion",
     "navigate.gotoTest",
-    "navigate.methodHierarchy",
     "refactor.safeDelete",
     "run.debugContext",
     "run.runContext",

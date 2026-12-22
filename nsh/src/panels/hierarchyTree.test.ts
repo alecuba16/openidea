@@ -3,6 +3,7 @@ import { expect, test } from "nsh/test";
 import {
   CALLABLE_KINDS,
   enclosingDeclaration,
+  methodRoot,
   hierarchyRows,
   idOf,
   itemKey,
@@ -147,4 +148,24 @@ test("enclosingDeclaration finds the innermost callable containing the position"
   expect(enclosingDeclaration(items, at(78, 9), new Set(["struct"]))?.name).toBe("Inventory");
   // Outside everything: nothing.
   expect(enclosingDeclaration(items, at(105, 0), CALLABLE_KINDS)).toBe(null);
+});
+
+test("methodRoot is the type declaring the method at the caret", () => {
+  const items = [
+    outline("Inventory", "struct", 10, 100, [outline("take", "method", 74, 82), outline("get", "method", 84, 86)]),
+    outline("format_price", "function", 110, 112),
+  ];
+  // Inside `take`'s body: the root is Inventory, the method `take`.
+  expect(methodRoot(items, at(78, 9))).toEqual({
+    name: "Inventory",
+    pos: at(10, 4),
+    method: "take",
+    inMethod: at(74, 4),
+  });
+  // Inside the struct but outside its methods: no method to root on.
+  expect(methodRoot(items, at(70, 2))).toBe(null);
+  // A method with no outline type around it still roots on the method's own
+  // position, which the server resolves the declaring type from.
+  const impl = [outline("impl Item", "variable", 60, 110, [outline("total_value", "method", 100, 103)])];
+  expect(methodRoot(impl, at(101, 8))).toMatchObject({ name: "total_value", inMethod: at(100, 4) });
 });

@@ -3,6 +3,10 @@
  * reference's single `hierarchy` window is (`HierarchyView.tsx` switches by
  * mode; there is no separate Type Hierarchy window to register).
  *
+ * Method Hierarchy builds on the type mode: the root is the class declaring the
+ * caret's method, and each class of a level is marked by whether its outline
+ * declares that method (the reference marks the same, from the same outlines).
+ *
  * `lsp_call_hierarchy(request, doc, pos, direction)` answers the prepared root
  * plus the level under it; `lsp_type_hierarchy(request, doc, pos, direction)`
  * answers a level the same way, and `lsp_prepare_type_hierarchy(doc, pos)`
@@ -23,13 +27,16 @@ import type { DocumentInfo } from "../editor/tabs";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
+import { typeDefinesMethod } from "../editor/structureNav";
 import {
   CALLABLE_KINDS,
   TYPE_KINDS,
   enclosingDeclaration,
+  type MethodPresence,
   type OutlineItem,
   hierarchyRows,
   itemKey,
+  methodRoot,
   targetOf,
 } from "./hierarchyTree";
 
@@ -37,7 +44,7 @@ export type Pos = { line: number; col: number };
 export type Range = { start: Pos; end: Pos };
 
 export type HierarchyDirection = "incoming" | "outgoing";
-export type HierarchyMode = "call" | "type";
+export type HierarchyMode = "call" | "type" | "method";
 
 export type HierarchyItem = {
   name: string;
@@ -63,6 +70,12 @@ type CallHierarchy = {
 
 export const mode = signal<HierarchyMode>("call");
 export const direction = signal<HierarchyDirection>("incoming");
+/** The method a method hierarchy roots on, as its outline signature names it. */
+const rootMethod = signal<string | null>(null);
+/** Where that method is: a reload or a direction switch asks from the method, not its class. */
+const methodAt = signal<Pos | null>(null);
+/** Per node: whether its class declares the root's method, or inherits it. */
+const presence = signal<ReadonlyMap<string, MethodPresence>>(new Map());
 const loading = signal(false);
 const failure = signal("");
 const incompleteNote = signal("");
@@ -126,6 +139,9 @@ function sourcePath(item: HierarchyItem) {
 
 /** IDEA: inside a method / class body the hierarchy is the enclosing declaration's. */
 async function enclosingRoot(doc: DocumentInfo, caret: Pos): Promise<Pos | null> {
+  // A method hierarchy resolves its own root from the method's outline, so the
+  // enclosing-declaration retry would only ask at the class instead.
+  if (mode() === "method") return null;
   try {
     const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
     const decl = enclosingDeclaration(outline, caret, mode() === "call" ? CALLABLE_KINDS : TYPE_KINDS);
@@ -204,8 +220,54 @@ async function showAt(caret: Pos) {
   loading.set(true);
   failure.set("");
   incompleteNote.set("");
+  presence.set(new Map());
   try {
-    if (mode() === "call") {
+    if (mode() === "method") {
+      const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+      const found = methodRoot(outline, caret);
+      if (stale(asked)) return;
+      if (!found) {
+        tree.set(null);
+        rootMethod.set(null);
+        failure.set("No method at the caret to show the method hierarchy of");
+        return;
+      }
+      rootMethod.set(found.method);
+      methodAt.set(caret);
+      // The server resolves the declaring type from the method's own position,
+      // which is what makes this work where the outline nests methods under an
+      // `impl` block no type kind names (Rust); the outline's type is the
+      // fallback for servers that only answer at a type's declaration.
+      let prepared = await call(
+        invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: found.inMethod }),
+      );
+      if (!prepared)
+        prepared = await call(
+          invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: found.pos }),
+        );
+      if (stale(asked)) return;
+      if (!prepared) {
+        tree.set(null);
+        return;
+      }
+      const items = await withDocument(doc, prepared.path, (id) =>
+        call(
+          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+            request,
+            doc: id,
+            pos: { line: prepared.selectionRange.start.line, col: prepared.selectionRange.start.col },
+            direction: direction(),
+          }),
+        ),
+      );
+      if (stale(asked)) return;
+      tree.set({
+        root: prepared,
+        children: new Map([[ROOT, deduped([itemKey(prepared)], items)]]),
+        failed: new Set(),
+      });
+      void markPresence(asked, ROOT);
+    } else if (mode() === "call") {
       const result = await call(
         invoke<CallHierarchy>("lsp_call_hierarchy", {
           request,
@@ -263,6 +325,45 @@ async function showAt(caret: Pos) {
   }
 }
 
+/**
+ * Marks each class of a method hierarchy level by whether its outline declares
+ * the root's method, as the reference's `markPresence` does; a class whose
+ * outline cannot tell (a library class, no outline) stays unmarked.
+ */
+async function markPresence(asked: number, parent: string) {
+  const t = tree();
+  const method = rootMethod();
+  if (!t || !method || mode() !== "method") return;
+  const nodes = t.children.get(parent) ?? [];
+  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
+  const outlineOf = (path: string) => {
+    let outline = outlines.get(path);
+    if (!outline) {
+      outline = withDocument(openDocument()?.path === path ? openDocument() : null, path, (doc) =>
+        call(invoke<OutlineItem[]>("doc_outline", { doc })),
+      ).catch(() => null);
+      outlines.set(path, outline);
+    }
+    return outline;
+  };
+  const marks = await Promise.all(
+    nodes.map(async (node): Promise<[string, MethodPresence] | null> => {
+      const outline = await outlineOf(node.path);
+      if (!outline) return null;
+      // The type's own outline says whether it declares the method; where it
+      // cannot tell (Rust nests methods under `impl`), the class stays unmarked.
+      const defines = typeDefinesMethod(outline, node, method);
+      return defines === null ? null : [`${parent}/${itemKey(node)}`, defines ? "defines" : "absent"];
+    }),
+  );
+  if (stale(asked)) return;
+  presence.update((map) => {
+    const next = new Map(map);
+    for (const mark of marks) if (mark) next.set(...mark);
+    return next;
+  });
+}
+
 /** Loads `item`'s level under its node `id`, as expanding the row asks for it. */
 async function expand(id: string, item: HierarchyItem, ancestors: readonly string[]) {
   const current = tree();
@@ -276,6 +377,7 @@ async function expand(id: string, item: HierarchyItem, ancestors: readonly strin
     const items = await withDocument(doc, sourcePath(item), (d) => level(request, d, at));
     if (stale(asked)) return;
     setChildren(id, ancestors, items);
+    if (mode() === "method") void markPresence(asked, id);
   } catch (e) {
     if (stale(asked)) return;
     const t = tree();
@@ -365,6 +467,11 @@ function RowView(props: { row: Row }) {
       <If when={props.row.recursion}>
         <Text class="text-[10px] text-fg-secondary">recursive</Text>
       </If>
+      <If when={mode() === "method" && !!presence().get(props.row.id)}>
+        <Text class="text-[10px] text-fg-secondary">
+          {presence().get(props.row.id) === "defines" ? "declares method" : "inherits method"}
+        </Text>
+      </If>
     </View>
   );
 }
@@ -377,6 +484,9 @@ function EmptyHierarchy() {
       return direction() === "incoming"
         ? "No callers of the symbol at the caret"
         : "No callees of the symbol at the caret";
+    }
+    if (mode() === "method") {
+      return direction() === "incoming" ? "No supertypes of the method's class" : "No subtypes of the method's class";
     }
     return direction() === "incoming"
       ? "No supertypes of the type at the caret"
@@ -414,6 +524,16 @@ function Header() {
         </Text>
       </Button>
       <Button
+        accessibilityLabel="Method Hierarchy"
+        selected={mode() === "method"}
+        onPress={() => setMode("method")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={mode() === "method" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          Method Hierarchy
+        </Text>
+      </Button>
+      <Button
         accessibilityLabel={mode() === "call" ? "Callers" : "Supertypes"}
         selected={direction() === "incoming"}
         onPress={() => setDirection("incoming")}
@@ -444,6 +564,10 @@ export async function showHierarchy(at: Pos, next?: HierarchyMode) {
   if (next) {
     mode.set(next);
     direction.set(next === "call" ? "incoming" : "outgoing");
+    if (next !== "method") {
+      rootMethod.set(null);
+      methodAt.set(null);
+    }
   }
   await showFor(at);
 }
@@ -453,6 +577,11 @@ export function setMode(next: HierarchyMode) {
   if (mode() === next) return;
   mode.set(next);
   direction.set(next === "call" ? "incoming" : "outgoing");
+  presence.set(new Map());
+  if (next !== "method") {
+    rootMethod.set(null);
+    methodAt.set(null);
+  }
   void reload();
 }
 
@@ -466,6 +595,14 @@ export function setDirection(next: HierarchyDirection) {
 async function reload() {
   const r = tree()?.root;
   if (!r) return;
+  // A method hierarchy reloads from its method: the class the root names has
+  // no method at its first line for the outline to find.
+  if (mode() === "method") {
+    const at = methodAt();
+    if (!at) return;
+    await showFor(at);
+    return;
+  }
   await showFor(r.selectionRange.start);
 }
 
@@ -501,7 +638,9 @@ function HierarchyPanel() {
         each={rows()}
         keyExtractor={(row) => row.id}
         empty={<EmptyHierarchy />}
-        accessibilityLabel={mode() === "call" ? "Call hierarchy" : "Type hierarchy"}
+        accessibilityLabel={
+          mode() === "call" ? "Call hierarchy" : mode() === "type" ? "Type hierarchy" : "Method hierarchy"
+        }
       >
         {(row) => <HierarchyRow row={row()} onExpand={(id, item, ancestors) => void expand(id, item, ancestors)} />}
       </List>

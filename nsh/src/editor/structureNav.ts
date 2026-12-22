@@ -155,6 +155,18 @@ export function methodsInType(outline: readonly OutlineItem[], item: HierarchyIt
   });
 }
 
+/**
+ * Whether the type an item names declares `name`, or the outline cannot tell:
+ * `null` when no type encloses it or the type lists no methods at all (Rust
+ * nests methods under an `impl` block, which is no kind's child of the type).
+ */
+export function typeDefinesMethod(outline: readonly OutlineItem[], item: HierarchyItem, name: string): boolean | null {
+  const type = typeOf(outline, item);
+  if (!type) return null;
+  if (!type.children.some((c) => METHODS.has(c.kind))) return null;
+  return methodsInType(outline, item, name).length > 0;
+}
+
 /** What Super Method asks: the supertypes of a type, and an outline of a file. */
 export interface SuperDeps {
   supertypes: (path: string, pos: Pos) => Promise<HierarchyItem[]>;

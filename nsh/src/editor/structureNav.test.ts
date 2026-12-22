@@ -2,7 +2,7 @@
 import { expect, test } from "nsh/test";
 import type { OutlineItem } from "../panels/structureView";
 import type { HierarchyItem } from "../panels/hierarchy";
-import { memberAt, methodSignature, methodStop, methodStops, superMethods } from "./structureNav";
+import { memberAt, methodSignature, methodStop, methodStops, superMethods, typeDefinesMethod } from "./structureNav";
 
 const item = (name: string, kind: string, line: number, col = 0, children: OutlineItem[] = []): OutlineItem => ({
   name,
@@ -140,4 +140,15 @@ test("an overload with another parameter count is not the super method", async (
   };
   const targets = await superMethods("/Foo.java", { line: 0, col: 4 }, "notify()", deps);
   expect(targets.map((t) => t.range.start.line)).toEqual([8]);
+});
+
+test("typeDefinesMethod tells a type that lists methods from one whose outline cannot", () => {
+  // Thing's outline lists its methods: `total` is there, `save` is not.
+  expect(typeDefinesMethod(outline, hier("Thing", "/a/lib.rs", 0), "total")).toBe(true);
+  expect(typeDefinesMethod(outline, hier("Thing", "/a/lib.rs", 0), "save")).toBe(false);
+  // Rust nests methods under an `impl` block, so the struct lists none: unknown.
+  const rust = [item("Item", "struct", 10, 7, [item("sku", "field", 12, 4)])];
+  expect(typeDefinesMethod(rust, hier("Item", "/a/lib.rs", 10), "total_value")).toBe(null);
+  // No type at that line: unknown.
+  expect(typeDefinesMethod(outline, hier("Nope", "/a/lib.rs", 200), "total")).toBe(null);
 });
