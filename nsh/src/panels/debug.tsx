@@ -447,7 +447,7 @@ async function loadFrames(id: number, threadId: number, stopReason?: string) {
   // A breakpoint stop spends a temporary breakpoint on the frame it hit; a
   // step or pause landing there does not, as the reference's consumeTemporary.
   if (top && (!stopReason || stopReason === "breakpoint" || stopReason === "function breakpoint"))
-    void consumeTemporaryAtStop(frames);
+    void consumeTemporaryAtStop(top);
   if (top) selectFrame(id, top.id);
 }
 
@@ -540,20 +540,31 @@ async function resumeAction(kind: "resume" | "over" | "into" | "out") {
   }
 }
 
+/** Per-file syncs in flight, so lists reach the server in the order they were set. */
+const syncChains = new Map<string, Promise<void>>();
+
 /**
  * Pushes one file's list to the backend and records its verification states.
  * `debug_set_breakpoints` replaces the file's list, so the whole file goes each
  * time, as the desktop flushes a window's list.
  */
 async function syncFile(path: string, list: readonly BreakpointEntry[]) {
-  try {
-    const states = await call(
-      invoke<BreakpointState[]>("debug_set_breakpoints", { path, breakpoints: list.map(toBackend) }),
-    );
-    breakpointStates.update((all) => ({ ...all, [path]: states }));
-  } catch (e) {
-    failure.set(e instanceof Error ? e.message : String(e));
-  }
+  const before = syncChains.get(path) ?? Promise.resolve();
+  const run = before.then(async () => {
+    try {
+      const states = await call(
+        invoke<BreakpointState[]>("debug_set_breakpoints", { path, breakpoints: list.map(toBackend) }),
+      );
+      breakpointStates.update((all) => ({ ...all, [path]: states }));
+    } catch (e) {
+      // The server kept its old list, so the states of this one no longer apply.
+      breakpointStates.update((all) => ({ ...all, [path]: [] }));
+      failure.set(e instanceof Error ? e.message : String(e));
+    }
+  });
+  syncChains.set(path, run);
+  await run;
+  if (syncChains.get(path) === run) syncChains.delete(path);
 }
 
 /** Applies `next` to the store and syncs the file it changed. */
@@ -584,8 +595,7 @@ async function setBreakpointAtCaret(toggle: (map: BreakpointMap, path: string, l
 }
 
 /** A suspend hit the top frame: a temporary breakpoint there is spent, as IDEA's is. */
-async function consumeTemporaryAtStop(frames: readonly Frame[]) {
-  const top = frames.find((f) => f.path && f.presentationHint !== "label") ?? frames[0] ?? null;
+async function consumeTemporaryAtStop(top: Frame | null) {
   if (!top?.path) return;
   const { map, consumed } = consumeTemporary(breakpoints(), top.path, top.line);
   if (!consumed) return;
