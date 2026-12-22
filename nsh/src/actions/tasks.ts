@@ -638,6 +638,19 @@ export function registerTaskActions(): () => void {
       run: () => editorRun("shrinkSelection"),
     },
     {
+      id: "code.moveStatementUp",
+      title: "Move Statement Up",
+      // The reference moves the whole statement by its syntax tree and falls
+      // back to a line move when the language has no structural query; this
+      // port has the line move only.
+      run: () => editorRun("moveLinesUp"),
+    },
+    {
+      id: "code.moveStatementDown",
+      title: "Move Statement Down",
+      run: () => editorRun("moveLinesDown"),
+    },
+    {
       id: "http.showToolWindow",
       title: "HTTP Client",
       run: () => showWindow("endpoints"),

@@ -18,7 +18,7 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                | **20%**            |
 | Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                          | **9.9%**           |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset   | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 98 of 166 bound ids answer                   | **22%**            |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 100 of 166 bound ids answer                  | **22%**            |
 | Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                | **5% full**        |
 | Overlay primitives   | 16 audited                                               | 7                                            | **44%**            |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                  | **started**        |
@@ -32,14 +32,14 @@ ids that resolve to one of them. The menu and action-id rows above carry the cur
 dated record. The reference action-id count moved from 2869 to 2821 because the
 reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
 changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
-68 of 166 bound ids (98 answer), and it lives in `nsh/src/platform/keymap.test.ts` so the set can
-only shrink.
+66 of 166 bound ids (100 answer), and it lives in `nsh/src/platform/keymap.test.ts` so the set
+can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
 Re-measured on this tree after the shortcut wave, same commands: 184 namespaced ids in
 `nsh/src/actions/*.ts` (263 across `nsh/src`), **171 of 360** menu ids resolve to a registered
-action (runtime probe, not the static id list), and **98 of 166** bound shortcuts answer, 68 dead.
+action (runtime probe, not the static id list), and **100 of 166** bound shortcuts answer, 66 dead.
 The wave-8 section below keeps the numbers it measured on `08c229fb7`; these are the current ones.
 
 ## Two premises my own earlier numbers got wrong
@@ -206,7 +206,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 68 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 66 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -257,7 +257,7 @@ are the `08c229fb7` figures.
 | Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
 | Menu items                                      | 360 distinct action ids                     | 171 resolve at runtime                                  | **47.5%**                                   |
 | Reference action ids                            | 2854 namespaced ids                         | 184 declared                                            | **6.5%**                                    |
-| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 98 answer, 68 dead                | **25% of the reference's bound ids answer** |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 100 answer, 66 dead               | **25% of the reference's bound ids answer** |
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
@@ -296,7 +296,7 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
 8. **Status bar is 5 items of 23**: no run config, memory indicator, LSP status, interpreter,
    recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
-9. **68 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
+9. **66 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
    extract family, `code.generate` / `code.surroundWith` / `code.insertLiveTemplate`, the
    split/window ids, and the configuration pickers. Closed since this list was written:
    `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
@@ -304,8 +304,9 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    (Ctrl+Alt+O), `navigate.selectIn` (Alt+F1, reveals the open file in the Project tree; the
    reference's chooser over several targets is skipped for that one destination) and
    `navigate.showFilePath` (Cmd+Alt+F12, copies the path: there is no reveal-in-file-manager
-   command to open a file manager on it). Still unbound: Cmd+G (find next), Shift+Enter,
-   Ctrl+Shift+J.
+   command to open a file manager on it) and `code.moveStatementUp` / `code.moveStatementDown`
+   (Cmd+Shift+Up/Down, the native line move; the reference moves by syntax tree when it can)
+   now answer. Still unbound: Cmd+G (find next), Shift+Enter, Ctrl+Shift+J.
 10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
     have no editor kind (0 of 41), and every list-valued settings page is read-only
     (`nsh/src/ui/settingsDialog.tsx:14-17`).
