@@ -736,6 +736,18 @@ export function registerTaskActions(): () => void {
       run: () => showWindow("database"),
     },
     {
+      id: "db.openConsole",
+      title: "Query Console",
+      // Cmd+Shift+L. The reference opens the data source's own console tab; this
+      // port has one SQL field in the Database window, so the action reveals the
+      // window and puts the caret there.
+      run: async () => {
+        showWindow("database");
+        const { openQueryConsole } = await import("../panels/database");
+        if (!(await openQueryConsole())) notify({ kind: "info", text: "No data source selected" });
+      },
+    },
+    {
       id: "deployment.uploadTo",
       title: "Upload to",
       run: () => transfer("upload"),

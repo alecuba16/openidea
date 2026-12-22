@@ -43,6 +43,7 @@ test("registers the task-family menu actions", () => {
     "http.newRequest",
     "run.chooseConfig",
     "run.chooseDebugConfig",
+    "db.openConsole",
     "db.showToolWindow",
     "deployment.browseRemoteHost",
     "deployment.openInBrowser",

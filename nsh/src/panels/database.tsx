@@ -466,6 +466,11 @@ const query = signal("");
 const running = signal(false);
 const outcomes = signal<StatementOutcome[]>([]);
 let runRequest: number | null = null;
+/** The SQL field's ref, so the Query Console action can put the caret in it. */
+let queryField: { focus: () => void } | null = null;
+/** Whether that field is mounted, so a focus request waits instead of being lost. */
+const queryFieldReady = signal(false);
+const focusQuery = signal(false);
 
 /** The last outcome that produced a grid, which is the one shown. */
 const gridOutcome = computed(() => {
@@ -865,6 +870,10 @@ function QueryBox() {
         <Input
           value={query()}
           multiline
+          ref={(r) => {
+            queryField = r;
+            queryFieldReady.set(!!r);
+          }}
           placeholder="SQL statement"
           onChange={(e) => query.set(e.value)}
           class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
@@ -939,6 +948,13 @@ function DatabasePanel() {
       releaseOpenPage();
     };
   });
+  // The Query Console action asks for the field's focus; the panel may have just
+  // mounted, so this waits until the ref exists and clears itself after one go.
+  effect(() => {
+    if (!focusQuery() || !queryFieldReady() || !queryField) return;
+    queryField.focus();
+    focusQuery.set(false);
+  });
   const activeConnected = () => {
     const target = selectedTarget();
     return !!target && [...connected()].some((t) => splitTarget(t).id === splitTarget(target).id);
@@ -974,6 +990,22 @@ function DatabasePanel() {
       </If>
     </View>
   );
+}
+
+/**
+ * Query Console (Cmd+Shift+L): picks the data source the way the reference's
+ * `db.openConsole` does (the selected node's, else the only source), leaves the
+ * table page when it is open, and puts the caret in the SQL field.
+ *
+ * Returns the target it focused, or null when no source is available.
+ */
+export async function openQueryConsole(): Promise<string | null> {
+  if (!loaded()) await refresh();
+  const target = selectedTarget() ?? (sources().length === 1 ? sources()[0]!.id : null);
+  if (!target) return null;
+  page.set(null);
+  focusQuery.set(true);
+  return target;
 }
 
 export const panel: Panel = {
