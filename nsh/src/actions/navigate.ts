@@ -37,6 +37,8 @@ import { bookmarks, openBookmark, toggleAtCaret } from "../panels/bookmarks";
 import { revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
 import { showHierarchy } from "../panels/hierarchy";
+import { methodStop } from "../editor/structureNav";
+import type { OutlineItem } from "../panels/structureView";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
 function showWindow(id: string) {
@@ -87,6 +89,16 @@ export function parseLineCol(text: string): { line: number; col: number } | null
   const col = m[2] ? Number(m[2]) : 1;
   if (line < 1 || col < 1) return null;
   return { line: line - 1, col: col - 1 };
+}
+
+/** Next / Previous Method: the outline's methods and types, walked from the caret. */
+async function gotoMethod(dir: 1 | -1) {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const items = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+  const target = methodStop(items, await caretPosition(), dir);
+  if (!target) return notify({ kind: "info", text: dir === 1 ? "No next method" : "No previous method" });
+  revealLine(target.line);
 }
 
 type FileMatch = { path: string; relPath: string };
@@ -285,6 +297,18 @@ const actions: Action[] = [
       // Go to Line is a jump, so the place it left stays reachable with Back.
       navigation.update({ path: doc.path, line: target, col: parsed.col }, true);
     },
+  },
+  {
+    id: "navigate.nextMethod",
+    title: "Next Method",
+    // Ctrl+Shift+Down. The reference walks the document outline's methods and
+    // types; `doc_outline` answers that outline here already.
+    run: () => gotoMethod(1),
+  },
+  {
+    id: "navigate.previousMethod",
+    title: "Previous Method",
+    run: () => gotoMethod(-1),
   },
   {
     id: "navigate.selectIn",

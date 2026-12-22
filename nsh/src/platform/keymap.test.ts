@@ -34,7 +34,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 46 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 44 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -52,7 +52,9 @@ test("every default binding either has an action or is a known gap", () => {
   // field could take the focus, `code.implementMethods` / `code.overrideMethods`
   // when the server's code actions could be narrowed to those two families, and
   // the refactor family (`refactor.thisMenu`, extract/inline/move/changeSignature)
-  // when the refactor catalog mapped server actions onto IDEA's refactorings.
+  // when the refactor catalog mapped server actions onto IDEA's refactorings, and
+  // `navigate.nextMethod` / `navigate.previousMethod` when the document outline
+  // could be walked.
   const known = new Set([
     "code.cyclicExpandWord",
     "code.cyclicExpandWordBackward",
@@ -84,8 +86,6 @@ test("every default binding either has an action or is a known gap", () => {
     "navigate.customRegion",
     "navigate.gotoTest",
     "navigate.methodHierarchy",
-    "navigate.nextMethod",
-    "navigate.previousMethod",
     "navigate.relatedSymbol",
     "navigate.superMethod",
     "navigate.toggleBookmarkWithMnemonic",
