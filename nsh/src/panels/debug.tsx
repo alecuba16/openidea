@@ -20,7 +20,7 @@
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
-import { openDocument } from "../editor/EditorArea";
+import { openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -464,6 +464,23 @@ export async function pause() {
   const thread = s.selectedThread ?? s.threads[0]?.id;
   if (thread == null) return;
   await call(invoke("debug_pause", { session: s.id, threadId: thread }));
+}
+
+/**
+ * Show Execution Point (Alt+F10): back to the suspended thread's top frame,
+ * revealed in the editor. The reference selects the frame and scrolls its
+ * source; this port's frame selection never opened a file, so the reveal is
+ * the part this adds.
+ */
+export async function showExecutionPoint(): Promise<boolean> {
+  const s = activeSession();
+  if (!s || s.status !== "paused") return false;
+  const top = s.frames.find((f) => f.path && f.presentationHint !== "label") ?? s.frames[0];
+  if (!top || !top.path) return false;
+  await selectFrame(s.id, top.id);
+  await openFile(top.path);
+  revealLine(top.line);
+  return true;
 }
 
 /** Evaluates `expression` in the selected frame, as the Debug window's Evaluate field does. */

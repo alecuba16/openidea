@@ -12,6 +12,7 @@ test("registers the remaining debug menu actions", () => {
     "debug.resetFrame",
     "debug.evaluate",
     "debug.attachToProcess",
+    "debug.showExecutionPoint",
     "debug.viewBreakpoints",
     "debug.toggleMethodBreakpoint",
     "debug.reloadChangedClasses",

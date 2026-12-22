@@ -26,7 +26,7 @@ import { AlertDialog } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretLine, openDocument } from "../editor/EditorArea";
-import { currentSession, evaluate, startSelected as startDebugSession } from "../panels/debug";
+import { currentSession, evaluate, showExecutionPoint, startSelected as startDebugSession } from "../panels/debug";
 import { projectRoot } from "../panels/project";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
@@ -295,6 +295,18 @@ const actions: Action[] = [
     id: "debug.attachToProcess",
     title: "Attach to Process",
     run: () => attachToProcess(),
+  },
+  {
+    id: "debug.showExecutionPoint",
+    title: "Show Execution Point",
+    // Alt+F10. The reference selects the stopped thread's top frame and reveals
+    // its source; the Debug window here held frames without ever opening one.
+    run: async () => {
+      showWindow("debug");
+      if (!(await showExecutionPoint())) {
+        notify({ kind: "info", text: "No paused session with source frames" });
+      }
+    },
   },
   {
     id: "debug.viewBreakpoints",
