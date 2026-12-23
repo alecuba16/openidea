@@ -143,16 +143,28 @@ test("the chords nsh gives the editor ask for the key back", () => {
   const needAlways = [
     "navigate.findAction",
     "navigate.gotoLine",
+    "navigate.back",
+    "navigate.forward",
+    "navigate.relatedSymbol",
+    "navigate.nextMethod",
+    "navigate.previousMethod",
     "code.unwrap",
     "code.moveStatementUp",
     "code.moveStatementDown",
     "code.moveElementLeft",
     "code.moveElementRight",
+    "editor.nextTab",
+    "editor.prevTab",
+    "toolwindow.resizeLeft",
+    "toolwindow.resizeRight",
+    "toolwindow.resizeUp",
+    "toolwindow.resizeDown",
     "localHistory.recentChanges",
     "refactor.safeDelete",
   ];
-  // The editor also binds mod+l itself (select line), so it needs overFocused too.
-  const needOverFocused = ["navigate.gotoLine"];
+  // The editor also binds mod+l (select line) and the bracket chords itself, so they need
+  // overFocused too.
+  const needOverFocused = ["navigate.gotoLine", "navigate.back", "navigate.forward"];
   for (const id of needAlways) {
     const found = defaultBindings().find((b) => b.id === id);
     expect(`${id}:${found?.always === true}`).toBe(`${id}:true`);

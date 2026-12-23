@@ -28,8 +28,8 @@ const bindings: Binding[] = [
   { id: "navigate.findAction", keys: ["mod+shift+a"], always: true },
   { id: "navigate.recentFiles", keys: ["mod+e"] },
   { id: "navigate.recentLocations", keys: ["mod+shift+e"] },
-  { id: "navigate.back", keys: ["mod+[", "mod+alt+left"] },
-  { id: "navigate.forward", keys: ["mod+]", "mod+alt+right"] },
+  { id: "navigate.back", keys: ["mod+[", "mod+alt+left"], always: true, overFocused: true },
+  { id: "navigate.forward", keys: ["mod+]", "mod+alt+right"], always: true, overFocused: true },
   // The editor binds mod+l (select line) itself, so the binding comes first.
   { id: "navigate.gotoLine", keys: ["mod+l"], always: true, overFocused: true },
   { id: "navigate.declaration", keys: ["mod+b"] },
@@ -49,9 +49,10 @@ const bindings: Binding[] = [
   { id: "navigate.lastEditLocation", keys: ["mod+shift+backspace"] },
   { id: "navigate.gotoTest", keys: ["mod+shift+t"] },
   { id: "navigate.superMethod", keys: ["mod+u"] },
-  { id: "navigate.relatedSymbol", keys: ["ctrl+mod+up"] },
-  { id: "navigate.nextMethod", keys: ["ctrl+shift+down"] },
-  { id: "navigate.previousMethod", keys: ["ctrl+shift+up"] },
+  // These arrows move the caret, which the focused text field owns, so they ask for the key back.
+  { id: "navigate.relatedSymbol", keys: ["ctrl+mod+up"], always: true },
+  { id: "navigate.nextMethod", keys: ["ctrl+shift+down"], always: true },
+  { id: "navigate.previousMethod", keys: ["ctrl+shift+up"], always: true },
   { id: "navigate.customRegion", keys: ["mod+alt+."] },
 
   // Find
@@ -132,8 +133,9 @@ const bindings: Binding[] = [
   { id: "file.newScratchFile", keys: ["mod+shift+n"] },
   { id: "editor.closeTab", keys: ["mod+w"] },
   { id: "toolwindow.closeContent", keys: ["ctrl+shift+f4"] },
-  { id: "editor.nextTab", keys: ["ctrl+right", "mod+shift+]"] },
-  { id: "editor.prevTab", keys: ["ctrl+left", "mod+shift+["] },
+  // Ctrl+arrows move a word in a text field; the reference gives them to the tabs.
+  { id: "editor.nextTab", keys: ["ctrl+right", "mod+shift+]"], always: true },
+  { id: "editor.prevTab", keys: ["ctrl+left", "mod+shift+["], always: true },
   { id: "editor.splitRight", keys: ["mod+\\"] },
   { id: "editor.nextSplitter", keys: ["alt+tab"] },
   { id: "editor.prevSplitter", keys: ["alt+shift+tab"] },
@@ -157,10 +159,11 @@ const bindings: Binding[] = [
   { id: "toolwindow.terminal", keys: ["alt+f12"] },
   { id: "toolwindow.hideAll", keys: ["mod+shift+f12"] },
   { id: "toolwindow.maximize", keys: ["mod+shift+'"] },
-  { id: "toolwindow.resizeLeft", keys: ["ctrl+alt+left"] },
-  { id: "toolwindow.resizeRight", keys: ["ctrl+alt+right"] },
-  { id: "toolwindow.resizeUp", keys: ["ctrl+alt+up"] },
-  { id: "toolwindow.resizeDown", keys: ["ctrl+alt+down"] },
+  // They resize the tool window that last had the focus, along its own edge only.
+  { id: "toolwindow.resizeLeft", keys: ["ctrl+alt+left"], always: true },
+  { id: "toolwindow.resizeRight", keys: ["ctrl+alt+right"], always: true },
+  { id: "toolwindow.resizeUp", keys: ["ctrl+alt+up"], always: true },
+  { id: "toolwindow.resizeDown", keys: ["ctrl+alt+down"], always: true },
   { id: "db.openConsole", keys: ["mod+shift+l"] },
   { id: "layout.restoreCurrent", keys: ["shift+f12"] },
   { id: "toolwindow.jumpToLast", keys: ["f12"] },
