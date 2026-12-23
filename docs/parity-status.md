@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 31,826 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 31,829 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -207,18 +207,26 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   `needAlways`. Proven live: the caret on `lib.rs` line 30 moved `30:1 -> 29:1` for ⌘⇧↑ and
   `30:1 -> 31:1` for ⌘⇧↓ and the saved file differed (the closing brace at line 29 moved to 30, the
   blank line at 30 to 31), where both chords had left the caret and the file untouched before.
-- Measured while fixing that pair and left for a later wave: other registered arrow chords are
-  swallowed the same way from editor focus. Without the flag `navigate.nextMethod` (⌃⇧↓) and
-  `navigate.previousMethod` (⌃⇧↑) left the caret at 30:1 and 40:1, and `navigate.relatedSymbol`
-  (⌃⌘↑), `navigate.back` / `navigate.forward` (⌥⌘←, ⌥⌘→), `toolwindow.resizeLeft` /
-  `resizeRight` (⌃⌥←, ⌃⌥→) changed nothing on screen, while Find Action runs each of them (`Next
-  Method` moved 30:1 to 31:1, `Previous Method` to 27:1, `Stretch to Left` and `Related Symbol`
-  changed the layout). A throwaway bundle with `when: "always"` on those bindings answered:
-  Next Method 31:1, Previous Method 27:1, Related Symbol and Stretch to Left changed the screen,
-  Forward and `mod+alt+left` Back moved the caret, `mod+[` still did nothing. The flag was then
-  removed, keeping this change to the statement pair. `editor.nextTab` (⌃→) and
-  `code.extendSelection` (⌥↑) already moved the caret without it, so the editor's own handling
-  answers those and they were not touched.
+- **The rest of that class, fixed with it** (`nsh/src/platform/keymap.ts`, all in `needAlways`):
+  `navigate.nextMethod` (⌃⇧↓), `navigate.previousMethod` (⌃⇧↑), `navigate.relatedSymbol` (⌃⌘↑),
+  `navigate.back` / `navigate.forward` (⌘[ / ⌘], ⌥⌘← / ⌥⌘→), `editor.nextTab` / `editor.prevTab`
+  (⌃→ / ⌃←) and the four `toolwindow.resize*` (⌃⌥arrows). Measured on two bundles served by the same
+  `openidea-server --web` against the same scratch project, one built from the commit before the
+  fix and one after: on the old bundle ⌘[ and ⌥⌘← changed nothing at 30:1, ⌃→ moved the caret
+  inside the buffer (`30:1 -> 31:8`, the editor's own word move) instead of switching tabs, and
+  Next Method from 30:1 and Previous Method from 40:1 both left the caret where it was while Find
+  Action runs them (`Next Method` to 31:1, `Previous Method` to 27:1); on the new bundle ⌘[ and
+  ⌥⌘← took the caret `30:1 -> 1:1`, ⌃→ / ⌃← switched the two open tabs, Next Method moved
+  `30:1 -> 31:1`, Previous Method `30:1 -> 27:1`, and Related Symbol and the resize chords changed
+  the layout (with the Project window showing, Stretch to Left widened it to `1160px` from
+  `1136px`, where the old bundle stayed at `1136px`; Stretch to Top and Stretch to Bottom apply to
+  the terminal, the bottom-anchored window). Back and Forward round trip on the new bundle: Go to
+  Line `30` left the caret at 30:1, ⌘[ took it to 1:1 and ⌘] put it back at 30:1, where on the old
+  bundle ⌘[ stayed at 30:1 and ⌘] moved the caret to 30:5 by indenting. `navigate.back` and
+  `navigate.forward` also need `overFocused`, because nsh's editor binds ⌘[ and ⌘] itself: before
+  the fix ⌘] indented the line to `30:5` and changed the file, after it the chord reaches the
+  binding and the file is untouched. ⌥⌘← / ⌥⌘→ answer with `always` alone, measured separately
+  before `overFocused` was added.
 - What is left dead is 15 of 166. The scout that chose these two re-checked the other 15 against
   this tree and found no honest path for them: no split-pane model in the shell
   (`editor.splitRight` / `nextSplitter` / `prevSplitter`), no grouped-window concept
@@ -496,7 +504,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
 reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
-tree has 31,826 lines without them.)
+tree has 31,829 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 

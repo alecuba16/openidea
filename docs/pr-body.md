@@ -62,9 +62,11 @@ kept no history; `file.openRecentProject` re-rooted the backend and left the win
 project (the root was only set at boot, and the tree's recycled list cells kept the old file names);
 three shortcuts that are only useful from the editor never fired there, because nsh hands the
 focused text field the keys that type, delete or move the caret, and the native editor binds `mod+l`
-itself; the same class of failure on five more bindings (Move Element Left/Right take arrow keys,
-Recent Changes types a character on macOS, Safe Delete takes Delete, Move Statement Up/Down take
-`mod+shift+arrow`), which now ask for the key back; and a `doc_edit` write-back that read the
+itself; the same class of failure on the editor's own chords, each now asking for the key back or
+for the key before the editor's binding: Move Element Left/Right, Recent Changes, Safe Delete, Move
+Statement Up/Down, Next/Previous Method, Related Symbol, Back/Forward (`⌘[` and `⌘]`, which the
+editor also binds, so they need `overFocused` too), Next/Previous Tab (`⌃→`/`⌃←`) and the four
+Stretch to Left/Right/Top/Bottom chords; and a `doc_edit` write-back that read the
 focused document after an await, so a tab switch
 while the server was busy wrote the old buffer's text into the new tab's model.
 
@@ -124,6 +126,15 @@ Code intelligence on the fixture:
   to 29:1 and ⌘⇧↓ to 31:1, each moving that line in the saved file (the closing brace at 29 moved to
   30, the blank line at 30 to 31); before the `always` fix both chords left the caret and the file
   untouched, while Find Action ran the same two actions.
+- The rest of that swallowed-chord class, on two bundles served by the same server against the same
+  project (one built before the fix, one after): ⌘[ and ⌥⌘← changed nothing at 30:1 before and now
+  take the caret to 1:1, ⌘] used to indent the line to `30:5` (changing the file) and now leaves the
+  file untouched, ⌃→ used to move the caret inside the buffer (`30:1 -> 31:8`) and now switches the
+  two open tabs, Next Method moved `30:1 -> 31:1` and Previous Method `30:1 -> 27:1` where the old
+  bundle had left the caret at 30:1 and 40:1, and Stretch to Left widened the Project window to
+  `1160px` from `1136px`, where the old bundle stayed at `1136px`. Back and Forward round trip after
+  Go to Line 30: ⌘[ to 1:1 then ⌘] back to 30:1, where the old bundle stayed at 30:1 and indented
+  instead.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
