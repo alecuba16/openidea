@@ -86,6 +86,9 @@ const status = signal("");
 /** The editor's ref, used to reveal a position when a panel opens a file. */
 const editor = signal<EditorRef | null>(null);
 
+/** Whether the editor holds the keyboard focus right now. */
+let editorFocused = false;
+
 /** Back / Forward places and the edits Last Edit Location walks, as the reference keeps them. */
 export const navigation = new NavigationHistory();
 export const edits = new EditHistory();
@@ -187,6 +190,11 @@ function cancelCompletion() {
 /** The editor's ref, for callers that run editor commands on the open buffer. */
 export function editorRef(): EditorRef | null {
   return editor();
+}
+
+/** Whether the editor holds the keyboard focus; a prompt outside it must not take it. */
+export function editorHasFocus(): boolean {
+  return editorFocused;
 }
 
 /** Replaces one open document, for callers that hold `doc` and update it in place. */
@@ -692,6 +700,12 @@ export function EditorArea() {
               onSearchChange={(e) => reportSearchResult(e.result)}
               style={{ flex: 1 }}
               autoFocus
+              onFocus={() => {
+                editorFocused = true;
+              }}
+              onBlur={() => {
+                editorFocused = false;
+              }}
               diagnostics={diagnostics()}
               // The hints are the decorations; the diagnostics above are the
               // editor's own prop, so neither list replaces the other.
