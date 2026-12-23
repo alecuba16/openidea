@@ -62,9 +62,10 @@ kept no history; `file.openRecentProject` re-rooted the backend and left the win
 project (the root was only set at boot, and the tree's recycled list cells kept the old file names);
 three shortcuts that are only useful from the editor never fired there, because nsh hands the
 focused text field the keys that type, delete or move the caret, and the native editor binds `mod+l`
-itself; the same class of failure on three more bindings (Move Element Left/Right take arrow keys,
-Recent Changes types a character on macOS, Safe Delete takes Delete), which now ask for the key
-back; and a `doc_edit` write-back that read the focused document after an await, so a tab switch
+itself; the same class of failure on five more bindings (Move Element Left/Right take arrow keys,
+Recent Changes types a character on macOS, Safe Delete takes Delete, Move Statement Up/Down take
+`mod+shift+arrow`), which now ask for the key back; and a `doc_edit` write-back that read the
+focused document after an await, so a tab switch
 while the server was busy wrote the old buffer's text into the new tab's model.
 
 Real data, not mocks: GitHub Issues and GitHub Actions list the repository's own issues, runs, jobs
@@ -119,6 +120,10 @@ Code intelligence on the fixture:
 - Code › Surround With (⌥⌘T): `work();` selected in a Rust file listed `if`, `while`, `loop` and
   the rest of the Rust table, and picking `while` wrote `while  {` / `work();` / `}` to disk with
   the caret inside the block.
+- Code › Move Statement Up / Down (⌘⇧↑ / ⌘⇧↓): with the caret on line 30 of `lib.rs`, ⌘⇧↑ moved it
+  to 29:1 and ⌘⇧↓ to 31:1, each moving that line in the saved file (the closing brace at 29 moved to
+  30, the blank line at 30 to 31); before the `always` fix both chords left the caret and the file
+  untouched, while Find Action ran the same two actions.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker

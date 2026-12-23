@@ -200,6 +200,25 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   ⌘⌦, a delete key the focused text field owns, so it never fired from the editor until the
   binding passed `when: "always"`; `keymap.test.ts` now pins it with the other chords that ask for
   the key back.
+- **Code › Move Statement Up / Down** (`nsh/src/actions/tasks.ts`, ⌘⇧↑ / ⌘⇧↓): those two chords had
+  the same defect the wave-10 note recorded as a control (`nsh/src/platform/keymap.ts`): arrows move
+  the caret, so the focused editor kept ⌘⇧↑ and the binding never fired, while the same actions ran
+  from Find Action. Both bindings now pass `when: "always"` and `keymap.test.ts` pins them in
+  `needAlways`. Proven live: the caret on `lib.rs` line 30 moved `30:1 -> 29:1` for ⌘⇧↑ and
+  `30:1 -> 31:1` for ⌘⇧↓ and the saved file differed (the closing brace at line 29 moved to 30, the
+  blank line at 30 to 31), where both chords had left the caret and the file untouched before.
+- Measured while fixing that pair and left for a later wave: other registered arrow chords are
+  swallowed the same way from editor focus. Without the flag `navigate.nextMethod` (⌃⇧↓) and
+  `navigate.previousMethod` (⌃⇧↑) left the caret at 30:1 and 40:1, and `navigate.relatedSymbol`
+  (⌃⌘↑), `navigate.back` / `navigate.forward` (⌥⌘←, ⌥⌘→), `toolwindow.resizeLeft` /
+  `resizeRight` (⌃⌥←, ⌃⌥→) changed nothing on screen, while Find Action runs each of them (`Next
+  Method` moved 30:1 to 31:1, `Previous Method` to 27:1, `Stretch to Left` and `Related Symbol`
+  changed the layout). A throwaway bundle with `when: "always"` on those bindings answered:
+  Next Method 31:1, Previous Method 27:1, Related Symbol and Stretch to Left changed the screen,
+  Forward and `mod+alt+left` Back moved the caret, `mod+[` still did nothing. The flag was then
+  removed, keeping this change to the statement pair. `editor.nextTab` (⌃→) and
+  `code.extendSelection` (⌥↑) already moved the caret without it, so the editor's own handling
+  answers those and they were not touched.
 - What is left dead is 15 of 166. The scout that chose these two re-checked the other 15 against
   this tree and found no honest path for them: no split-pane model in the shell
   (`editor.splitRight` / `nextSplitter` / `prevSplitter`), no grouped-window concept
@@ -255,7 +274,8 @@ served by a real `openidea-server --web` against a scratch project with an `.edi
   caret (which the text field owns) and `Alt+Shift+C` types a character on macOS. The three
   bindings now pass `when: "always"`, as the file's own rule says editor chords must, and
   `keymap.test.ts` pins them. Control: the pre-existing `code.moveStatementUp` (`mod+shift+up`),
-  which also lacks the flag, still does nothing from editor focus and is left as it was.
+  which also lacked the flag and did nothing from editor focus, was left as it was in this wave and
+  fixed in wave 11.
 - Wave 10 takes the dead-shortcut set from 20 of 166 to 17: `code.moveElementLeft`,
   `code.moveElementRight` and `localHistory.recentChanges` now answer. The 17 that remain, listed in
   `nsh/src/platform/keymap.test.ts`: `code.insertLiveTemplate`, `code.pasteFromHistory`,
