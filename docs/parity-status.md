@@ -203,7 +203,7 @@ each. No new surface: the wave is all defects the audits found in code that was 
   (`nsh/src/panels/pullRequests.tsx`, `nsh/src/actions/shell.ts`); and `unboundShortcuts`'s comment
   claimed a start-up call that does not exist (`nsh/src/platform/keymap.ts`).
 - **The docs were checked against the tree** by a fifth audit, and five figures did not reproduce:
-  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 42,134 insertions,
+  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 42,139 insertions,
   `nsh test` covers 56 files, and the reference's 2923 action ids count only when the empty
   `id: ""` match is left out. Those are corrected, and 29 em dashes in the lines this branch adds
   to `docs/` were replaced.

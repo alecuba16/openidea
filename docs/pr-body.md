@@ -224,7 +224,7 @@ Terminal.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
   `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
-  is 336 files changed, 42,134 insertions against 78 deletions.
+  is 336 files changed, 42,139 insertions against 78 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
