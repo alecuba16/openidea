@@ -14,7 +14,7 @@
 import { AlertDialog, Editor, type EditorRef } from "nsh/base";
 import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds, type ViewRef } from "nsh";
 import { Image, token } from "nsh";
-import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
+import { call, invoke, nextRequestId, onEvent, status as connection } from "../platform/ipc";
 import { setCaret, setStatusDocument } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { definitionSnippet } from "./definitionPeek";
@@ -72,6 +72,24 @@ function withIndent(doc: DocumentInfo): DocumentInfo {
   const size = cfg?.indentSize ?? cfg?.tabWidth ?? null;
   const indent = style && size !== null ? ({ style, size } satisfies IndentInfo) : null;
   return indent ? { ...doc, indent } : doc;
+}
+
+/** What the position widget reports for one selection: the selected UTF-16 units and the line breaks in them. */
+function selectionSize(
+  anchor: { line: number; column: number },
+  head: { line: number; column: number },
+): { selected: number; breaks?: number } {
+  const from = anchor.line < head.line ? anchor : head;
+  const to = anchor.line < head.line ? head : anchor;
+  if (from.line === to.line) return { selected: to.column - from.column };
+  const lines = (openDocument()?.text ?? "").split("\n");
+  let selected = (lines[from.line]?.length ?? 0) - from.column;
+  let breaks = 0;
+  for (let line = from.line + 1; line <= to.line; line += 1) {
+    selected += 1 + (line < to.line ? (lines[line]?.length ?? 0) : to.column);
+    breaks += 1;
+  }
+  return { selected, breaks };
 }
 
 /**
@@ -632,11 +650,24 @@ export function EditorArea() {
     void resendDiagnostics();
   });
   effect(() => {
+    // A reload may learn new values without a tab change, as the backend emits
+    // `docEncoding`; the status items read them off the open documents.
+    cleanup(
+      onEvent("docEncoding", (raw) => {
+        const event = raw as { doc: number; encoding: string; lineEnding: string };
+        const current = openDocuments().find((d) => d.id === event.doc);
+        if (current) setOpenDocument({ ...current, encoding: event.encoding, lineEnding: event.lineEnding });
+      }),
+    );
+  });
+  effect(() => {
     // The focused document's own attributes fill the status bar's document
     // items; they change with the tab, not with the connection.
     const current = doc();
     setStatusDocument(
       current && {
+        lineEnding: current.lineEnding ?? "",
+        encoding: current.encoding ?? "",
         indent: current.indent ?? null,
         readOnly: current.readOnly,
       },
@@ -726,8 +757,11 @@ export function EditorArea() {
                 const primary = e.selections[e.selections.length - 1];
                 if (!primary) return setCaret(null);
                 const { anchor, head } = primary;
-                const selected = anchor.line === head.line ? Math.abs(head.column - anchor.column) : 1;
-                setCaret({ line: head.line, col: head.column, selected });
+                setCaret({
+                  line: head.line,
+                  col: head.column,
+                  ...selectionSize(anchor, head),
+                });
                 lastCaret = { line: head.line, col: head.column };
                 // A caret move keeps the current history entry up to date without
                 // adding one: only jumps record entries, so typing fills nothing.

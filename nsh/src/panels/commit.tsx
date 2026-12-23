@@ -14,7 +14,7 @@
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
-import { call, invoke, onEvent } from "../platform/ipc";
+import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -61,8 +61,6 @@ const message = signal("");
 const amend = signal(false);
 const error = signal("");
 const busy = signal(false);
-
-let nextRequest = 1;
 
 async function refresh() {
   try {
@@ -119,7 +117,7 @@ async function commit() {
         repo: null,
         message: text,
         options: { amend: amend(), signOff: false, author: null, runHooks: true },
-        request: nextRequest++,
+        request: nextRequestId(),
       }),
     );
     message.set("");

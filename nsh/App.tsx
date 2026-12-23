@@ -7,7 +7,7 @@
  * answers, as the Tauri window does.
  */
 import { effect, mount, signal, Text, View } from "nsh";
-import { connect, invoke, status, call } from "./src/platform/ipc";
+import { connect, invoke, status, call, onEvent } from "./src/platform/ipc";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
@@ -37,6 +37,16 @@ const ready = signal(false);
 
 type Launch = { project?: string | null };
 
+/** The project's git branch, as the backend names it; "" when there is none. */
+async function refreshBranch() {
+  try {
+    const info = await call(invoke<{ head: string | null }>("vcs_branch_info", { repo: null }));
+    branch.set(info.head ?? "");
+  } catch {
+    branch.set("");
+  }
+}
+
 async function boot() {
   try {
     registerDocumentActions();
@@ -56,11 +66,13 @@ async function boot() {
     // never lands on a dead action while a panel's actions are still landing.
     bindDefaultKeymap();
     await connect("main");
+    onEvent("vcsChanged", () => void refreshBranch());
     const launch = await call(invoke<Launch>("window_take_launch"));
     if (launch.project) {
       // The launch switch is the shell's first paint, not a user action, so
       // no notification comes with it.
       await openProject(launch.project, false);
+      await refreshBranch();
     }
     await installMenu();
     ready.set(true);
@@ -90,10 +102,15 @@ function App() {
   effect(() => {
     if (!ready()) return;
   });
+  // A project switch through the menu sends no `vcsChanged`, so the branch is
+  // read again whenever the open project changes.
+  effect(() => {
+    if (ready() && project()) void refreshBranch();
+  });
   return (
     <View class="flex-1 bg-background">
       <If when={!!project()} else={<Welcome />}>
-        <Shell project={projectName()} branch={branch() || "main"} info={status()} />
+        <Shell project={projectName()} branch={branch()} info={status()} />
       </If>
       <NotificationStack />
       <PickDialog />

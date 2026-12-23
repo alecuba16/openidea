@@ -90,6 +90,20 @@ async function runCodeActions(
 ) {
   const doc = openDocument();
   if (!doc) return void notify({ kind: "info", text: "No file is open" });
+  // The server answers the backend's buffer, so the editor's unsaved text
+  // must reach it first, or the apply below discards the typing.
+  const editor = editorRef();
+  const text = editor ? await editor.value() : doc.text;
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  if (snap.text !== text) {
+    await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: snap.version,
+        changes: { changes: [{ from: 0, to: snap.text.length, insert: text }] },
+      }),
+    );
+  }
   // `only` is a Rust Vec<String>: a null argument fails deserialisation
   // ("expected a sequence"), so the empty list means every kind.
   const actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [] }));

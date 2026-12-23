@@ -24,7 +24,7 @@ import { Clipboard } from "nsh";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { pickOne } from "../ui/pickOne";
-import { backendTextUpdated, openDocument, setOpenDocument } from "../editor/EditorArea";
+import { backendTextUpdated, editorRef, openDocument, setOpenDocument } from "../editor/EditorArea";
 import { openDocuments, type DocumentInfo } from "../editor/tabs";
 import { problemLocation, problemText, type Diagnostic } from "./problemsFilters";
 
@@ -53,6 +53,25 @@ function refreshTab(doc: DocumentInfo, fresh: DocSnapshot) {
 }
 
 /**
+ * Pushes an open tab's live text into the backend buffer, as the editor
+ * surface's code actions do: the server answers the backend, and without this
+ * push the apply below discards the tab's unsaved typing.
+ */
+async function syncLiveText(doc: DocumentInfo): Promise<void> {
+  const editor = editorRef();
+  const text = openDocument()?.id === doc.id && editor ? await editor.value() : doc.text;
+  const snap = await call(invoke<DocSnapshot>("doc_snapshot", { doc: doc.id }));
+  if (snap.text === text) return;
+  await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: snap.version,
+      changes: { changes: [{ from: 0, to: snap.text.length, insert: text }] },
+    }),
+  );
+}
+
+/**
  * Lists the server's actions for a problem and applies the one picked.
  *
  * A problem that is not on a word boundary can get no action from a caret at
@@ -70,6 +89,9 @@ export async function quickFix(path: string, d: Diagnostic): Promise<void> {
   const range = { start: d.range.start, end: d.range.end };
   let actions: CodeAction[];
   try {
+    // A tab already open may hold unsaved typing; the server must see it, or
+    // its answer and apply run against stale text.
+    if (wasOpen) await syncLiveText(doc);
     // The wire takes a sequence here; null is rejected (`only: invalid
     // type: null, expected a sequence`), and an empty one means every kind.
     actions = await call(invoke<CodeAction[]>("lsp_code_actions", { doc: doc.id, range, only: [] }));

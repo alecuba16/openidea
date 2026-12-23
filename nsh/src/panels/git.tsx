@@ -33,6 +33,7 @@ import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { pickOne } from "../ui/pickOne";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "../workbench/icons";
+import { deletePath } from "./project";
 import {
   branchPickItems,
   commitDetails,
@@ -116,7 +117,11 @@ const detailsFor = signal<string | null>(null);
 const details = signal<CommitDetails | null>(null);
 const detailsLoading = signal(false);
 
-let nextRequest = 1;
+/** Deletes the row's file through the project tree's flow; the vcsChanged event reloads the status. */
+async function deleteFile(path: string) {
+  if (!(await deletePath(path))) return;
+  await refresh();
+}
 
 async function refresh() {
   try {
@@ -155,7 +160,7 @@ async function commit() {
         repo: null,
         message: text,
         options: { amend: false, signOff: false, author: null, runHooks: true },
-        request: nextRequest++,
+        request: nextRequestId(),
       }),
     );
     message.set("");
@@ -272,7 +277,7 @@ function showChangeMenu(path: string, relPath: string, at: { x: number; y: numbe
     else if (picked === "stage") void setStaged(path, true);
     else if (picked === "unstage") void setStaged(path, false);
     else if (picked === "rollback") void rollback(path);
-    else if (picked === "delete") void runAction("file.delete", path);
+    else if (picked === "delete") void deleteFile(path);
     else if (picked === "copy-path") void Clipboard.writeText(path);
     else if (picked === "copy-name") void Clipboard.writeText(relPath.split("/").pop() ?? relPath);
   });

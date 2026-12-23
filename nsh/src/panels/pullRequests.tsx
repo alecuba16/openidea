@@ -57,6 +57,8 @@ const stateFilter = signal<PrStateFilter>("open");
 const mineOnly = signal(false);
 const loading = signal(false);
 const failure = signal("");
+/** The selected row, so header actions can act on it; row presses set it. */
+const selectedNumber = signal<number | null>(null);
 
 /** A reason the list cannot be shown, or `""` when it can. */
 const blocker = computed((): string => {
@@ -95,6 +97,9 @@ async function refresh() {
       limit: 50,
     };
     pullRequests.set(await call(invoke<PullRequestSummary[]>("gh_pr_list", { repo: null, query })));
+    if (selectedNumber() !== null && !pullRequests().some((p) => p.number === selectedNumber())) {
+      selectedNumber.set(null);
+    }
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
     pullRequests.set([]);
@@ -134,14 +139,17 @@ function ReviewBadge(props: { decision: string | null }) {
 }
 
 function RowView(props: { pr: PullRequestSummary }) {
+  const selected = () => selectedNumber() === props.pr.number;
   return (
     <View
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
       style={{ height: metrics.row }}
+      accessibilityState={{ selected: selected() }}
       onPress={() => {
         // The browser is the one action that needs no extra state; checkout is
         // the documented gap. `openUrl` is nsh's own, checked against
         // `capabilities.openUrl` in nsh.json.
+        selectedNumber.set(props.pr.number);
         void openUrl(props.pr.url).catch(() => {});
       }}
     >
@@ -243,7 +251,7 @@ function PrHeader() {
       </Button>
       <Button
         accessibilityLabel="Checkout pull request"
-        onPress={() => void runAction("github.checkoutPullRequest")}
+        onPress={() => void runAction("github.checkoutPullRequest", selectedNumber())}
         class="h-6 rounded-md px-2 hover:bg-bg-hover"
       >
         <Text class="text-[11px] text-fg-secondary">Checkout…</Text>

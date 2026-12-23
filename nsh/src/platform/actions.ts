@@ -8,6 +8,7 @@
  * menu and the keymap stay the same whatever is ported.
  */
 import { signal } from "nsh";
+import type { DocumentInfo } from "../editor/tabs";
 import { call, invoke } from "./ipc";
 
 export type ActionContext = { arg?: unknown };
@@ -21,6 +22,32 @@ export type Action = {
 
 const actions = new Map<string, Action>();
 const running = signal<string[]>([]);
+
+/**
+ * Saves one dirty tab for Save All: the focused one through the editor's own
+ * save path, a background one by replacing the backend's buffer with the text
+ * the tab state holds, as `actions/code.ts` edits do before a save.
+ */
+async function saveDirtyTab(doc: DocumentInfo, focused: number | null) {
+  const { saveFile, setOpenDocument } = await import("../editor/EditorArea");
+  if (doc.id === focused) {
+    await saveFile(doc.text);
+    return;
+  }
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  let version = snap.version;
+  if (snap.text !== doc.text) {
+    version = await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: snap.version,
+        changes: { changes: [{ from: 0, to: snap.text.length, insert: doc.text }] },
+      }),
+    );
+  }
+  await call(invoke("doc_save", { doc: doc.id }));
+  setOpenDocument({ ...doc, version, dirty: false });
+}
 
 export function registerAction(action: Action): () => void {
   actions.set(action.id, action);
@@ -78,9 +105,16 @@ export function registerDocumentActions(): () => void {
       title: "Save All",
       run: async () => {
         const { openDocument } = await import("../editor/EditorArea");
-        const doc = openDocument();
-        if (!doc) return;
-        await call(invoke("doc_autosave", { doc: doc.id }));
+        const { openDocuments } = await import("../editor/tabs");
+        const { notify } = await import("./notifications");
+        const focused = openDocument()?.id ?? null;
+        const failed: string[] = [];
+        for (const doc of openDocuments()) {
+          if (!doc.dirty) continue;
+          // oxlint-disable-next-line no-await-in-loop -- saves are sequential; a failed tab must not stop the rest
+          await saveDirtyTab(doc, focused).catch(() => failed.push(doc.path.split("/").pop() ?? doc.path));
+        }
+        if (failed.length) notify({ kind: "error", text: `Could not save ${failed.join(", ")}` });
       },
     },
     {

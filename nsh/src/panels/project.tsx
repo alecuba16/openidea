@@ -302,26 +302,34 @@ export async function copyBufferAs(doc: { id: number; path: string }): Promise<s
   return to;
 }
 
-/** Asks the confirmation the reference's dialog asks, then deletes (trash when there is one). */
-async function deleteEntry(entry: FileEntry) {
+/** The confirm + delete behind the project tree's Delete, shared with the Git panel. */
+export async function deletePath(path: string): Promise<boolean> {
+  const name = path.split("/").pop() ?? path;
   const result = await AlertDialog.show({
     title: "Delete",
-    description: `Delete ${entry.name}?`,
+    description: `Delete ${name}?`,
     actions: [
       { id: "delete", label: "Delete", role: "destructive" },
       { id: "cancel", label: "Cancel", role: "cancel" },
     ],
   });
-  if (result.action !== "delete") return;
-  const dir = folderOf(entry);
+  if (result.action !== "delete") return false;
   try {
     const trash = await call(invoke<boolean>("fs_has_trash"));
-    await call(invoke("fs_delete", { path: entry.path, permanently: !trash }));
-    reload(dir);
-    if (selected() === entry.path) selected.set(null);
+    await call(invoke("fs_delete", { path, permanently: !trash }));
+    return true;
   } catch (e) {
     notify({ kind: "error", text: message(e) });
+    return false;
   }
+}
+
+/** Asks the confirmation the reference's dialog asks, then deletes (trash when there is one). */
+async function deleteEntry(entry: FileEntry) {
+  if (!(await deletePath(entry.path))) return;
+  const dir = folderOf(entry);
+  reload(dir);
+  if (selected() === entry.path) selected.set(null);
 }
 
 /** One line of text through the same alert the VCS actions use; null on cancel or empty. */

@@ -22,6 +22,10 @@ export type DocumentInfo = {
   language: string;
   dirty: boolean;
   readOnly: boolean;
+  /** The buffer's encoding name, as `doc_open` reports it. */
+  encoding?: string;
+  /** The buffer's line separator, serialized as `lf`, `crLf` or `cr`. */
+  lineEnding?: string;
   /** The file's effective indentation from its editorconfig, when one applies. */
   indent?: IndentInfo | null;
 };

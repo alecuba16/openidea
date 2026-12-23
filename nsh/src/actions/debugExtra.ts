@@ -25,7 +25,7 @@ import { notify } from "../platform/notifications";
 import { caretLine, caretPosition, editorRef, openDocument } from "../editor/EditorArea";
 import { expressionAt } from "../editor/expressionAt";
 import { promptText } from "../editor/promptText";
-import { currentSession, evaluate, showExecutionPoint, startSelected as startDebugSession } from "../panels/debug";
+import { currentSession, evaluate, showExecutionPoint } from "../panels/debug";
 import { projectRoot } from "../panels/project";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
@@ -333,10 +333,9 @@ const actions: Action[] = [
   {
     id: "debug.viewBreakpoints",
     title: "View Breakpoints",
-    run: async () => {
+    run: () => {
       // The Debug tool window's own breakpoint list is this shell's surface
       // for breakpoints; the reference's dialog has no port here.
-      await startDebugSession();
       showWindow("debug");
     },
   },

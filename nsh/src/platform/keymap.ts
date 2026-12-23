@@ -244,7 +244,8 @@ export function defaultBindings(): Array<{ id: string; keys: string[]; always?: 
  *
  * `bindDefaultKeymap` skips these on purpose (a shortcut must never land on a
  * dead action), but skipping quietly made ⌘F and ⌘R indistinguishable from keys
- * nothing ever bound. The shell uses this to report the gap once at start-up.
+ * nothing ever bound. Kept for the test, and any surface that wants to report
+ * the gap, which no surface currently does.
  */
 export function unboundShortcuts(): Array<{ id: string; keys: string[] }> {
   return bindings.filter(({ id }) => !getAction(id)).map(({ id, keys }) => ({ id, keys }));

@@ -153,7 +153,7 @@ function Toggle(props: { label: string; on: boolean; onPress: () => void }) {
       role="button"
       accessibilityLabel={props.label}
       accessibilityState={{ pressed: props.on }}
-      onMouseUp={props.onPress}
+      onPress={props.onPress}
       class={
         props.on
           ? "rounded-sm bg-accent-soft px-1 py-0.5 text-[11px] text-fg"

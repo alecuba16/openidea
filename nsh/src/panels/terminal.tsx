@@ -124,7 +124,9 @@ class Pane {
   }
 
   kill() {
-    if (this.id !== null) void invoke("term_kill", { id: this.id });
+    const id = this.id;
+    if (id === null) return;
+    void call(invoke<null>("term_kill", { id })).catch(fail);
   }
 
   focus() {

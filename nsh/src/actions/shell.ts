@@ -630,7 +630,9 @@ const actions: Action[] = [
   {
     id: "github.checkoutPullRequest",
     title: "Checkout Pull Request",
-    run: async () => {
+    // A row of the Pull Requests window hands its number in as the arg; without
+    // one (the menu item) the action asks for the number.
+    run: async ({ arg }) => {
       const availability = await call(
         invoke<{ kind: string; login?: string | null }>("gh_availability", { repo: null }),
       );
@@ -638,12 +640,16 @@ const actions: Action[] = [
         notify({ kind: "warn", text: `GitHub is not available: ${availability.kind}` });
         return;
       }
-      const numberText = await askText("Checkout Pull Request", "PR number");
-      if (!numberText) return;
-      const number = Number(numberText);
-      if (!Number.isInteger(number) || number <= 0) {
-        notify({ kind: "error", text: "Not a PR number" });
-        return;
+      const given = typeof arg === "number" && Number.isInteger(arg) && arg > 0 ? arg : null;
+      let number = given;
+      if (number === null) {
+        const numberText = await askText("Checkout Pull Request", "PR number");
+        if (!numberText) return;
+        number = Number(numberText);
+        if (!Number.isInteger(number) || number <= 0) {
+          notify({ kind: "error", text: "Not a PR number" });
+          return;
+        }
       }
       await call(
         invokeStream("gh_pr_checkout", { request: nextRequestId(), repo: null, number }, "onOutput", () => {}),

@@ -144,13 +144,20 @@ async function stop() {
 }
 
 async function replay(id: string) {
-  const saved = await call(invoke<HttpExchange>("http_history_get", { id }));
-  exchange.set(saved);
+  try {
+    exchange.set(await call(invoke<HttpExchange>("http_history_get", { id })));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
 }
 
 async function clearHistory() {
-  await call(invoke<null>("http_history_clear"));
-  history.set([]);
+  try {
+    await call(invoke<null>("http_history_clear"));
+    history.set([]);
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
 }
 
 /** Status line of the shown exchange; `ok` colours it. */

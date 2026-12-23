@@ -724,7 +724,8 @@ export function registerTaskActions(): () => void {
           const startLine = text.slice(0, beforeStart).split("\n").length - 1;
           const startCol = beforeStart - (text.lastIndexOf("\n", beforeStart - 1) + 1);
           const endLine = text.slice(0, afterEnd).split("\n").length - 1;
-          const endCol = afterEnd - (text.lastIndexOf("\n", Math.min(afterEnd, text.length - 1)) + 1);
+          // afterEnd sits on a newline or EOF; lastIndexOf would hit that newline itself.
+          const endCol = afterEnd - (text.lastIndexOf("\n", afterEnd - 1) + 1);
           editor.edit([
             {
               range: {
@@ -822,10 +823,13 @@ export function registerTaskActions(): () => void {
           }
           const line = (await caretPosition()).line;
           const folds = await editor.folds();
+          // folds() lists only folded ranges; foldRecursive finds one around
+          // the caret itself, so unfolded code still folds once.
           const inner = folds
             .filter((f) => f.startLine < line && line < f.endLine)
             .sort((a, b) => a.endLine - a.startLine - (b.endLine - b.startLine))[0];
           if (inner) editor.fold(inner.startLine);
+          else editor.foldRecursive(line);
         })();
       },
     },

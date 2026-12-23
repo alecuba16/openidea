@@ -34,6 +34,7 @@ import { caretPosition, editorRef, openDocument, backendTextUpdated, setOpenDocu
 import { pickOne } from "../ui/pickOne";
 import { projectRoot } from "../panels/project";
 import { showUsages } from "../panels/usages";
+import { type DocumentInfo } from "../editor/tabs";
 import { recentChangeLabel, recentChanges, type RecentChange } from "../platform/recentChanges";
 import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { elementSwap } from "../editor/moveElement";
@@ -62,6 +63,25 @@ function posToOffset(text: string, pos: { line: number; col: number }): number {
     offset = at + 1;
   }
   return Math.min(offset + pos.col, text.length);
+}
+
+/**
+ * Pushes the focused document's live text into the backend buffer, as the
+ * editor surface's code actions do: a server ask below answers the backend, and
+ * without this push it runs against stale text while the editor holds typing.
+ */
+async function syncLiveText(doc: DocumentInfo): Promise<void> {
+  const editor = editorRef();
+  const text = editor ? await editor.value() : doc.text;
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  if (snap.text === text) return;
+  await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: snap.version,
+      changes: { changes: [{ from: 0, to: snap.text.length, insert: text }] },
+    }),
+  );
 }
 
 /**
@@ -195,6 +215,9 @@ async function safeDeleteAtCaret(): Promise<void> {
     return;
   }
   const caret = await caretPosition();
+  // The outline and the references below answer the backend's buffer, but the
+  // deletion range is computed from the editor's text: the two must match.
+  await syncLiveText(doc);
   let outline: OutlineItem[];
   try {
     outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
@@ -416,6 +439,9 @@ async function renameSymbol(): Promise<void> {
     return;
   }
   const pos = await caretPosition();
+  // The prepare, the rename and the apply below all answer the backend's
+  // buffer, so the editor's unsaved typing must reach it first.
+  await syncLiveText(doc);
   let current: string | null;
   try {
     current = await prepareRename(doc.id, pos);

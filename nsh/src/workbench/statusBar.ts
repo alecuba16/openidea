@@ -36,8 +36,8 @@ const items = signal<readonly StatusItem[]>([
   // The two the shell already showed, kept first so the bar never looks emptier
   // than before this registry existed.
   { id: "workbench.branch", align: "left", priority: 10, text: () => branch(), icon: "branch" },
-  // The editor's position, as IDEA shows it: line:column, with the selection
-  // count when there is one. 1-based for the user, 0-based on the wire.
+  // The editor's position, as IDEA shows it: line:column, with the selection's
+  // size when there is one. 1-based for the user, 0-based on the wire.
   {
     id: "editor.position",
     align: "right",
@@ -46,15 +46,19 @@ const items = signal<readonly StatusItem[]>([
       const at = caret();
       if (!at) return "";
       const place = `${at.line + 1}:${at.col + 1}`;
-      return at.selected > 0 ? `${place} (${at.selected} selected)` : place;
+      if (!at.selected) return place;
+      const breaks = at.breaks ? `, ${at.breaks} line break${at.breaks > 1 ? "s" : ""}` : "";
+      return `${place} (${at.selected} chars${breaks})`;
     },
   },
+  // The reference's LineEndingStatus opens a picker; this shell has none that
+  // changes the separator, so it is text, like the indent item below.
   {
     id: "editor.lineEnding",
     align: "right",
     priority: 30,
-    text: () => lineEnding(),
-    action: "editor.toggleLineEnding",
+    text: () => eolLabel(),
+    hint: () => "Line Separator",
   },
   {
     id: "editor.encoding",
@@ -98,6 +102,15 @@ export function setStatusDocument(
   readOnly.set(document?.readOnly ?? false);
 }
 
+/** The reference's LineEndingStatus labels for the wire's serialized values. */
+const EOL_LABEL: Record<string, string> = { lf: "LF", crLf: "CRLF", cr: "CR" };
+
+/** The label the reference's LineEndingStatus shows; a value it does not map goes through as it is. */
+function eolLabel() {
+  const value = lineEnding();
+  return value ? (EOL_LABEL[value] ?? value) : "";
+}
+
 /** The label the reference's IndentStatus shows: "4 spaces", or "Tab (2)". */
 function indentLabel() {
   const at = indent();
@@ -109,10 +122,10 @@ const branch = signal("");
 const info = signal("");
 
 /** The caret and selection the editor reports, for the position widget. */
-const caret = signal<{ line: number; col: number; selected: number } | null>(null);
+const caret = signal<{ line: number; col: number; selected: number; breaks?: number } | null>(null);
 
-/** Set by the editor as its selection moves. */
-export function setCaret(at: { line: number; col: number; selected: number } | null) {
+/** Set by the editor as its selection moves; `selected` is UTF-16 units, `breaks` the line breaks in it. */
+export function setCaret(at: { line: number; col: number; selected: number; breaks?: number } | null) {
   caret.set(at);
 }
 
