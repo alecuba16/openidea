@@ -9,31 +9,32 @@ editor intelligence, context menus, settings, header actions — are largely abs
 
 ## Measured
 
-| Axis                 | Reference                                                | nsh                                          | Verdict            |
-| -------------------- | -------------------------------------------------------- | -------------------------------------------- | ------------------ |
-| Tool windows         | 49 registered                                            | 50 declared, all with a panel                | **100% by name**   |
-| Window depth         | 49 windows                                               | 3 full, 44 partial, 3 shell of 50 re-audited | **6% full**        |
-| Menu action ids      | 360 distinct action ids                                  | 220 resolve to a registered action           | **61.1%**          |
-| Reference action ids | 2821                                                     | 222                                          | **7.9%**           |
-| Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                | **20%**            |
-| Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                          | **9.9%**           |
-| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset   | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 146 of 166 bound ids answer                  | **26%**            |
-| Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                | **5% full**        |
-| Overlay primitives   | 16 audited                                               | 7                                            | **44%**            |
-| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                  | **started**        |
-| Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                            | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~30.7k LOC                                   | **5.2%**           |
+| Axis                 | Reference                                                | nsh                                        | Verdict               |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------ | --------------------- |
+| Tool windows         | 49 registered                                            | 50 declared, all with a panel              | **100% by name**      |
+| Window depth         | 49 windows                                               | 3 full, 44 partial, 3 shell of nsh's 50    | **6% full**           |
+| Menu action ids      | 360 distinct action ids                                  | 220 resolve to a registered action         | **61.1%**             |
+| Reference action ids | 2906 at `21f5ee4f9a` (2821 at `e40669431`)               | 222                                        | **7.6%**              |
+| Editor surfaces      | 61 (51 + 10 found in wave 8)                             | 12 full, 18 partial, 31 absent             | **20% full**          |
+| Icons shipped        | 1297 SVGs, 734 `IconName`s                               | 129 SVGs, 71 icon names                    | **9.9% of the SVGs**  |
+| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset | **one surface**       |
+| Shortcuts            | 420 strokes, 391 ids with strokes (macOS IntelliJ)       | 146 of 166 bound ids answer                | **26%**               |
+| Features             | 63 entries (60 dirs + 3 files)                           | 1 full, 38 partial, 24 absent              | **1.6% full**         |
+| Overlay primitives   | 16 audited                                               | 7                                          | **44%**               |
+| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**           |
+| Themes               | 5 built-in (`light`, `dark`, `dark-hc`, two solarized)   | 3 generated, light/dark selectable         | **2 of 5 at runtime** |
+| Source scale         | ~600k LOC (ui + workbench + editor + features, no tests) | ~30.7k LOC                                 | **5.1%**              |
 
 Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
 `crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
 ids that resolve to one of them. The menu and action-id rows above carry the current re-measure
-(360 distinct menu ids, 198 resolving, 190 action ids); the wave-7 figures stay quoted here as the
-dated record. The reference action-id count moved from 2869 to 2821 because the
-reference checkout was updated in between (its HEAD is `e40669431`), not because the counting rule
-changed; both numbers come from the same `id: "..."` grep over `src/`. The dead-shortcut count is
-42 of 166 bound ids (124 answer), and it lives in `nsh/src/platform/keymap.test.ts` so the set
-can only shrink.
+(360 distinct menu ids, 220 resolving, 222 action ids); the wave-7 figures stay quoted here as the
+dated record. The reference action-id count moved from 2869 to 2821 to 2906 as the reference
+checkout moved (`e40669431` when the 2821 was counted, `21f5ee4f9a` now), not because the counting
+rule changed; every number comes from the same `id: "..."` grep over `src/`. Row figures that name
+`e40669431` are that commit's; the reference-side rows above were re-checked on `21f5ee4f9a` and
+the ones that moved are called out below. The dead-shortcut count is 20 of 166 bound ids (146
+answer), and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
@@ -47,6 +48,61 @@ tree they were written for either: re-counted at `aa30642afc` the same rules giv
 so those pairs were estimates. The registered-action total is 238 at runtime: 222 declared under
 `nsh/src/actions/` and 16 more registered by a panel or a catalog (`find.replaceInPath` and the
 refactor family among them); 18 of the 238 are not named by any menu item.
+
+Re-checked on `21f5ee4f9a` (the reference checkout as it now sits), the nsh side on this head:
+every literal in the table above was re-run. What moved, and what did not reproduce:
+
+- **Tool windows.** The reference has 49 `registerToolWindow(` sites outside tests and comments.
+  47 name one window each and resolve, through their imports, to 45 distinct ids (`gradle` and
+  `sbt` are registered twice); one loops over the four Flutter DevTools ids; one is the
+  `plugin.*` group window. So 49 static ids plus the dynamic `plugin.*`. nsh declares 50: those 49
+  plus `notebook`, which is an editor kind in the reference. The row's "49 registered" stands, and
+  "all with a panel" was verified by importing `panels/index.ts`: `registeredPanels()` matches
+  `toolWindows` with 0 missing.
+- **Window depth.** Re-rated in `docs/audits/panel-depth.md` after wave 7: 3 full, 44 partial,
+  3 shell of 50. The 20/29/1/1 line further down is the wave-8 laxer reading ("primary job
+  doable"), not this one.
+- **Menu ids and actions.** 220 of 360 at runtime, 222 declared in `nsh/src/actions/*.ts`, 264
+  across `nsh/src`, 238 registered in total, 18 of them named by no menu item. Re-confirmed by
+  driving the same probes again.
+- **Editor surfaces.** The row now carries the wave-8 re-rate (61 surfaces, 12 full, 18 partial,
+  31 absent). The wave-3 audit's own count of the first 51 is 4/5/42, and the wave-8 re-rate of
+  those same 51 is 8/14/29. The 10/5/36 this doc used to quote matches neither count, so it is
+  gone; the paragraph describing it was rewritten.
+- **Icons.** The reference ships 1297 SVGs in `src/ui/{expui,openidea,brands}` at `e40669431`, and
+  `IconName` there is `BaseName | symbol-${SymbolKind}`: 706 `ICONS` keys plus 28 `SymbolKind`
+  members, so 734 names. The `chrome.md` audit gave 706 + 22 = 728; its 22 does not match the type
+  (`SymbolKind` lists 28), so the table carries 734. At `21f5ee4f9a` the same commands give 1307
+  SVGs and 711 + 28 = 739 names; the row keeps the recorded commit's pair. nsh ships 129 SVG
+  files and 71 registry entries.
+- **Shortcuts.** 146 of 166 bound ids answer, 20 dead, 175 strokes over 166 ids. The "23 dead" left
+  in the wave-4 section was stale and is corrected.
+- **Context menus.** `git grep -l showContextMenu` gives 153 files at `e40669431` and 156 now; the
+  row's 153 is that commit's.
+- **Editor kinds and banners.** `registerEditorKind` has 43 call sites at `20484f0c9` and 44 at
+  `21f5ee4f9a`, all distinct ids; the wave-8 row says 41 because two of them
+  (`src/features/debugger/index.ts:119-120`) pass a shared object rather than an inline `kind:`, so
+  they were missed. Banners: 17 editor sites plus 4 workbench sites at `20484f0c9`, of which the
+  audit's 19 is the 17 plus the 2 workbench ones under `src/features/` (the other two live in
+  `src/phone/boot.tsx` and `src/workbench/activate.ts`). nsh has neither registry, so both sides
+  stay at 0.
+- **Themes.** The reference's `src/platform/themes.ts` lists five built-ins (`light`, `dark`,
+  `dark-hc`, `solarized-light`, `solarized-dark`). `nsh/openidea-theme.json` carries three of them
+  (`light`, `dark`, `dark-hc`, the third added by `1a1ec7f7c5`) and no solarized; the scheme action
+  (`nsh/src/actions/shell.ts:188-205`) offers light, dark and Follow System only, so `dark-hc` is
+  generated but not selectable. Two of five reach the screen.
+- **Features.** 62 entries at `e40669431`, 63 now (60 dirs + 3 files). The row now carries the
+  wave-8 rating of the 63, which is 1 full, 38 partial, 24 absent.
+- **Source scale.** `src/{ui,workbench,editor,features}` without tests is 600,196 lines at
+  `e40669431` and 625,589 at `21f5ee4f9a`; the row's ~594k was neither, and it now reads ~600k
+  against nsh's 30,689 (5.1%, 4.9% on the newer reference).
+- **Keymap declared ids.** 553 at `e40669431`, 555 at `21f5ee4f9a`; 391 ids with strokes and 420
+  strokes at the recorded commit reproduce exactly. The wave-8 row keeps that commit's figures.
+- **Settings pages.** 27 top-level page modules plus 11 under `pages/editor/` at `e40669431` (38
+  `.tsx` files under `pages/`, 39 at `21f5ee4f9a`). The row's 27 is the top-level count and stays.
+- **Tool window panels.** `nsh/src/panels/index.ts` has 50 `addPanel(...)` statements: one per
+  window, the four Flutter DevTools ones built by `devToolsPanel(id)`. Importing the module and
+  reading `registeredPanels()` gives 50 panels for 50 declared windows, 0 missing.
 
 ## Two premises my own earlier numbers got wrong
 
@@ -255,7 +311,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 23 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 20 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -266,8 +322,10 @@ Editor surfaces the audit rated absent or partial and which now answer, counted 
 `docs/audits/editor-surfaces.md`: #17 diagnostic squiggles, #18 hover tooltip, #19 completion
 popup, #22 intentions menu, #28 find/replace widget and #32 quick documentation are full, each
 proven live against rust-analyzer; #2 editor tabs and #40 font zoom are partial (no tab reorder or
-tab context menu; zoom has no wheel gesture and no size indicator). That is 10 full, 5 partial and
-36 absent of 51.
+tab context menu; zoom has no wheel gesture and no size indicator). The audit file's own count of
+the 51 wave-3 surfaces is 4 full, 5 partial, 42 absent; the wave-8 re-rate of the same 51 gives 8
+full, 14 partial, 29 absent, and 12/18/31 over the 61 surfaces it lists. The 10/5/36 this sentence
+used to carry matches neither, so it is dropped.
 
 - **Editor hooks bound** (`nsh/src/editor/lsp.ts`): `diagnostics`, `onHover` / `onHoverEnd`,
   `onCompletionRequest` + `presentCompletions`, `onDefinitionRequest` + `presentDefinitionLink`.
@@ -312,21 +370,25 @@ The menu-ids, action-ids and keymap rows carry the later re-measure (220 of 360,
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
-| Editor kinds / banners                          | 41 kinds, 19 banners                        | 0, 0                                                    | **0%**                                      |
+| Editor kinds / banners                          | 43 kinds, 19 banners                        | 0, 0                                                    | **0%**                                      |
 | Icons                                           | 1305 SVGs                                   | 129                                                     | **9.9%**                                    |
 | Themes                                          | 5 built-ins + plugin themes                 | 3 generated, light/dark only at runtime                 | **2 of 5**                                  |
 | Dialogs asked by chrome                         | 17                                          | 8 in reduced form                                       | **47%**                                     |
 
 Two caveats worth keeping honest. The 39% window figure and the wave 7 6% figure rate the same
 code: wave 7 required every operation of a window, wave 8 accepts the primary job. Neither is a
-regression; they are different bars, so the number to quote must name the bar. And the keymap
-"420 strokes" is mine (top-level arrays only, `intellij-macos.ts`), against the 418 in the older
-row; the difference is a const-referenced array counted either once or twice.
+regression; they are different bars, so the number to quote must name the bar. The keymap "420
+strokes" is the reference at `e40669431` counted per entry (410 inline plus five entries sharing a
+const array of 2 each); the 418 in the older row was the same rule on a reference two commits
+earlier (`633392d1d4`, 2026-12-18), not a different bar.
 
 The reconciliation: the wave-7 text still says 51 editor surfaces (10/5/36), 62 feature
 dirs (3/29/30), 162 menu ids and 418 strokes. The re-measure gives 61 editor surfaces (12/18/31),
-63 feature entries (1/38/24), 163 menu ids at runtime and 553 keymap ids. Where they disagree the
-counted value replaces the estimate; the docs above keep the wave-7 text as the dated record.
+63 feature entries (1/38/24), 220 of 360 menu ids resolving at runtime and 553 keymap ids. Where
+they disagree the counted value replaces the estimate; the docs above keep the wave-7 text as
+the dated record. The static menu spec itself holds 376 distinct `act`/`accel`/`hinted`/`toggle`
+ids, which is a wider bar than the 360 the runtime dump sees; the wave-8 "163 menu ids" was
+that wave's count and is superseded by the 220 above.
 
 ### What is still missing, ranked by visibility
 
