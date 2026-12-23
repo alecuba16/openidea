@@ -67,7 +67,7 @@ const pending = signal<Pending<unknown> | null>(null);
  * Asks the user to choose one of `items`.
  *
  * Resolves with the chosen value, or `null` when the picker is dismissed
- * (Escape, a press outside, or an empty list) — never rejects, so a caller can
+ * (Escape, a press outside, or an empty list); it never rejects, so a caller can
  * write `const picked = await pickOne(...); if (!picked) return;` without a try.
  */
 export function pickOne<T>(options: {

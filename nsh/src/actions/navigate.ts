@@ -766,7 +766,7 @@ async function symbolRows(query: string, filter: "all" | "types"): Promise<Array
   return matches.map((m) => ({
     key: `${m.path}:${m.range.start.line}:${m.name}`,
     label: m.container ? `${m.container}.${m.name}` : m.name,
-    detail: `${m.kind} — ${m.relPath}`,
+    detail: `${m.kind} ${m.relPath}`,
     value: m,
   }));
 }
