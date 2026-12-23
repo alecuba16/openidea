@@ -46,7 +46,8 @@ const bindings: Binding[] = [
   { id: "navigate.toggleBookmarkWithMnemonic", keys: ["alt+f3"] },
   { id: "navigate.selectIn", keys: ["alt+f1"] },
   { id: "navigate.showFilePath", keys: ["mod+alt+f12"] },
-  { id: "navigate.lastEditLocation", keys: ["mod+shift+backspace"] },
+  // The editor binds mod+shift+backspace as a delete, so the navigation asks for it back.
+  { id: "navigate.lastEditLocation", keys: ["mod+shift+backspace"], always: true, overFocused: true },
   { id: "navigate.gotoTest", keys: ["mod+shift+t"] },
   { id: "navigate.superMethod", keys: ["mod+u"] },
   // These arrows move the caret, which the focused text field owns, so they ask for the key back.
