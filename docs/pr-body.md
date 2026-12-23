@@ -170,41 +170,36 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On the last completed run, `51263242210` for head `4c5988d67a` (docs only; the code is
-`4ead403c80`), five of the eleven jobs that run fail (two more are skipped by path), and each
-failure also exists on `main` or is a timing flake there:
+On the head `563c3ed15c`, the one this PR was un-drafted on (`CI` run `51272017896`), three of the
+eleven jobs that run fail and each also fails on `main`:
 
-- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`, `E2E (2/4)`
-  and `E2E (4/4)`. The `Language smoke` run `51263242089` on the same head is fully green:
-  `Build`, `Language smoke (jvm)`, `Language smoke (scripting)`, `Language smoke (systems)`.
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`,
+  `Rust (windows-latest)`, `Rust checks`, `E2E (2/4)`, `E2E (4/4)` and the `PR check` gate, which
+  runs once a PR leaves draft. The `Language smoke` run `51272017823` is fully green: `Build`,
+  `Language smoke (jvm)`, `Language smoke (scripting)`, `Language smoke (systems)`.
 - `Frontend` fails on `src/platform/startupSplash.ts:8:5`, "`hold` is never reassigned", the one
   oxlint error beside the 14 warnings already on `main`. That file is absent from this branch's
-  tree, and `main`'s own `Frontend` job `158325683461` fails the identical error at
-  `113488b68d`, the merge that brought the lint-breaking commit `9d88d3ff3a` in. `Frontend` was
-  green on `e5b96e85d1` before that merge.
+  tree, and `main`'s own `Frontend` job `158325683461` fails the identical error at `113488b68d`,
+  the merge that brought the lint-breaking commit `9d88d3ff3a` in. `Frontend` was green on
+  `e5b96e85d1` before that merge.
 - `E2E (1/4)` fails `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
-  method through gopls", original and retry #1). `main` job `158325683684` on `113488b68d` fails the
-  same test the same way.
+  method through gopls", original and retry #1) and `e2e/commitMessageAgent.spec.ts:144` was marked
+  flaky in the same shard (retry passed). `main` job `158325683684` on `113488b68d` fails the gopls
+  test the same way.
 - `E2E (3/4)` fails `e2e/openProject.spec.ts:59`, `expect(await ipcCalls(page,
   "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry.
-  `main` job `158325683578` on `113488b68d` fails the same assertion. `e2e/gitMergeLayout.spec.ts:3`
-  was marked flaky in the same shard (original run only, retry passed).
-- `Rust (windows-latest)` fails one test of 10,255,
-  `ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
-  (`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`), a
-  timing test that waits on a fake Unity Editor's poll interval. The branch touches no file under
-  `crates/ide-workspace`, the job passed on the code-identical run `51253957082` earlier that day,
-  and the same job on `main` run `51213118783` failed a different timing test on the same platform.
-  `Rust checks` is red only because it gates on that job (`changes: success, rust: failure`).
-- `Plugins` and `Text catalog` are skipped by path, as on `main`, and `PR check` is skipped on
-  drafts by design.
+  `main` job `158325683578` on `113488b68d` fails the same assertion.
+- `Plugins` and `Text catalog` are skipped by path, as on `main`.
 
-The run before, `51253957082` on `e5b96e85d1`, was green except `E2E (1/4)`, `E2E (2/4)`
-(`e2e/compareWith.spec.ts:68`, which passed on the run above) and `E2E (3/4)`; the `Frontend` and
-`Rust (windows-latest)` failures appeared on `51263242210` only. An earlier head with the same
-code, `2970096378`, had both workflows fully green. The branch touches no frontend feature code:
-`src/bindings.ts` is the only file under `src/`. Every head since `4ead403c80` is documentation
-only, so the build under test has not changed.
+Two failures on the run before (`51263242210`, head `4c5988d67a`) did not repeat here, so they are
+intermittent: `Rust (windows-latest)` on the timing test
+`ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
+(`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`; the branch
+touches no file under `crates/ide-workspace`), and `e2e/compareWith.spec.ts:68` in `E2E (2/4)`,
+which `main` also fails on its own runs. An earlier head with the same code, `2970096378`, had both
+workflows fully green. The branch touches no frontend feature code: `src/bindings.ts` is the only
+file under `src/`. Every head since `4ead403c80` is documentation only, so the build under test has
+not changed.
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
