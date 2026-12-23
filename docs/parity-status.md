@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 31,829 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 31,830 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -509,7 +509,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
 reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
-tree has 31,829 lines without them.)
+tree has 31,830 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 
