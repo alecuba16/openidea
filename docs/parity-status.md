@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 32,017 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 32,028 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -200,8 +200,8 @@ each. No new surface: the wave is all defects the audits found in code that was 
   (`nsh/src/panels/pullRequests.tsx`, `nsh/src/actions/shell.ts`); and `unboundShortcuts`'s comment
   claimed a start-up call that does not exist (`nsh/src/platform/keymap.ts`).
 - **The docs were checked against the tree** by a fifth audit, and five figures did not reproduce:
-  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 41,530 insertions,
-  `nsh test` covers 54 files, and the reference's 2923 action ids count only when the empty
+  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 42,134 insertions,
+  `nsh test` covers 56 files, and the reference's 2923 action ids count only when the empty
   `id: ""` match is left out. Those are corrected, and 29 em dashes in the lines this branch adds
   to `docs/` were replaced.
 
@@ -590,7 +590,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
 reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
-tree has 32,017 lines without them.)
+tree has 32,028 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 

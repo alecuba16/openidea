@@ -29,7 +29,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `286 tests: 286 passed, 0 failed` (55 test files)
+- `cd nsh && nsh test` → `289 tests: 289 passed, 0 failed` (56 test files)
 - `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (167 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
@@ -222,7 +222,7 @@ Terminal.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
   `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
-  is 333 files changed, 41,530 insertions against 78 deletions.
+  is 336 files changed, 42,134 insertions against 78 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
