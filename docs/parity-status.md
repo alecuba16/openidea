@@ -475,8 +475,8 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 (full reports under `$JCODE_SCRATCH_DIR/parity/w8/`: `panel-depth.md`, `editor-surfaces.md`,
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
-reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and 30.7k
-without them on the current tree.)
+reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
+tree has 31,826 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 
