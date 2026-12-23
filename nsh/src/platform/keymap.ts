@@ -75,12 +75,13 @@ const bindings: Binding[] = [
   { id: "code.optimizeImports", keys: ["ctrl+alt+o"] },
   { id: "code.commentLine", keys: ["mod+/"] },
   { id: "code.commentBlock", keys: ["mod+alt+/", "ctrl+shift+/"] },
-  { id: "code.extendSelection", keys: ["alt+up"] },
-  { id: "code.shrinkSelection", keys: ["alt+down"] },
+  // The editor binds alt+Up / alt+Down as line moves itself, so both pairs ask for them back.
+  { id: "code.extendSelection", keys: ["alt+up"], always: true, overFocused: true },
+  { id: "code.shrinkSelection", keys: ["alt+down"], always: true, overFocused: true },
   { id: "code.duplicateLine", keys: ["mod+d"] },
   { id: "code.deleteLine", keys: ["mod+backspace"] },
-  { id: "code.moveLineUp", keys: ["alt+shift+up"] },
-  { id: "code.moveLineDown", keys: ["alt+shift+down"] },
+  { id: "code.moveLineUp", keys: ["alt+shift+up"], always: true, overFocused: true },
+  { id: "code.moveLineDown", keys: ["alt+shift+down"], always: true, overFocused: true },
   // Arrows move the caret, which the focused text field owns, so these four ask for the key back.
   { id: "code.moveStatementUp", keys: ["mod+shift+up"], always: true },
   { id: "code.moveStatementDown", keys: ["mod+shift+down"], always: true },
@@ -168,7 +169,8 @@ const bindings: Binding[] = [
   { id: "db.openConsole", keys: ["mod+shift+l"] },
   { id: "layout.restoreCurrent", keys: ["shift+f12"] },
   { id: "toolwindow.jumpToLast", keys: ["f12"] },
-  { id: "toolwindow.hideActive", keys: ["shift+escape"] },
+  // Escape blurs the focused text field, so the binding takes it back.
+  { id: "toolwindow.hideActive", keys: ["shift+escape"], always: true },
 
   // Build
   { id: "build.buildProject", keys: ["mod+f9"] },
