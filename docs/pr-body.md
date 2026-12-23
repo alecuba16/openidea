@@ -198,6 +198,25 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `836b4d7a2f` (the wave 11 fixes: `43e9a4f4b9` code, `098c87bb98`, `21d9c806e8`, `63f0afbbed`,
+`836b4d7a2f`), `CI` run `51353054027` finished with three red jobs, none of them this branch's code
+(CI checks out the merge with current `main`, and two of the reds come from that merge):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Frontend`, `Rust (ubuntu-latest)`,
+  `E2E (2/4)`, `E2E (3/4)`, `E2E (4/4)`. `Text catalog` and `Plugins (SDK, fixtures)` were skipped
+  by path.
+- `E2E (1/4)` job `158653543151` failed 2 of 497: `e2e/checkRegExp.spec.ts:31` (also failing on
+  `main`'s own run `51342324816`, job `158617534219`) and `e2e/colorPreview.spec.ts:133`,
+  "Alt+Enter converts a CSS color between hex, rgb() and hsl()", which arrived through the merge from
+  upstream commit `3c4dd6b92d` (not in this branch). The branch touches no file under `src/` except
+  `src/bindings.ts`.
+- `Rust (windows-latest)` job `158653543173` ran 10,313 tests: 10,311 passed, 306 skipped, with one
+  300 s timeout (`ide-host::integration::plugin_agent_limits::agent_usage_limits_enforces_grants_and_delivers_change_events`,
+  a file this branch does not touch) and one failure in `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre`,
+  a test added by upstream `43bed17fcb`, comparing `runner-jdk` against `primary/runner-jdk` with a
+  mixed path separator. `Rust checks` is red only because it gates on this job.
+- `PR check` run `51353062986` green; `Language smoke` run `51353054004` green.
+
 On head `5ff79cfa66` (wave 11 code plus its docs commits, before the fixes below):
 
 - `CI` run `51339359460` finished with one red job. Green: `Changes`, `Cargo deny`, `Frontend`,
