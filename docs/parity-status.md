@@ -13,17 +13,17 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | -------------------- | -------------------------------------------------------- | -------------------------------------------- | ------------------ |
 | Tool windows         | 49 registered                                            | 50 declared, all with a panel                | **100% by name**   |
 | Window depth         | 49 windows                                               | 3 full, 44 partial, 3 shell of 50 re-audited | **6% full**        |
-| Menu action ids      | 360 distinct action ids                                  | 215 resolve to a registered action           | **59.7%**          |
-| Reference action ids | 2821                                                     | 208                                          | **7.4%**           |
+| Menu action ids      | 360 distinct action ids                                  | 220 resolve to a registered action           | **61.1%**          |
+| Reference action ids | 2821                                                     | 222                                          | **7.9%**           |
 | Editor surfaces      | 51                                                       | 10 full, 5 partial, 36 absent                | **20%**            |
 | Icons shipped        | 1297 SVGs, 728 `IconName`s                               | 129                                          | **9.9%**           |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset   | **one surface**    |
-| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 143 of 166 bound ids answer                  | **26%**            |
+| Shortcuts            | 418 strokes (macOS IntelliJ)                             | 146 of 166 bound ids answer                  | **26%**            |
 | Features (62 dirs)   | 62                                                       | 3 full, 29 partial, 30 absent                | **5% full**        |
 | Overlay primitives   | 16 audited                                               | 7                                            | **44%**            |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                  | **started**        |
 | Themes               | 3 built-in (`light`, `dark`, `dark-hc`) + solarized      | 3 after this wave                            | **built-ins done** |
-| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~26.9k LOC                                   | **4.5%**           |
+| Source scale         | ~594k LOC (ui + workbench + editor + features, no tests) | ~30.7k LOC                                   | **5.2%**           |
 
 Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
 `crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
@@ -37,13 +37,16 @@ can only shrink.
 
 Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
 
-Re-measured on this tree after the shortcut wave, same commands: 208 namespaced ids in
-`nsh/src/actions/*.ts` (250 across `nsh/src`, tests excluded), **215 of 360** menu ids resolve to a
-registered action (runtime probe, not the static id list), and **143 of 166** bound shortcuts
-answer, 23 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`; these are
-the current ones. The earlier 190 / 264 figures were stale: re-counted at what was then HEAD
-(`366ef67297`) the same rule gives 188 and 250, so the pair was not measured on the tree it was
-committed to.
+Re-measured on this tree after wave 9, same commands: 222 namespaced ids in
+`nsh/src/actions/*.ts` (264 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
+`id` key, over every non-test `.ts`/`.tsx`), **220 of 360** menu ids resolve to a registered action
+(a runtime dump of `registeredActions()`, not the static id list), and **146 of 166** bound
+shortcuts answer, 20 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
+these are the current ones. The earlier 208 / 250 and 215 of 360 figures did not reproduce on the
+tree they were written for either: re-counted at `aa30642afc` the same rules give 222, 264 and 220,
+so those pairs were estimates. The registered-action total is 238 at runtime: 222 declared under
+`nsh/src/actions/` and 16 more registered by a panel or a catalog (`find.replaceInPath` and the
+refactor family among them); 18 of the 238 are not named by any menu item.
 
 ## Two premises my own earlier numbers got wrong
 
@@ -81,6 +84,49 @@ only), and seven windows were shells that list data without their main action: `
 `githubIssues`, `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` was the sharpest: 489 LOC
 against 2,188 of reference view code, and `agent_respond` was not wired, so a session that asks
 permission stalled.
+
+## Wave 9
+
+Three shortcuts that the keymap named but nothing answered now wire to real work, and a fourth
+action was fixed at its root. Each was proven in the packaged web build served by a real
+`openidea-server --web` against `fixtures/rust-app`, driven by Playwright.
+
+- **Code › Unwrap/Remove** (`nsh/src/editor/unwrap.ts`, `code.unwrap`): the reference's
+  `unwrapOptions` ported over the syntax-tree chain (`syntax_node_at`), so the `if` / loop / `try`
+  around the caret is replaced by its own body, an `else` / `catch` branch keeping that branch. One
+  candidate applies at once, several go through the picker. Proven live: the caret inside a nested
+  `if` listed `Unwrap 'if'` and `Unwrap 'for'`, and picking the first rewrote the buffer with the
+  caret left at 5:9; the edit went through `doc_edit` so Save keeps it.
+- **Find › Replace in Path** (`nsh/src/panels/find.tsx`, `nsh/src/panels/replaceSummary.ts`): a
+  Replace toggle, a replacement field, Preserve Case and Replace All over `replace_in_files` with
+  `targets: []` and `allInScope: true`, then the search re-runs so the list shows what disk holds.
+  Proven live on the fixture: `inner` replaced by `outer` reported `Replaced 1 match in 1 file`, and
+  the file on disk held `let outer = i;` (restored afterwards).
+- **Navigate › Custom Folding Regions** (`nsh/src/editor/customRegion.ts`): the reference's
+  `cm/regions.ts` marker parser ported verbatim and its region listing ported to plain text, so
+  `//region Name` blocks in the open buffer become a picker with the name and its line; picking one
+  puts the caret on the marker line. The reference adds the first non-space column and shows the
+  name at the caret; here the caret lands on the line and the name is a notification. Proven live: a
+  probe file's two regions listed as `Alpha :1` and `Beta :11`, and picking Beta moved the caret to
+  11:1.
+- **A re-root defect fixed** (`nsh/src/platform/session.ts`, `nsh/src/panels/project.tsx`):
+  `file.openRecentProject` called `open_project` and left the window on the old project, because the
+  root was only ever set at boot. The new `session` module owns the switch: it closes the tabs
+  (guarded: a cancelled save leaves the project as it was), sends `open_project`, then moves the
+  root signal. The tree clears its cached listings on a root change, and its row component now reads
+  its row where it is used: nsh's `List` recycles cells, so a row destructured at render time kept
+  the previous project's file names. Proven live: header `rust-app` → `go-app`, the tree showing
+  `go.mod`, `cmd`, `internal`, and the open tab closed.
+- **A keymap defect fixed** (`nsh/src/platform/keymap.ts`): nsh hands the focused text field the keys
+  that type, move the caret or delete, and the native editor also binds `mod+l` itself (select
+  line), so `code.unwrap`, `navigate.findAction` and `navigate.gotoLine` never fired from the editor,
+  which is where all three are used. The bindings now pass `when: "always"`, and Go to Line passes
+  `overFocused: true` as well. Proven live from editor focus: the palette opens, Go to Line opens
+  its dialog and jumps to 4:9, Unwrap opens its picker. `keymap.test.ts` pins the three options.
+- Deliberate refusals kept and re-measured: `code.smartTypeCompletion` stays dead (the expected-type
+  filter is 287 lines plus completion resolve and an inheritance graph), `editor.toggleColumnSelection`
+  stays dead (the native editor has no column mode), `file.openProject` stays dead (no folder picker
+  returning an absolute path).
 
 ## Wave 7
 
@@ -247,9 +293,11 @@ tab context menu; zoom has no wheel gesture and no size indicator). That is 10 f
 Re-measured on `08c229fb7` against reference `20484f0c9` with five independent read-only audits
 (full reports under `$JCODE_SCRATCH_DIR/parity/w8/`: `panel-depth.md`, `editor-surfaces.md`,
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
-migrated" is **no**, and it cannot be: 46.2k LOC of `nsh/src` against 614k in the reference.
-The menu-ids and action-ids rows carry the later re-measure (215 of 360 and 208); the other rows
-are the `08c229fb7` figures.
+migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
+reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and 30.7k
+without them on the current tree.)
+The menu-ids, action-ids and keymap rows carry the later re-measure (220 of 360, 222 ids, 146 of
+166 answering); the other rows are the `08c229fb7` figures.
 
 | Axis                                            | Reference                                   | nsh                                                     | Coverage                                    |
 | ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- | ------------------------------------------- |
@@ -258,9 +306,9 @@ are the `08c229fb7` figures.
 | Window depth (wave 7 rubric: "every operation") | 50 windows                                  | 3 full, 44 partial, 3 shell                             | **6% full**                                 |
 | Editor surfaces                                 | 61 (51 wave-3 list + 10 found now)          | 12 full, 18 partial, 31 absent                          | **20% full**                                |
 | Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
-| Menu items                                      | 360 distinct action ids                     | 215 resolve at runtime                                  | **59.7%**                                   |
-| Reference action ids                            | 2854 namespaced ids                         | 208 declared                                            | **7.3%**                                    |
-| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 172 strokes; 143 answer, 23 dead               | **26% of the reference's bound ids answer** |
+| Menu items                                      | 360 distinct action ids                     | 220 resolve at runtime                                  | **61.1%**                                   |
+| Reference action ids                            | 2854 namespaced ids                         | 222 declared                                            | **7.8%**                                    |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 175 strokes; 146 answer, 20 dead               | **26% of the reference's bound ids answer** |
 | Status bar items                                | 23                                          | 5                                                       | **22%**                                     |
 | Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
 | UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
@@ -299,7 +347,7 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
 8. **Status bar is 5 items of 23**: no run config, memory indicator, LSP status, interpreter,
    recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
-9. **23 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
+9. **20 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
    extract family, `code.generate` / `code.surroundWith` / `code.insertLiveTemplate`, the
    split/window ids, and the configuration pickers. Closed since this list was written:
    `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
@@ -380,7 +428,15 @@ counted value replaces the estimate; the docs above keep the wave-7 text as the 
    JVM and script files and picks tests and elements inside a file, which this port has no lookup
    for) and `navigate.gotoTest` (the reference's naming conventions per language plus the Rust
    `#[cfg(test)]` module as a candidate, resolved through `find_files_named`; this port has no
-   source/test roots to rank by and no file templates, so "Create New Test…" is not offered).
+   source/test roots to rank by and no file templates, so "Create New Test…" is not offered),
+   `code.unwrap` (the syntax-tree chain at the caret, one candidate applied at once and several
+   through the picker, with the edit going through `doc_edit`), `find.replaceInPath` (a Replace
+   toggle, a replacement field, Preserve Case and Replace All over `replace_in_files` with
+   `allInScope`, then the search re-runs; single-match replace and the file mask fields are not
+   ported) and `navigate.customRegion` (the buffer's region markers picked by name with their
+   line, picking one putting the caret on the marker line; the reference's hint popup at the caret
+   is a notification here, and the reference also adds the first non-space column, which the
+   native editor's reveal does not).
    Still unbound: Cmd+G (find next), Shift+Enter, Ctrl+Shift+J.
 10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
     have no editor kind (0 of 41), and every list-valued settings page is read-only

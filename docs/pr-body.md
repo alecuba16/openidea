@@ -29,11 +29,11 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `126 tests: 126 passed, 0 failed` (29 test files)
-- `pnpm exec oxlint nsh/` → `0 warnings and 0 errors` (125 files)
+- `cd nsh && nsh test` → `250 tests: 250 passed, 0 failed` (49 test files)
+- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (157 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
-- `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 10 warnings, all 10 in
-  files this branch does not touch
+- `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
+  files this branch does not touch (checked file by file against the branch diff)
 - `cargo fmt --all --check` → clean
 - `pnpm vitest run src/features/remote-dev/ports.test.tsx` → 12 passed (the one root frontend test
   affected by the new host `HostForwardedPort` type)
@@ -58,7 +58,10 @@ Defects found and fixed while verifying, each with a test or a wire probe (recor
 `docs/panel-audit.md`): request ids collided backend-wide; `sbt_sync` sent `request: null` where a
 `RequestId` is required; three menu actions called commands with no arguments; panels leaked backend
 jobs and PTYs on unmount; the socket never reconnected after a server restart; the notification store
-kept no history.
+kept no history; `file.openRecentProject` re-rooted the backend and left the window on the old
+project (the root was only set at boot, and the tree's recycled list cells kept the old file names);
+and three shortcuts that are only useful from the editor never fired there, because nsh hands the
+focused text field the keys that type or delete and the native editor binds `mod+l` itself.
 
 Real data, not mocks: GitHub Issues and GitHub Actions list the repository's own issues, runs, jobs
 and job log through `gh_*`; the Profiler produced a real profile of the project's own `pnpm run
@@ -80,6 +83,15 @@ Code intelligence on the fixture:
   advertise `inlineCompletionProvider`, so the empty answer is the server's.
 - Side-by-side diff in Compare: an added line shows `+1 -0` with the new line highlighted; a modified
   line fills both panes.
+- Code › Unwrap/Remove, from editor focus with ⌘⇧⌦: the caret inside a nested `if` lists `Unwrap 'if'`
+  and `Unwrap 'for'`, and picking the first rewrites the buffer and leaves the caret at 5:9.
+- Find › Replace in Path (⌘⇧R): a Replace toggle, a replacement field, Preserve Case and Replace All;
+  replacing `inner` with `outer` reported `Replaced 1 match in 1 file` and the file on disk held
+  `let outer = i;` (restored afterwards).
+- Navigate › Custom Folding Regions (⌥⌘.): a probe file's two `//region` blocks listed as `Alpha :1`
+  and `Beta :11`, and picking Beta moved the caret to 11:1.
+- Switching project through `file.openRecentProject` moves the header from `rust-app` to `go-app`,
+  reloads the tree (`go.mod`, `cmd`, `internal`) and closes the open tab.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
@@ -89,10 +101,10 @@ Terminal.
 
 ## Review focus
 
-- `docs/parity-status.md` states what is still missing, with numbers: 10 full / 5 partial / 36 absent
-  of 51 editor surfaces, 76 bound keys still answering nothing (each listed in
-  `nsh/src/platform/keymap.test.ts` so the set can only shrink), and context menus on 8 of 50 panels.
-  The action-id coverage is counted there against the reference tree rather than restated here.
+- `docs/parity-status.md` states what is still missing, with numbers: 20 of 166 bound shortcuts still
+  answer nothing (each listed in `nsh/src/platform/keymap.test.ts` so the set can only shrink),
+  220 of 360 menu ids resolve to a registered action, and 222 action ids are declared. The rest of
+  the coverage is counted there against the reference tree rather than restated here.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors
   (no nsh dialog surface), `lsp_hierarchy_members` (Java-only), NuGet install (desktop-only helper),
   and the pull request's own diff view (`gh_pr_prepare_diff` is unbound; checking a PR out is wired).
@@ -125,9 +137,9 @@ The repository's template says a PR that does not fit its description is probabl
 template's split check is the honest one to answer here, and measured against the merge base the
 answer is that the branch is one change:
 
-- 285 files changed, 260 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
-  and four audits), 16 the host commands and bindings the port needs. The commit count is not listed
-  because it moves with every edit to this description; the file footprint does not.
+- 323 files changed, 298 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
+  and four audits), 16 the host commands, bindings and lockfile the port needs. The commit count is
+  not listed because it moves with every edit to this description; the file footprint does not.
 - Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
   additions (8 commands: 2 android, 3 profiler, 3 ports) is a command the ported UI calls, and the
   profiler/logcat/ports ones only exist because the nsh port needed them on the server side.
@@ -158,11 +170,17 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-The checks panel holds the CI result for the head commit of this branch; `Language smoke` and `CI`
-ran on it after the last rebase.
+Both workflows are green on `2970096378`, the last head that changed anything outside this file:
 
-The two CI failures seen on earlier heads were both fixed upstream in the meantime, and the branch
-now sits on a `origin/main` that carries the fixes:
+- `CI`: `Changes`, `Cargo deny`, `Frontend`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
+  `Remote server (linux musl)`, `E2E (1/4)` to `(4/4)` and the `Rust checks` gate all succeed.
+  `Plugins` and `Text catalog` are skipped by path, as on `main`.
+- `Language smoke`: success on the same head.
+- `PR check` is skipped on drafts by design, so its absence is expected while this PR is a draft.
+
+Later heads differ from that one only in `docs/pr-body.md`.
+
+The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
 - `Frontend` failed one test out of 27,678 twice on different tests
   (`src/features/dotnet/aspire.cli.test.ts` with `ENOTEMPTY: directory not empty, rmdir
@@ -176,5 +194,45 @@ now sits on a `origin/main` that carries the fixes:
   for exactly that reason.
 - `Rust (windows-latest)` hit its 75 minute timeout once, having passed in 71 minutes on an earlier
   head, and passed on re-run.
+- `E2E (2/4)` failed `e2e/compareWith.spec.ts:68` (`clipboard comparison labels the file / the
+  selection and its origin`, 30 s `locator.click` timeout, retried once each) and
+  `e2e/githubIssuesLayout.spec.ts:4`, on the docs-only heads and again on the last one. `main`'s CI
+  run `51205680257` fails the identical tests in the same shard, and the branch touches neither spec
+  nor the clipboard comparison.
+- `E2E (1/4)` failed `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
+  method through gopls", `TypeError: edit.files is not iterable` as an uncaught page error, original
+  and retry #1) on the last head. That test came in with `e97d89899c` (#12156), which is in `main`
+  and not in this branch (the branch's copy of the spec ends at 77 lines), and `main`'s own CI run
+  `51213118783` fails the same test the same way.
+- `E2E (1/4)` also failed `e2e/findInFilesArrows.spec.ts:9` on `[webkit]` once, its retry passing;
+  `E2E (4/4)` failed `e2e/terminal-composition.spec.ts:3` on `[chromium]` twice (original and retry
+  #1). Neither spec is touched by the branch and both passed on `2970096378`. E2E is red on `main`
+  for the two reasons above, so it cannot be green here until those are fixed upstream.
+- `Rust (windows-latest)` failed
+  `ide-host::integration mcp::search_file_matches_fs_read_dir_for_ignored_names_excluded_folders_and_gitignore`
+  (1.7 s, no assertion output) plus a `(test timed out)`, 10,246 of 10,248 passing. `main`'s CI run
+  `51205680257` fails that same test on Windows, and the branch does not touch `ide-host`'s MCP
+  search.
+- `Language smoke (jvm)` failed on the last head while downloading its toolchain, not while testing:
+  `curl: (28) Failed to connect to download.eclipse.org port 443 after 132743 ms`, so `tar` exited 2
+  before any language ran. `systems` and `scripting` passed on that head, and `jvm` passed on
+  `2970096378`.
+- `Rust (ubuntu-latest)` failed one test of 11,341 on the docs-only head that followed the green run:
+  `ide-host::integration pom_encoding::maven_source_encoding_configures_the_modules_sources`
+  (`opened as utf-8`, expected `iso-8859-15`), a timing test that waits 400 x 25 ms for the open
+  file to be re-decoded after the POM encodings load. It passed in 0.3 s on the code-identical green
+  run, the branch touches neither the test nor POM encoding, and upstream already had to widen that
+  same wait once (`a33ab4d321`). The jobs were re-run.
+- `E2E (3/4)` was cancelled at its 60 minute cap on an earlier head, having passed 381 tests. Its log
+  shows one failing test, `e2e/markdownLargePreview.spec.ts:287` ("large previews preserve table
+  navigation and rebuild complete content after mode changes"), twice (original and retry #1, 1.6m
+  each). The `main` CI run at `231f433c` fails the same test in the same shard and is cancelled the
+  same way (`E2E (3/4)`, 249 passed there), and the branch does not touch that spec or Markdown
+  preview.
 
-`PR check` is skipped on drafts by design, so its absence is expected while this PR is a draft.
+`Cargo deny` failed on the heads built before `origin/main` carried `b9f1e05500` ("update QuickJS
+for RUSTSEC-2026-0709"): `RUSTSEC-2026-0709` is an advisory against `rquickjs-sys` 0.14.0, whose
+vendored quickjs-ng snapshot predates upstream's memory-safety fixes of 2026-11-15. The branch
+never touched those `Cargo.lock` entries and `main` at `231f433c` failed the same job on the same
+advisory id. PR CI builds the merge commit, which now resolves `rquickjs-sys` 0.15.0 and reports
+`advisories ok, bans ok, licenses ok, sources ok`.

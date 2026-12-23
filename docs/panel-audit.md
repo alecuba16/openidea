@@ -169,6 +169,28 @@ This is the same class of defect the protocol review found in `sbt.tsx` (a `requ
 the command takes a `RequestId`), and it survived that review because the table's shape makes the
 arguments invisible. Arguments belong next to the command they call.
 
+## Two defects found by driving the wires, not by reading them
+
+Both were found on a served bundle against a real server while proving wave 9's wires, and neither
+is visible in a type check.
+
+**A project switch re-rooted the backend and left the window on the old project.** `open_project`
+was only ever called at boot, so `file.openRecentProject` reported success while the header, the
+tabs and the tree kept the previous project. `nsh/src/platform/session.ts` now owns the switch
+(close the tabs, guarded so a cancelled save leaves the project as it was, then `open_project`, then
+the root signal). The tree had a second defect behind the first: its row component destructured
+`props.row` once, and nsh's `List` recycles cells, so the new project's rows were computed correctly
+(the root signal and `visible()` both showed `go.mod, cmd, internal`) and then drawn into cells that
+had cached the old file names. Rows now take the accessor, not the value.
+
+**Three shortcuts that only make sense in the editor never fired there.** nsh hands the focused text
+field every key that types, moves the caret or deletes, and the native editor binds `mod+l` itself
+(select line). So `code.unwrap`, `navigate.findAction` and `navigate.gotoLine` were dead exactly
+where they are used, while the same chords worked from a dialog that had focus. `Binding` gained
+`always` and `overFocused`, the three bindings pass them, and `keymap.test.ts` pins the options so
+the pair cannot be dropped again. Proven from editor focus: the palette opens, Go to Line opens its
+dialog and jumps to 4:9, Unwrap opens its picker and rewrites the buffer.
+
 ## Two verification traps worth keeping
 
 Both cost real time this session and neither is obvious from the code.
