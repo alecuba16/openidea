@@ -170,36 +170,44 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On head `0230ac14ed` (`CI` run `51296174647`), one job of the eleven that run is red, and that
-failure is on `main` too:
+On head `9f1d6a9e2d` (the current head; `CI` run `51309567994`), three of the eleven jobs that run
+are red and none of them touches the branch's code:
 
-- green: `Changes`, `Cargo deny`, `Frontend`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`,
-  `Rust (windows-latest)`, `Rust checks`, `E2E (1/4)`, `E2E (2/4)`, `E2E (4/4)` and the `PR check`
-  gate. The `Language smoke` run `51296174641` is fully green: `Build`, `Language smoke (jvm)`,
+- green: `Changes`, `Cargo deny`, `Frontend`, `Remote server (linux musl)`,
+  `Rust (windows-latest)`, `E2E (1/4)`, `E2E (2/4)`, `E2E (4/4)` and the `PR check` gate. The
+  `Language smoke` run `51309568036` is fully green: `Build`, `Language smoke (jvm)`,
   `Language smoke (scripting)`, `Language smoke (systems)`.
 - `E2E (3/4)` fails `e2e/openProject.spec.ts:59`, `expect(await ipcCalls(page,
-  "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry;
-  `e2e/gitMergeLayout.spec.ts:3` and `e2e/gitRebaseLayout.spec.ts:3` were marked flaky in the same
-  shard (retry passed). `main` job `158325683578` on `113488b68d` fails the same `openProject`
-  assertion.
+  "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry.
+  `main` job `158325683578` on `113488b68d` fails the same assertion.
+- `Rust (ubuntu-latest)` failed 12 of 11,392 tests, every one of them waiting on Maven Central:
+  18 `status code: 429` / `Too Many Requests` answers while resolving
+  `org.apache.maven.plugins:maven-resources-plugin:3.4.0` and
+  `org.junit.jupiter:junit-jupiter:5.11.0`. Eleven are in `ide-build` (`jbuild::tests::*` nine,
+  `plan::tests::gradle_init_script_configures_each_project`,
+  `java_build::maven_launch_runs_process_classes_and_reuses_an_unchanged_build`) and one in `ide-run`
+  (`gradle_init_scripts::run_debug_and_test_scripts_configure_each_project`). The branch touches no
+  file under `crates/ide-build` or `crates/ide-run`, and the same job passed on the two runs before
+  (`51296174647`, `51282837618`) with the same code. `Rust checks` is red only because it gates on
+  this job (`changes: success, rust: failure`).
 - `Plugins` and `Text catalog` are skipped by path, as on `main`.
 
-The two runs before it, on the same code, agree with this one wherever they finished:
-`51282837618` (head `8f4c045688`) was also red on `E2E (3/4)` for the same reason and had
-`E2E (4/4)` cancelled at its 60 minute cap at test 189, after `e2e/search.spec.ts:136` failed once
-and passed on retry; `51272017896` (head `563c3ed15c`, the head this PR was un-drafted on) was red
-on `E2E (3/4)`, `E2E (1/4)` (`e2e/changeSignatureLayout.spec.ts:79` through gopls, which `main` job
-`158325683684` fails the same way, plus `e2e/commitMessageAgent.spec.ts:144` flaky on retry) and
-`Frontend`, whose single oxlint error `src/platform/startupSplash.ts:8:5` upstream has since fixed
-in `4ae85c984b` (#12409); that file is absent from this branch's tree, and `Frontend` has been green
-on both heads since. Run `51263242210` additionally failed `Rust (windows-latest)` once on the
-timing test `ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
-(`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`; the branch
-touches no file under `crates/ide-workspace`) and `e2e/compareWith.spec.ts:68` in `E2E (2/4)`,
-which `main` fails on its own runs too. An earlier head with the same code, `2970096378`, had both
-workflows fully green. The branch touches no frontend feature code: `src/bindings.ts` is the only
-file under `src/`. Every head since `4ead403c80` is documentation only, so the build under test has
-not changed and a run on any later head repeats this result.
+The three runs before it, on the same code, each had `E2E (3/4)` red on that same `openProject`
+assertion and were otherwise green: `51296174647` (head `0230ac14ed`) all green but that shard;
+`51282837618` (head `8f4c045688`) also had `E2E (4/4)` cancelled at its 60 minute cap at test 189,
+after `e2e/search.spec.ts:136` failed once and passed on retry; `51272017896` (head `563c3ed15c`,
+the head this PR was un-drafted on) also had `E2E (1/4)` red on
+`e2e/changeSignatureLayout.spec.ts:79` through gopls, which `main` job `158325683684` fails the same
+way, and `Frontend` red on `src/platform/startupSplash.ts:8:5` (one oxlint error, a file absent from
+this branch's tree; upstream fixed it in `4ae85c984b`, #12409, and `Frontend` has been green since).
+Run `51263242210` additionally failed `Rust (windows-latest)` once on the timing test
+`ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
+(`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`) and
+`e2e/compareWith.spec.ts:68` in `E2E (2/4)`, which `main` fails on its own runs too. An earlier head
+with the same code, `2970096378`, had both workflows fully green. The branch touches no frontend
+feature code: `src/bindings.ts` is the only file under `src/`. Every head since `4ead403c80` is
+documentation only, so the build under test has not changed; what varies between runs is the two
+main-borne E2E assertions and the network-dependent Maven and Gradle tests.
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
