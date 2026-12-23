@@ -187,6 +187,19 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `63e6c2b201` (the wave 10 code plus its docs commit, `CI` run `51331715312`), the run was
+cancelled in the middle by the wave 11 push, after `Frontend` had already failed:
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)` and `E2E (4/4)`; the rest were still
+  in flight when the run was cancelled, so they are not claimed either way.
+- `Frontend` failed one test of 29,287: `src/editor/core/cm/linkedTags.test.ts:453`, "PHP restore:
+  expected false to be true" in the case that types past the initial parse frontier over an 8 KB
+  PHP overlay document. The branch touches no file under `src/editor`, and `main` job `158549604225`
+  on `1864529092` (the same reference head) is green. Upstream has had to widen parse-budget waits
+  in this same test family before; this one is a timing test on the 20 ms `parseMixed` budget.
+- The wave 11 head `d6d623e396` started its own `CI` (`51338161630`) and `Language smoke`
+  (`51338161576`) runs; their results are not recorded here yet.
+
 On head `9f1d6a9e2d` (`CI` run `51309567994`), three of the eleven jobs that run were red and none
 of them touches the branch's code:
 
