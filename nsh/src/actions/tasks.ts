@@ -17,8 +17,7 @@
  * debug panel does not expose), `analyze.stackTrace` (a dialog), the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * (the native editor folds by line or recursively, not by level),
- * `code.moveElementLeft/Right` (syntax-tree moves; `code.moveStatementUp/Down`
- * is here as the native editor's line move), `code.smartTypeCompletion` (the native editor's `showCompletions`
+ * `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.pasteFromHistory`
  * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`, as are
  * `code.generate` and the other code-action menus), `code.insertLiveTemplate` /

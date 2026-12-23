@@ -199,13 +199,22 @@ function StatusEntry(props: { item: StatusItem }) {
   const text = () => statusText(props.item);
   const tint = () => (props.item.action ? "text-[11px] text-fg" : "text-[11px] text-fg-secondary");
   const icon = () => iconFor(props.item.icon ?? "");
+  // The item's hint is its tooltip; a bar with nothing to say about an item
+  // shows none.
+  const hint = () => props.item.hint?.();
+  const tooltip = () =>
+    hint() ? (
+      <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+        <Text class="text-[11px] text-fg-secondary">{hint()}</Text>
+      </Tooltip>
+    ) : undefined;
   return (
     <If when={!!text()}>
-      <View class="flex-row items-center gap-1">
+      <View class="flex-row items-center gap-1" tooltip={tooltip()}>
         {icon() ? <Image src={icon()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} /> : null}
         <If when={!!props.item.action}>
           <Button
-            accessibilityLabel={props.item.hint?.() ?? text()}
+            accessibilityLabel={hint() ?? text()}
             onPress={() => pressStatusItem(props.item)}
             class="rounded-sm px-1"
           >

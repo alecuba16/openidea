@@ -5,6 +5,8 @@ import { registerCodeActions } from "./code";
 test("registers the refactor, vcs, svn and local-history actions it can run", () => {
   const undo = registerCodeActions();
   const registered = [
+    "code.moveElementLeft",
+    "code.moveElementRight",
     "refactor.rename",
     "vcs.cherryPick.continue",
     "vcs.cherryPick.abort",
@@ -13,6 +15,7 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "svn.cleanup",
     "svn.copyUrl",
     "localHistory.putLabel",
+    "localHistory.recentChanges",
   ];
   for (const id of registered) expect(getAction(id)?.id).toBe(id);
   // The ids with no real surface stay unregistered rather than stubbed.
@@ -43,7 +46,6 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "svn.configureBranches",
     "svn.updateOptions",
     "vcs.localHistory",
-    "localHistory.recentChanges",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();

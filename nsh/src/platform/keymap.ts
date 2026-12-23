@@ -81,8 +81,9 @@ const bindings: Binding[] = [
   { id: "code.moveLineDown", keys: ["alt+shift+down"] },
   { id: "code.moveStatementUp", keys: ["mod+shift+up"] },
   { id: "code.moveStatementDown", keys: ["mod+shift+down"] },
-  { id: "code.moveElementLeft", keys: ["mod+alt+shift+left"] },
-  { id: "code.moveElementRight", keys: ["mod+alt+shift+right"] },
+  // Arrows move the caret, which the focused text field owns, so these two ask for the key back.
+  { id: "code.moveElementLeft", keys: ["mod+alt+shift+left"], always: true },
+  { id: "code.moveElementRight", keys: ["mod+alt+shift+right"], always: true },
   { id: "code.surroundWith", keys: ["mod+alt+t"] },
   { id: "code.insertLiveTemplate", keys: ["mod+j"] },
   { id: "code.surroundWithLiveTemplate", keys: ["mod+alt+j"] },
@@ -201,7 +202,8 @@ const bindings: Binding[] = [
   { id: "vcs.update", keys: ["mod+t"] },
   { id: "vcs.rollback", keys: ["mod+alt+z"] },
   { id: "vcs.addToVcs", keys: ["mod+alt+a"] },
-  { id: "localHistory.recentChanges", keys: ["alt+shift+c"] },
+  // Alt+Shift+C types a character, so the focused text field owns it and the binding takes it back.
+  { id: "localHistory.recentChanges", keys: ["alt+shift+c"], always: true },
 
   // View
   { id: "view.quickSwitchScheme", keys: ["ctrl+`"] },

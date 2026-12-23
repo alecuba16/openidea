@@ -38,7 +38,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 20 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 17 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -83,12 +83,13 @@ test("every default binding either has an action or is a known gap", () => {
   // were ported and the index could be asked by name, `navigate.customRegion`
   // when the language definitions could name a file's comment tokens,
   // `find.replaceInPath` when the panel grew a Replace All over
-  // `replace_in_files`, and `code.unwrap` when the syntax tree's caret chain
-  // could be listed and applied.
+  // `replace_in_files`, `code.unwrap` when the syntax tree's caret chain
+  // could be listed and applied, `localHistory.recentChanges` when the
+  // Local History listing could feed the picker and a pick restore a snapshot,
+  // and `code.moveElementLeft` / `code.moveElementRight` when the enclosing
+  // list's elements could be read from the text and swapped.
   const known = new Set([
     "code.insertLiveTemplate",
-    "code.moveElementLeft",
-    "code.moveElementRight",
     "code.pasteFromHistory",
     "code.smartTypeCompletion",
     "code.surroundWith",
@@ -99,7 +100,6 @@ test("every default binding either has an action or is a known gap", () => {
     "editor.toggleColumnSelection",
     "file.openProject",
     "file.projectStructure",
-    "localHistory.recentChanges",
     "refactor.safeDelete",
     "run.updateApplication",
     "window.next",
@@ -124,6 +124,8 @@ test("every default binding either has an action or is a known gap", () => {
     "find.replaceInPath",
     "navigate.customRegion",
     "code.unwrap",
+    "code.moveElementLeft",
+    "code.moveElementRight",
   ]) {
     expect(getAction(id)?.id === id).toBe(true);
   }
@@ -135,7 +137,14 @@ test("every default binding either has an action or is a known gap", () => {
 // below are only useful from the editor, so they must ask for the key back; a
 // missing option is a shortcut that silently does nothing where it is used.
 test("the chords nsh gives the editor ask for the key back", () => {
-  const needAlways = ["navigate.findAction", "navigate.gotoLine", "code.unwrap"];
+  const needAlways = [
+    "navigate.findAction",
+    "navigate.gotoLine",
+    "code.unwrap",
+    "code.moveElementLeft",
+    "code.moveElementRight",
+    "localHistory.recentChanges",
+  ];
   // The editor also binds mod+l itself (select line), so it needs overFocused too.
   const needOverFocused = ["navigate.gotoLine"];
   for (const id of needAlways) {

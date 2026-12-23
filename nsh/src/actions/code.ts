@@ -22,8 +22,8 @@
  *   surface here asks for one. `svn.compareWithBranch` /
  *   `svn.configureBranches` / `svn.updateOptions` are diff and settings
  *   dialogs.
- * - `vcs.localHistory` / `localHistory.recentChanges`: the history commands
- *   exist, but there is no history view to reveal.
+ * - `vcs.localHistory`: the history commands exist, but there is no history
+ *   view to reveal (Recent Changes restores a snapshot instead of opening one).
  */
 import { registerActions, type Action } from "../platform/actions";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
@@ -32,7 +32,10 @@ import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { caretPosition, editorRef, openDocument, backendTextUpdated, setOpenDocument } from "../editor/EditorArea";
 import { pickOne } from "../ui/pickOne";
+import { projectRoot } from "../panels/project";
+import { recentChangeLabel, recentChanges, type RecentChange } from "../platform/recentChanges";
 import { unwrapOptions, type ChainNode } from "../editor/unwrap";
+import { elementSwap } from "../editor/moveElement";
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
 
 type BranchInfo = { operation: string | null };
@@ -132,9 +135,13 @@ async function unwrapAtCaret(): Promise<void> {
       changes: { changes: [{ from: 0, to: text.length, insert: after }] },
     }),
   );
+  // The focused document may have changed while the backend was busy; only the
+  // buffer this edit belongs to takes the new text.
   const saved = openDocument();
-  if (saved) setOpenDocument({ ...saved, text: after, version: newVersion, dirty: true });
-  backendTextUpdated(after);
+  if (saved?.id === doc.id) {
+    setOpenDocument({ ...saved, text: after, version: newVersion, dirty: true });
+    backendTextUpdated(after);
+  }
 }
 
 /** The operation the repo is in, or null: what gates continue/abort. */
@@ -185,10 +192,63 @@ async function refreshBuffer(docId: number): Promise<void> {
   backendTextUpdated(fresh.text);
 }
 
-/** The error message from a refused rename, without the wire's shape leaking into the notification. */
+/** The error message from a refused command, without the wire's shape leaking into the notification. */
 function failure(e: unknown): string {
   const message = e instanceof Error ? e.message : String(e);
   return message || "The server could not rename this symbol";
+}
+
+/** The backend's Local History listing, as `bindings.ts` serializes it. */
+type HistoryListing = { entries: RecentChange[] };
+
+/**
+ * View › Recent Changes: the project's latest Local History events in a
+ * picker; a pick restores that snapshot (`history_restore`), the nsh
+ * equivalent of the reference opening the file's history view.
+ */
+async function showRecentChanges(): Promise<void> {
+  const root = projectRoot();
+  if (!root) {
+    notify({ kind: "info", text: "No project is open" });
+    return;
+  }
+  let entries: RecentChange[];
+  try {
+    entries = (await call(invoke<HistoryListing>("history_list_dir", { path: root }))).entries;
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot read Local History: ${failure(e)}` });
+    return;
+  }
+  const rows = recentChanges(entries);
+  if (!rows.length) {
+    notify({ kind: "info", text: "No recent changes" });
+    return;
+  }
+  const picked = await pickOne({
+    title: "Recent Changes",
+    items: rows.map((e, i) => ({
+      key: `${i}`,
+      label: recentChangeLabel(e, root),
+      detail: e.timestampMs == null ? "" : new Date(e.timestampMs).toLocaleString(),
+      value: e,
+    })),
+  });
+  if (!picked) return;
+  if (picked.kind === "label") {
+    // A label entry's id is empty and points at no blob: `history_restore` would
+    // reject it in `read_blob` as an invalid history id. It names a state, not a revision.
+    notify({ kind: "info", text: "Local History labels have no content to restore" });
+    return;
+  }
+  try {
+    await call(invoke("history_restore", { path: picked.path, id: picked.id }));
+  } catch (e) {
+    const rel = picked.path.startsWith(`${root}/`) ? picked.path.slice(root.length + 1) : picked.path;
+    notify({ kind: "error", text: `Cannot restore ${rel}: ${failure(e)}` });
+    return;
+  }
+  const rel = picked.path.startsWith(`${root}/`) ? picked.path.slice(root.length + 1) : picked.path;
+  notify({ kind: "info", text: `Restored ${rel}` });
 }
 
 /**
@@ -236,11 +296,73 @@ async function renameSymbol(): Promise<void> {
   notify({ kind: "info", text: `Renamed to ${name}` });
 }
 
+/** Code › Move Element Left/Right, as the reference's `moveElement`: swaps the
+ * element at the caret with its neighbour in the enclosing list. */
+async function moveElementAtCaret(dir: -1 | 1): Promise<void> {
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const selections = await editor.selections();
+  // The reference refuses a multi-cursor move; swapping both would repeat one.
+  if (selections.length > 1) return;
+  const text = await editor.value();
+  const pos = await editor.positionToOffset(selections[0]?.head ?? { line: 0, column: 0 });
+  const swap = elementSwap(text, pos, dir);
+  if (!swap) {
+    notify({ kind: "info", text: "Nothing to move here" });
+    return;
+  }
+  const { a, b } = swap;
+  // Read both elements before editing: each edit would shift the other's offsets.
+  const aText = text.slice(a.from, a.to);
+  const bText = text.slice(b.from, b.to);
+  const [aFrom, aTo, bFrom, bTo] = await Promise.all([
+    editor.offsetToPosition(a.from),
+    editor.offsetToPosition(a.to),
+    editor.offsetToPosition(b.from),
+    editor.offsetToPosition(b.to),
+  ]);
+  editor.edit([
+    { range: { start: aFrom, end: aTo }, text: bText },
+    { range: { start: bFrom, end: bTo }, text: aText },
+  ]);
+  const caret = await editor.offsetToPosition(swap.caret);
+  editor.setSelections([{ anchor: caret, head: caret }]);
+  // The backend's buffer must follow the edit before any save, or it is lost.
+  const after = await editor.value();
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  const version = await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: snap.version,
+      changes: { changes: [{ from: 0, to: snap.text.length, insert: after }] },
+    }),
+  );
+  const saved = openDocument();
+  if (saved?.id === doc.id) {
+    setOpenDocument({ ...saved, text: after, version, dirty: true });
+    backendTextUpdated(after);
+  }
+}
+
 const actions: Action[] = [
   {
     id: "code.unwrap",
     title: "Unwrap/Remove…",
     run: () => unwrapAtCaret(),
+  },
+  {
+    id: "code.moveElementLeft",
+    title: "Move Element Left",
+    run: () => moveElementAtCaret(-1),
+  },
+  {
+    id: "code.moveElementRight",
+    title: "Move Element Right",
+    run: () => moveElementAtCaret(1),
   },
   {
     id: "refactor.rename",
@@ -298,6 +420,11 @@ const actions: Action[] = [
       await call(invoke("history_put_label", { label }));
       notify({ kind: "info", text: `Label "${label}" put` });
     },
+  },
+  {
+    id: "localHistory.recentChanges",
+    title: "Recent Changes",
+    run: () => showRecentChanges(),
   },
 ];
 

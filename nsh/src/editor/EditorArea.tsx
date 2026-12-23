@@ -15,7 +15,7 @@ import { AlertDialog, Editor, type EditorRef } from "nsh/base";
 import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds, type ViewRef } from "nsh";
 import { Image, token } from "nsh";
 import { call, invoke, nextRequestId, status as connection } from "../platform/ipc";
-import { setCaret } from "../workbench/statusBar";
+import { setCaret, setStatusDocument } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { definitionSnippet } from "./definitionPeek";
 import {
@@ -39,7 +39,16 @@ import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./find
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
 import { getAction } from "../platform/actions";
-import { appendAndFocus, closeAt, focusedIndex, focusTab, indexOfPath, openDocuments, type DocumentInfo } from "./tabs";
+import {
+  appendAndFocus,
+  closeAt,
+  focusedIndex,
+  focusTab,
+  indexOfPath,
+  openDocuments,
+  type DocumentInfo,
+  type IndentInfo,
+} from "./tabs";
 import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 import { extractTypeInfo } from "./typeInfo";
 
@@ -47,6 +56,23 @@ export { focusTab };
 
 /** The focused document, or null when none is open; the callers' name for it. */
 export const openDocument = computed<DocumentInfo | null>(() => openDocuments()[focusedIndex()] ?? null);
+
+/** The wire's `editorconfig` indent fields, as far as they are set: no invented default, as the item shows nothing when empty. */
+function withIndent(doc: DocumentInfo): DocumentInfo {
+  const cfg = (
+    doc as DocumentInfo & {
+      editorconfig?: {
+        indentStyle?: "space" | "tab" | null;
+        indentSize?: number | null;
+        tabWidth?: number | null;
+      } | null;
+    }
+  ).editorconfig;
+  const style = cfg?.indentStyle ?? null;
+  const size = cfg?.indentSize ?? cfg?.tabWidth ?? null;
+  const indent = style && size !== null ? ({ style, size } satisfies IndentInfo) : null;
+  return indent ? { ...doc, indent } : doc;
+}
 
 /**
  * The text the backend holds for the focused document. `openDocument().text` is
@@ -365,7 +391,7 @@ async function openTab(path: string) {
   status.set("opening");
   try {
     const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
-    appendAndFocus(doc);
+    appendAndFocus(withIndent(doc));
     backendText = doc.text;
     status.set("");
   } catch (e) {
@@ -596,6 +622,17 @@ export function EditorArea() {
     // the Problems panel's does.
     if (connection() !== "connected") return;
     void resendDiagnostics();
+  });
+  effect(() => {
+    // The focused document's own attributes fill the status bar's document
+    // items; they change with the tab, not with the connection.
+    const current = doc();
+    setStatusDocument(
+      current && {
+        indent: current.indent ?? null,
+        readOnly: current.readOnly,
+      },
+    );
   });
   effect(() => {
     // Hints and lenses belong to one document: ask when another is focused

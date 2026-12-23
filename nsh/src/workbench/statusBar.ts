@@ -13,6 +13,7 @@
  */
 import { computed, signal } from "nsh";
 import { runAction } from "../platform/actions";
+import type { IndentInfo } from "../editor/tabs";
 
 export type StatusAlign = "left" | "right";
 
@@ -61,16 +62,47 @@ const items = signal<readonly StatusItem[]>([
     priority: 20,
     text: () => encoding(),
   },
+  // The file's indentation, as the reference's IndentStatus labels it; no
+  // action, because this shell has none that changes it.
+  {
+    id: "editor.indent",
+    align: "right",
+    priority: 50,
+    text: () => indentLabel(),
+    hint: () => "Indentation",
+  },
+  // The reference's ReadOnlyStatus is a lock widget that toggles the writable
+  // bit; the toggle is out of scope here, so this is the attribute as text.
+  {
+    id: "editor.readOnly",
+    align: "right",
+    priority: 55,
+    text: () => (readOnly() ? "Read-only" : ""),
+    hint: () => "Read-only Attribute",
+  },
   { id: "workbench.info", align: "right", priority: 0, text: () => info(), icon: "info" },
 ]);
 
-/** The open document's line ending and encoding, set by the editor when it opens one. */
+/** The open document's line ending, encoding and indentation, and its read-only attribute, set by the editor when it opens one. */
 const lineEnding = signal("");
 const encoding = signal("");
+const indent = signal<IndentInfo | null>(null);
+const readOnly = signal(false);
 
-export function setStatusDocument(document: { lineEnding?: string; encoding?: string } | null) {
+export function setStatusDocument(
+  document: { lineEnding?: string; encoding?: string; indent?: IndentInfo | null; readOnly?: boolean } | null,
+) {
   lineEnding.set(document?.lineEnding ?? "");
   encoding.set(document?.encoding ?? "");
+  indent.set(document?.indent ?? null);
+  readOnly.set(document?.readOnly ?? false);
+}
+
+/** The label the reference's IndentStatus shows: "4 spaces", or "Tab (2)". */
+function indentLabel() {
+  const at = indent();
+  if (!at) return "";
+  return at.style === "space" ? `${at.size} ${at.size === 1 ? "space" : "spaces"}` : `Tab (${at.size})`;
 }
 
 const branch = signal("");

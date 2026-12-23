@@ -11,6 +11,8 @@
  */
 import { signal } from "nsh";
 
+export type IndentInfo = { style: "space" | "tab"; size: number };
+
 export type DocumentInfo = {
   /** The backend's handle for this buffer; every later call names it, not the path. */
   id: number;
@@ -20,6 +22,8 @@ export type DocumentInfo = {
   language: string;
   dirty: boolean;
   readOnly: boolean;
+  /** The file's effective indentation from its editorconfig, when one applies. */
+  indent?: IndentInfo | null;
 };
 
 /** The open documents, in tab order. */
