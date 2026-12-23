@@ -4,8 +4,8 @@ Numbers are counted on branch `feat/nsh-shell`, command beside each. This file e
 `docs/parity.md` measured one axis (menu action ids) and let that read as "nearly finished".
 
 **Verdict: the port is a working skeleton with the wiring done and most of the interface missing.**
-Every tool window has a panel and the backend calls work; the surfaces that make an IDE an IDE —
-editor intelligence, context menus, settings, header actions — are largely absent.
+Every tool window has a panel and the backend calls work; the surfaces that make an IDE an IDE
+(editor intelligence, context menus, settings, header actions) are largely absent.
 
 ## Measured
 
@@ -18,7 +18,7 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Editor surfaces      | 61 (51 + 10 found in wave 8)                             | 12 full, 18 partial, 31 absent             | **20% full**          |
 | Icons shipped        | 1297 SVGs, 734 `IconName`s                               | 129 SVGs, 71 icon names                    | **9.9% of the SVGs**  |
 | Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset | **one surface**       |
-| Shortcuts            | 420 strokes, 391 ids with strokes (macOS IntelliJ)       | 151 of 166 bound ids answer                | **26%**               |
+| Shortcuts            | 420 strokes, 391 ids with strokes (macOS IntelliJ)       | 151 of 166 bound ids answer                | **26% of all 578**    |
 | Features             | 63 entries (60 dirs + 3 files)                           | 1 full, 38 partial, 24 absent              | **1.6% full**         |
 | Overlay primitives   | 16 audited                                               | 7                                          | **44%**               |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**           |
@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 31,832 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 32,017 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -85,7 +85,9 @@ that head: every literal in the table above was re-run. What moved, and what did
   SVGs and 711 + 28 = 739 names; the row keeps the recorded commit's pair. nsh ships 129 SVG
   files and 71 registry entries.
 - **Shortcuts.** 151 of 166 bound ids answer, 15 dead, 175 strokes over 166 ids. The "23 dead"
-  left in the wave-4 section was stale and is corrected.
+  left in the wave-4 section was stale and is corrected. The 26% divides the 151 by the 578
+  keymap ids the reference's macOS preset declares at `1864529092`, not by its 391 ids with
+  strokes; against that narrower base the figure is 39%, and the row names the wider one.
 - **Context menus.** `git grep -l showContextMenu` gives 153 files at `e40669431` and 156 now; the
   row's 153 is that commit's.
 - **Editor kinds and banners.** `registerEditorKind` has 43 call sites at `20484f0c9` and 44 at
@@ -149,6 +151,59 @@ only), and seven windows were shells that list data without their main action: `
 `githubIssues`, `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` was the sharpest: 489 LOC
 against 2,188 of reference view code, and `agent_respond` was not wired, so a session that asks
 permission stalled.
+
+## Wave 12
+
+A parity round run as five delegated audits (editor surfaces, panel depth, chrome and menus, the
+dead shortcuts, and the PR docs against the tree) with the fixes in eight lanes, one file set
+each. No new surface: the wave is all defects the audits found in code that was already there.
+
+- **Unsaved typing no longer gets lost.** Four server-driven edits ran against the backend buffer
+  while the editor held unsaved keystrokes, then wrote the server's answer over the tab. Show
+  Context Actions and the refactor picker (`nsh/src/actions/editorSurface.ts`), Problems › Quick
+  Fix (`nsh/src/panels/problemsFixes.ts`), and the safe delete and rename flows
+  (`nsh/src/actions/code.ts`) now push the live text with `doc_edit` before they ask the server,
+  the pattern `code.unwrap` already used. The regression tests script the server socket and
+  assert the wire order: `doc_snapshot`, `doc_edit`, `lsp_code_actions`, with `baseVersion` 1 and
+  the typed text inserted (`nsh/src/actions/editorSurface.test.ts`,
+  `nsh/src/panels/problemsFixes.test.ts`); the first fails without the fix.
+- **File › Save All saves every tab** (`nsh/src/platform/actions.ts`): it saved the focused buffer
+  alone. Each dirty tab now goes through its own path, the focused one through the editor and a
+  background one by pushing its stored text first, and one failure does not stop the rest.
+- **The Git window's Delete really deletes** (`nsh/src/panels/git.tsx`, `nsh/src/panels/project.tsx`):
+  the changed-file context menu called `runAction("file.delete")`, an id registered nowhere, so the
+  press did nothing. It now runs the project tree's own confirm-and-delete flow, shared as
+  `deletePath`, and reloads the status.
+- **Request ids come from the one allocator** (`nsh/src/panels/git.tsx`, `nsh/src/panels/commit.tsx`):
+  both panels counted from 1 again, and the server cancels whatever holds the id it is given, so a
+  commit could cancel another panel's first request. `nextRequestId()` now backs both.
+- **The branch shown is the project's branch** (`nsh/App.tsx`): the title bar and status bar always
+  read `main`, because the signal behind them was never set. It now comes from `vcs_branch_info`,
+  stays fresh on `vcsChanged` and on a project switch, and a project with no git shows no branch.
+- **The encoding and line-ending status items can render** (`nsh/src/editor/tabs.ts`,
+  `nsh/src/editor/EditorArea.tsx`, `nsh/src/workbench/statusBar.ts`): both read signals nothing ever
+  filled, and the line-ending item's `editor.toggleLineEnding` action is registered nowhere, so a
+  press did nothing. The open document now carries `encoding` and `lineEnding` from `doc_open` and
+  the `docEncoding` event, shown as `LF` / `CRLF` / `CR` as the reference labels them, and the dead
+  action is gone: the item is plain text with a hint, like the indent item beside it.
+- **The position widget reports the real selection** (`nsh/src/editor/EditorArea.tsx`): a selection
+  across lines read `(1 selected)`. It now counts the selected characters and the line breaks in
+  them, worded as the reference's caret status does.
+- **Smaller defects, each with its own line:** View Breakpoints started a debug session instead of
+  showing the breakpoint list (`nsh/src/actions/debugExtra.ts`); Reverse Lines computed an end
+  column of -1 on a newline-terminated file (`nsh/src/actions/tasks.ts`); Collapse Block did
+  nothing on unfolded code because `folds()` lists only folded ranges
+  (`nsh/src/actions/tasks.ts`); the find bar's toggles were on `onMouseUp`, so the keyboard could
+  not reach them (`nsh/src/editor/findBar.tsx`); endpoints replay and clearHistory swallowed a
+  failure (`nsh/src/panels/endpoints.tsx`); a terminal kill dropped its error
+  (`nsh/src/panels/terminal.tsx`); Pull Requests › Checkout asked for the number it had selected
+  (`nsh/src/panels/pullRequests.tsx`, `nsh/src/actions/shell.ts`); and `unboundShortcuts`'s comment
+  claimed a start-up call that does not exist (`nsh/src/platform/keymap.ts`).
+- **The docs were checked against the tree** by a fifth audit, and five figures did not reproduce:
+  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 41,530 insertions,
+  `nsh test` covers 54 files, and the reference's 2923 action ids count only when the empty
+  `id: ""` match is left out. Those are corrected, and 29 em dashes in the lines this branch adds
+  to `docs/` were replaced.
 
 ## Wave 11
 
@@ -535,7 +590,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
 reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
-tree has 31,832 lines without them.)
+tree has 32,017 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 
@@ -694,11 +749,11 @@ header actions exist on 9 windows and not 32, overlays and the settings dialog s
 pages still absent, and the five missing windows were declared in wave 4. The list below still
 marks the order of what remains.
 
-1. **Bind the native editor's hooks** — completion, hover, diagnostics, decorations, folds, search,
+1. **Bind the native editor's hooks**: completion, hover, diagnostics, decorations, folds, search,
    context menu. The API exists; this alone moves the editor from 8% to most of its surface.
 2. **A `showContextMenu` equivalent** plus per-item enabled/checked state, used by the tree, the
    lists and the editor. This unlocks the operations behind most of the 33 partial windows.
-3. **Header actions** — the action row and ⋮ menu on each window, so 32 windows gain their own
+3. **Header actions**: the action row and ⋮ menu on each window, so 32 windows gain their own
    operations.
-4. **Overlay + settings surfaces** — the 6 missing primitives, then the 27 pages.
+4. **Overlay + settings surfaces**: the 6 missing primitives, then the 27 pages.
 5. Icons (682 names), the status bar, and the five missing windows. Mechanical, large.

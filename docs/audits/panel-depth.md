@@ -58,7 +58,7 @@ re-rate after wave 7 is at the end, under "Re-audit after wave 7": 50 windows, 3
 | githubActions               | 399            | 540     | PARTIAL | Rerun failed jobs (`github/index.ts:187`), rerun single job (`:204`), open in browser (`:212`), 15 s polling                                                                                                                                             |
 | coverage                    | 1,322          | 259     | PARTIAL | Editor gutter (`coverage/index.ts:30`), project-tree badges, manage reports overlay, per-class tree. nsh: import/collect + file list                                                                                                                     |
 | debug                       | 5,411 (22,366) | 862     | PARTIAL | Watches (`debugger/ui/DebugToolWindow.tsx:39`), breakpoint conditions/logpoints in the gutter, memory/disassembly/threads dumps, session tabs, evaluate input, ANSI console. nsh has step/stop/variables/evaluate-through-action                         |
-| flutter-property-editor     | 272            | 277     | FULL    | — (editable arguments via `lsp_editable_arguments`/`lsp_edit_argument`; missing only auto-apply of server edits)                                                                                                                                         |
+| flutter-property-editor     | 272            | 277     | FULL    | - (editable arguments via `lsp_editable_arguments`/`lsp_edit_argument`; missing only auto-apply of server edits)                                                                                                                                         |
 | flutter-widget-preview      | 255            | 119     | PARTIAL | Per-window tab strip, look parameters beyond `theme` (`debugger/ui/FlutterDevTools.tsx:210`)                                                                                                                                                             |
 | profiler                    | 609 (1,402)    | 400     | PARTIAL | Flame graph (`profiler/ProfilerView.tsx:114` `FlameRect`, keyboard zoom `:98`), call tree, snapshot tabs (`:95`), open saved profile                                                                                                                     |
 | endpoints                   | 893            | 337     | PARTIAL | The endpoint list itself: framework/module/type filters (`EndpointsView.tsx:35,151`), generated request (`:31`), run from row (`:32`), jump to source. nsh is a free-text HTTP console: it cannot list a single endpoint (`endpoints.tsx:8-22`)          |
@@ -111,22 +111,22 @@ That single missing primitive is the mechanical cause of most PARTIAL/SHELL rows
 Depth-zero first, for completeness: `graphql` and the four Flutter DevTools windows are absent (2,321 + 445×4
 ref LOC, 0 nsh LOC). They are not ranked below because nothing was built to compare.
 
-1. **agents** — 2,188 LOC of view code (58,394 for the whole feature, 171 action ids) against 489. The core loop
+1. **agents** - 2,188 LOC of view code (58,394 for the whole feature, 171 action ids) against 489. The core loop
    runs, but `agent_respond` and `agent_answer_question` are not wired: a turn that asks permission or a question
    cannot be answered from nsh, so the agent stalls with no UI to unblock it. No model picker, so every task runs
    on the configured default.
-2. **nuget** — 5,184 ref LOC, 35 ref actions; nsh 352 and cannot install, update, remove or search a package. The
+2. **nuget** - 5,184 ref LOC, 35 ref actions; nsh 352 and cannot install, update, remove or search a package. The
    window reads `.csproj` and `obj/project.assets.json` and renders a tree: it is a package _inspector_ wearing a
    package manager's name.
-3. **pullRequests** — 6,263 ref LOC of list, details, timeline, review diff and checkout; nsh 239 and the only
+3. **pullRequests** - 6,263 ref LOC of list, details, timeline, review diff and checkout; nsh 239 and the only
    operation on a row is `openUrl` (`pullRequests.tsx:140`). `gh_pr_checkout` exists on the wire per the panel's
    own header; it is not called.
-4. **git** — 7,930 ref LOC (log 6,452 alone) against 253. Commit rows are `<Text>` with no press handler
+4. **git** - 7,930 ref LOC (log 6,452 alone) against 253. Commit rows are `<Text>` with no press handler
    (`git.tsx:177-190`): no details, no diff, no checkout, no cherry-pick, no reset, no revert, no branch menu.
    This is the reference's main VCS surface reduced to a two-column list plus a commit box.
-5. **unitTests** — 1,309 ref LOC of discovery and per-test status trees; nsh 255 lists run configurations and
+5. **unitTests** - 1,309 ref LOC of discovery and per-test status trees; nsh 255 lists run configurations and
    streams a console. A user cannot see a single test name or result, only "the config ran".
-6. **remoteHost** — 3,417 ref LOC of deployment; nsh 270 browses and opens. Upload, download, sync, delete,
+6. **remoteHost** - 3,417 ref LOC of deployment; nsh 270 browses and opens. Upload, download, sync, delete,
    mkdir and rename all exist as commands (`deployment/actions.tsx:665-765`, `remote_mkdir`/`remote_rename`)
    and none is reachable. A deployment window that cannot deploy.
 

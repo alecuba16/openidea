@@ -64,7 +64,7 @@ usages).
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Trees, submenus                          | `MenuNode` kept as data and rendered (`src/workbench/MainMenu.tsx:19-24,78-95`) and native                                                                          | Built recursively `MenuBar.tsx:48-52`. OK                                                                                                                                                                                                                                                                                                                                                                                          |
 | Separators                               | `Menu.tsx:439`                                                                                                                                                      | `MenuBar.tsx:37-38`. OK                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Check marks                              | `role="menuitemcheckbox"`, `aria-checked`, `Icon name="check"` (`Menu.tsx:457-459,490`); state from the action's `toggled` (`Menu.tsx:141`)                         | `checked: node.checked ?? undefined` (`MenuBar.tsx:45`), but the backend leaves `checked` unset for spec toggles on purpose — "the frontend menu reads their state from the action (`toggled`)" (`crates/ide-host/src/menu.rs:1335-1336`). nsh has no `toggled` in its `Action` type (`nsh/src/platform/actions.ts:15-20`), and never sends the frontend-listed `statusBarWidgets` slot, so checkable items can never show a check |
+| Check marks                              | `role="menuitemcheckbox"`, `aria-checked`, `Icon name="check"` (`Menu.tsx:457-459,490`); state from the action's `toggled` (`Menu.tsx:141`)                         | `checked: node.checked ?? undefined` (`MenuBar.tsx:45`), but the backend leaves `checked` unset for spec toggles on purpose - "the frontend menu reads their state from the action (`toggled`)" (`crates/ide-host/src/menu.rs:1335-1336`). nsh has no `toggled` in its `Action` type (`nsh/src/platform/actions.ts:15-20`), and never sends the frontend-listed `statusBarWidgets` slot, so checkable items can never show a check |
 | Disabled items                           | Per-item from registry (`Menu.tsx:140`) plus live sync of the focused window's disabled ids (`src/features/app/menuBridge.ts:300-314` → `menu_set_disabled`)        | Only placeholders are dimmed (`MenuBar.tsx:39-40`). Actions are never given `disabled` (`:41-47`). `menu_set_disabled`, `menu_refresh` and `menu_set_remote_recent` have **0 callers** in `nsh/`, so menu enablement is frozen at boot                                                                                                                                                                                             |
 | Icons                                    | `Menu.tsx:138,490`                                                                                                                                                  | never set (`MenuBar.tsx:41-47`)                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Shortcut hints                           | `shortcutLabel(action)` from the keymap (`Menu.tsx:139`, drawn `:504`)                                                                                              | `shortcut: node.hint ?? undefined` (`MenuBar.tsx:44`). The backend only fills `hint` on 6 items (`crates/ide-host/src/menu.rs:392-400`, `hinted(...)` × 6 of 372 `act(...)`), so ~6 of 372 actions show a hint; the rest show none                                                                                                                                                                                                 |
@@ -88,7 +88,7 @@ Reference, measured:
   files (`grep -rn '<Toolbar\b' src --include=*.tsx | grep -v test`): 19 tool-window/editor
   surfaces, 1 dialog (`src/editor/refactor/ChangeSignatureDialog.tsx`), 1 settings page
   (`src/features/settings/languages/ProjectStructurePage.tsx`).
-- `BarButton` (text widget button with tooltip + shortcut): 24 files, 40+ uses — title-bar and
+- `BarButton` (text widget button with tooltip + shortcut): 24 files, 40+ uses - title-bar and
   status-bar widgets (`src/ui/BarButton.tsx:1-33`).
 - `FloatingToolbar`: `src/ui/FloatingToolbar.tsx`, used by 6 editors (web, android preview, svg,
   markdown, rst, plugin editor layout).
@@ -130,7 +130,7 @@ window toolbar and 6 editor floating toolbars which have no counterpart.
 | Keystrokes        | 418 in `intellij-macos`                                                                                          | 175 declared                                                                                                                                                   |
 | Effectively bound | 548                                                                                                              | **78** ids / **81** keystrokes: `bindDefaultKeymap` skips any id `getAction()` cannot find (`keymap.ts:207-214`), and 88 of the 166 ids are registered nowhere |
 
-**Dropped keystroke forms** — the header says so outright (`keymap.ts:4-5`: "Keystrokes nsh
+**Dropped keystroke forms** - the header says so outright (`keymap.ts:4-5`: "Keystrokes nsh
 cannot spell (chords, double modifiers, mouse buttons) and keys nsh reserves are dropped, not
 invented"). Measured against the preset, 21 of 418 strokes have no nsh spelling (5.0%):
 
@@ -144,7 +144,7 @@ invented"). Measured against the preset, 21 of 418 strokes have no nsh spelling 
 The bigger loss is not spelling but context: nsh's keymap has no contexts
 (`keymap.ts:7-8,15-16`), so where the reference splits a key between focused views only the
 global winner is kept, and any id whose action is not registered is dropped rather than
-swallowing the key. That accounts for the 88 dead entries — including whole families:
+swallowing the key. That accounts for the 88 dead entries - including whole families:
 `navigate.findAction`, `navigate.back/forward`, `code.completion`, `code.quickDocumentation`,
 `code.parameterInfo`, `refactor.*` (9 of 11), `debug.forceStepInto`, `view.zoom*`,
 `file.settings`, `file.projectStructure`, `editor.nextTab/prevTab`, `window.*`.
@@ -202,8 +202,8 @@ available primitive in `nsh` or `nsh/base`, named; "used" says whether the port 
 | Drag/drop (tree, tabs, editor)                                             | nsh core `dragValue`/`onDrop`/`onFileDrop` (`nsh/.nsh/types/nsh/types.d.ts:1034,1087,188`)                                                              | no, 0 uses                                                                                                                             |
 | `Splitter` (`src/ui/Splitter.tsx`)                                         | `nsh/base` `ResizablePanelGroup`/`ResizablePanel` (`base.d.ts:5076,5050`), `SplitView` (`:5465`)                                                        | no; dock sizes are constants (`Workbench.tsx:30-34`)                                                                                   |
 | `Tabs` (`src/ui/Tabs.tsx`, 689 lines: close, drag, overflow, pinned)       | `nsh/base` `Tabs`/`Tab` (`base.d.ts:5623,5541`)                                                                                                         | no; the "tab strip" is one `<Text>` title (`nsh/src/editor/EditorArea.tsx:124-133`)                                                    |
-| `Tree` with reorder (`src/ui/Tree.tsx:194-195,449`)                        | `nsh/base` `Tree` (`base.d.ts:6009`) — no reorder prop in `TreeProps`                                                                                   | `Tree` yes (Problems, `panels/problems.tsx:161`); Project uses a virtualized `List` instead (`panels/project.tsx:147-173`); reorder no |
-| `Scrollbar` with annotations                                               | `nsh/base` `Scrollbar` (`base.d.ts:5203`) — no marks; annotations exist on `Editor` (`renderAnnotation`, `base.d.ts:722`) and `DiffView` hunks (`:614`) | both no                                                                                                                                |
+| `Tree` with reorder (`src/ui/Tree.tsx:194-195,449`)                        | `nsh/base` `Tree` (`base.d.ts:6009`) - no reorder prop in `TreeProps`                                                                                   | `Tree` yes (Problems, `panels/problems.tsx:161`); Project uses a virtualized `List` instead (`panels/project.tsx:147-173`); reorder no |
+| `Scrollbar` with annotations                                               | `nsh/base` `Scrollbar` (`base.d.ts:5203`) - no marks; annotations exist on `Editor` (`renderAnnotation`, `base.d.ts:722`) and `DiffView` hunks (`:614`) | both no                                                                                                                                |
 | `LogPane` (`src/ui/LogPane.tsx`, ANSI, links, follow)                      | none; panels hand-roll a `List` of lines (`panels/build.tsx:29-40`), 0 ANSI handling in `nsh/src`                                                       | no                                                                                                                                     |
 
 Further reference primitives absent with no equivalent in use: `BarButton`, `Chip`,
@@ -227,8 +227,8 @@ anchoring from nothing; every remaining popup need is expressed as a `Dialog` (t
 
 ## 7. Themes
 
-Reference set (`src/platform/themes.ts:7-13`): **5 built-in** ids — `light` (Islands Light),
-`dark` (Islands Dark), `dark-hc` (High Contrast), `solarized-light`, `solarized-dark` — plus
+Reference set (`src/platform/themes.ts:7-13`): **5 built-in** ids - `light` (Islands Light),
+`dark` (Islands Dark), `dark-hc` (High Contrast), `solarized-light`, `solarized-dark` - plus
 runtime plugin themes (`plugin:<id>/<theme>`, `themes.ts:28-60`), glass/background-image
 appearance per theme, and 16 `data-theme` / `data-color-theme` / `data-plugin-theme` blocks in
 `src/styles/tokens.css` with 1577 custom-property declarations.

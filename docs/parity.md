@@ -57,7 +57,7 @@ All 45 catalogue entries have a panel and are registered. Each was ported agains
 What "ported" means here, and where it stops short in individual panels, is recorded per panel in
 `docs/panel-audit.md` and in each file's header comment. The recurring reductions, all deliberate:
 
-- no canvas-drawn surfaces (flame graph, call tree, ER diagram) — nsh has no canvas in this shell;
+- no canvas-drawn surfaces (flame graph, call tree, ER diagram) - nsh has no canvas in this shell;
 - no rich text or markdown rendering;
 - no auto-polling: a Refresh control instead of a timer, so a served client with no window focus
   cannot hammer the backend.
@@ -72,28 +72,28 @@ Of the 383 menu items, 144 now dispatch through a registered action instead of l
 `no action registered for <id>`. They live in five modules, one per family, each documenting the ids
 it deliberately leaves out and why:
 
-- `nsh/src/actions/navigate.ts` — 13 menu ids: Navigate and Search entries that activate a panel
+- `nsh/src/actions/navigate.ts` - 13 menu ids: Navigate and Search entries that activate a panel
   already showing the answer (file structure, call hierarchy, bookmarks and their jumps, recent
   files, usages, find in path), plus Go to File / Class / Symbol, which ask for a fragment and then
   list what the index ranked, Go to Class filtered to types the way the reference's ⌘O is.
-- `nsh/src/actions/tasks.ts` — 38 menu ids: Build, Run, Analyze, Code, HTTP, DB, deployment and
+- `nsh/src/actions/tasks.ts` - 38 menu ids: Build, Run, Analyze, Code, HTTP, DB, deployment and
   coverage, driven through the same machinery the panels use (a build starts the Build window's own
   pipeline, Run starts the detected configuration, format goes `lsp_format_text` → `editor.edit` →
   `doc_edit`). Deployment transfers pick a server, then gate on `deploy_coverage` the way the
   reference does. Has its own test asserting the registered set and that the refused ids stay absent.
-- `nsh/src/actions/shell.ts` — 52 menu ids: File, View, App/Help, Remote, VCS, GitHub and SSH, plus
+- `nsh/src/actions/shell.ts` - 52 menu ids: File, View, App/Help, Remote, VCS, GitHub and SSH, plus
   the picker-backed VCS entries (cherry-pick, revert, create patch, apply patch from clipboard).
-- `nsh/src/actions/editor.ts` — 16 menu ids: the Editor menu's tab, Copy Path/Reference, Context Info
+- `nsh/src/actions/editor.ts` - 16 menu ids: the Editor menu's tab, Copy Path/Reference, Context Info
   and Distraction Free entries, and all 11 `toolwindow.*` ids.
-- `nsh/src/actions/code.ts` — 8 menu ids: Rename (the LSP edit, applied without the preview dialog) and
+- `nsh/src/actions/code.ts` - 8 menu ids: Rename (the LSP edit, applied without the preview dialog) and
   the six continue/abort entries for a cherry-pick or revert in progress, gated on
   `vcs_branch_info().operation`. Rename was proven on the wire against rust-analyzer: one pick returned an
   edit over three files and `apply_workspace_edit` applied it.
-- `nsh/src/actions/debug.ts` and `debugExtra.ts` — 16 menu ids: resume, the three steps, pause and the line
+- `nsh/src/actions/debug.ts` and `debugExtra.ts` - 16 menu ids: resume, the three steps, pause and the line
   breakpoint through the Debug window's own functions, then the entries whose DAP request the server exposes
   as a command of its own (run to cursor, forced step over, smart step into, reset frame, evaluate, attach to
   process, method breakpoints, HotSwap, the breakpoint list).
-- `nsh/src/platform/actions.ts` — 1 menu id: the document save action, alongside its non-menu peers.
+- `nsh/src/platform/actions.ts` - 1 menu id: the document save action, alongside its non-menu peers.
 
 Counting is mechanical: `comm -12` of the `menu_model` id list against the `id:` literals the modules
 register. Only the coordinator's wiring in `App.tsx` makes any of it live: a module registered from its
@@ -106,7 +106,7 @@ were registered only from their tests, so `App.tsx` never ran them and the windo
 with no page errors.
 
 **What is still inert, and why it is a UI gap rather than a missing command:** the ids that remain
-unregistered need a surface this shell does not have — pickers (Go to File/Class/Symbol, Search
+unregistered need a surface this shell does not have - pickers (Go to File/Class/Symbol, Search
 Everywhere, run configuration choosers), list dialogs beyond a one-of-many choice (data-source and
 run-configuration properties), popups (quick documentation, parameter info, intentions, completion),
 and the macro recorder. Each

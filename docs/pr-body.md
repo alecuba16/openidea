@@ -29,7 +29,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `280 tests: 280 passed, 0 failed` (52 test files)
+- `cd nsh && nsh test` → `286 tests: 286 passed, 0 failed` (55 test files)
 - `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (167 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
@@ -152,6 +152,46 @@ Code intelligence on the fixture:
   Down `30:1 -> 31:1`). With `always` and `overFocused` the four chords match those, and the file
   stays at 165 lines. `always` alone behaved exactly as the old bundle did.
 
+A second parity round ran as five delegated audits over the code that was already there, with the
+fixes in eight lanes of one file set each. What it found and fixed, all in the shell:
+
+- Unsaved typing was lost by four server-driven edits: Show Context Actions and the refactor
+  picker, Problems Quick Fix, safe delete and rename each asked the server against the backend
+  buffer and then wrote the answer over the tab. They now push the live text with `doc_edit`
+  first. Two new tests script the server socket and assert the wire order
+  (`doc_snapshot`, `doc_edit`, `lsp_code_actions`); the editor surface one fails without the fix.
+- File Save All saved only the focused buffer; every dirty tab is saved now, and one failing tab
+  does not stop the rest.
+- The Git window's Delete row called an action id registered nowhere and did nothing; it runs the
+  project tree's confirm-and-delete flow now.
+- The Git and Commit panels counted request ids from 1 again, which can cancel another panel's
+  in-flight request; both use `nextRequestId()`.
+- The branch in the title bar and status bar was always `main` because the signal behind it was
+  never set; it now reads `vcs_branch_info`, follows `vcsChanged` and project switches, and shows
+  nothing for a project without git.
+- The encoding and line-ending status items read signals nothing filled, and the line-ending one
+  pointed at an action that does not exist; both show the open document's real values now and the
+  dead action is gone.
+- A multi-line selection read `(1 selected)` in the position widget; it counts the selection now.
+- Smaller ones: View Breakpoints started a debug session, Reverse Lines wrote an end column of -1,
+  Collapse Block did nothing on unfolded code, the find bar toggles were mouse-only, endpoints
+  replay and a terminal kill dropped their errors, and Pull Requests Checkout asked for the number
+  it already had.
+
+Measured live on two bundles served by the same `openidea-server --web`, the commit before this
+round and after it, against the same projects (`fixtures/rust-app`, a scratch crate, and a git repo
+on `trunk-check`):
+
+- Status bar, with `lib.rs` open and two lines selected: the old bundle showed `main`, no line
+  ending, no encoding and `32:1 (1 selected)`; the new bundle shows `LF`, `utf-8` and
+  `32:1 (40 chars, 2 line breaks)`.
+- Branch widget: with the same project on branch `trunk-check` the old bundle showed `main` (the
+  fallback), the new bundle shows `trunk-check`. Against the scratch crate with no git the new
+  bundle shows `Version Control`, which is what the widget says when there is no branch.
+- The regression tests: `editorSurface.test.ts` fails without the `doc_edit` push
+  (`expected ["lsp_code_actions"] to equal ["doc_snapshot", "doc_edit", "lsp_code_actions"]`)
+  and passes with it; `problemsFixes.test.ts` covers the same order plus the not-open path.
+
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
 (⌘⇧O/⌘O/⌘N) filters as you type and picks with Enter, and the project tree's right-click menu runs
@@ -182,13 +222,13 @@ Terminal.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
   `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
-  is 333 files changed, about +41.2k insertions against 78 deletions.
+  is 333 files changed, 41,530 insertions against 78 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
   desktop entries. The branch's three host additions (android, profiler, ports) are disjoint from
   those, and the rebase onto `origin/main` applied all 158 commits with no conflict, so
-  `src-tauri/tests/commands.snap` lists 1256 commands, 1038 on the project host and 218 desktop,
+  `src-tauri/tests/commands.snap` lists 1281 commands, 1062 on the project host and 219 desktop,
   with no name declared twice.
 
 ## Scope note
