@@ -134,7 +134,9 @@ Code intelligence on the fixture:
   bundle had left the caret at 30:1 and 40:1, and Stretch to Left widened the Project window to
   `1160px` from `1136px`, where the old bundle stayed at `1136px`. Back and Forward round trip after
   Go to Line 30: ⌘[ to 1:1 then ⌘] back to 30:1, where the old bundle stayed at 30:1 and indented
-  instead.
+  instead. Last Edit Location (⌘⇧⌫) used to delete the blank line above the caret and land at
+  99:43; with the fix it walks back to the edit made at 30:1 (typed a character, moved to line 100,
+  pressed ⌘⇧⌫).
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker

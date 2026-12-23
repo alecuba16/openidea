@@ -226,7 +226,12 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   `navigate.forward` also need `overFocused`, because nsh's editor binds ⌘[ and ⌘] itself: before
   the fix ⌘] indented the line to `30:5` and changed the file, after it the chord reaches the
   binding and the file is untouched. ⌥⌘← / ⌥⌘→ answer with `always` alone, measured separately
-  before `overFocused` was added.
+  before `overFocused` was added. The same class, one key over: `navigate.lastEditLocation`
+  (⌘⇧⌫) is bound by the editor as a delete, so from editor focus it removed the blank line above
+  the caret and moved to 99:43 instead of walking the edit history; with `always` and `overFocused`
+  it reaches the binding, proven by typing a character at 30:1, moving to line 100 and pressing
+  ⌘⇧⌫, which lands back at 30:1 where the old bundle went to 99:43. `code.deleteLine` (⌘⌫) was
+  measured in the same pass and removed the same line on both bundles, so it was left as it was.
 - What is left dead is 15 of 166. The scout that chose these two re-checked the other 15 against
   this tree and found no honest path for them: no split-pane model in the shell
   (`editor.splitRight` / `nextSplitter` / `prevSplitter`), no grouped-window concept
