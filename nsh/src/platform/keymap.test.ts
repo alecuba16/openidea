@@ -38,7 +38,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 17 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 15 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -86,13 +86,15 @@ test("every default binding either has an action or is a known gap", () => {
   // `replace_in_files`, `code.unwrap` when the syntax tree's caret chain
   // could be listed and applied, `localHistory.recentChanges` when the
   // Local History listing could feed the picker and a pick restore a snapshot,
-  // and `code.moveElementLeft` / `code.moveElementRight` when the enclosing
-  // list's elements could be read from the text and swapped.
+  // `code.moveElementLeft` / `code.moveElementRight` when the enclosing list's
+  // elements could be read from the text and swapped, `refactor.safeDelete` when
+  // the outline could name the declaration at the caret and its references could
+  // be searched before the deletion, and `code.surroundWith` when the
+  // reference's surrounder tables could wrap the selection.
   const known = new Set([
     "code.insertLiveTemplate",
     "code.pasteFromHistory",
     "code.smartTypeCompletion",
-    "code.surroundWith",
     "code.surroundWithLiveTemplate",
     "editor.nextSplitter",
     "editor.prevSplitter",
@@ -100,7 +102,6 @@ test("every default binding either has an action or is a known gap", () => {
     "editor.toggleColumnSelection",
     "file.openProject",
     "file.projectStructure",
-    "refactor.safeDelete",
     "run.updateApplication",
     "window.next",
     "window.nextTab",
@@ -126,6 +127,8 @@ test("every default binding either has an action or is a known gap", () => {
     "code.unwrap",
     "code.moveElementLeft",
     "code.moveElementRight",
+    "refactor.safeDelete",
+    "code.surroundWith",
   ]) {
     expect(getAction(id)?.id === id).toBe(true);
   }
@@ -144,6 +147,7 @@ test("the chords nsh gives the editor ask for the key back", () => {
     "code.moveElementLeft",
     "code.moveElementRight",
     "localHistory.recentChanges",
+    "refactor.safeDelete",
   ];
   // The editor also binds mod+l itself (select line), so it needs overFocused too.
   const needOverFocused = ["navigate.gotoLine"];

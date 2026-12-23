@@ -119,7 +119,8 @@ const bindings: Binding[] = [
   { id: "refactor.extractParameter", keys: ["mod+alt+p"] },
   { id: "refactor.inline", keys: ["mod+alt+n"] },
   { id: "refactor.move", keys: ["f6"] },
-  { id: "refactor.safeDelete", keys: ["mod+delete"] },
+  // Delete is the editor's own key, so this one only fires with `always`.
+  { id: "refactor.safeDelete", keys: ["mod+delete"], always: true },
 
   // File / editor tabs
   { id: "file.saveAs", keys: ["mod+shift+s"] },

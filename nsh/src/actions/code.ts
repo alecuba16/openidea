@@ -37,6 +37,10 @@ import { recentChangeLabel, recentChanges, type RecentChange } from "../platform
 import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { elementSwap } from "../editor/moveElement";
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
+import { deletionRange, outlineItemAt, UNDELETABLE, usagesOutside, type CommentSyntax } from "../editor/safeDelete";
+import type { OutlineItem } from "../panels/structureView";
+import { active, shown } from "../workbench/Workbench";
+import { byId } from "../workbench/toolWindows";
 
 type BranchInfo = { operation: string | null };
 
@@ -142,6 +146,147 @@ async function unwrapAtCaret(): Promise<void> {
     setOpenDocument({ ...saved, text: after, version: newVersion, dirty: true });
     backendTextUpdated(after);
   }
+}
+
+/** Reveals a tool window, as the shell's other action modules do. */
+function showWindow(id: string) {
+  const window = byId(id);
+  if (!window) return;
+  active.update((a) => ({ ...a, [window.anchor]: id }));
+  shown.update((s) => ({ ...s, [window.anchor]: true }));
+}
+
+type LanguageInfo = { id: string; lineComment: string | null; blockComment: [string, string] | null };
+
+/** Fetched once; the language list is static while the app runs. */
+let languageTokens: Promise<LanguageInfo[]> | null = null;
+
+/** The open document's language's comment tokens, C-like when unknown. */
+async function commentTokens(language: string): Promise<CommentSyntax> {
+  languageTokens ??= call(invoke<LanguageInfo[]>("languages", {})).catch(() => {
+    languageTokens = null;
+    return [] as LanguageInfo[];
+  });
+  const info = (await languageTokens).find((l) => l.id === language);
+  return info ? { line: info.lineComment, block: info.blockComment } : { line: "//", block: ["/*", "*/"] };
+}
+
+/** The references `lsp_references` answers, only what the decision needs. */
+type UsageLocation = {
+  path: string;
+  range: { start: { line: number; col: number }; end: { line: number; col: number } };
+};
+
+type References = { locations: UsageLocation[]; incomplete: string | null };
+
+/**
+ * Refactor › Safe Delete, as the reference's flow minus what no server here
+ * answers: the outline names the declaration at the caret, the user confirms,
+ * `lsp_references` says whether usages remain, and the deletion takes the
+ * doc comments attached above and the trailing blank line.
+ */
+async function safeDeleteAtCaret(): Promise<void> {
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const caret = await caretPosition();
+  let outline: OutlineItem[];
+  try {
+    outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+  } catch (e) {
+    notify({ kind: "info", text: failure(e) });
+    return;
+  }
+  const item = outlineItemAt(outline, caret);
+  if (!item || UNDELETABLE.has(item.kind)) {
+    notify({ kind: "info", text: "The caret is not on a declaration" });
+    return;
+  }
+  const comments = await commentTokens(doc.language);
+  const text = await editor.value();
+  const from = posToOffset(text, item.range.start);
+  const to = posToOffset(text, item.range.end);
+  // Validate before asking: a declaration that cannot go by whole lines is refused up front.
+  const del = deletionRange(text, from, to, comments);
+  if (!del) {
+    notify({ kind: "info", text: `'${item.name}' shares its line with other code` });
+    return;
+  }
+  const confirmed = await AlertDialog.show({
+    title: "Safe Delete",
+    description: `Delete '${item.name}'?`,
+    actions: [
+      { id: "delete", label: "Delete", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "delete") return;
+  // The buffer may have changed while the dialog was up; offsets would corrupt it.
+  if ((await editor.value()) !== text) return;
+  const request = nextRequestId();
+  let references: References;
+  try {
+    const result = await invokeStream<References>(
+      "lsp_references",
+      {
+        request,
+        doc: doc.id,
+        pos: item.selection_range.start,
+        includeDeclaration: true,
+        projectWide: true,
+        libraries: false,
+      },
+      "onPartial",
+      () => {},
+    );
+    if (result.status === "error") throw result.error;
+    references = result.data;
+  } catch (e) {
+    void call(invoke<null>("cancel_request", { id: request })).catch(() => {});
+    notify({ kind: "error", text: `Cannot search usages: ${failure(e)}` });
+    return;
+  }
+  const remaining = usagesOutside(references.locations, doc.path, item.range);
+  if (remaining.length) {
+    const files = new Set(remaining.map((r) => r.path)).size;
+    const answer = await AlertDialog.show({
+      title: "Usages Detected",
+      description: `'${item.name}' has ${remaining.length === 1 ? "1 usage" : `${remaining.length} usages`} in ${files === 1 ? "1 file" : `${files} files`} that is not safe to delete.`,
+      actions: [
+        { id: "view", label: "View Usages", role: "default" },
+        { id: "delete", label: "Delete Anyway", role: "destructive" },
+        { id: "cancel", label: "Cancel", role: "cancel" },
+      ],
+    });
+    if (answer.action === "view") {
+      showWindow("usages");
+      return;
+    }
+    if (answer.action !== "delete") return;
+  }
+  const [start, end] = await Promise.all([editor.offsetToPosition(del.from), editor.offsetToPosition(del.to)]);
+  editor.edit([{ range: { start, end }, text: "" }]);
+  const caretAfter = await editor.offsetToPosition(del.from);
+  editor.setSelections([{ anchor: caretAfter, head: caretAfter }]);
+  // The backend's buffer must follow the edit before any save, or it is lost.
+  const after = await editor.value();
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  const version = await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: snap.version,
+      changes: { changes: [{ from: 0, to: snap.text.length, insert: after }] },
+    }),
+  );
+  const saved = openDocument();
+  if (saved?.id === doc.id) {
+    setOpenDocument({ ...saved, text: after, version, dirty: true });
+    backendTextUpdated(after);
+  }
+  notify({ kind: "info", text: `Deleted '${item.name}'` });
 }
 
 /** The operation the repo is in, or null: what gates continue/abort. */
@@ -368,6 +513,11 @@ const actions: Action[] = [
     id: "refactor.rename",
     title: "Rename…",
     run: () => renameSymbol(),
+  },
+  {
+    id: "refactor.safeDelete",
+    title: "Safe Delete…",
+    run: () => safeDeleteAtCaret(),
   },
   {
     id: "vcs.cherryPick.continue",

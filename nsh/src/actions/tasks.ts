@@ -22,7 +22,7 @@
  * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`, as are
  * `code.generate` and the other code-action menus), `code.insertLiveTemplate` /
  * `code.saveAsLiveTemplate` /
- * `code.surroundWith` / `code.surroundWithLiveTemplate` (template pickers),
+ * `code.surroundWithLiveTemplate` (template pickers),
  * `code.parameterInfo` / `code.showIntentions` / `code.quickTypeDefinition`
  * (popup overlays; `code.quickDocumentation`, `code.quickDefinition` and
  * `code.expressionTypeInfo` are in `editorSurface.ts`), `code.expandDocComments` /
@@ -44,6 +44,7 @@ import { caretPosition, openDocument, openFile, setOpenDocument } from "../edito
 import { openDocuments } from "../editor/tabs";
 import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { expandAt, type ExpandSession } from "../editor/wordCompletion";
+import { applySurrounder, surroundersFor, type Surrounder } from "../editor/surround";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
@@ -134,6 +135,79 @@ async function expandWordAtCaret(direction: "backward" | "forward"): Promise<voi
   // The backend's buffer takes the text at save, as the editor's own typing does.
   const saved = openDocument();
   if (saved && saved.id === doc.id) setOpenDocument({ ...saved, text: next.text, dirty: true });
+}
+
+/**
+ * Surround With (Alt+Cmd+T), the reference's chooser of per-language wrappers
+ * around the selection: statement ones for whole lines, expression ones for a
+ * part of a line, both when the selection is both (a whole single line). The
+ * variables of a picked body take their defaults; this shell has no
+ * live-template fields, so the caret just lands where `$END$` was.
+ */
+async function surroundWithSelection(): Promise<void> {
+  const { editorRef, backendTextUpdated } = await import("../editor/EditorArea");
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  const text = await editor.value();
+  const selections = await editor.selections();
+  const primary = selections[selections.length - 1];
+  if (!primary) return;
+  const [from, to] = await Promise.all([
+    editor.positionToOffset(primary.head),
+    editor.positionToOffset(primary.anchor),
+  ]);
+  const start = Math.min(from, to);
+  const end = Math.max(from, to);
+  if (end - start === 0) {
+    notify({ kind: "info", text: "The selection is empty" });
+    return;
+  }
+  const selected = text.slice(start, end);
+  const firstLine = text.lastIndexOf("\n", start - 1) + 1;
+  const indent = /^[ \t]*/.exec(text.slice(firstLine, start))![0];
+  const selectedLines = text.slice(start, end).split("\n");
+  const endLine = text.indexOf("\n", end);
+  const lineEnd = endLine === -1 ? text.length : endLine;
+  const inline = selectedLines.length === 1 && !!selected.trim();
+  const lines = !inline || (start === firstLine + indent.length && !text.slice(end, lineEnd).trim());
+  const surrounders = surroundersFor(doc.language, { lines, inline });
+  if (!surrounders.length) {
+    notify({ kind: "info", text: "Nothing to surround with here" });
+    return;
+  }
+  const chosen =
+    surrounders.length === 1
+      ? surrounders[0]
+      : await pickOne<Surrounder>({
+          title: "Surround With",
+          items: surrounders.map((s) => ({ key: s.id, label: s.description, value: s })),
+        });
+  if (!chosen) return;
+  const out = applySurrounder(chosen, selected, start, indent);
+  if (!out) return;
+  const [rangeStart, rangeEnd] = await Promise.all([editor.offsetToPosition(start), editor.offsetToPosition(end)]);
+  editor.edit([{ range: { start: rangeStart, end: rangeEnd }, text: out.text }]);
+  const caret = await editor.offsetToPosition(out.caret);
+  editor.setSelections([{ anchor: caret, head: caret }]);
+  // The backend's buffer must follow the edit before any save, or it is lost.
+  const after = await editor.value();
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  const version = await call(
+    invoke<number>("doc_edit", {
+      doc: doc.id,
+      baseVersion: snap.version,
+      changes: { changes: [{ from: 0, to: snap.text.length, insert: after }] },
+    }),
+  );
+  const saved = openDocument();
+  if (saved?.id === doc.id) {
+    setOpenDocument({ ...saved, text: after, version, dirty: true });
+    backendTextUpdated(after);
+  }
 }
 
 /**
@@ -673,6 +747,11 @@ export function registerTaskActions(): () => void {
           backendTextUpdated(after);
         })();
       },
+    },
+    {
+      id: "code.surroundWith",
+      title: "Surround With…",
+      run: () => surroundWithSelection(),
     },
     {
       id: "code.cyclicExpandWord",

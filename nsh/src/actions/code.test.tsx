@@ -7,6 +7,7 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
   const registered = [
     "code.moveElementLeft",
     "code.moveElementRight",
+    "refactor.safeDelete",
     "refactor.rename",
     "vcs.cherryPick.continue",
     "vcs.cherryPick.abort",
@@ -32,7 +33,6 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "refactor.move",
     "refactor.pullMembersUp",
     "refactor.pushMembersDown",
-    "refactor.safeDelete",
     "refactor.thisMenu",
     "svn.lock",
     "svn.unlock",
