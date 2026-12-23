@@ -170,9 +170,9 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On the current head `4c5988d67a` (docs only; the code is `4ead403c80`), the `CI` run `51263242210`
-fails five of the eleven jobs that run (two more are skipped by path), and each failure also exists
-on `main` or is a timing flake there:
+On the last completed run, `51263242210` for head `4c5988d67a` (docs only; the code is
+`4ead403c80`), five of the eleven jobs that run fail (two more are skipped by path), and each
+failure also exists on `main` or is a timing flake there:
 
 - green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`, `E2E (2/4)`
   and `E2E (4/4)`. The `Language smoke` run `51263242089` on the same head is fully green:
@@ -200,10 +200,11 @@ on `main` or is a timing flake there:
   drafts by design.
 
 The run before, `51253957082` on `e5b96e85d1`, was green except `E2E (1/4)`, `E2E (2/4)`
-(`e2e/compareWith.spec.ts:68`, which passed on the current run) and `E2E (3/4)`; the `Frontend` and
-`Rust (windows-latest)` failures above appeared on the current run only. An earlier head with the
-same code, `2970096378`, had both workflows fully green. The branch touches no frontend feature
-code: `src/bindings.ts` is the only file under `src/`.
+(`e2e/compareWith.spec.ts:68`, which passed on the run above) and `E2E (3/4)`; the `Frontend` and
+`Rust (windows-latest)` failures appeared on `51263242210` only. An earlier head with the same
+code, `2970096378`, had both workflows fully green. The branch touches no frontend feature code:
+`src/bindings.ts` is the only file under `src/`. Every head since `4ead403c80` is documentation
+only, so the build under test has not changed.
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
@@ -226,7 +227,7 @@ The failures seen on earlier heads were upstream or outside the branch. What eac
   nor the clipboard comparison.
 - `E2E (1/4)` failed `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
   method through gopls", `TypeError: edit.files is not iterable` as an uncaught page error, original
-  and retry #1) on the current head and the one before it. That test came in with `e97d89899c`
+  and retry #1) on run `51238407807` and the head before it. That test came in with `e97d89899c`
   (#12156), which is in `main` and not in this branch (the branch's copy of the spec ends at 77
   lines), and `main`'s own CI run `51213118783` fails the same test the same way.
 - `E2E (1/4)` also failed `e2e/findInFilesArrows.spec.ts:9` on `[webkit]` once, its retry passing;
