@@ -144,6 +144,8 @@ test("the chords nsh gives the editor ask for the key back", () => {
     "navigate.findAction",
     "navigate.gotoLine",
     "code.unwrap",
+    "code.moveStatementUp",
+    "code.moveStatementDown",
     "code.moveElementLeft",
     "code.moveElementRight",
     "localHistory.recentChanges",

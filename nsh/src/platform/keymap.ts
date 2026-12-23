@@ -79,9 +79,9 @@ const bindings: Binding[] = [
   { id: "code.deleteLine", keys: ["mod+backspace"] },
   { id: "code.moveLineUp", keys: ["alt+shift+up"] },
   { id: "code.moveLineDown", keys: ["alt+shift+down"] },
-  { id: "code.moveStatementUp", keys: ["mod+shift+up"] },
-  { id: "code.moveStatementDown", keys: ["mod+shift+down"] },
-  // Arrows move the caret, which the focused text field owns, so these two ask for the key back.
+  // Arrows move the caret, which the focused text field owns, so these four ask for the key back.
+  { id: "code.moveStatementUp", keys: ["mod+shift+up"], always: true },
+  { id: "code.moveStatementDown", keys: ["mod+shift+down"], always: true },
   { id: "code.moveElementLeft", keys: ["mod+alt+shift+left"], always: true },
   { id: "code.moveElementRight", keys: ["mod+alt+shift+right"], always: true },
   { id: "code.surroundWith", keys: ["mod+alt+t"] },
