@@ -170,25 +170,40 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On the current head `e5b96e85d1` (docs only; the code is `4ead403c80`), the `CI` run `51253957082`
-has every job green except the three E2E shards that also fail on `main`:
+On the current head `4c5988d67a` (docs only; the code is `4ead403c80`), the `CI` run `51263242210`
+fails five of the eleven jobs that run (two more are skipped by path), and each failure also exists
+on `main` or is a timing flake there:
 
-- green: `Changes`, `Cargo deny`, `Frontend`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
-  `Rust checks`, `Remote server (linux musl)` and `E2E (4/4)`.
-- red, each identical on `main` run `51243028719`: `E2E (1/4)` on
-  `e2e/changeSignatureLayout.spec.ts:79` (`main` job `158287093456`), `E2E (2/4)` on
-  `e2e/compareWith.spec.ts:68` (`main` job `158287093486`) and `E2E (3/4)` on
-  `e2e/openProject.spec.ts:59` (`main` job `158287093440`, `expect(await ipcCalls(page,
-  "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry).
-- `Language smoke` run `51253957144` is fully green on the same head: `Build`,
-  `Language smoke (jvm)`, `Language smoke (scripting)` and `Language smoke (systems)` all succeed.
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`, `E2E (2/4)`
+  and `E2E (4/4)`. The `Language smoke` run `51263242089` on the same head is fully green:
+  `Build`, `Language smoke (jvm)`, `Language smoke (scripting)`, `Language smoke (systems)`.
+- `Frontend` fails on `src/platform/startupSplash.ts:8:5`, "`hold` is never reassigned", the one
+  oxlint error beside the 14 warnings already on `main`. That file is absent from this branch's
+  tree, and `main`'s own `Frontend` job `158325683461` fails the identical error at
+  `113488b68d`, the merge that brought the lint-breaking commit `9d88d3ff3a` in. `Frontend` was
+  green on `e5b96e85d1` before that merge.
+- `E2E (1/4)` fails `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
+  method through gopls", original and retry #1). `main` job `158325683684` on `113488b68d` fails the
+  same test the same way.
+- `E2E (3/4)` fails `e2e/openProject.spec.ts:59`, `expect(await ipcCalls(page,
+  "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry.
+  `main` job `158325683578` on `113488b68d` fails the same assertion. `e2e/gitMergeLayout.spec.ts:3`
+  was marked flaky in the same shard (original run only, retry passed).
+- `Rust (windows-latest)` fails one test of 10,255,
+  `ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
+  (`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`), a
+  timing test that waits on a fake Unity Editor's poll interval. The branch touches no file under
+  `crates/ide-workspace`, the job passed on the code-identical run `51253957082` earlier that day,
+  and the same job on `main` run `51213118783` failed a different timing test on the same platform.
+  `Rust checks` is red only because it gates on that job (`changes: success, rust: failure`).
 - `Plugins` and `Text catalog` are skipped by path, as on `main`, and `PR check` is skipped on
   drafts by design.
 
-An earlier head with the same code (`2970096378`) had both workflows fully green. Run
-`51238407807`, on that same code, was green except `E2E (1/4)` and `E2E (2/4)`; `E2E (3/4)` passed
-there, so the `e2e/openProject.spec.ts` failure is intermittent as well as present on `main`, and
-the branch touches no frontend feature code (`src/bindings.ts` is the only file under `src/`).
+The run before, `51253957082` on `e5b96e85d1`, was green except `E2E (1/4)`, `E2E (2/4)`
+(`e2e/compareWith.spec.ts:68`, which passed on the current run) and `E2E (3/4)`; the `Frontend` and
+`Rust (windows-latest)` failures above appeared on the current run only. An earlier head with the
+same code, `2970096378`, had both workflows fully green. The branch touches no frontend feature
+code: `src/bindings.ts` is the only file under `src/`.
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
