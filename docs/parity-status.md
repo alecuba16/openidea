@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 31,811 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 31,826 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -180,7 +180,8 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   Line:Column, the ten prompts in `shell.ts` from New Scratch File through Checkout Pull Request,
   debug's Evaluate Expression, the project tree's New File / New Folder / Rename / Copy / Save As,
   the commit view's New Branch / New Tag / Edit Commit Message, Rename Bookmark, and Export to Text
-  File) goes through it. Proven live:
+  File) goes through it, and it only blurs and refocuses when the editor actually had the focus
+  (`editorHasFocus`), so a prompt opened from a panel does not steal it. Proven live:
   Go to Line:Column to `111` confirmed with Enter left `fixtures/rust-app/src/lib.rs` byte-identical
   (4461 bytes, no leading newline, which the same flow added before), and typing after the alert
   still lands in the buffer at the caret.
