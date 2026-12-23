@@ -40,7 +40,7 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), 31,830 lines of `nsh/src` without its tests, **225 of
+`id` key, over every non-test `.ts`/`.tsx`), 31,832 lines of `nsh/src` without its tests, **225 of
 360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
@@ -232,6 +232,32 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   it reaches the binding, proven by typing a character at 30:1, moving to line 100 and pressing
   ⌘⇧⌫, which lands back at 30:1 where the old bundle went to 99:43. `code.deleteLine` (⌘⌫) was
   measured in the same pass and removed the same line on both bundles, so it was left as it was.
+- **`toolwindow.hideActive` (`⇧Esc`), the same class one key over** (`nsh/src/platform/keymap.ts`):
+  Escape blurs the focused text field, so with the Project window showing and the editor focused the
+  chord fired only on the second press (the first moved the focus `TEXTAREA` to `BODY` and left the
+  tree at `300x896`, the second hid it). With `when: "always"` the first press hides the window and
+  the focus stays in the editor, where `overFocused` alone was measured and changed nothing.
+  Measured on two bundles served by the same `openidea-server --web` against the same project, one
+  built from the commit before the fix and one after; the file stayed at 4461 bytes and typing
+  afterwards still landed in the buffer. With nothing showing the chord now reports `No tool window
+  is showing` instead of nothing, and inside the Go to Line input it hides the window behind the
+  dialog, which is the trade-off the other `always` bindings already carry.
+- **The alt+arrow pair, the same class with the editor's own line moves in the way**
+  (`nsh/src/platform/keymap.ts`): the editor binds `alt+Up` / `alt+Down` as Move Line Up / Down,
+  so `code.extendSelection` (⌥↑), `code.shrinkSelection` (⌥↓), `code.moveLineUp` (⌥⇧↑) and
+  `code.moveLineDown` (⌥⇧↓) never reached their own actions from editor focus. On the old bundle,
+  with the caret at 30:1: ⌥↑ ran the editor's line move (`30:1 -> 29:1`, line 29 `    }` replaced by
+  an empty line), ⌥↓ ran the other one (`30:1 -> 31:1`, the empty line 30 filled with
+  `pub fn total_value`), and ⌥⇧↑ and ⌥⇧↓ both inserted a stray blank line at line 31 (165 lines became 166) with the caret left at 30:1 and 31:1. Their Find Action entries do something else: Extend
+  Selection `30:1 -> 31:1`, Shrink Selection stays at `30:1`, Move Line Up `30:1 -> 29:1` moving the
+  line rather than blanking it, Move Line Down `30:1 -> 31:1`. With `always` and `overFocused` the
+  four chords match those: ⌥↑ `30:1 -> 31:1`, ⌥↓ `30:1 -> 30:1`, file untouched by both, ⌥⇧↑
+  `30:1 -> 29:1` and ⌥⇧↓ `30:1 -> 31:1`, each moving its line with the file staying at 165 lines.
+  `always` alone was measured and the four chords behaved exactly as on the old bundle, so the key
+  the editor takes back needs `overFocused` as well as `always`. Trade-off, measured on the same
+  bundles with the Find Action field focused and `move line` typed: on the old bundle ⌥↑ moved the
+  field's caret to 0 and ⌥⇧↑ did the same, on the new bundle the chords reach their actions instead
+  and the field keeps its caret, the file unchanged either way.
 - What is left dead is 15 of 166. The scout that chose these two re-checked the other 15 against
   this tree and found no honest path for them: no split-pane model in the shell
   (`editor.splitRight` / `nextSplitter` / `prevSplitter`), no grouped-window concept
@@ -509,7 +535,7 @@ Re-measured on `08c229fb7` against reference `20484f0c9` with five independent r
 `actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
 migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
 reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
-tree has 31,830 lines without them.)
+tree has 31,832 lines without them.)
 The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 227 ids, 151 of
 166 answering); the other rows are the `08c229fb7` figures.
 

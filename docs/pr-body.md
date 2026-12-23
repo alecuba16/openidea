@@ -137,6 +137,20 @@ Code intelligence on the fixture:
   instead. Last Edit Location (⌘⇧⌫) used to delete the blank line above the caret and land at
   99:43; with the fix it walks back to the edit made at 30:1 (typed a character, moved to line 100,
   pressed ⌘⇧⌫).
+- Hide Active Tool Window (⇧Esc): same class again, one key over. With the Project window showing
+  and the editor focused, the old bundle needed two presses (the first only blurred the editor,
+  leaving the tree at `300x896`, the second hid it); the fixed bundle hides the window on the first
+  press, keeps the focus in the editor and still types into the buffer afterwards. `overFocused`
+  alone was measured and changed nothing; `when: "always"` is what the chord needed.
+- The alt+arrow pair (⌥↑ / ⌥↓, ⌥⇧↑ / ⌥⇧↓): the editor binds `alt+Up` / `alt+Down` as line moves,
+  so Extend Selection, Shrink Selection, Move Line Up and Move Line Down never fired from the
+  editor. With the caret at 30:1 on the old bundle, ⌥↑ ran the editor's line move (`30:1 -> 29:1`,
+  leaving line 29 blank), ⌥↓ ran the other (`30:1 -> 31:1`, the blank line 30 filled with
+  `pub fn total_value`), and ⌥⇧↑ / ⌥⇧↓ each inserted a stray blank line at line 31 (165 lines became
+  166); Find Action's entries do something else (Extend Selection `30:1 -> 31:1`, Shrink Selection
+  staying at 30:1, Move Line Up `30:1 -> 29:1` moving the line instead of blanking it, Move Line
+  Down `30:1 -> 31:1`). With `always` and `overFocused` the four chords match those, and the file
+  stays at 165 lines. `always` alone behaved exactly as the old bundle did.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
