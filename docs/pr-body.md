@@ -170,15 +170,17 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-Both workflows are green on `2970096378`, the last head that changed anything outside this file:
+On an earlier head with the same code (`2970096378`) both workflows were fully green. The `CI` run
+`51238407807`, on code identical to this head, has every job green except two E2E shards:
 
-- `CI`: `Changes`, `Cargo deny`, `Frontend`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
-  `Remote server (linux musl)`, `E2E (1/4)` to `(4/4)` and the `Rust checks` gate all succeed.
-  `Plugins` and `Text catalog` are skipped by path, as on `main`.
-- `Language smoke`: success on the same head.
-- `PR check` is skipped on drafts by design, so its absence is expected while this PR is a draft.
-
-Later heads differ from that one only in `docs/pr-body.md`.
+- green: `Changes`, `Cargo deny`, `Frontend`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
+  `Remote server (linux musl)`, `E2E (3/4)`, `E2E (4/4)` and the `Rust checks` gate.
+- red: `E2E (1/4)` on `e2e/changeSignatureLayout.spec.ts:79` and `E2E (2/4)` on
+  `e2e/compareWith.spec.ts:68`, both of which also fail on `main` (see below).
+- `Language smoke` is fully green on the current head: `Build`, `Language smoke (jvm)`,
+  `Language smoke (scripting)` and `Language smoke (systems)` all succeed.
+- `Plugins` and `Text catalog` are skipped by path, as on `main`, and `PR check` is skipped on
+  drafts by design.
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
@@ -196,14 +198,14 @@ The failures seen on earlier heads were upstream or outside the branch. What eac
   head, and passed on re-run.
 - `E2E (2/4)` failed `e2e/compareWith.spec.ts:68` (`clipboard comparison labels the file / the
   selection and its origin`, 30 s `locator.click` timeout, retried once each) and
-  `e2e/githubIssuesLayout.spec.ts:4`, on the docs-only heads and again on the last one. `main`'s CI
+  `e2e/githubIssuesLayout.spec.ts:4`, on the docs-only heads and again on the current one. `main`'s CI
   run `51205680257` fails the identical tests in the same shard, and the branch touches neither spec
   nor the clipboard comparison.
 - `E2E (1/4)` failed `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
   method through gopls", `TypeError: edit.files is not iterable` as an uncaught page error, original
-  and retry #1) on the last head. That test came in with `e97d89899c` (#12156), which is in `main`
-  and not in this branch (the branch's copy of the spec ends at 77 lines), and `main`'s own CI run
-  `51213118783` fails the same test the same way.
+  and retry #1) on the current head and the one before it. That test came in with `e97d89899c`
+  (#12156), which is in `main` and not in this branch (the branch's copy of the spec ends at 77
+  lines), and `main`'s own CI run `51213118783` fails the same test the same way.
 - `E2E (1/4)` also failed `e2e/findInFilesArrows.spec.ts:9` on `[webkit]` once, its retry passing;
   `E2E (4/4)` failed `e2e/terminal-composition.spec.ts:3` on `[chromium]` twice (original and retry
   #1). Neither spec is touched by the branch and both passed on `2970096378`. E2E is red on `main`
@@ -213,7 +215,7 @@ The failures seen on earlier heads were upstream or outside the branch. What eac
   (1.7 s, no assertion output) plus a `(test timed out)`, 10,246 of 10,248 passing. `main`'s CI run
   `51205680257` fails that same test on Windows, and the branch does not touch `ide-host`'s MCP
   search.
-- `Language smoke (jvm)` failed on the last head while downloading its toolchain, not while testing:
+- `Language smoke (jvm)` failed on an earlier head while downloading its toolchain, not while testing:
   `curl: (28) Failed to connect to download.eclipse.org port 443 after 132743 ms`, so `tar` exited 2
   before any language ran. `systems` and `scripting` passed on that head, and `jvm` passed on
   `2970096378`.
