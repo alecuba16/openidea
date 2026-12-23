@@ -170,17 +170,25 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On an earlier head with the same code (`2970096378`) both workflows were fully green. The `CI` run
-`51238407807`, on code identical to this head, has every job green except two E2E shards:
+On the current head `e5b96e85d1` (docs only; the code is `4ead403c80`), the `CI` run `51253957082`
+has every job green except the three E2E shards that also fail on `main`:
 
 - green: `Changes`, `Cargo deny`, `Frontend`, `Rust (ubuntu-latest)`, `Rust (windows-latest)`,
-  `Remote server (linux musl)`, `E2E (3/4)`, `E2E (4/4)` and the `Rust checks` gate.
-- red: `E2E (1/4)` on `e2e/changeSignatureLayout.spec.ts:79` and `E2E (2/4)` on
-  `e2e/compareWith.spec.ts:68`, both of which also fail on `main` (see below).
-- `Language smoke` is fully green on the current head: `Build`, `Language smoke (jvm)`,
-  `Language smoke (scripting)` and `Language smoke (systems)` all succeed.
+  `Rust checks`, `Remote server (linux musl)` and `E2E (4/4)`.
+- red, each identical on `main` run `51243028719`: `E2E (1/4)` on
+  `e2e/changeSignatureLayout.spec.ts:79` (`main` job `158287093456`), `E2E (2/4)` on
+  `e2e/compareWith.spec.ts:68` (`main` job `158287093486`) and `E2E (3/4)` on
+  `e2e/openProject.spec.ts:59` (`main` job `158287093440`, `expect(await ipcCalls(page,
+  "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry).
+- `Language smoke` run `51253957144` is fully green on the same head: `Build`,
+  `Language smoke (jvm)`, `Language smoke (scripting)` and `Language smoke (systems)` all succeed.
 - `Plugins` and `Text catalog` are skipped by path, as on `main`, and `PR check` is skipped on
   drafts by design.
+
+An earlier head with the same code (`2970096378`) had both workflows fully green. Run
+`51238407807`, on that same code, was green except `E2E (1/4)` and `E2E (2/4)`; `E2E (3/4)` passed
+there, so the `e2e/openProject.spec.ts` failure is intermittent as well as present on `main`, and
+the branch touches no frontend feature code (`src/bindings.ts` is the only file under `src/`).
 
 The failures seen on earlier heads were upstream or outside the branch. What each one was:
 
