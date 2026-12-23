@@ -33,9 +33,11 @@ import { AlertDialog } from "nsh/base";
 import { caretPosition, editorRef, openDocument, backendTextUpdated, setOpenDocument } from "../editor/EditorArea";
 import { pickOne } from "../ui/pickOne";
 import { projectRoot } from "../panels/project";
+import { showUsages } from "../panels/usages";
 import { recentChangeLabel, recentChanges, type RecentChange } from "../platform/recentChanges";
 import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { elementSwap } from "../editor/moveElement";
+import { promptText } from "../editor/promptText";
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
 import { deletionRange, outlineItemAt, UNDELETABLE, usagesOutside, type CommentSyntax } from "../editor/safeDelete";
 import type { OutlineItem } from "../panels/structureView";
@@ -235,7 +237,9 @@ async function safeDeleteAtCaret(): Promise<void> {
         request,
         doc: doc.id,
         pos: item.selection_range.start,
-        includeDeclaration: true,
+        // The declaration is what is being deleted; the reference's own search
+        // asks for its usages without it too.
+        includeDeclaration: false,
         projectWide: true,
         libraries: false,
       },
@@ -262,6 +266,7 @@ async function safeDeleteAtCaret(): Promise<void> {
       ],
     });
     if (answer.action === "view") {
+      showUsages(remaining, references.incomplete);
       showWindow("usages");
       return;
     }
@@ -310,7 +315,7 @@ async function controlOperation(op: "continue" | "abort", expected: string): Pro
 
 /** Asks for one line of text, optionally prefilled; null on cancel or empty input. */
 async function askText(title: string, placeholder: string, defaultValue?: string): Promise<string | null> {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title,
     actions: [
       { id: "ok", label: "OK", role: "default" },

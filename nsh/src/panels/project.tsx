@@ -11,6 +11,7 @@
  */
 import { effect, signal, Text, View, List, Image, token, Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
+import { promptText } from "../editor/promptText";
 import type { Panel } from "./types";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -325,7 +326,7 @@ async function deleteEntry(entry: FileEntry) {
 
 /** One line of text through the same alert the VCS actions use; null on cancel or empty. */
 async function askName(title: string, placeholder: string, defaultValue?: string): Promise<string | null> {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title,
     actions: [
       { id: "ok", label: "OK", role: "default" },

@@ -33,6 +33,7 @@ import {
   referenceArgs,
   usagesReportText,
   exportFileName,
+  keepsHandedUsages,
   type Location,
   type References,
   type SearchOptions,
@@ -44,7 +45,10 @@ type Row = { kind: "file"; path: string; count: number } | { kind: "usage"; path
 
 const locations = signal<readonly Location[]>([]);
 const incomplete = signal<string | null>(null);
+/** The panel starts with the focused document's own search. */
 const searched = signal(false);
+/** A list an action computed for one document, shown until that document changes. */
+let handed: string | null = null;
 const loading = signal(false);
 const failure = signal("");
 const options = signal<SearchOptions>({ ...DEFAULT_OPTIONS });
@@ -52,7 +56,24 @@ const options = signal<SearchOptions>({ ...DEFAULT_OPTIONS });
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
 let request: number | null = null;
 
+/** Shows `usages` for the open document, as the reference's `find.showUsageResults` reveals its own list. */
+export function showUsages(results: readonly Location[], why: string | null) {
+  // A search the panel started for the caret would answer over this list.
+  if (request !== null) {
+    const stale = request;
+    request = null;
+    void call(invoke<null>("cancel_request", { id: stale })).catch(() => {});
+  }
+  locations.set(results);
+  incomplete.set(why);
+  searched.set(true);
+  loading.set(false);
+  failure.set("");
+  handed = openDocument()?.path ?? null;
+}
+
 async function load() {
+  handed = null;
   const doc = openDocument();
   if (!doc) {
     locations.set([]);
@@ -241,8 +262,8 @@ const toBase64 = (text: string) => {
 
 /** One line of text through the same alert the VCS actions use; null on cancel or empty. */
 async function askFileName(defaultName: string): Promise<string | null> {
-  const { AlertDialog } = await import("nsh/base");
-  const result = await AlertDialog.show({
+  const { promptText } = await import("../editor/promptText");
+  const result = await promptText({
     title: "Export to Text File",
     actions: [
       { id: "ok", label: "OK", role: "default" },
@@ -305,9 +326,11 @@ function UsagesHeader() {
 
 function UsagesPanel() {
   // Follows the editor: another document shown means another symbol at the caret.
+  // A list an action handed over belongs to the document it was computed for, so
+  // arriving on that same document keeps it and any other switch searches again.
   effect(() => {
-    const doc = openDocument();
-    void doc;
+    const path = openDocument()?.path ?? null;
+    if (keepsHandedUsages(handed, path)) return;
     void load();
   });
   return (

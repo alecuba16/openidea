@@ -1,6 +1,13 @@
 /** The Find Usages view's pure helpers: the option-to-flag mapping and the export report. */
 import { expect, test } from "nsh/test";
-import { DEFAULT_OPTIONS, exportFileName, referenceArgs, usagesReportText, type Location } from "./usagesView";
+import {
+  DEFAULT_OPTIONS,
+  exportFileName,
+  keepsHandedUsages,
+  referenceArgs,
+  usagesReportText,
+  type Location,
+} from "./usagesView";
 
 const at = (line: number, col: number) => ({ line, col });
 const range = (line: number, col: number) => ({ start: at(line, col), end: at(line, col) });
@@ -54,4 +61,14 @@ test("usagesReportText says one result in the singular", () => {
   const text = usagesReportText("Sku", [usage("/p/lib.rs", 9, 4)], DEFAULT_OPTIONS);
   expect(text).toContain("Found usages  (1 result)");
   expect(text).toContain("(1 usage)");
+});
+
+// Safe Delete's View Usages computes the list itself and hands it over, so the
+// panel must not search again over it for the file it was computed for.
+test("keepsHandedUsages holds only for the file the list was computed for", () => {
+  expect(keepsHandedUsages("/p/lib.rs", "/p/lib.rs")).toBe(true);
+  expect(keepsHandedUsages("/p/lib.rs", "/p/main.rs")).toBe(false);
+  // No handoff, and no focus to match it against, both search for the caret.
+  expect(keepsHandedUsages(null, "/p/lib.rs")).toBe(false);
+  expect(keepsHandedUsages("/p/lib.rs", null)).toBe(false);
 });

@@ -17,7 +17,6 @@
  */
 import { registerActions, registeredActions, runAction, type Action } from "../platform/actions";
 import { Clipboard } from "nsh";
-import { AlertDialog } from "nsh/base";
 import { pickOne, type PickItem } from "../ui/pickOne";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -43,6 +42,7 @@ import { resolveGotoTest, rustTestModuleOffset, splitName } from "../editor/test
 import { relatedItems } from "../editor/relatedFiles";
 import { customRegions, type CustomRegion, type RegionCommentTokens } from "../editor/customRegion";
 import type { OutlineItem } from "../panels/structureView";
+import { promptText } from "../editor/promptText";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
 function showWindow(id: string) {
@@ -518,7 +518,7 @@ const actions: Action[] = [
       const doc = openDocument();
       if (!doc) return notifyNoFile();
       const line = await caretLine();
-      const result = await AlertDialog.show({
+      const result = await promptText({
         title: "Go to Line:Column",
         actions: [
           { id: "ok", label: "OK", role: "default" },

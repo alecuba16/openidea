@@ -13,7 +13,8 @@
  * port has not built.
  */
 import { computed, effect, signal, Clipboard, List, Storage, Text, View } from "nsh";
-import { AlertDialog, Button } from "nsh/base";
+import { Button } from "nsh/base";
+import { promptText } from "../editor/promptText";
 import { caretLine, openDocument, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
@@ -107,7 +108,7 @@ async function remove(bookmark: Bookmark) {
 
 /** Sets the description the row shows, as the reference's Rename… does. */
 async function describe(bookmark: Bookmark) {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title: "Rename Bookmark",
     description: `A description for ${bookmark.path.split("/").pop() ?? bookmark.path}:${bookmark.line + 1}`,
     actions: [

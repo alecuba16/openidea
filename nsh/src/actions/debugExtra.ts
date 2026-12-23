@@ -20,11 +20,11 @@
  */
 import { registerActions, type Action } from "../platform/actions";
 import { pickOne } from "../ui/pickOne";
-import { AlertDialog } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretLine, caretPosition, editorRef, openDocument } from "../editor/EditorArea";
 import { expressionAt } from "../editor/expressionAt";
+import { promptText } from "../editor/promptText";
 import { currentSession, evaluate, showExecutionPoint, startSelected as startDebugSession } from "../panels/debug";
 import { projectRoot } from "../panels/project";
 import { active, shown } from "../workbench/Workbench";
@@ -48,7 +48,7 @@ type OutlineItem = {
 
 /** Asks for one line of text, as the other modules' dialogs do; null on cancel. */
 async function askText(title: string, placeholder: string): Promise<string | null> {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title,
     actions: [
       { id: "ok", label: "OK", role: "default" },

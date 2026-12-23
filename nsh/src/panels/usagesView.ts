@@ -53,6 +53,15 @@ export function exportFileName(symbol: string, options: SearchOptions): string {
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
 
+/**
+ * Whether the panel keeps the list an action handed over for `handed`'s file
+ * instead of searching again for the focus: only while that same file is the
+ * focused one, so any switch searches its own symbol.
+ */
+export function keepsHandedUsages(handed: string | null, focusedPath: string | null): boolean {
+  return handed !== null && handed === focusedPath;
+}
+
 /** The report `exportUsagesToTextFile` writes, as the reference's `usagesReportText`. */
 export function usagesReportText(symbol: string, locations: readonly Location[], options: SearchOptions): string {
   const byFile = new Map<string, Location[]>();

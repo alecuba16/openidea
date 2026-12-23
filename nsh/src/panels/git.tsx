@@ -28,6 +28,7 @@ import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/
 import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
 import { openFile } from "../editor/EditorArea";
+import { promptText } from "../editor/promptText";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { pickOne } from "../ui/pickOne";
 import { metrics } from "../ui/metrics";
@@ -347,7 +348,7 @@ async function runOperation(op: Record<string, unknown>, done: string) {
 
 /** Asks for one line of text, as `shell.ts`'s dialogs do. */
 async function askText(title: string, description: string, placeholder: string): Promise<string | null> {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title,
     description,
     actions: [

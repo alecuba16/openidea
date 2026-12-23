@@ -55,6 +55,7 @@ import { pickOne } from "../ui/pickOne";
 import { openSettings } from "../ui/settingsDialog";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
+import { promptText } from "../editor/promptText";
 import { openDocument, openFile } from "../editor/EditorArea";
 import { openRecentProject } from "../platform/session";
 import { active, shown } from "../workbench/Workbench";
@@ -103,7 +104,7 @@ async function runOperation(op: Record<string, unknown>, done: (result: unknown)
 
 /** Asks for one line of text; resolves null on cancel (or on empty, unless `allowEmpty`). */
 async function askText(title: string, placeholder: string, allowEmpty = false): Promise<string | null> {
-  const result = await AlertDialog.show({
+  const result = await promptText({
     title,
     actions: [
       { id: "ok", label: "OK", role: "default" },
