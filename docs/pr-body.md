@@ -230,6 +230,44 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `6e539a68a5` (the hide-active chord and the alt-arrow fixes `06fabfe711` plus docs
+`6e539a68a5`, `562b516d76`, `57512b0b71`), `CI` run `51436080737` finished with eight red jobs,
+none of them this branch's code (CI checks out the merge with current `main`):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`. `Text catalog` and
+  `Plugins (SDK, fixtures)` were skipped by path.
+- `Frontend` job `158941216286` failed one vitest file of 2260:
+  `src/editor/core/cm/linkedTags.test.ts` (renames and restores root tags past the initial parse
+  frontier). `main`'s own run `51425374332` (job `158940471071`) fails that same test with the same
+  totals, 1 failed and 2255 passed of 2260.
+- `Rust (ubuntu-latest)` job `158941216551` ran 11,524 tests: 11,523 passed, 317 skipped, one
+  failure in `ide-build compile::structure::tests::incremental_structure_build_compiles_only_changed_and_affected_files`,
+  which `main`'s job `158940471260` also fails (11,519 tests). This branch touches no file in
+  `crates/ide-build`.
+- `Rust (windows-latest)` job `158941216430` ran 10,408 tests: 10,405 passed, 306 skipped, three
+  failures: the same `ide-build` test, `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre`
+  (also failing on earlier heads and on `main`), and
+  `ide-host::integration file_language::resolves_like_the_text_editor_from_the_files_head`
+  (`other.conf9` resolved as `xml` where the test expects `json`). That last test does not exist in
+  this branch's tree: `git ls-tree HEAD` finds no `file_language.rs` under `crates/ide-host/tests`, it
+  arrives from upstream in the merge. It waits up to five seconds for a project setting to take
+  effect, so the failure is a timing flake rather than this branch's code. `Rust checks` job
+  `158978457385` is red only because it gates on that job.
+- `E2E (1/4)` job `158941216440` failed 2 of 509: `e2e/checkRegExp.spec.ts:31` and
+  `e2e/colorPreview.spec.ts:133`. `E2E (2/4)` job `158941216598` failed 2 of 509:
+  `e2e/cssShorthand.spec.ts:3` and `e2e/githubIssuesLayout.spec.ts:4`. `E2E (3/4)` job
+  `158941216511` failed 4 of 508: the two `e2e/markdownHeadingLink.spec.ts:23` cases,
+  `e2e/markdownReformatTable.spec.ts:3` and `e2e/markdownTableEdits.spec.ts:3`. `E2E (4/4)` job
+  `158941216607` failed 3 of 508: the two `e2e/settingsFormLayout.spec.ts:133` cases and
+  `e2e/surroundWithEmmet.spec.ts:4`. All of these spec files live under `src/` or `e2e/`, which the
+  branch does not touch, apart from `src/bindings.ts` being generated. `e2e/goTagStyle.spec.ts:3`
+  also failed once in `E2E (3/4)` and passed on retry.
+- `Language smoke` run `51436080896` failed only its jvm job `158948159486`, and only on kotlin:
+  `test kotlin` timed out after 420 s with no language server. `test java` passed there, and
+  `main`'s own job `158919044578` fails the same two lines, `test java ... ok` then the 420 s kotlin
+  timeout with the same `no running language server supports go to definition`.
+- `PR check` run `51436086192` green.
+
 On head `63efdfe1a9` (the Last Edit Location fix `b9ecd1735c` plus docs `63efdfe1a9`,
 `947cb3f2f2`), `CI` run `51411474285` finished with six red jobs, none of them this branch's code
 (CI checks out the merge with current `main`):
