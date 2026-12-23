@@ -170,33 +170,36 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On the head `563c3ed15c`, the one this PR was un-drafted on (`CI` run `51272017896`), three of the
-eleven jobs that run fail and each also fails on `main`:
+On head `8f4c045688` (`CI` run `51282837618`), two jobs of the eleven that run are red and both
+failures also exist on `main`:
 
-- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`,
-  `Rust (windows-latest)`, `Rust checks`, `E2E (2/4)`, `E2E (4/4)` and the `PR check` gate, which
-  runs once a PR leaves draft. The `Language smoke` run `51272017823` is fully green: `Build`,
+- green: `Changes`, `Cargo deny`, `Frontend`, `Remote server (linux musl)`, `Rust (ubuntu-latest)`,
+  `Rust (windows-latest)`, `Rust checks`, `E2E (1/4)`, `E2E (2/4)` and the `PR check` gate, which
+  runs once a PR leaves draft. The `Language smoke` run `51282837557` is fully green: `Build`,
   `Language smoke (jvm)`, `Language smoke (scripting)`, `Language smoke (systems)`.
-- `Frontend` fails on `src/platform/startupSplash.ts:8:5`, "`hold` is never reassigned", the one
-  oxlint error beside the 14 warnings already on `main`. That file is absent from this branch's
-  tree, and `main`'s own `Frontend` job `158325683461` fails the identical error at `113488b68d`,
-  the merge that brought the lint-breaking commit `9d88d3ff3a` in. `Frontend` was green on
-  `e5b96e85d1` before that merge.
-- `E2E (1/4)` fails `e2e/changeSignatureLayout.spec.ts:79` ("reorders and removes parameters of a Go
-  method through gopls", original and retry #1) and `e2e/commitMessageAgent.spec.ts:144` was marked
-  flaky in the same shard (retry passed). `main` job `158325683684` on `113488b68d` fails the gopls
-  test the same way.
 - `E2E (3/4)` fails `e2e/openProject.spec.ts:59`, `expect(await ipcCalls(page,
   "close_project")).toHaveLength(1)` receiving an empty array on the original run and the retry.
   `main` job `158325683578` on `113488b68d` fails the same assertion.
+- `E2E (4/4)` was cancelled at its 60 minute cap (`##[error]The operation was canceled`), at test
+  189 of its shard, after `e2e/search.spec.ts:136` failed once and passed on retry (marked flaky).
+  Upstream raised the shards to 60 minutes for exactly this reason (`027cdd815`, #11781) and this
+  shard still ran out of them; `main`'s own `E2E (4/4)` passed on `113488b68d`.
 - `Plugins` and `Text catalog` are skipped by path, as on `main`.
 
-Two failures on the run before (`51263242210`, head `4c5988d67a`) did not repeat here, so they are
-intermittent: `Rust (windows-latest)` on the timing test
+`Frontend` passing here is upstream's fix, not a change in the branch: `main` now carries
+`4ae85c984b` ("chore(startup): declare the splash promise as a constant", #12409), which clears the
+one oxlint error `src/platform/startupSplash.ts:8:5` raised on the runs before. That file is absent
+from this branch's tree.
+
+The run before, `51272017896` on head `563c3ed15c` (the head this PR was un-drafted on), was red on
+`Frontend` (that same lint error), `E2E (1/4)` (`e2e/changeSignatureLayout.spec.ts:79` through
+gopls, which `main` job `158325683684` fails the same way, plus `e2e/commitMessageAgent.spec.ts:144`
+flaky on retry) and `E2E (3/4)` (`e2e/openProject.spec.ts:59` above). Run `51263242210` before that
+also failed `Rust (windows-latest)` once on the timing test
 `ide-workspace unity::editor::tests::reconnects_after_a_domain_reload_and_a_restart`
 (`crates/ide-workspace/src/unity/editor/tests.rs:282:5`, `left: []`, `right: [(8, "")]`; the branch
-touches no file under `crates/ide-workspace`), and `e2e/compareWith.spec.ts:68` in `E2E (2/4)`,
-which `main` also fails on its own runs. An earlier head with the same code, `2970096378`, had both
+touches no file under `crates/ide-workspace`) and `e2e/compareWith.spec.ts:68` in `E2E (2/4)`,
+which `main` fails on its own runs too. An earlier head with the same code, `2970096378`, had both
 workflows fully green. The branch touches no frontend feature code: `src/bindings.ts` is the only
 file under `src/`. Every head since `4ead403c80` is documentation only, so the build under test has
 not changed.
