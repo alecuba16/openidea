@@ -203,6 +203,26 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `fba0ecd012` (the statement-move chord fix `0a877d6f12` plus docs `fba0ecd012`,
+`b74f1553f3`, `c3b1f67af6`), `CI` run `51374080003` finished with four red jobs, none of them this
+branch's code (CI checks out the merge with current `main`):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Frontend`, `Rust (ubuntu-latest)`,
+  `E2E (4/4)`. `Text catalog` and `Plugins (SDK, fixtures)` were skipped by path.
+- `E2E (1/4)` job `158726496029` failed 2 of 497: `e2e/checkRegExp.spec.ts:31` and
+  `e2e/colorPreview.spec.ts:133`, plus one flaky `[webkit]` `e2e/paneHighlightDrag.spec.ts:75` that
+  passed on retry. `E2E (2/4)` job `158726496321` failed `e2e/cssShorthand.spec.ts:3`, and `E2E
+  (3/4)` job `158726496041` failed `e2e/markdownReformatTable.spec.ts:3`. All four specs fail the
+  same way on `main`'s own run `51370498071` (jobs `158715981333`, `158715981394`, `158715981422`) and
+  came in through upstream commits `ba77cd7375`, `3c4dd6b92d`, `9d860e066d` and `e55f96ab85`. The
+  branch touches no file under `src/` except `src/bindings.ts`.
+- `Rust (windows-latest)` job `158726495872` ran 10,317 tests: 10,316 passed, 306 skipped, one
+  failure in `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre`
+  (`crates/ide-sdk/src/tests.rs:1033`, comparing `primary\runner-jdk` against
+  `primary/runner-jdk`), the same failure the previous head recorded and added by upstream
+  `43bed17fcb`. `Rust checks` job `158770573533` is red only because it gates on this job.
+- `PR check` run `51374097496` green; `Language smoke` run `51374079858` green.
+
 On head `836b4d7a2f` (the wave 11 fixes: `43e9a4f4b9` code, `098c87bb98`, `21d9c806e8`, `63f0afbbed`,
 `836b4d7a2f`), `CI` run `51353054027` finished with three red jobs, none of them this branch's code
 (CI checks out the merge with current `main`, and two of the reds come from that merge):
