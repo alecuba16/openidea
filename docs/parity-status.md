@@ -414,7 +414,7 @@ screenshots in the lane's scratch directory). `git` was the one rated a shell in
   so the window logged `no action registered` for all of them.
 - 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
   `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
-  that wave and 17 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  that wave and 15 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
   can only shrink.
 - `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
 - Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
@@ -513,8 +513,8 @@ that wave's count and is superseded by the 220 above.
 8. **Status bar is 7 items of 23**: no run config, memory indicator, LSP status, interpreter,
    recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
 9. **15 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
-   extract family, `code.generate` / `code.surroundWith` / `code.insertLiveTemplate`, the
-   split/window ids, and the configuration pickers. Closed since this list was written:
+   extract family, `code.generate` / `code.insertLiveTemplate` / `code.surroundWithLiveTemplate`,
+   the split/window ids, and the configuration pickers. Closed since this list was written:
    `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
    `navigate.gotoLine` (Cmd+L), `navigate.findAction` (Cmd+Shift+A), `code.optimizeImports`
    (Ctrl+Alt+O), `navigate.selectIn` (Alt+F1, reveals the open file in the Project tree; the
