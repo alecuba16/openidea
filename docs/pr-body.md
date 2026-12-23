@@ -29,8 +29,8 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `265 tests: 265 passed, 0 failed` (50 test files)
-- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (162 files)
+- `cd nsh && nsh test` → `279 tests: 279 passed, 0 failed` (52 test files)
+- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (166 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
   files this branch does not touch (checked file by file against the branch diff)
@@ -63,9 +63,9 @@ project (the root was only set at boot, and the tree's recycled list cells kept 
 three shortcuts that are only useful from the editor never fired there, because nsh hands the
 focused text field the keys that type, delete or move the caret, and the native editor binds `mod+l`
 itself; the same class of failure on three more bindings (Move Element Left/Right take arrow keys,
-Recent Changes types a character on macOS), which now ask for the key back; and a `doc_edit`
-write-back that read the focused document after an await, so a tab switch while the server was busy
-wrote the old buffer's text into the new tab's model.
+Recent Changes types a character on macOS, Safe Delete takes Delete), which now ask for the key
+back; and a `doc_edit` write-back that read the focused document after an await, so a tab switch
+while the server was busy wrote the old buffer's text into the new tab's model.
 
 Real data, not mocks: GitHub Issues and GitHub Actions list the repository's own issues, runs, jobs
 and job log through `gh_*`; the Profiler produced a real profile of the project's own `pnpm run
@@ -102,6 +102,12 @@ Code intelligence on the fixture:
   after one saved edit, and picking the older snapshot put `fn main() {` back on disk.
 - Status bar: a file whose `.editorconfig` sets `indent_size = 4` shows `4 spaces` in the bar, and
   the same file made read-only with `chmod 444` shows `Read-only`.
+- Refactor › Safe Delete (⌘⌦): the caret on `fn add` in a two-function Rust file asked
+  `Delete 'add'?`, and confirming removed the function from the file on disk with `Deleted 'add'`
+  in the balloon.
+- Code › Surround With (⌥⌘T): `work();` selected in a Rust file listed `if`, `while`, `loop` and
+  the rest of the Rust table, and picking `while` wrote `while  {` / `work();` / `}` to disk with
+  the caret inside the block.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
@@ -111,13 +117,14 @@ Terminal.
 
 ## Review focus
 
-- `docs/parity-status.md` states what is still missing, with numbers: 17 of 166 bound shortcuts still
+- `docs/parity-status.md` states what is still missing, with numbers: 15 of 166 bound shortcuts still
   answer nothing (each listed in `nsh/src/platform/keymap.test.ts` so the set can only shrink),
-  223 of 360 menu ids resolve to a registered action, and 225 action ids are declared. The rest of
+  225 of 360 menu ids resolve to a registered action, and 227 action ids are declared. The rest of
   the coverage is counted there against the reference tree rather than restated here.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors
   (no nsh dialog surface), `lsp_hierarchy_members` (Java-only), NuGet install (desktop-only helper),
-  and the pull request's own diff view (`gh_pr_prepare_diff` is unbound; checking a PR out is wired).
+  the pull request's own diff view (`gh_pr_prepare_diff` is unbound; checking a PR out is wired), and
+  the 15 remaining dead shortcuts, each with the thing nsh lacks named in `docs/parity-status.md`.
 - `nsh/` is linted by the repo gate. Its panel directory carries four rule overrides with the reason
   beside each: six `await`s inside loops are ordered work, and `react/static-components`,
   `react/immutability`, `react/globals` assume React's re-run-the-body model, which nsh does not have.
@@ -132,7 +139,7 @@ Terminal.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
   `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
-  is 328 files changed, about +40.1k insertions against 78 deletions.
+  is 332 files changed, about +41.1k insertions against 78 deletions.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
@@ -147,7 +154,7 @@ The repository's template says a PR that does not fit its description is probabl
 template's split check is the honest one to answer here, and measured against the merge base the
 answer is that the branch is one change:
 
-- 328 files changed, 303 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
+- 332 files changed, 307 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
   and four audits), 16 the host commands, bindings and lockfile the port needs. The commit count is
   not listed because it moves with every edit to this description; the file footprint does not.
 - Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
