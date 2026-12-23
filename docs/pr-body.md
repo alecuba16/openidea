@@ -214,6 +214,43 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `2411fcadeb` (the swallowed arrow chords `7cefffb326` plus docs `2411fcadeb`,
+`0d0d2bd2ca`), `CI` run `51396241875` finished with six red jobs, none of them this branch's code
+(CI checks out the merge with current `main`):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Frontend`. `Text catalog` and
+  `Plugins (SDK, fixtures)` were skipped by path.
+- `Rust (ubuntu-latest)` job `158803588441` ran 11,454 tests: 11,453 passed, 317 skipped, one
+  failure in `ide-build compile::structure::tests::incremental_structure_build_compiles_only_changed_and_affected_files`
+  (`crates/ide-build/src/compile/structure.rs:2077`, the plan expected 5 of 6 files and 2 tests files
+  where the build planned 1). The branch touches no file in `crates/ide-build`. `main`'s own run
+  `51379306613` fails that same test plus nine `jbuild` tests (job `158757843202`, twelve failures
+  besides it).
+- `Rust (windows-latest)` job `158803588623` ran 10,345 tests: 10,341 passed, 306 skipped, three
+  failures and one 300 s timeout. The failures are
+  `compile::structure::tests::incremental_structure_build_compiles_only_changed_and_affected_files`
+  (same as ubuntu), `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre` (as on the
+  two previous heads, `primary\runner-jdk` against `primary/runner-jdk`), and
+  `ide-workspace memory::tests::measures_this_process` (`crates/ide-workspace/src/memory.rs:1345`,
+  reading `0ns` for the process on the Windows runner). The timeout is
+  `plugin_syntax_decorations::the_code_insight_limit_gates_the_provider_without_a_fixed_character_ceiling`.
+  `Rust checks` job `158846903631` is red only because it gates on this job.
+- `E2E (1/4)` job `158803588682` failed 2 of 501: `e2e/checkRegExp.spec.ts:31` and
+  `e2e/colorPreview.spec.ts:133` (both failing on `main` run `51370498071`). `E2E (2/4)` job
+  `158803588606` failed 1 of 500 plus one flaky test: `e2e/cssShorthand.spec.ts:3` (same as before)
+  and `e2e/githubIssuesLayout.spec.ts:4`, which the CI records further down already list as failing
+  on docs-only heads and on `main`. `E2E (3/4)` job `158803588678` failed 2 of 501:
+  `e2e/markdownReformatTable.spec.ts:3` (same as before) and its new sibling
+  `e2e/markdownTableEdits.spec.ts:3`, which arrived with upstream `31afe84c91` (not in this branch).
+  `E2E (4/4)` job `158803588566` shows cancelled.
+- `Language smoke` run `51396241994` failed only its jvm job `158812752602`: `test java` timed out
+  after 300 s on go to definition (`jdtls: textDocument/definition timed out`), `test kotlin` timed
+  out after 420 s with no language server (`main`'s run `51379306359`, job `158761720881`, fails the
+  same kotlin case), and the two maven cases failed on Maven Central rate limiting
+  (`status code: 429, reason phrase: Too Many Requests` for `maven-help-plugin:3.5.1`). This branch
+  touches none of that.
+- `PR check` run `51396248314` green.
+
 On head `fba0ecd012` (the statement-move chord fix `0a877d6f12` plus docs `fba0ecd012`,
 `b74f1553f3`, `c3b1f67af6`), `CI` run `51374080003` finished with four red jobs, none of them this
 branch's code (CI checks out the merge with current `main`):
