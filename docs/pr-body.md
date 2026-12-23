@@ -184,7 +184,9 @@ on `trunk-check`):
 
 - Status bar, with `lib.rs` open and two lines selected: the old bundle showed `main`, no line
   ending, no encoding and `32:1 (1 selected)`; the new bundle shows `LF`, `utf-8` and
-  `32:1 (40 chars, 2 line breaks)`.
+  `32:1 (40 chars, 2 line breaks)`. A same-line selection of five characters with Shift+Arrow read
+  `31:5 (1 selected)` on the old bundle and reads `31:5 (5 chars, 1 line break)` now, the same
+  dragged left as dragged right.
 - Branch widget: with the same project on branch `trunk-check` the old bundle showed `main` (the
   fallback), the new bundle shows `trunk-check`. Against the scratch crate with no git the new
   bundle shows `Version Control`, which is what the widget says when there is no branch.

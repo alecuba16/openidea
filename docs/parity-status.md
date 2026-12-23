@@ -186,9 +186,12 @@ each. No new surface: the wave is all defects the audits found in code that was 
   press did nothing. The open document now carries `encoding` and `lineEnding` from `doc_open` and
   the `docEncoding` event, shown as `LF` / `CRLF` / `CR` as the reference labels them, and the dead
   action is gone: the item is plain text with a hint, like the indent item beside it.
-- **The position widget reports the real selection** (`nsh/src/editor/EditorArea.tsx`): a selection
-  across lines read `(1 selected)`. It now counts the selected characters and the line breaks in
-  them, worded as the reference's caret status does.
+- **The position widget reports the real selection** (`nsh/src/editor/EditorArea.tsx`,
+  `nsh/src/editor/selectionSize.ts`): a selection across lines read `(1 selected)`. It now counts
+  the selected characters and the line breaks in them, worded as the reference's caret status does.
+  A review of the round caught the first cut reporting a negative count for a same-line selection
+  dragged right (the two ends were ordered by line only), so that case is pinned in
+  `nsh/src/editor/selectionSize.test.ts` both ways.
 - **Smaller defects, each with its own line:** View Breakpoints started a debug session instead of
   showing the breakpoint list (`nsh/src/actions/debugExtra.ts`); Reverse Lines computed an end
   column of -1 on a newline-terminated file (`nsh/src/actions/tasks.ts`); Collapse Block did
