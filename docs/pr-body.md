@@ -216,6 +216,34 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `63efdfe1a9` (the Last Edit Location fix `b9ecd1735c` plus docs `63efdfe1a9`,
+`947cb3f2f2`), `CI` run `51411474285` finished with six red jobs, none of them this branch's code
+(CI checks out the merge with current `main`):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`, `Frontend`. `Text catalog` and
+  `Plugins (SDK, fixtures)` were skipped by path.
+- `Rust (ubuntu-latest)` job `158856615470` ran 11,478 tests: 11,477 passed, 317 skipped, one
+  failure in `ide-build compile::structure::tests::incremental_structure_build_compiles_only_changed_and_affected_files`,
+  the same test the two previous heads and `main`'s latest run `51407510196` (job `158853649625`,
+  11,473 tests, same failure) trip on. This branch touches no file in `crates/ide-build`.
+- `Rust (windows-latest)` job `158856615436` was cancelled at 21:11 by the run's timeout, so it is
+  not claimed either way. `Rust checks` job `158911596785` is red only because it gates on it.
+- `E2E (1/4)` job `158856615567` failed 2 of 505: `e2e/checkRegExp.spec.ts:31` and
+  `e2e/colorPreview.spec.ts:133`, both also failing on `main` job `158853649939`. `E2E (2/4)` job
+  `158856615645` failed 1 of 505: `e2e/cssShorthand.spec.ts:3`, also failing on the previous head.
+  `E2E (3/4)` job `158856615505` failed 4 of 503: `e2e/markdownHeadingLink.spec.ts:23` (two cases,
+  both failing on `main` job `158853649825`), `e2e/markdownReformatTable.spec.ts:3` and
+  `e2e/markdownTableEdits.spec.ts:3`; the two `e2e/gitMergeLayout.spec.ts` cases in this shard
+  failed once and passed on retry. `E2E (4/4)` job `158856615585` failed 1 of 505:
+  `e2e/surroundWithEmmet.spec.ts:4`, which is also failing on `main` job `158853649864`.
+  `e2e/markdownHeadingLink.spec.ts` and `e2e/surroundWithEmmet.spec.ts` are not in this branch
+  (upstream commits only); the branch touches no file under `src/` except `src/bindings.ts`.
+- `Language smoke` run `51411474227` failed only its jvm job `158864964605`, and only on kotlin:
+  `test kotlin` timed out after 420 s with no language server, the same failure `main`'s job
+  `158761720881` records. `test java` and both maven cases passed on this head (job `158812752602`
+  on the previous head had timed out and hit Maven Central `429`).
+- `PR check` run `51411476130` green.
+
 On head `2411fcadeb` (the swallowed arrow chords `7cefffb326` plus docs `2411fcadeb`,
 `0d0d2bd2ca`), `CI` run `51396241875` finished with six red jobs, none of them this branch's code
 (CI checks out the merge with current `main`):
