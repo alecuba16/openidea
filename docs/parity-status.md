@@ -23,7 +23,7 @@ editor intelligence, context menus, settings, header actions — are largely abs
 | Overlay primitives   | 16 audited                                               | 7                                          | **44%**               |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**           |
 | Themes               | 5 built-in (`light`, `dark`, `dark-hc`, two solarized)   | 3 generated, light/dark selectable         | **2 of 5 at runtime** |
-| Source scale         | ~600k LOC (ui + workbench + editor + features, no tests) | ~30.7k LOC                                 | **5.1%**              |
+| Source scale         | ~600k LOC (ui + workbench + editor + features, no tests) | ~31.8k LOC                                 | **5.3%**              |
 
 Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
 `crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
@@ -40,7 +40,8 @@ Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `
 
 Re-measured on this tree after wave 11, same commands: 227 namespaced ids in
 `nsh/src/actions/*.ts` (266 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
-`id` key, over every non-test `.ts`/`.tsx`), **225 of 360** menu ids resolve to a registered action
+`id` key, over every non-test `.ts`/`.tsx`), 31,811 lines of `nsh/src` without its tests, **225 of
+360** menu ids resolve to a registered action
 (a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
 shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
 these are the current ones. The earlier 208 / 250 and 215 of 360 figures did not reproduce on the
@@ -162,9 +163,27 @@ Two more dead shortcuts now answer, each proven in the packaged web build served
   above, and the trailing blank line, as one edit, synced through `doc_edit`. The pure part
   (`deletionRange`, `outlineItemAt`, `usagesOutside`) is ported from the reference over a plain
   string with UTF-16 offsets, and its comment tokens come from the `languages` answer (`//` and
-  `/* */` when unknown). Proven live: the caret on `fn add` in a two-function Rust file asked
-  `Delete 'add'?`, and confirming removed the function and left `Deleted 'add'` in the balloon,
-  the file on disk holding the `main` function alone.
+  `/* */` when unknown). `lsp_references` asks with `includeDeclaration: false`, as the
+  reference's own `findUsages` does, so a server that reports the declaration's name range does not
+  count it as a usage that blocks the delete; View Usages hands its computed list to the Find
+  Usages panel (`showUsages` in `nsh/src/panels/usages.tsx`, kept while that same file stays
+  focused, `keepsHandedUsages` in `usagesView.ts`) instead of revealing a panel that would search
+  the caret again and drop the list. Proven live: the caret on `fn add` in a two-function Rust file
+  asked `Delete 'add'?`, and confirming removed the function and left `Deleted 'add'` in the
+  balloon, the file on disk holding the `main` function alone; Safe Delete on `format_price` in
+  `fixtures/rust-app` reported `'format_price' has 5 usages in 2 files`, and View Usages listed
+  that same five in `lib.rs` (3) and `main.rs` (2).
+- **A dialog defect fixed** (`nsh/src/editor/promptText.ts`): nsh hands the focus back to the editor
+  when its `AlertDialog` closes, so the Enter that confirmed an alert with a text field reached the
+  buffer as a newline at the old caret and shifted every offset below it. `promptText` blurs the
+  editor around the alert; every one of the eight input-dialog helpers (Rename, Put Label, Go to
+  Line:Column, the ten prompts in `shell.ts` from New Scratch File through Checkout Pull Request,
+  debug's Evaluate Expression, the project tree's New File / New Folder / Rename / Copy / Save As,
+  the commit view's New Branch / New Tag / Edit Commit Message, Rename Bookmark, and Export to Text
+  File) goes through it. Proven live:
+  Go to Line:Column to `111` confirmed with Enter left `fixtures/rust-app/src/lib.rs` byte-identical
+  (4461 bytes, no leading newline, which the same flow added before), and typing after the alert
+  still lands in the buffer at the caret.
 - **Code › Surround With** (`nsh/src/editor/surround.ts`, `code.surroundWith`, ⌥⌘T): the
   reference's surrounder tables ported whole (all 27 bodies, every language key the reference
   answers: java, kotlin, python, go, zig, rust, the JS/TS family and the shared C-family set) with
