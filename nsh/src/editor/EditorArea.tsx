@@ -18,6 +18,7 @@ import { call, invoke, nextRequestId, onEvent, status as connection } from "../p
 import { setCaret, setStatusDocument } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { definitionSnippet } from "./definitionPeek";
+import { selectionSize } from "./selectionSize";
 import {
   completions,
   definitionTarget,
@@ -74,22 +75,9 @@ function withIndent(doc: DocumentInfo): DocumentInfo {
   return indent ? { ...doc, indent } : doc;
 }
 
-/** What the position widget reports for one selection: the selected UTF-16 units and the line breaks in them. */
-function selectionSize(
-  anchor: { line: number; column: number },
-  head: { line: number; column: number },
-): { selected: number; breaks?: number } {
-  const from = anchor.line < head.line ? anchor : head;
-  const to = anchor.line < head.line ? head : anchor;
-  if (from.line === to.line) return { selected: to.column - from.column };
-  const lines = (openDocument()?.text ?? "").split("\n");
-  let selected = (lines[from.line]?.length ?? 0) - from.column;
-  let breaks = 0;
-  for (let line = from.line + 1; line <= to.line; line += 1) {
-    selected += 1 + (line < to.line ? (lines[line]?.length ?? 0) : to.column);
-    breaks += 1;
-  }
-  return { selected, breaks };
+/** What the position widget reports for one selection, over the focused text. */
+function selectionFor(anchor: { line: number; column: number }, head: { line: number; column: number }) {
+  return selectionSize(openDocument()?.text ?? "", anchor, head);
 }
 
 /**
@@ -760,7 +748,7 @@ export function EditorArea() {
                 setCaret({
                   line: head.line,
                   col: head.column,
-                  ...selectionSize(anchor, head),
+                  ...selectionFor(anchor, head),
                 });
                 lastCaret = { line: head.line, col: head.column };
                 // A caret move keeps the current history entry up to date without
