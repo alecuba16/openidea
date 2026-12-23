@@ -198,6 +198,25 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `5ff79cfa66` (wave 11 code plus its docs commits, before the fixes below):
+
+- `CI` run `51339359460` finished with one red job. Green: `Changes`, `Cargo deny`, `Frontend`,
+  `Remote server (linux musl)`, `Rust (ubuntu-latest)`, `E2E (1/4)`, `E2E (2/4)`, `E2E (3/4)`,
+  `E2E (4/4)`. `Text catalog` and `Plugins (SDK, fixtures)` were skipped by path.
+- `Rust (windows-latest)` job `158606911898` ran 10,285 tests: 10,284 passed, 306 skipped, and one
+  timed out at 300 s, `ide-host::integration::plugin_inline_completion::the_servers_and_plugins_variants_are_one_list`.
+  The branch touches none of that test's file (`crates/ide-host/tests/integration/plugin_inline_completion.rs`)
+  and none of the code it drives (inline completion, plugin host, `lsp_inline_completion`); its
+  `ide-host` diff is the android, ports and profiler command modules, a `port_forwards` field on
+  `Host`, the web server's port proxy with its auth helpers, and a symlink guard in the `vcs_flow`
+  test helper. `main` job `158549604261` on `1864529092` passed the same job. `Rust checks` is
+  red only because it gates on this job.
+- `PR check` run `51339359452` green; `Language smoke` run `51339359442` green on all four jobs
+  (`Changes`, `Build`, `Language smoke (jvm)`, `(scripting)`, `(systems)`).
+
+That head was superseded by the fix commits below (`43e9a4f4b9` code, `098c87bb98`, `21d9c806e8`
+docs, plus `63f0afbbed`), which are pushed together so CI runs once on the result.
+
 On head `63e6c2b201` (the wave 10 code plus its docs commit, `CI` run `51331715312`), the run was
 cancelled in the middle by the wave 11 push, after `Frontend` had already failed:
 
