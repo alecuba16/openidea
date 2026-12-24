@@ -236,14 +236,24 @@ Terminal.
 - Correction to an earlier draft of this description: measuring `git diff origin/main..HEAD` before the
   rebase counted 71 upstream commits the branch did not have, so it reported 725 files and a
   `crates/ide-agent` delta that are not the branch's. The branch sits on current `origin/main` and
-  is 336 files changed, 42,139 insertions against 78 deletions.
+  is 336 files changed, 42,342 insertions against 78 deletions, re-measured against `origin/main`
+  at `85685bd942` after the merge recorded at the end of this section.
 - Rebase note: upstream commit `795bd2b75` did the same class of migration independently. It moved
   `lsp_restart_named`, `http_requests`/`http_from_curl`, the route and cucumber sources and hot
   reload into `ide-host::ops`, and deleted `src-tauri/src/commands/{debug,lsp,nav}.rs` with their
   desktop entries. The branch's three host additions (android, profiler, ports) are disjoint from
   those, and the rebase onto `origin/main` applied all 158 commits with no conflict, so
-  `src-tauri/tests/commands.snap` lists 1281 commands, 1062 on the project host and 219 desktop,
+  `src-tauri/tests/commands.snap` lists 1327 commands, 1088 on the project host and 239 desktop,
   with no name declared twice.
+- Merge of `origin/main` at `85685bd942` (2026-12-24, the only merge in the branch's current
+  history; earlier integrations with main were rebases): one
+  conflicting file, `crates/ide-host/src/web_server/mod.rs`, where both sides had appended tests at
+  the end of the test module - the branch's port proxy tests and upstream commit `395c1f19b4`'s
+  `a_burst_of_diagnostics_does_not_disconnect_a_slow_browser` with its `sink_under_test` helper.
+  Both blocks are kept. On the merged tree: `cargo check -p ide-host -p openidea --all-targets`
+  finished with no warning and no error, `cargo test -p ide-host --lib web_server` passed 25 of 25,
+  and `cargo test -p openidea --test export_bindings` regenerated `src/bindings.ts` and
+  `src-tauri/tests/commands.snap` with no diff. The merge changes no file under `nsh/`.
 
 ## Scope note
 
@@ -251,7 +261,7 @@ The repository's template says a PR that does not fit its description is probabl
 template's split check is the honest one to answer here, and measured against the merge base the
 answer is that the branch is one change:
 
-- 333 files changed, 308 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
+- 336 files changed, 311 of them under `nsh/` (the port itself), 9 under `docs/` (the scorecard
   and four audits), 16 the host commands, bindings and lockfile the port needs. The commit count is
   not listed because it moves with every edit to this description; the file footprint does not.
 - Nothing in the branch is a backend feature that stands alone: each of the three `crates/ide-host`
@@ -283,6 +293,12 @@ in the bindings), fixed earlier on this branch.
 - `src/bindings.ts` and `src-tauri/tests/commands.snap` regenerated and committed with the change.
 
 ## CI on this PR
+
+On head `f80b87eb2d` (the `origin/main` merge), `PR check` run `51553364992` is green. `CI` run
+`51553365016` was queued and `Language smoke` run `51553364996` was in progress when this was
+written; their results are not in this description yet.
+
+The record below is for head `25c53f63ad` (the Edit menu fix).
 
 On head `25c53f63ad` (the Edit menu fix), `CI` run `51483964377` finished with four red jobs, none
 of them this branch's code. `CI` checks out the merge with current `main`, which is 733 commits past
