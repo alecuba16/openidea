@@ -294,9 +294,10 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
-On head `f80b87eb2d` (the `origin/main` merge), `PR check` run `51553364992` is green. `CI` run
-`51553365016` was queued and `Language smoke` run `51553364996` was in progress when this was
-written; their results are not in this description yet.
+On head `f80b87eb2d` (the `origin/main` merge), `PR check` run `51553364992` is green, `CI` run
+`51553365016` was still queued and `Language smoke` run `51553364996` in progress when this was
+written, so their results are not in this description. Later heads on this branch carry docs-only
+commits on top of that merge; each CI record below names the head it was measured on.
 
 The record below is for head `25c53f63ad` (the Edit menu fix).
 
