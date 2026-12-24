@@ -29,8 +29,8 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `289 tests: 289 passed, 0 failed` (56 test files)
-- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (167 files)
+- `cd nsh && nsh test` → `290 tests: 290 passed, 0 failed` (56 test files)
+- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (170 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
   files this branch does not touch (checked file by file against the branch diff)
@@ -178,6 +178,13 @@ fixes in eight lanes of one file set each. What it found and fixed, all in the s
   replay and a terminal kill dropped their errors, and Pull Requests Checkout asked for the number
   it already had.
 
+A third round audited the seven dead shortcuts the second one left, and wired the one defect among
+them the backend could support: the Edit menu. Undo, Redo, Cut, Copy, Paste and Select All
+(`crates/ide-host/src/menu.rs:388-402`) were rendered items running ids nothing registered, so each
+press only logged `no action registered for edit.undo`; they now run the native editor's own
+commands. The other six need surfaces nsh does not have, and their reasons are recorded in
+`docs/parity-status.md`.
+
 Measured live on two bundles served by the same `openidea-server --web`, the commit before this
 round and after it, against the same projects (`fixtures/rust-app`, a scratch crate, and a git repo
 on `trunk-check`):
@@ -193,6 +200,11 @@ on `trunk-check`):
 - The regression tests: `editorSurface.test.ts` fails without the `doc_edit` push
   (`expected ["lsp_code_actions"] to equal ["doc_snapshot", "doc_edit", "lsp_code_actions"]`)
   and passes with it; `problemsFixes.test.ts` covers the same order plus the not-open path.
+- Edit menu, the same two bundles with `lib.rs` open and a marker typed at line 30: Find Action for
+  Select All and for Undo both left the caret at `30:7` on the old bundle; the new one reports
+  `165:1 (4467 chars, 164 line breaks)` for Select All, Undo takes the marker out of the buffer
+  and leaves the caret at `30:1`, and Redo puts it back. `nsh/src/actions/editor.test.tsx` pins the
+  six ids and that a press with no editor reports it instead of doing nothing.
 
 Interaction, keyboard first: ⌘1…⌘0 and Alt+F12 reveal each tool window, ⌘F floats the find bar over
 the buffer with a live match count and Escape closes it, ⌘W closes a tab, ⇧F6 renames, the picker
@@ -204,7 +216,7 @@ Terminal.
 
 - `docs/parity-status.md` states what is still missing, with numbers: 15 of 166 bound shortcuts still
   answer nothing (each listed in `nsh/src/platform/keymap.test.ts` so the set can only shrink),
-  225 of 360 menu ids resolve to a registered action, and 227 action ids are declared. The rest of
+  225 of 360 menu ids resolve to a registered action, and 233 action ids are declared. The rest of
   the coverage is counted there against the reference tree rather than restated here.
 - Several refusals are deliberate and documented in module headers: extract/inline/move refactors
   (no nsh dialog surface), `lsp_hierarchy_members` (Java-only), NuGet install (desktop-only helper),

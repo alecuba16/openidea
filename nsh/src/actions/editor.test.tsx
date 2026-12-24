@@ -1,11 +1,18 @@
 import { expect, test } from "nsh/test";
 import { getAction } from "../platform/actions";
+import { clearNotifications, notifications } from "../platform/notifications";
 import { DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, active, shown, sizes } from "../workbench/Workbench";
 import { registerEditorActions2 } from "./editor";
 
 test("registers the editor and toolwindow menu actions", () => {
   const undo = registerEditorActions2();
   const registered = [
+    "edit.undo",
+    "edit.redo",
+    "edit.cut",
+    "edit.copy",
+    "edit.paste",
+    "edit.selectAll",
     "editor.copyPath",
     "editor.copyReference",
     "editor.contextInfo",
@@ -56,6 +63,14 @@ test("registers the editor and toolwindow menu actions", () => {
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();
   for (const id of registered) expect(getAction(id)).toBeUndefined();
+});
+
+test("the edit menu commands report when no editor is open", async () => {
+  const undo = registerEditorActions2();
+  clearNotifications();
+  await getAction("edit.undo")!.run({});
+  expect(notifications()[0]?.text).toBe("No file is open");
+  undo();
 });
 
 test("Restore Current Layout puts the panels, sizes and maximize back", async () => {

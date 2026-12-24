@@ -30,6 +30,7 @@
  * different surface from the menu entries here.
  */
 import { effect, windowSize, Clipboard } from "nsh";
+import type { EditorCommand } from "nsh/base";
 import { registerActions, type Action } from "../platform/actions";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -40,6 +41,16 @@ import { projectRoot } from "../panels/project";
 
 type Pos = { line: number; col: number };
 type Range = { start: Pos; end: Pos };
+
+/** Runs one native editor command, the mechanism the Edit menu's six ids map to. */
+async function editorRun(command: EditorCommand): Promise<void> {
+  const editor = editorRef();
+  if (!editor) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  editor.run(command);
+}
 
 type OutlineItem = {
   name: string;
@@ -211,6 +222,37 @@ function hideAll() {
 }
 
 const actions: Action[] = [
+  {
+    id: "edit.undo",
+    title: "Undo",
+    run: () => void editorRun("undo"),
+  },
+  {
+    id: "edit.redo",
+    title: "Redo",
+    run: () => void editorRun("redo"),
+  },
+  {
+    id: "edit.cut",
+    title: "Cut",
+    run: () => void editorRun("cut"),
+  },
+  {
+    id: "edit.copy",
+    title: "Copy",
+    run: () => void editorRun("copy"),
+  },
+  {
+    // The editor's own paste, not the plain-text route `code.pasteAsPlainText` takes.
+    id: "edit.paste",
+    title: "Paste",
+    run: () => void editorRun("paste"),
+  },
+  {
+    id: "edit.selectAll",
+    title: "Select All",
+    run: () => void editorRun("selectAll"),
+  },
   {
     id: "editor.copyPath",
     title: "Absolute Path",
