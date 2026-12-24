@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,7 +23,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
-import { useDocMeta } from "@/editor/core/model/document";
+import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -31,6 +32,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
 import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
@@ -40,6 +42,7 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  usePaneShown,
   documentLabel,
   useDocumentLabels,
   useFileDecoration,
@@ -897,6 +900,8 @@ export function ProjectView() {
   const decorationProviders = useFileDecorations((s) => s.providers);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
+  // Flatten Packages reads the build modules to tell source roots.
+  useBuildPresentation((s) => s.modules);
   const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
   const facets = useProject((s) => s.settings?.projectStructure?.facets);
   const webRoots = useMemo(
@@ -1062,8 +1067,11 @@ export function ProjectView() {
   const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
   const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
   const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
+  const paneShown = usePaneShown();
+  // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
+  const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
-    if (!options.autoscrollFromSource || !activePath) return;
+    if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1083,12 +1091,13 @@ export function ProjectView() {
       };
     }
     revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
-  }, [activePath, options.autoscrollFromSource]);
+  }, [activePath, options.autoscrollFromSource, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||
@@ -1112,7 +1121,13 @@ export function ProjectView() {
             : loadOutline(n.path),
     [],
   );
-  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
+  const showLoadingRow = useCallback(
+    (node: ProjectNode) =>
+      !node.dir ||
+      slowListings.has(node.path) ||
+      !!model.unreadPackages?.get(node.key)?.some((path) => slowListings.has(path)),
+    [slowListings, model.unreadPackages],
+  );
 
   const getChildren = useCallback(
     (n: ProjectNode) => {

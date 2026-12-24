@@ -43,6 +43,7 @@ pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
 mod move_refactoring;
+pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
@@ -283,15 +284,6 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
-    // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
-    let normalized = match uri.strip_prefix("file:") {
-        Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
-        _ => uri.to_owned(),
-    };
-    crate::uri::uri_to_path(&normalized)
-}
-
 /// Result of `java/buildWorkspace` (jdtls `BuildWorkspaceStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -333,9 +325,9 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
-    /// Class directories the IDE's Java build wrote for this launch (empty when it built
-    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    /// Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+    /// jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+    /// `.class` files under them.
     pub output_dirs: Vec<String>,
     /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
     /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
@@ -458,7 +450,7 @@ impl LaunchScope {
             let mut has_output = false;
             let mut projects = std::collections::HashMap::<PathBuf, Option<PathBuf>>::new();
             for entry in cp.class_paths.iter().chain(&cp.module_paths) {
-                let path = project_path(entry).unwrap_or_else(|| PathBuf::from(entry));
+                let path = crate::uri::uri_to_path(entry).unwrap_or_else(|| PathBuf::from(entry));
                 if path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("zip"))
@@ -572,7 +564,7 @@ pub fn parse_classpaths(v: &Value) -> JavaClasspath {
         project_root: v
             .get("projectRoot")
             .and_then(Value::as_str)
-            .map(|r| project_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
+            .map(|r| crate::uri::uri_to_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
         class_paths: strings("classpaths"),
         module_paths: strings("modulepaths"),
     }
@@ -712,7 +704,7 @@ impl LspManager {
         let projects = command("java.project.getAll", json!([])).await?;
         let mut changed = false;
         for uri in projects.as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let Some(root) = project_path(uri) else { continue };
+            let Some(root) = crate::uri::uri_to_path(uri) else { continue };
             // An existing .settings is owned by the project, even if it currently
             // contains preferences for another Eclipse plugin.
             if !cache_owned_maven_settings(&root) {
@@ -2158,8 +2150,8 @@ mod tests {
         let lsp_uri = crate::uri::path_to_uri_string(root);
         let java_uri = lsp_uri.replacen("file://", "file:", 1);
         for uri in [lsp_uri, java_uri] {
-            assert_eq!(project_path(&uri).as_deref(), Some(root));
-            assert!(cache_owned_maven_settings(&project_path(&uri).unwrap()));
+            assert_eq!(crate::uri::uri_to_path(&uri).as_deref(), Some(root));
+            assert!(cache_owned_maven_settings(&crate::uri::uri_to_path(&uri).unwrap()));
         }
         std::fs::create_dir(root.join(".settings")).unwrap();
         assert!(!cache_owned_maven_settings(root), "even unrelated Eclipse settings belong to the project");
@@ -2668,6 +2660,8 @@ mod tests {
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }

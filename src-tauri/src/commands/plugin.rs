@@ -10,7 +10,7 @@ use ide_extension::ActivationEvent;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
     ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginsSnapshot,
+    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -643,6 +643,24 @@ pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> I
     blocking(move || host.download_market_plugin(&id)).await
 }
 
+/// The screenshots of a marketplace plugin, downloaded and checked.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_screenshots(state: State<'_, AppState>, id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.market_screenshots(&id)).await
+}
+
+/// The screenshots of an installed plugin, from its package.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_screenshots(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.installed_screenshots(&plugin_id)).await
+}
+
 /// Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -760,12 +778,58 @@ impl ide_host::plugins::SecretStore for KeychainSecrets {
         }
         .map_err(|e| e.to_string())
     }
+
+    fn names(&self, plugin: &str) -> Vec<String> {
+        keychain_accounts(security_framework::item::ItemSearchOptions::new().service(&Self::service(plugin)))
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl KeychainSecrets {
     fn service(plugin: &str) -> String {
         format!("ai.l0ng.openidea.plugin.{plugin}")
+    }
+}
+
+/// The account names of the passwords `search` matches. Only attributes are read, never a value,
+/// so the keychain doesn't ask for access.
+#[cfg(target_os = "macos")]
+fn keychain_accounts(search: &mut security_framework::item::ItemSearchOptions) -> Vec<String> {
+    use security_framework::item::{ItemClass, Limit};
+    let found = search.class(ItemClass::generic_password()).load_attributes(true).limit(Limit::All).search();
+    let mut names: Vec<String> = match found {
+        Ok(items) => items.iter().filter_map(|i| i.simplify_dict()?.remove("acct")).collect(),
+        // errSecItemNotFound: nothing is stored.
+        Err(e) if e.code() == -25300 => Vec::new(),
+        Err(e) => {
+            tracing::warn!("plugin secrets: the keychain could not be listed: {e}");
+            Vec::new()
+        }
+    };
+    names.sort();
+    names
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_tests {
+    use super::keychain_accounts;
+    use security_framework::item::ItemSearchOptions;
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    #[test]
+    fn the_names_of_a_plugin_s_stored_secrets_are_listed() {
+        // A keychain of its own: the login keychain is not touched.
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = CreateOptions::new().password("test").create(dir.path().join("test.keychain")).unwrap();
+        let names = |service: &str| {
+            keychain_accounts(ItemSearchOptions::new().keychains(std::slice::from_ref(&keychain)).service(service))
+        };
+        assert!(names("one").is_empty());
+        for (service, account) in [("one", "token"), ("one", "accounts/a b"), ("two", "other")] {
+            keychain.set_generic_password(service, account, b"value").unwrap();
+        }
+        assert_eq!(names("one"), ["accounts/a b", "token"]);
+        assert_eq!(names("two"), ["other"]);
     }
 }
 
@@ -806,6 +870,7 @@ ide_command::desktop_domain!(
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
     plugin_preview_install,
@@ -814,6 +879,7 @@ ide_command::desktop_domain!(
     plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
+    plugin_screenshots,
     plugin_secrets,
     plugin_set_capability,
     plugin_set_enabled,
