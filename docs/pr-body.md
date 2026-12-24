@@ -284,6 +284,48 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `25c53f63ad` (the Edit menu fix), `CI` run `51483964377` finished with four red jobs, none
+of them this branch's code. `CI` checks out the merge with current `main`, which is 733 commits past
+this branch's merge base `23924e6196`:
+
+- green: `Changes` `159103128325`, `Cargo deny` `159103230912`, `Remote server (linux musl)`
+  `159103230666`, `Frontend` `159103230798` (2329 files passed, 4 skipped, 0 failed; 35,864 tests
+  passed) and `Rust (ubuntu-latest)` `159103230856` (11,647 tests run, 11,647 passed, 318 skipped).
+  `Text catalog` `159103233383` and `Plugins (SDK, fixtures)` `159103233645` were skipped by path.
+  The ubuntu job is the one that failed 12 times on the Maven `429` rate limit on the previous head
+  and is green here, which confirms those were runner flakes.
+- `E2E (3/4)` job `159103230782` failed 1 of 518 (`514 passed`, plus 3 flaky that passed on retry:
+  `e2e/gitResetLayout.spec.ts:93`, `e2e/gitSettingsLayout.spec.ts:3`,
+  `e2e/markdownLivePreview.spec.ts:243`). The one failure is `e2e/markdownLink.spec.ts:3`, Create
+  Link: `expect(locator).toHaveText` got `"word"` where it wanted `"[word](https://example.com/guide)"`.
+  That spec does not exist in this branch's tree (no `markdownLink` file anywhere in it); it comes
+  from the upstream commit `0951b890fd` ("feat(markdown): add Create Link to the text editor
+  (#13084)"), which is in `origin/main`. The branch touches no file of that feature, and main's own
+  run `51478438481` on `a78731973a` fails the same `e2e/markdownLink.spec.ts:3` test in its job
+  `159118629330` (1 failed, 517 passed).
+- `E2E (1/4)` job `159103230774` was cancelled by its own 60-minute `timeout-minutes` gate at
+  02:37:19 with `##[error]The operation was canceled.` and no failure listed: 516 tests passed, 0
+  failed, log ends mid-run. `E2E (2/4)` `159103230799` and `E2E (4/4)` `159103230858` both passed
+  (516 each, with 2 and 1 flaky recoveries on retry).
+- `Rust (windows-latest)` job `159103230754` was cancelled at its 75-minute timeout: nextest reports
+  `9333/10528 tests run: 9327 passed, 6 failed, 307 skipped` and `1195/10528 tests were not run due
+  to interrupt`. The 6 are 3 failed tests plus 3 `ide-vcs::integration` runs the CTRL+C aborted
+  (`with code 0xc000013a: {Application Exit by CTRL+C}`). The 3 named failures are
+  `ide-agent tests::lists_the_sessions_of_every_worktree_of_the_repository_with_their_branches`,
+  `ide-host::integration file_language::resolves_like_the_text_editor_from_the_files_head` and
+  `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre`, the same three the previous
+  head failed. The first two do not exist in this branch's tree and are present at `origin/main`.
+- `Rust checks` job `159140678722` is the gating check and is red only because it reads the
+  cancelled Windows job: its log says `changes: success, rust: cancelled`.
+
+`Language smoke` run `51483964370` failed only its jvm job `159107984502` and only on kotlin, the
+same way as on the previous head and on `main`: `test kotlin` timed out after 420 s with the line
+`servers: ["kotlin-lsp (Crashed)", "java-analyzer (Stopped)", "kotlin-language-server (Missing)",
+"kmp-lsp (Missing)"]`; `test java`, the three `jdk`/`maven_sync`/`maven_launch_classpath` tests and the two
+gradle tests all passed. Its `Changes` `159103128709`, `Build` `159103232439`, `systems`
+`159107984556` and `scripting` `159107984577` jobs are green. `PR check` run `51483970219` is green
+(a second one, `51483964342` on the same head, was cancelled 3 s after it started with no step run).
+
 On head `c1eda6622f` (the wave 12 fixes `c31725c867`, `2d42fc7d3c`, `977d6cec2b` plus docs
 `58c6baf0df`, `2b22e0d0d6`, `3f946c8ab9`, `c1eda6622f`), `CI` run `51468159278` finished with eight
 red jobs, none of them this branch's code (CI checks out the merge with current `main`, which is 676
