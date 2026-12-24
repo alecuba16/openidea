@@ -17,8 +17,8 @@ Every tool window has a panel and the backend calls work; the surfaces that make
 | Reference action ids | 2923 at `1864529092` (2906 at `21f5ee4f9a`)              | 227                                        | **7.8%**              |
 | Editor surfaces      | 61 (51 + 10 found in wave 8)                             | 12 full, 18 partial, 31 absent             | **20% full**          |
 | Icons shipped        | 1297 SVGs, 734 `IconName`s                               | 129 SVGs, 71 icon names                    | **9.9% of the SVGs**  |
-| Settings pages       | 27                                                       | 1 dialog: search, sections, per-leaf reset | **one surface**       |
-| Shortcuts            | 420 strokes, 391 ids with strokes (macOS IntelliJ)       | 151 of 166 bound ids answer                | **26% of all 578**    |
+| Settings pages       | 27 at `e40669431`, 28 at `1864529092`                    | 1 dialog: search, sections, per-leaf reset | **one surface**       |
+| Shortcuts            | 420 strokes, 391 ids with strokes (macOS IntelliJ)       | 151 of 166 bound ids answer                | **27% of all 556**    |
 | Features             | 63 entries (60 dirs + 3 files)                           | 1 full, 38 partial, 24 absent              | **1.6% full**         |
 | Overlay primitives   | 16 audited                                               | 7                                          | **44%**               |
 | Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**           |
@@ -85,7 +85,7 @@ that head: every literal in the table above was re-run. What moved, and what did
   SVGs and 711 + 28 = 739 names; the row keeps the recorded commit's pair. nsh ships 129 SVG
   files and 71 registry entries.
 - **Shortcuts.** 151 of 166 bound ids answer, 15 dead, 175 strokes over 166 ids. The "23 dead"
-  left in the wave-4 section was stale and is corrected. The 26% divides the 151 by the 578
+  left in the wave-4 section was stale and is corrected. The 27% divides the 151 by the 556
   keymap ids the reference's macOS preset declares at `1864529092`, not by its 391 ids with
   strokes; against that narrower base the figure is 39%, and the row names the wider one.
 - **Context menus.** `git grep -l showContextMenu` gives 153 files at `e40669431` and 156 now; the
@@ -107,10 +107,12 @@ that head: every literal in the table above was re-run. What moved, and what did
 - **Source scale.** `src/{ui,workbench,editor,features}` without tests is 600,196 lines at
   `e40669431` and 625,589 at `21f5ee4f9a`; the row's ~594k was neither, and it now reads ~600k
   against nsh's 30,689 (5.1%, 4.9% on the newer reference).
-- **Keymap declared ids.** 553 at `e40669431`, 555 at `21f5ee4f9a`; 391 ids with strokes and 420
-  strokes at the recorded commit reproduce exactly. The wave-8 row keeps that commit's figures.
+- **Keymap declared ids.** 553 at `e40669431`, 555 at `21f5ee4f9a`, 556 at `1864529092`; 391 ids
+  with strokes and 420 strokes at the recorded commit reproduce exactly. The wave-8 row keeps that
+  commit's figures, and the table row divides the 151 by the newest count.
 - **Settings pages.** 27 top-level page modules plus 11 under `pages/editor/` at `e40669431` (38
-  `.tsx` files under `pages/`, 39 at `21f5ee4f9a`). The row's 27 is the top-level count and stays.
+  `.tsx` files under `pages/`); 28 plus the same 11, 39 files, at both `21f5ee4f9a` and
+  `1864529092`. The row names both counts because it sits beside rows measured at the newest one.
 - **Tool window panels.** `nsh/src/panels/index.ts` has 50 `addPanel(...)` statements: one per
   window, the four Flutter DevTools ones built by `devToolsPanel(id)`. Importing the module and
   reading `registeredPanels()` gives 50 panels for 50 declared windows, 0 missing.
@@ -143,7 +145,8 @@ settings dialog in wave 4, the status bar registry in wave 4.
    all there in the backend, with no surface to reach them.
 3. **No window header actions.** 32 reference windows declare `headerActions`; nsh has zero, so a
    window shows data but its own operations are unreachable.
-4. **No settings UI.** 27 pages against zero; `file.settings` is bound to ⌘, and registered nowhere.
+4. **No settings UI.** 28 pages at `1864529092` against zero; `file.settings` is bound to ⌘, and
+   registered nowhere.
 5. **The status bar is two labels** (`Workbench.tsx:124-131`) against 71 reference status items.
 
 Also, at that measurement: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop`
@@ -748,7 +751,7 @@ that wave's count and is superseded by the 220 above.
 
 Written before wave 2 and left in place as the plan of record. What each item became: hooks are
 bound (waves 2, 3, 5, 6), the context menu primitive exists with 8 panels on it (waves 4 and 7),
-header actions exist on 9 windows and not 32, overlays and the settings dialog ship with the 27
+header actions exist on 9 windows and not 32, overlays and the settings dialog ship with the 28
 pages still absent, and the five missing windows were declared in wave 4. The list below still
 marks the order of what remains.
 
@@ -758,5 +761,5 @@ marks the order of what remains.
    lists and the editor. This unlocks the operations behind most of the 33 partial windows.
 3. **Header actions**: the action row and ⋮ menu on each window, so 32 windows gain their own
    operations.
-4. **Overlay + settings surfaces**: the 6 missing primitives, then the 27 pages.
+4. **Overlay + settings surfaces**: the 6 missing primitives, then the 28 pages.
 5. Icons (682 names), the status bar, and the five missing windows. Mechanical, large.

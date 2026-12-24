@@ -272,6 +272,60 @@ in the bindings), fixed earlier on this branch.
 
 ## CI on this PR
 
+On head `c1eda6622f` (the wave 12 fixes `c31725c867`, `2d42fc7d3c`, `977d6cec2b` plus docs
+`58c6baf0df`, `2b22e0d0d6`, `3f946c8ab9`, `c1eda6622f`), `CI` run `51468159278` finished with eight
+red jobs, none of them this branch's code (CI checks out the merge with current `main`, which is 676
+commits past this branch's merge base `23924e6196`):
+
+- green: `Changes`, `Cargo deny`, `Remote server (linux musl)`. `Text catalog` and
+  `Plugins (SDK, fixtures)` were skipped by path.
+- `Frontend` job `159050358873` failed 2 vitest files of 2305 (`2 failed | 34917 passed | 44
+  skipped` of 34963 tests). `scripts/smoke-paths.test.ts` ("runs every language when a file the
+  frontend smoke loads changes") fails because the language smoke workflow's path filters miss
+  files the frontend smoke loads; the branch touches neither file, and `main`'s own job
+  `159036148599` (run `51463946034`) fails that same test with 2300 passed of 2305. The second is
+  `src/editor/core/cm/linkedTags.test.ts`, which also fails on `main`'s own push job `158940471071`
+  (run `51425374332` on `8da0b9b28e`, the only failure there of 2260 files).
+- `Rust (ubuntu-latest)` job `159050358884` ran 11,610 tests: 11,598 passed, 318 skipped, 12
+  failed. Every one is Maven Central answering `429 Too Many Requests` to the runner: nine
+  `ide-build jbuild::tests::*`, one `ide-coverage plan::tests::gradle_init_script_configures_each_project`,
+  one `ide-run::integration gradle_init_scripts::run_debug_and_test_scripts_configure_each_project`
+  and one `ide-host::integration java_build::maven_launch_runs_process_classes_and_reuses_an_unchanged_build`.
+  Each failure block names the download it could not make; the log has 18 `Too Many Requests (429)`
+  lines from maven and 2 `Received status code 429 from server` lines from gradle, over
+  `maven-resources-plugin:3.4.0` and `3.3.1`, `maven-antrun-plugin:3.1.0` and
+  `junit-jupiter:5.11.0`. This branch touches no file in those crates.
+- `Rust (windows-latest)` job `159050359163` ran 10,495 tests: 10,492 passed, 307 skipped, three
+  failures: `ide-agent tests::lists_the_sessions_of_every_worktree_of_the_repository_with_their_branches`,
+  `ide-host::integration file_language::resolves_like_the_text_editor_from_the_files_head` and
+  `ide-sdk tests::a_workspace_member_inherits_the_maven_runner_jre` (the last one also failing on
+  the previous heads). The first two tests do not exist in this branch's tree: `git grep` finds no
+  `lists_the_sessions_of_every_worktree...` in `crates/ide-agent/src/tests.rs`, no `file_language`
+  file anywhere, and both are present at `origin/main`; they arrive from upstream in the merge. The
+  branch touches no file in `crates/ide-agent`. `Rust checks` job `159083315828` is red only
+  because it gates on this job.
+- `E2E (1/4)` job `159050359250` failed 2 of 516: `e2e/checkRegExp.spec.ts:31` and
+  `e2e/colorPreview.spec.ts:133`. `E2E (2/4)` job `159050359048` failed 1 of 516,
+  `e2e/cssShorthand.spec.ts:3`, with `e2e/commitMessageGuide.spec.ts:98` and
+  `e2e/debugToolbarLayout.spec.ts:3` flaky and passing on retry. `E2E (3/4)` job `159050358987`
+  failed 6 of 515: the two
+  `e2e/markdownHeadingLink.spec.ts:23` cases, `e2e/markdownReformatTable.spec.ts:3`,
+  `e2e/markdownTableEdits.spec.ts:3`, `e2e/markdownStyle.spec.ts:3` and `e2e/goTagStyle.spec.ts:3`
+  (one that failed its retry too). `E2E (4/4)` job `159050358995` failed 1 of 515:
+  `e2e/surroundWithEmmet.spec.ts:4`. Every one of these specs lives under `e2e/` or `src/`, which
+  the branch does not touch, apart from `src/bindings.ts` being generated; `main`'s run
+  `51463946034` fails the same `goTagStyle`, both `markdownHeadingLink` cases,
+  `markdownReformatTable`, `markdownStyle`, `markdownTableEdits` (job `159036148720`),
+  `cssShorthand` (job `159036148658`) and `surroundWithEmmet` (job `159036148724`).
+- `Language smoke` run `51468159270` failed only its jvm job `159057129428`, and only on kotlin:
+  `test kotlin` timed out after 420 s with `servers: ["kotlin-lsp (Crashed)", "java-analyzer
+  (Stopped)", "kotlin-language-server (Missing)", "kmp-lsp (Missing)"]`, the same failure `main`'s
+  job `158919044578` records on `main`. In that job `test java` and the three
+  `jdk`/`maven_sync`/`maven_launch_classpath` tests passed, and the two gradle tests that ran after
+  the kotlin block (`gradle_sync`, `android_gradle_sync`) passed; the scripting and systems jobs
+  are green, as is `Build` `159050376789`.
+- `PR check` run `51468164264` green.
+
 On head `6e539a68a5` (the hide-active chord and the alt-arrow fixes `06fabfe711` plus docs
 `6e539a68a5`, `562b516d76`, `57512b0b71`), `CI` run `51436080737` finished with eight red jobs,
 none of them this branch's code (CI checks out the merge with current `main`):
