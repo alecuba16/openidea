@@ -82,6 +82,7 @@ import { attemptDisplayLabel, comparisonBatchIdFromKey, comparisonRowKey, summar
 import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
+import { AllProjectsSection } from "./AllProjectsSection";
 import { SessionEditor } from "./SessionEditor";
 import { SessionPreview } from "./SessionPreview";
 import { HomeEditor } from "./HomeEditor";
@@ -1090,6 +1091,11 @@ function AgentsDesktopView() {
   return (
     <div ref={viewRef} className={clsx(styles.view, tabOver && styles.dropTarget)}>
       <div className={styles.content}>
+        {!inline && (
+          <div className={styles.allProjectsWrap}>
+            <AllProjectsSection />
+          </div>
+        )}
         {inline && (
           <div className={styles.docked}>
             <div className={styles.dockedBar}>
