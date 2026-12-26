@@ -1,0 +1,800 @@
+# Parity: what is done, what is not
+
+Numbers are counted on branch `feat/nsh-shell`, command beside each. This file exists because
+`docs/parity.md` measured one axis (menu action ids) and let that read as "nearly finished".
+
+**Verdict: the port is a working skeleton with the wiring done and most of the interface missing.**
+Every tool window has a panel and the backend calls work; the surfaces that make an IDE an IDE
+(editor intelligence, context menus, settings, header actions) are largely absent.
+
+## Measured
+
+| Axis                 | Reference                                                | nsh                                        | Verdict               |
+| -------------------- | -------------------------------------------------------- | ------------------------------------------ | --------------------- |
+| Tool windows         | 49 registered                                            | 50 declared, all with a panel              | **100% by name**      |
+| Window depth         | 49 windows                                               | 3 full, 44 partial, 3 shell of nsh's 50    | **6% full**           |
+| Menu action ids      | 360 distinct action ids                                  | 225 resolve to a registered action         | **62.5%**             |
+| Reference action ids | 2923 at `1864529092` (2906 at `21f5ee4f9a`)              | 233                                        | **8.0%**              |
+| Editor surfaces      | 61 (51 + 10 found in wave 8)                             | 12 full, 18 partial, 31 absent             | **20% full**          |
+| Icons shipped        | 1297 SVGs, 734 `IconName`s                               | 129 SVGs, 71 icon names                    | **9.9% of the SVGs**  |
+| Settings pages       | 27 at `e40669431`, 28 at `1864529092`                    | 1 dialog: search, sections, per-leaf reset | **one surface**       |
+| Shortcuts            | 422 strokes, 393 ids with strokes (macOS IntelliJ)       | 151 of 166 bound ids answer                | **27% of all 556**    |
+| Features             | 63 entries at `21f5ee4f9a`, 64 at `1864529092`           | 1 full, 38 partial, 24 absent              | **1.6% full**         |
+| Overlay primitives   | 16 audited                                               | 7                                          | **44%**               |
+| Context menus        | 153 files call `showContextMenu`                         | primitive, stripe, 8 panels                | **started**           |
+| Themes               | 5 built-in (`light`, `dark`, `dark-hc`, two solarized)   | 3 generated, light/dark selectable         | **2 of 5 at runtime** |
+| Source scale         | ~600k LOC (ui + workbench + editor + features, no tests) | ~32.1k LOC                                 | **5.3%**              |
+
+Wave 7 numbers, re-counted on the tree after its four lanes landed: 372 `act("...")` items in
+`crates/ide-host/src/menu.rs`, 176 namespaced action ids in `nsh/src/actions/*.ts`, and 162 menu
+ids that resolve to one of them. The menu and action-id rows above carry the current re-measure
+(360 distinct menu ids, 225 resolving, 233 action ids); the wave-7 figures stay quoted here as the
+dated record. The reference action-id count moved from 2869 to 2821 to 2906 to 2923 as the
+reference checkout moved (`e40669431`, `21f5ee4f9a`, `1864529092` now), not because the counting
+rule changed; every number comes from the same `id: "..."` grep over `src/`. Row figures that name
+`e40669431` are that commit's; the reference-side rows above were re-checked on `1864529092` and
+the ones that moved are called out below. The dead-shortcut count is 15 of 166 bound ids (151
+answer), and it lives in `nsh/src/platform/keymap.test.ts` so the set can only shrink.
+
+Full reports: `docs/audits/editor-surfaces.md`, `panel-depth.md`, `chrome.md`, `features.md`.
+
+Re-measured on this tree after wave 13, same commands: 233 namespaced ids in
+`nsh/src/actions/*.ts` (272 across `nsh/src`, tests excluded; both rules count `id: "..."` with the
+`id` key, over every non-test `.ts`/`.tsx`), 32,070 lines of `nsh/src` without its tests, **225 of
+360** menu ids resolve to a registered action
+(a runtime dump of `registeredActions()`, not the static id list), and **151 of 166** bound
+shortcuts answer, 15 dead. The wave-8 section below keeps the numbers it measured on `08c229fb7`;
+these are the current ones. The earlier 208 / 250 and 215 of 360 figures did not reproduce on the
+tree they were written for either: re-counted at `aa30642afc` the same rules give 222, 264 and 220,
+so those pairs were estimates. The registered-action total is 249 at runtime: 233 declared under
+`nsh/src/actions/` and 16 more registered by a panel or a catalog (`find.replaceInPath` and the
+refactor family among them); 18 of the 249 are not named by any menu item.
+
+Re-checked on `1864529092` (the reference checkout as it then sat; it has since moved to
+`a78731973a`), the nsh side on this head: every literal in the table above was re-run. At
+`1864529092` the reference action ids are 2923, source scale 628,249 lines, `src/features/` 64
+entries (60 dirs + 4 files, `phone.ts` added), keymap declared ids 556, `showContextMenu` files 156
+and SVGs 1307; the rest did not move from `21f5ee4f9a`. At `a78731973a` the last two are 158 files
+and 79 entries. The tool-window grep there gives 50 hits: 49 call sites (45 distinct ids plus the
+Flutter loop and the `plugin.*` group) and one doc comment in
+`src/workbench/contributions.ts`, so the count stands at 49. Status item registrations are 23.
+
+Re-checked on `21f5ee4f9a` (the reference head before the latest upstream merge), the nsh side on
+that head: every literal in the table above was re-run. What moved, and what did not reproduce:
+
+- **Tool windows.** The reference has 49 `registerToolWindow(` sites outside tests and comments.
+  47 name one window each and resolve, through their imports, to 45 distinct ids (`gradle` and
+  `sbt` are registered twice); one loops over the four Flutter DevTools ids; one is the
+  `plugin.*` group window. So 49 static ids plus the dynamic `plugin.*`. nsh declares 50: those 49
+  plus `notebook`, which is an editor kind in the reference. The row's "49 registered" stands, and
+  "all with a panel" was verified by importing `panels/index.ts`: `registeredPanels()` matches
+  `toolWindows` with 0 missing.
+- **Window depth.** Re-rated in `docs/audits/panel-depth.md` after wave 7: 3 full, 44 partial,
+  3 shell of 50. The 20/29/1/1 line further down is the wave-8 laxer reading ("primary job
+  doable"), not this one.
+- **Menu ids and actions.** 225 of 360 at runtime, 233 declared in `nsh/src/actions/*.ts`, 272
+  across `nsh/src`, 249 registered in total, 18 of them named by no menu item. The 360 counts the
+  `act("...")` spec items; the six `hinted(...)` Edit menu ids wave 13 registered are outside it, so
+  that pair did not move.
+- **Editor surfaces.** The row now carries the wave-8 re-rate (61 surfaces, 12 full, 18 partial,
+  31 absent). The wave-3 audit's own count of the first 51 is 4/5/42, and the wave-8 re-rate of
+  those same 51 is 8/14/29. The 10/5/36 this doc used to quote matches neither count, so it is
+  gone; the paragraph describing it was rewritten.
+- **Icons.** The reference ships 1297 SVGs in `src/ui/{expui,openidea,brands}` at `e40669431`, and
+  `IconName` there is `BaseName | symbol-${SymbolKind}`: 706 `ICONS` keys plus 28 `SymbolKind`
+  members, so 734 names. The `chrome.md` audit gave 706 + 22 = 728; its 22 does not match the type
+  (`SymbolKind` lists 28), so the table carries 734. At `21f5ee4f9a` the same commands give 1307
+  SVGs and 711 + 28 = 739 names; the row keeps the recorded commit's pair. nsh ships 129 SVG
+  files and 71 registry entries.
+- **Shortcuts.** 151 of 166 bound ids answer, 15 dead, 175 strokes over 166 ids. The "23 dead"
+  left in the wave-4 section was stale and is corrected. The 27% divides the 151 by the 556
+  keymap ids the reference's macOS preset declares at `1864529092`, not by its 393 ids with
+  strokes (422 strokes over them); against that narrower base the figure is 38%, and the row
+  names the wider one.
+- **Context menus.** `git grep -l showContextMenu` gives 153 files at `e40669431`, 156 at
+  `1864529092` and 158 at the checkout's new head `a78731973a`; the row's 153 is the first one's.
+- **Editor kinds and banners.** `registerEditorKind` has 43 call sites at `20484f0c9` and 44 at
+  `21f5ee4f9a`, all distinct ids; the wave-8 row says 41 because two of them
+  (`src/features/debugger/index.ts:119-120`) pass a shared object rather than an inline `kind:`, so
+  they were missed. Banners: 17 editor sites plus 4 workbench sites at `20484f0c9`, of which the
+  audit's 19 is the 17 plus the 2 workbench ones under `src/features/` (the other two live in
+  `src/phone/boot.tsx` and `src/workbench/activate.ts`). nsh has neither registry, so both sides
+  stay at 0.
+- **Themes.** The reference's `src/platform/themes.ts` lists five built-ins (`light`, `dark`,
+  `dark-hc`, `solarized-light`, `solarized-dark`). `nsh/openidea-theme.json` carries three of them
+  (`light`, `dark`, `dark-hc`, the third added by `1a1ec7f7c5`) and no solarized; the scheme action
+  (`nsh/src/actions/shell.ts:188-205`) offers light, dark and Follow System only, so `dark-hc` is
+  generated but not selectable. Two of five reach the screen.
+- **Features.** 62 entries at `e40669431`, 64 at `1864529092` (60 dirs + 4 files). The row carries
+  the wave-8 rating of the 63 it measured at `21f5ee4f9a`, which is 1 full, 38 partial, 24 absent.
+- **Source scale.** `src/{ui,workbench,editor,features}` without tests is 600,196 lines at
+  `e40669431` and 625,589 at `21f5ee4f9a`; the row's ~594k was neither, and it now reads ~600k
+  against nsh's 30,689 (5.1%, 4.9% on the newer reference).
+- **Keymap declared ids.** 553 at `e40669431`, 555 at `21f5ee4f9a`, 556 at `1864529092`. The
+  table row's 393 ids with strokes and 422 strokes are the newest commit's, counted per inline
+  entry; the five entries that share the `jumpToSource` array add 2 strokes each, so the date's
+  totals are 398 ids with strokes and 432 strokes. The earlier commit gives 391 / 420 inline, 396
+  / 430 in all. The wave-8 row keeps its own commit's figures, and the table row divides the 151
+  by the newest declared-id count.
+- **Settings pages.** 27 top-level page modules plus 11 under `pages/editor/` at `e40669431` (38
+  `.tsx` files under `pages/`); 28 plus the same 11, 39 files, at both `21f5ee4f9a` and
+  `1864529092`. The row names both counts because it sits beside rows measured at the newest one.
+- **Tool window panels.** `nsh/src/panels/index.ts` has 50 `addPanel(...)` statements: one per
+  window, the four Flutter DevTools ones built by `devToolsPanel(id)`. Importing the module and
+  reading `registeredPanels()` gives 50 panels for 50 declared windows, 0 missing.
+
+## Two premises my own earlier numbers got wrong
+
+- The reference registers **49** tool windows, not 26. `registerToolWindow` calls span several lines,
+  so a single-line grep undercounts; the audit read the call blocks. At that measurement five had no
+  nsh panel: `graphql` and four Flutter DevTools windows. The 45-panel figure looked complete only
+  because nsh adds `notebook`, which is an editor kind in the reference, not a window. Wave 4 declared
+  those five, so the port now covers all 50 by name.
+- The port had **147 of 2869** reference action ids (~5%) at that measurement, not "267 inert menu
+  items" implying the rest of the app was wired. Menu ids are one narrow slice of the action surface.
+  Wave 7 stands at 176 of 2821, counted above.
+
+## The five worst, as measured before wave 2
+
+Kept as written so the starting point stays on record. Each item is answered further down: the editor
+hooks in waves 2 and 3, context menus in wave 4 and wave 7, header actions in wave 4 and wave 7, the
+settings dialog in wave 4, the status bar registry in wave 4.
+
+1. **The editor cannot be used to write code.** No completion, no signature help, no diagnostics
+   marks, no find in the buffer, no tabs. Root cause is narrow: `nsh/src/editor/EditorArea.tsx:143-156`
+   passes six props and nothing else, while the native editor exposes `presentCompletions`,
+   `presentDefinitionLink`, `decorations`, `diagnostics`, `search`, `foldRanges`, `onHover`,
+   `onContextMenu` (`nsh/.nsh/types/nsh/base.d.ts:4243-4442`). Nobody bound them.
+2. **No context menus anywhere.** The reference calls `showContextMenu` in 153 files (145 times in
+   project-tree, 268 in vcs, 138 in run); nsh has none, and `nsh/base` ships `ContextMenu` unused.
+   This is the single reason most windows are classified "partial" or "shell": the operations are
+   all there in the backend, with no surface to reach them.
+3. **No window header actions.** 32 reference windows declare `headerActions`; nsh has zero, so a
+   window shows data but its own operations are unreachable.
+4. **No settings UI.** 28 pages at `1864529092` against zero; `file.settings` is bound to ⌘, and
+   registered nowhere.
+5. **The status bar is two labels** (`Workbench.tsx:124-131`) against 71 reference status items.
+
+Also, at that measurement: no menu bar at all on the web target (`MenuBar.tsx` uses `nsh/desktop`
+only), and seven windows were shells that list data without their main action: `git`, `pullRequests`,
+`githubIssues`, `nuget`, `unitTests`, `remoteHost`, `compare`. `agents` was the sharpest: 489 LOC
+against 2,188 of reference view code, and `agent_respond` was not wired, so a session that asks
+permission stalled.
+
+## Wave 13
+
+One delegated audit of the seven dead shortcuts the wave-12 round left unexamined, and one fix. The
+seven candidates cannot be wired honestly yet: `code.smartTypeCompletion` needs the reference's
+expected-type inference, which is not ported; `code.insertLiveTemplate` and
+`code.surroundWithLiveTemplate` have no template store and no snippet API in the native editor;
+`code.pasteFromHistory` has no copy event to record history from; `file.openProject` has no picker
+that yields an OS path; `file.projectStructure` needs a roots table the settings dialog does not
+generate; `run.updateApplication` needs a session model the Run panel does not have. They stay
+unregistered and their reasons stay in the modules' own comments.
+
+What did get wired is the Edit menu. `crates/ide-host/src/menu.rs:388-402` names six ids for the
+Windows and Linux menu bar, `edit.undo`, `edit.redo`, `edit.cut`, `edit.copy`, `edit.paste` and
+`edit.selectAll`, with Ctrl hints; the desktop frontend registers them as hidden actions
+(`src/features/app/appActions.ts:169-174`), and nsh registered none of them, so the menu items
+rendered and the click logged `no action registered for edit.undo` and stopped. They now live in
+`nsh/src/actions/editor.ts` and run the native editor's own commands through `EditorRef.run`, which
+is the mechanism `code.moveStatementUp` and its neighbours already use.
+
+Proven on two packaged web bundles against the same `openidea-server --web` and the same project,
+caret at 30:7 after typing a marker: in the base bundle Find Action for Select All and for Undo
+both left the caret at 30:7, so neither did anything; in the new bundle Select All reports `165:1
+(4467 chars, 164 line breaks)`, Undo takes the marker out of the buffer and leaves the caret at
+30:1, and Redo puts it back. The file on disk is unchanged (4461 bytes) throughout. The 360 menu-id
+count is unchanged by this: those six ids are `hinted(...)` items, which that grep does not count,
+so 225 of 360 still resolves. Registered actions go from 243 to 249 and the declared ids under
+`nsh/src/actions/` from 227 to 233.
+
+## Wave 12
+
+A parity round run as five delegated audits (editor surfaces, panel depth, chrome and menus, the
+dead shortcuts, and the PR docs against the tree) with the fixes in eight lanes, one file set
+each. No new surface: the wave is all defects the audits found in code that was already there.
+
+- **Unsaved typing no longer gets lost.** Four server-driven edits ran against the backend buffer
+  while the editor held unsaved keystrokes, then wrote the server's answer over the tab. Show
+  Context Actions and the refactor picker (`nsh/src/actions/editorSurface.ts`), Problems › Quick
+  Fix (`nsh/src/panels/problemsFixes.ts`), and the safe delete and rename flows
+  (`nsh/src/actions/code.ts`) now push the live text with `doc_edit` before they ask the server,
+  the pattern `code.unwrap` already used. The regression tests script the server socket and
+  assert the wire order: `doc_snapshot`, `doc_edit`, `lsp_code_actions`, with `baseVersion` 1 and
+  the typed text inserted (`nsh/src/actions/editorSurface.test.ts`,
+  `nsh/src/panels/problemsFixes.test.ts`); the first fails without the fix.
+- **File › Save All saves every tab** (`nsh/src/platform/actions.ts`): it saved the focused buffer
+  alone. Each dirty tab now goes through its own path, the focused one through the editor and a
+  background one by pushing its stored text first, and one failure does not stop the rest.
+- **The Git window's Delete really deletes** (`nsh/src/panels/git.tsx`, `nsh/src/panels/project.tsx`):
+  the changed-file context menu called `runAction("file.delete")`, an id registered nowhere, so the
+  press did nothing. It now runs the project tree's own confirm-and-delete flow, shared as
+  `deletePath`, and reloads the status.
+- **Request ids come from the one allocator** (`nsh/src/panels/git.tsx`, `nsh/src/panels/commit.tsx`):
+  both panels counted from 1 again, and the server cancels whatever holds the id it is given, so a
+  commit could cancel another panel's first request. `nextRequestId()` now backs both.
+- **The branch shown is the project's branch** (`nsh/App.tsx`): the title bar and status bar always
+  read `main`, because the signal behind them was never set. It now comes from `vcs_branch_info`,
+  stays fresh on `vcsChanged` and on a project switch, and a project with no git shows no branch.
+- **The encoding and line-ending status items can render** (`nsh/src/editor/tabs.ts`,
+  `nsh/src/editor/EditorArea.tsx`, `nsh/src/workbench/statusBar.ts`): both read signals nothing ever
+  filled, and the line-ending item's `editor.toggleLineEnding` action is registered nowhere, so a
+  press did nothing. The open document now carries `encoding` and `lineEnding` from `doc_open` and
+  the `docEncoding` event, shown as `LF` / `CRLF` / `CR` as the reference labels them, and the dead
+  action is gone: the item is plain text with a hint, like the indent item beside it.
+- **The position widget reports the real selection** (`nsh/src/editor/EditorArea.tsx`,
+  `nsh/src/editor/selectionSize.ts`): a selection across lines read `(1 selected)`. It now counts
+  the selected characters and the line breaks in them, worded as the reference's caret status does.
+  A review of the round caught the first cut reporting a negative count for a same-line selection
+  dragged right (the two ends were ordered by line only), so that case is pinned in
+  `nsh/src/editor/selectionSize.test.ts` both ways.
+- **Smaller defects, each with its own line:** View Breakpoints started a debug session instead of
+  showing the breakpoint list (`nsh/src/actions/debugExtra.ts`); Reverse Lines computed an end
+  column of -1 on a newline-terminated file (`nsh/src/actions/tasks.ts`); Collapse Block did
+  nothing on unfolded code because `folds()` lists only folded ranges
+  (`nsh/src/actions/tasks.ts`); the find bar's toggles were on `onMouseUp`, so the keyboard could
+  not reach them (`nsh/src/editor/findBar.tsx`); endpoints replay and clearHistory swallowed a
+  failure (`nsh/src/panels/endpoints.tsx`); a terminal kill dropped its error
+  (`nsh/src/panels/terminal.tsx`); Pull Requests › Checkout asked for the number it had selected
+  (`nsh/src/panels/pullRequests.tsx`, `nsh/src/actions/shell.ts`); and `unboundShortcuts`'s comment
+  claimed a start-up call that does not exist (`nsh/src/platform/keymap.ts`).
+- **The docs were checked against the tree** by a fifth audit, and five figures did not reproduce:
+  `commands.snap` holds 1281 commands (1062 host, 219 desktop), the branch is 42,139 insertions,
+  `nsh test` covers 56 files, and the reference's 2923 action ids count only when the empty
+  `id: ""` match is left out. Those are corrected, and 29 em dashes in the lines this branch adds
+  to `docs/` were replaced.
+
+## Wave 11
+
+Two more dead shortcuts now answer, each proven in the packaged web build served by a real
+`openidea-server --web` against the same scratch project.
+
+- **Refactor › Safe Delete** (`nsh/src/editor/safeDelete.ts`, `refactor.safeDelete`, ⌘⌦): the
+  reference's flow over the wires this shell already drove: `doc_outline` names the declaration at
+  the caret, an `AlertDialog` asks `Delete '<name>'?`, `lsp_references` says whether usages remain
+  (empty: delete; not empty: the reference's Usages Detected dialog with View Usages / Delete
+  Anyway / Cancel), then the deletion takes whole lines, the doc comments and annotations attached
+  above, and the trailing blank line, as one edit, synced through `doc_edit`. The pure part
+  (`deletionRange`, `outlineItemAt`, `usagesOutside`) is ported from the reference over a plain
+  string with UTF-16 offsets, and its comment tokens come from the `languages` answer (`//` and
+  `/* */` when unknown). `lsp_references` asks with `includeDeclaration: false`, as the
+  reference's own `findUsages` does, so a server that reports the declaration's name range does not
+  count it as a usage that blocks the delete; View Usages hands its computed list to the Find
+  Usages panel (`showUsages` in `nsh/src/panels/usages.tsx`, kept while that same file stays
+  focused, `keepsHandedUsages` in `usagesView.ts`) instead of revealing a panel that would search
+  the caret again and drop the list. Proven live: the caret on `fn add` in a two-function Rust file
+  asked `Delete 'add'?`, and confirming removed the function and left `Deleted 'add'` in the
+  balloon, the file on disk holding the `main` function alone; Safe Delete on `format_price` in
+  `fixtures/rust-app` reported `'format_price' has 5 usages in 2 files`, and View Usages listed
+  that same five in `lib.rs` (3) and `main.rs` (2).
+- **A dialog defect fixed** (`nsh/src/editor/promptText.ts`): nsh hands the focus back to the editor
+  when its `AlertDialog` closes, so the Enter that confirmed an alert with a text field reached the
+  buffer as a newline at the old caret and shifted every offset below it. `promptText` blurs the
+  editor around the alert; every one of the eight input-dialog helpers (Rename, Put Label, Go to
+  Line:Column, the ten prompts in `shell.ts` from New Scratch File through Checkout Pull Request,
+  debug's Evaluate Expression, the project tree's New File / New Folder / Rename / Copy / Save As,
+  the commit view's New Branch / New Tag / Edit Commit Message, Rename Bookmark, and Export to Text
+  File) goes through it, and it only blurs and refocuses when the editor actually had the focus
+  (`editorHasFocus`), so a prompt opened from a panel does not steal it. Proven live:
+  Go to Line:Column to `111` confirmed with Enter left `fixtures/rust-app/src/lib.rs` byte-identical
+  (4461 bytes, no leading newline, which the same flow added before), and typing after the alert
+  still lands in the buffer at the caret.
+- **Code › Surround With** (`nsh/src/editor/surround.ts`, `code.surroundWith`, ⌥⌘T): the
+  reference's surrounder tables ported whole (all 27 bodies, every language key the reference
+  answers: java, kotlin, python, go, zig, rust, the JS/TS family and the shared C-family set) with
+  the live-template expander subset they need: `$SELECTION$` dedented by the first line's indent
+  and re-indented by the body's own tabs, `$END$` removed and turned into the caret position, each
+  declared variable taking its default with a quoted placeholder unquoted. The action reads the
+  selection, gates statement and expression entries the way the reference's `surroundersFor` does,
+  opens the picker when several apply, applies as one edit and syncs through `doc_edit`. Proven
+  live: `work();` selected in a Rust file, ⌥⌘T listed `if`, `if / else`, `if let`, `while`, `loop`,
+  `for`, `{ }`, `unsafe { }` and the spaced region, and picking `while` wrote `while  {\n\twork();\n}`
+  to disk with the caret at 3:2.
+- **A keymap defect fixed** (`nsh/src/platform/keymap.ts`): `refactor.safeDelete` is bound to
+  ⌘⌦, a delete key the focused text field owns, so it never fired from the editor until the
+  binding passed `when: "always"`; `keymap.test.ts` now pins it with the other chords that ask for
+  the key back.
+- **Code › Move Statement Up / Down** (`nsh/src/actions/tasks.ts`, ⌘⇧↑ / ⌘⇧↓): those two chords had
+  the same defect the wave-10 note recorded as a control (`nsh/src/platform/keymap.ts`): arrows move
+  the caret, so the focused editor kept ⌘⇧↑ and the binding never fired, while the same actions ran
+  from Find Action. Both bindings now pass `when: "always"` and `keymap.test.ts` pins them in
+  `needAlways`. Proven live: the caret on `lib.rs` line 30 moved `30:1 -> 29:1` for ⌘⇧↑ and
+  `30:1 -> 31:1` for ⌘⇧↓ and the saved file differed (the closing brace at line 29 moved to 30, the
+  blank line at 30 to 31), where both chords had left the caret and the file untouched before.
+- **The rest of that class, fixed with it** (`nsh/src/platform/keymap.ts`, all in `needAlways`):
+  `navigate.nextMethod` (⌃⇧↓), `navigate.previousMethod` (⌃⇧↑), `navigate.relatedSymbol` (⌃⌘↑),
+  `navigate.back` / `navigate.forward` (⌘[ / ⌘], ⌥⌘← / ⌥⌘→), `editor.nextTab` / `editor.prevTab`
+  (⌃→ / ⌃←) and the four `toolwindow.resize*` (⌃⌥arrows). Measured on two bundles served by the same
+  `openidea-server --web` against the same scratch project, one built from the commit before the
+  fix and one after: on the old bundle ⌘[ and ⌥⌘← changed nothing at 30:1, ⌃→ moved the caret
+  inside the buffer (`30:1 -> 31:8`, the editor's own word move) instead of switching tabs, and
+  Next Method from 30:1 and Previous Method from 40:1 both left the caret where it was while Find
+  Action runs them (`Next Method` to 31:1, `Previous Method` to 27:1); on the new bundle ⌘[ and
+  ⌥⌘← took the caret `30:1 -> 1:1`, ⌃→ / ⌃← switched the two open tabs, Next Method moved
+  `30:1 -> 31:1`, Previous Method `30:1 -> 27:1`, and Related Symbol and the resize chords changed
+  the layout (with the Project window showing, Stretch to Left widened it to `1160px` from
+  `1136px`, where the old bundle stayed at `1136px`; Stretch to Top and Stretch to Bottom apply to
+  the terminal, the bottom-anchored window). Back and Forward round trip on the new bundle: Go to
+  Line `30` left the caret at 30:1, ⌘[ took it to 1:1 and ⌘] put it back at 30:1, where on the old
+  bundle ⌘[ stayed at 30:1 and ⌘] moved the caret to 30:5 by indenting. `navigate.back` and
+  `navigate.forward` also need `overFocused`, because nsh's editor binds ⌘[ and ⌘] itself: before
+  the fix ⌘] indented the line to `30:5` and changed the file, after it the chord reaches the
+  binding and the file is untouched. ⌥⌘← / ⌥⌘→ answer with `always` alone, measured separately
+  before `overFocused` was added. The same class, one key over: `navigate.lastEditLocation`
+  (⌘⇧⌫) is bound by the editor as a delete, so from editor focus it removed the blank line above
+  the caret and moved to 99:43 instead of walking the edit history; with `always` and `overFocused`
+  it reaches the binding, proven by typing a character at 30:1, moving to line 100 and pressing
+  ⌘⇧⌫, which lands back at 30:1 where the old bundle went to 99:43. `code.deleteLine` (⌘⌫) was
+  measured in the same pass and removed the same line on both bundles, so it was left as it was.
+- **`toolwindow.hideActive` (`⇧Esc`), the same class one key over** (`nsh/src/platform/keymap.ts`):
+  Escape blurs the focused text field, so with the Project window showing and the editor focused the
+  chord fired only on the second press (the first moved the focus `TEXTAREA` to `BODY` and left the
+  tree at `300x896`, the second hid it). With `when: "always"` the first press hides the window and
+  the focus stays in the editor, where `overFocused` alone was measured and changed nothing.
+  Measured on two bundles served by the same `openidea-server --web` against the same project, one
+  built from the commit before the fix and one after; the file stayed at 4461 bytes and typing
+  afterwards still landed in the buffer. With nothing showing the chord now reports `No tool window
+  is showing` instead of nothing, and inside the Go to Line input it hides the window behind the
+  dialog, which is the trade-off the other `always` bindings already carry.
+- **The alt+arrow pair, the same class with the editor's own line moves in the way**
+  (`nsh/src/platform/keymap.ts`): the editor binds `alt+Up` / `alt+Down` as Move Line Up / Down,
+  so `code.extendSelection` (⌥↑), `code.shrinkSelection` (⌥↓), `code.moveLineUp` (⌥⇧↑) and
+  `code.moveLineDown` (⌥⇧↓) never reached their own actions from editor focus. On the old bundle,
+  with the caret at 30:1: ⌥↑ ran the editor's line move (`30:1 -> 29:1`, line 29 `    }` replaced by
+  an empty line), ⌥↓ ran the other one (`30:1 -> 31:1`, the empty line 30 filled with
+  `pub fn total_value`), and ⌥⇧↑ and ⌥⇧↓ both inserted a stray blank line at line 31 (165 lines became 166) with the caret left at 30:1 and 31:1. Their Find Action entries do something else: Extend
+  Selection `30:1 -> 31:1`, Shrink Selection stays at `30:1`, Move Line Up `30:1 -> 29:1` moving the
+  line rather than blanking it, Move Line Down `30:1 -> 31:1`. With `always` and `overFocused` the
+  four chords match those: ⌥↑ `30:1 -> 31:1`, ⌥↓ `30:1 -> 30:1`, file untouched by both, ⌥⇧↑
+  `30:1 -> 29:1` and ⌥⇧↓ `30:1 -> 31:1`, each moving its line with the file staying at 165 lines.
+  `always` alone was measured and the four chords behaved exactly as on the old bundle, so the key
+  the editor takes back needs `overFocused` as well as `always`. Trade-off, measured on the same
+  bundles with the Find Action field focused and `move line` typed: on the old bundle ⌥↑ moved the
+  field's caret to 0 and ⌥⇧↑ did the same, on the new bundle the chords reach their actions instead
+  and the field keeps its caret, the file unchanged either way.
+- What is left dead is 15 of 166. The scout that chose these two re-checked the other 15 against
+  this tree and found no honest path for them: no split-pane model in the shell
+  (`editor.splitRight` / `nextSplitter` / `prevSplitter`), no grouped-window concept
+  (`window.*`), no column mode in the native editor (`editor.toggleColumnSelection`), no clipboard
+  history (`code.pasteFromHistory`), no completion kind (`code.smartTypeCompletion`), no
+  live-template store (`code.insertLiveTemplate`, `code.surroundWithLiveTemplate`), the folder
+  picker's capability ungranted and it never yields the folder's own path (`file.openProject`), no
+  structured settings editor (`file.projectStructure`), and no build-output tracking for the
+  JVM-class redefinition command that exists on the wire (`run.updateApplication`).
+
+## Wave 10
+
+Three more places the reference has and the port did not, each proven in the packaged web build
+served by a real `openidea-server --web` against a scratch project with an `.editorconfig`.
+
+- **Code › Move Element Left / Right** (`nsh/src/editor/moveElement.ts`, `code.moveElementLeft` /
+  `code.moveElementRight`): the reference's `cm/moveElement.ts` ported to a pure string module:
+  `elementSwap` finds the innermost comma-separated list with more than one element around the
+  caret (walking outward up to 16 levels), swaps the element with its neighbour and returns the new
+  caret offset inside the moved element. Bracket matching tracks quotes and line/block comments
+  instead of CodeMirror's tree, which is the one honest difference and is stated in the header. The
+  action reads the caret, applies both edits as one, sets the caret and syncs the buffer through
+  `doc_edit`. Proven live: `f(alpha, beta)` with the caret in `alpha` became `f(beta, alpha)` and
+  back, caret landing inside the moved element both ways.
+- **View › Recent Changes** (`nsh/src/platform/recentChanges.ts`, `localHistory.recentChanges`):
+  the reference's Local History listing over `history_list_dir` on the project root, newest first,
+  consecutive revisions of one file with the same label collapsed, capped at 40. A pick restores
+  that snapshot through `history_restore`; a label entry has no blob behind it
+  (`HistoryKind::Label => e.id.is_empty()` in `ide-workspace`, and `history_restore` rejects a
+  non-hash id), so a label row only says so instead of calling the command. Proven live: after one
+  saved edit the picker listed `src/main.rs (Saved)` and `src/main.rs (Original)`, and picking the
+  older one put `fn main() {` back on disk with `Restored src/main.rs` in the balloon.
+- **Status bar: indentation and the read-only attribute** (`nsh/src/workbench/statusBar.ts`,
+  `nsh/src/editor/tabs.ts`, `nsh/src/editor/EditorArea.tsx`): `editor.indent` (right, 50) and
+  `editor.readOnly` (right, 55), the reference's own alignments and priorities. The indent label is
+  the backend's `editorconfig` pair mapped to the reference's wording (`4 spaces`, `Tab (2)`) and
+  shown only when the wire carries one; no default is invented. The read-only item says
+  `Read-only` when the open document is, and nothing otherwise. Neither has an action: this shell
+  has no indent-change command and the reference's lock widget toggles a writable bit through
+  `file.toggleReadOnly`, which stays out of scope here (its header entry says why). Proven live: a
+  file with `indent_size = 4` in its `.editorconfig` showed `4 spaces` in the bar, and the same file
+  `chmod 444` showed `Read-only`.
+- **Status item hints are tooltips now** (`nsh/src/workbench/Workbench.tsx`): the `StatusItem` type
+  had a `hint` field with nothing reading it, so the two new items would have shipped without their
+  reference tooltips. `StatusEntry` renders it as the bar's tooltip and keeps it as the accessible
+  name of a pressable item.
+- **A buffer-sync defect fixed** (`nsh/src/actions/code.ts`): both `doc_edit` write-backs read
+  `openDocument()` after an await and wrote the result into whatever document was focused by then,
+  so a tab switch while the server was busy could paste the old text into the new tab's model.
+  Only the document the edit belongs to takes the new text now.
+- **A keymap defect fixed** (`nsh/src/platform/keymap.ts`): `code.moveElementLeft/Right` and
+  `localHistory.recentChanges` never fired while the editor had the focus, because arrows move the
+  caret (which the text field owns) and `Alt+Shift+C` types a character on macOS. The three
+  bindings now pass `when: "always"`, as the file's own rule says editor chords must, and
+  `keymap.test.ts` pins them. Control: the pre-existing `code.moveStatementUp` (`mod+shift+up`),
+  which also lacked the flag and did nothing from editor focus, was left as it was in this wave and
+  fixed in wave 11.
+- Wave 10 takes the dead-shortcut set from 20 of 166 to 17: `code.moveElementLeft`,
+  `code.moveElementRight` and `localHistory.recentChanges` now answer. The 17 that remain, listed in
+  `nsh/src/platform/keymap.test.ts`: `code.insertLiveTemplate`, `code.pasteFromHistory`,
+  `code.smartTypeCompletion`, `code.surroundWith`, `code.surroundWithLiveTemplate`,
+  `editor.nextSplitter`, `editor.prevSplitter`, `editor.splitRight`, `editor.toggleColumnSelection`,
+  `file.openProject`, `file.projectStructure`, `refactor.safeDelete`, `run.updateApplication`,
+  `window.next`, `window.nextTab`, `window.previous`, `window.previousTab`.
+
+## Wave 9
+
+Three shortcuts that the keymap named but nothing answered now wire to real work, and a fourth
+action was fixed at its root. Each was proven in the packaged web build served by a real
+`openidea-server --web` against `fixtures/rust-app`, driven by Playwright.
+
+- **Code › Unwrap/Remove** (`nsh/src/editor/unwrap.ts`, `code.unwrap`): the reference's
+  `unwrapOptions` ported over the syntax-tree chain (`syntax_node_at`), so the `if` / loop / `try`
+  around the caret is replaced by its own body, an `else` / `catch` branch keeping that branch. One
+  candidate applies at once, several go through the picker. Proven live: the caret inside a nested
+  `if` listed `Unwrap 'if'` and `Unwrap 'for'`, and picking the first rewrote the buffer with the
+  caret left at 5:9; the edit went through `doc_edit` so Save keeps it.
+- **Find › Replace in Path** (`nsh/src/panels/find.tsx`, `nsh/src/panels/replaceSummary.ts`): a
+  Replace toggle, a replacement field, Preserve Case and Replace All over `replace_in_files` with
+  `targets: []` and `allInScope: true`, then the search re-runs so the list shows what disk holds.
+  Proven live on the fixture: `inner` replaced by `outer` reported `Replaced 1 match in 1 file`, and
+  the file on disk held `let outer = i;` (restored afterwards).
+- **Navigate › Custom Folding Regions** (`nsh/src/editor/customRegion.ts`): the reference's
+  `cm/regions.ts` marker parser ported verbatim and its region listing ported to plain text, so
+  `//region Name` blocks in the open buffer become a picker with the name and its line; picking one
+  puts the caret on the marker line. The reference adds the first non-space column and shows the
+  name at the caret; here the caret lands on the line and the name is a notification. Proven live: a
+  probe file's two regions listed as `Alpha :1` and `Beta :11`, and picking Beta moved the caret to
+  11:1.
+- **A re-root defect fixed** (`nsh/src/platform/session.ts`, `nsh/src/panels/project.tsx`):
+  `file.openRecentProject` called `open_project` and left the window on the old project, because the
+  root was only ever set at boot. The new `session` module owns the switch: it closes the tabs
+  (guarded: a cancelled save leaves the project as it was), sends `open_project`, then moves the
+  root signal. The tree clears its cached listings on a root change, and its row component now reads
+  its row where it is used: nsh's `List` recycles cells, so a row destructured at render time kept
+  the previous project's file names. Proven live: header `rust-app` → `go-app`, the tree showing
+  `go.mod`, `cmd`, `internal`, and the open tab closed.
+- **A keymap defect fixed** (`nsh/src/platform/keymap.ts`): nsh hands the focused text field the keys
+  that type, move the caret or delete, and the native editor also binds `mod+l` itself (select
+  line), so `code.unwrap`, `navigate.findAction` and `navigate.gotoLine` never fired from the editor,
+  which is where all three are used. The bindings now pass `when: "always"`, and Go to Line passes
+  `overFocused: true` as well. Proven live from editor focus: the palette opens, Go to Line opens
+  its dialog and jumps to 4:9, Unwrap opens its picker. `keymap.test.ts` pins the three options.
+- Deliberate refusals kept and re-measured: `code.smartTypeCompletion` stays dead (the expected-type
+  filter is 287 lines plus completion resolve and an inheritance graph), `editor.toggleColumnSelection`
+  stays dead (the native editor has no column mode), `file.openProject` stays dead (no folder picker
+  returning an absolute path).
+
+## Wave 7
+
+Five panels gained operations their reference window has, each on real wire commands and each proven
+live on a served `openidea-server --web` against `fixtures/rust-app` (websocket frames watched,
+screenshots in the lane's scratch directory). `git` was the one rated a shell in
+`docs/audits/panel-depth.md`.
+
+- **Git** (`nsh/src/panels/git.tsx`, `gitModel.ts`): a commit row opens its details (`vcs_log_details`
+  for the message and containing branches, `vcs_commit_files` for the changed files) with a back
+  button, the reference's commit context menu (Copy Revision Number, Copy Commit Message, Create
+  Patch, Cherry-Pick, a Checkout submenu of containing branches plus `Revision '<id>'`, Reset to
+  Here, Revert, Undo Commit, Edit Message, New Branch, New Tag) and branch switching through a
+  filterable picker on `vcs_branches` + `vcs_checkout`. Proven live: details open with a real file
+  row, the menu shows all 12 labels, the picker lists branches, no accidental checkout.
+- **Terminal** (`terminal.tsx`, `terminalSessions.ts`): a tab strip of PTY sessions, one emulator per
+  session hidden rather than destroyed, `+` for a new one, a close per tab that kills its PTY, the
+  empty state when the last one closes, re-attach on remount through `term_list` + `term_attach` with
+  `reconcilePlan` binding panes to the tabs that already list them (a tool window switch no longer
+  duplicates a tab), and `terminalExited` dropping a tab whose shell exited.
+- **Problems** (`problems.tsx`, `problemsFilters.ts`, `problemsFixes.ts`): a quick fix per row from
+  the server's own code actions at the problem's own position, whichever file it is in
+  (`doc_open` when no tab holds it, `lsp_code_actions`, `lsp_apply_code_action`, `doc_snapshot` to
+  re-read the buffer, `doc_close` after), severity toggles and a text filter with Clear, and the
+  reference's copy gestures. Proven live: a missing import's fix applied, the file changed on disk
+  and the diagnostic left the panel.
+- **Structure and Usages** (`structure.tsx`, `structureView.ts`, `usages.tsx`, `usagesView.ts`): the
+  Structure window gains the reference's View Options menu anchored at its button (source order,
+  alphabetical, by kind, by visibility, Show Fields, Show Non-Public) and a type-to-filter field; the
+  Usages window gains Rerun (cancelling the stale request), the three toggles that map onto the real
+  `lsp_references` flags and Export to a text file in the scratches directory. Proven live: every
+  flag combination read off the websocket, the menu anchored at the Sort button, the export file
+  written.
+- **A wire bug fixed** (`nsh/src/actions/editorSurface.ts`, `problemsFixes.ts`): `lsp_code_actions`
+  takes `only: Vec<String>`, and a `null` argument fails deserialisation (`argument only: expected a
+  sequence`), so the callers send `[]` for every kind. `code.showIntentions` had shipped broken.
+- Refused in the modules' headers with reasons: Analyze Stack Trace and the inspection entries (no
+  menu-group commands on the wire), the Problems grouping switches, terminal split and in-terminal
+  find (no pane-splitting or search primitive), occurrence highlighting and a Usages preview pane.
+  The Usages option labels and "Copy Problem with Location" are this port's own words, not copied
+  reference strings, and say so where they are defined.
+
+## Wave 6
+
+- **Inlay hints** (`nsh/src/editor/inlayHints.ts`) as empty-range `EditorDecoration` labels: nsh's
+  editor has no hint prop, and its decoration `label` is documented for exactly this ("parameter
+  hints"). Proven live: `lsp_inlay_hints` is sent for the whole document and the hint text `: &Sku`,
+  which appears in no source line, is rendered. rust-analyzer answers type hints for this fixture
+  and no parameter-name hints, so the `sku:` case stays unshown.
+- **Code lens** as `EditorBlock` rows (`nsh/src/editor/codeLens.tsx`), press running the lens
+  command through `lsp_execute_command`. The command is proven sent; rust-analyzer returns no lenses
+  for this fixture, so no row could be captured live and its layout and press are unit-tested only.
+- **Document links** (`nsh/src/editor/documentLinks.ts`), with a Mod+press fallback to a link when no
+  definition answers. Command proven sent; the fixture has no link-bearing file, so the follow is
+  unit-tested only.
+- Decorations compose: diagnostics keep their own prop, hints go in `decorations`, lens in `blocks`,
+  so neither overwrites the other.
+
+- **Side-by-side diff** in the Compare window: clicking a changed file opens two panes of that file,
+  the revision's text from `vcs_file_at` against the working tree from `fs_read_text`, laid out by
+  `vcs_diff_hunks`. Proven live for an added line (`+1 -0`, the new comment highlighted on the right)
+  and a modified line (both panes filled, modify ink). The row layout has seven unit tests, one of
+  which caught a real bug of mine: trailing common rows were counted as additions because the walk
+  had no left cursor past the last hunk.
+- One trap worth recording: the changed-file list is relative to the **git repository**, while every
+  document command resolves against the **project**. When the repository sits inside the project
+  (`fixtures/rust-app` in this worktree) the two disagree and `doc_open`/`fs_read_text` answer
+  `os error 2`. The index is the authority: `find_files` returns the absolute path the document API
+  accepts, and both the diff and the read go through it.
+
+## Wave 5
+
+- **Inline (ghost) completion** is bound: the editor's `onInlineCompletionRequest` answers through
+  `lsp_inline_completion` and `presentInlineCompletion`, proven on the wire (`pos` correct,
+  `automatic: true`, `doc` 1). The answer is empty on this fixture because rust-analyzer's stable
+  build does not advertise `inlineCompletionProvider`, which `crates/ide-lsp/src/lib.rs:2697`
+  filters on. The port owes the wire; the suggestion is the server's.
+- **Rename proven end to end** from the keyboard alone: Shift+F6 on `Item::total_value` in
+  `fixtures/rust-app/src/lib.rs` opens the prompt preselected with the current name, and typing the
+  new one renames the declaration and its call site in `Inventory::total_value`, leaving the
+  same-named `Inventory` method and the test name alone. The fixture is restored byte-identical.
+  Two mistakes of my own during the proof, both worth recording: `lsp_prepare_rename` refuses with
+  "No references found at position" when the caret sits on the `fn` keyword rather than inside the
+  name, and Control+A on macOS moves to line start, so it appends instead of replacing.
+- **Call hierarchy** answers: the Hierarchy window queries `lsp_call_hierarchy` and navigates a row
+  to its file and line. Proven live: ctrl+alt+h lists four real callers of `Inventory::add`, and the
+  Callees direction shows the root alone. Type hierarchy asks `lsp_type_hierarchy`; rust-analyzer
+  refuses it, and the window says so rather than showing an empty tree.
+- **Signature help** (`code.parameterInfo`) shows the server's signature at the caret with the
+  active parameter emphasised.
+- **Agent permission prompts**: `agent_respond` was never called, so a session asking permission
+  stalled forever. The panel now pins the request above the composer and answers with the
+  backend's own option ids (`null` cancels); the transcript renders through `TextView`'s markdown
+  instead of plain text.
+- **Find bar Escape** was broken: a `keymap.bind` did not reach it while the editor held the focus,
+  so the bar stayed open. It is an `Overlay` anchored to the editor now, which takes Escape
+  natively; proven closed after Escape.
+- The backend exposes far more than the port calls: `lsp_rename`, `lsp_prepare_rename`,
+  `lsp_signature_help`, `lsp_call_hierarchy`, `lsp_type_hierarchy`, `lsp_inlay_hints`,
+  `lsp_code_lens` and the refactor family were all unbound. That is the wave-5 work.
+
+## Closed in wave 4
+
+- **Editor tabs** (`nsh/src/editor/tabs.ts`, `EditorArea.tsx`): documents are a list with a focused
+  index, the strip shows one tab per file with its icon and close button, and the reference's tab
+  actions (`editor.nextTab`, `editor.prevTab`, `editor.closeTab` and the close family) run through
+  `nsh/src/actions/editorTabs.ts`. Proven live: three files open as three tabs.
+- **In-buffer find and replace** (`nsh/src/editor/findBar.tsx`) on the native editor's `search` and
+  `onSearchChange`: ⌘F floats the bar over the buffer's top-right without moving the text, the
+  readout counts matches (`1 of 31` on `lib.rs`), ⌘R adds the replace row, and the matching,
+  highlighting and wrapping are the editor's own.
+- **Quick documentation and context actions** (`nsh/src/actions/editorSurface.ts`): F1 shows
+  rust-analyzer's markdown for the symbol at the caret (proven: `InventoryError` with its variants
+  and `no Drop`), the intentions picker lists and applies the server's own code actions.
+- **Editor zoom** (`nsh/src/editor/zoom.ts`): the reference's ⌃⌥= / ⌃⌥- / reset keys move the
+  buffer's font size through a fixed table; proven by pixel diff against a no-op control.
+- **Panel context menus** on 8 panels, the project tree first: New File, New Folder, Rename,
+  Delete, Copy Path, Copy File Name, Reload from Disk, Open in Terminal, each on a working command.
+- **Tool windows complete by name**: `graphql` and the four Flutter DevTools windows are declared,
+  registered and drawn (count 50 against the reference's 49 registrations).
+- **Settings depth**: search, per-node sections and a per-leaf reset.
+
+## Fixed in wave 4 (bugs, not gaps)
+
+- `App.tsx` never registered `shell.ts`, `tasks.ts`, `editor.ts`: 94 ids dispatched only from tests,
+  so the window logged `no action registered` for all of them.
+- 90 of 166 bound shortcuts answered nothing. `⌘1`…`⌘0`, `Alt+F12`, `⌘F`, `⌘R`, `⌘B`, `⌥⌘B`,
+  `⌘U` now work; each tool window key was proven live to reveal its panel. 88 remained dead after
+  that wave and 15 are dead now, listed explicitly in `nsh/src/platform/keymap.test.ts` so the set
+  can only shrink.
+- `dark-hc` is generated now (`gen-theme.mjs`), 275 tokens differing from `dark`.
+- Coverage claims in `docs/parity.md` were wrong and are corrected there with the reason.
+
+## Closed in waves 2 and 3
+
+Editor surfaces the audit rated absent or partial and which now answer, counted from
+`docs/audits/editor-surfaces.md`: #17 diagnostic squiggles, #18 hover tooltip, #19 completion
+popup, #22 intentions menu, #28 find/replace widget and #32 quick documentation are full, each
+proven live against rust-analyzer; #2 editor tabs and #40 font zoom are partial (no tab reorder or
+tab context menu; zoom has no wheel gesture and no size indicator). The audit file's own count of
+the 51 wave-3 surfaces is 4 full, 5 partial, 42 absent; the wave-8 re-rate of the same 51 gives 8
+full, 14 partial, 29 absent, and 12/18/31 over the 61 surfaces it lists. The 10/5/36 this sentence
+used to carry matches neither, so it is dropped.
+
+- **Editor hooks bound** (`nsh/src/editor/lsp.ts`): `diagnostics`, `onHover` / `onHoverEnd`,
+  `onCompletionRequest` + `presentCompletions`, `onDefinitionRequest` + `presentDefinitionLink`.
+  Proven live against rust-analyzer on `fixtures/rust-app`: a hover popup carrying rust-analyzer's
+  own `no Drop` note, a completion list of the 8 real `Inventory` methods, an unused-import
+  squiggle from the server's diagnostics.
+- **Context menu primitive** (`nsh/src/ui/contextMenu.tsx`), `Overlay` anchored to the press point,
+  `MenuItem` / `Submenu` rows, one level. Proven live on the tool window stripe.
+- **Window header actions** on 7 windows (`git`, `pullRequests`, `githubIssues`, `nuget`,
+  `unitTests`, `remoteHost`, `compare`) plus the ⋮ menu that reuses the stripe's four ids.
+- **List picker** (`nsh/src/ui/pickOne.tsx`) rebuilt as an `Overlay` with a filter field, arrow
+  keys, Enter to pick and a single-key server search mode; Go to File / Class / Symbol now open one
+  overlay and narrow as you type, proven by opening `lib.rs` from the keyboard alone.
+- **Settings dialog** (`nsh/src/ui/settingsDialog.tsx`), schema-driven from `settings_get`, writing
+  leaves through `settings_set` (proved: `tabSize` 4 to 6 and back).
+- **Status bar** registry (id, align, priority, text, action, icon) with the caret bound to the
+  editor's selection, and the branch / info widgets carrying the reference's icons.
+- **Icons** 46 to 123, `fileIconFor` for 57 file types, drawn in the project tree, window headers
+  and the status bar.
+
+## Wave 8 parity check: measured answer
+
+Re-measured on `08c229fb7` against reference `20484f0c9` with five independent read-only audits
+(full reports under `$JCODE_SCRATCH_DIR/parity/w8/`: `panel-depth.md`, `editor-surfaces.md`,
+`actions-menus-shortcuts.md`, `features-views.md`, `chrome.md`). The answer to "is it all
+migrated" is **no**, and it cannot be. (The 46.2k LOC this line used to give for `nsh/src` does not
+reproduce: at `08c229fb7` the tree holds 28.6k lines of `nsh/src` including tests, and the current
+tree has 32,070 lines without them.)
+The menu-ids, action-ids and keymap rows carry the later re-measure (225 of 360, 233 ids, 151 of
+166 answering); the other rows are the `08c229fb7` figures.
+
+| Axis                                            | Reference                                   | nsh                                                     | Coverage                                    |
+| ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- | ------------------------------------------- |
+| Tool windows by id                              | 50 static ids + dynamic `plugin.*`          | 50 declared, 50 `addPanel` calls                        | **100% of the static ids**                  |
+| Window depth (rubric: "primary job doable")     | 50 windows                                  | 20 full, 29 partial, 1 shell, 1 missing (`plugin.*`)    | **39% full**                                |
+| Window depth (wave 7 rubric: "every operation") | 50 windows                                  | 3 full, 44 partial, 3 shell                             | **6% full**                                 |
+| Editor surfaces                                 | 61 (51 wave-3 list + 10 found now)          | 12 full, 18 partial, 31 absent                          | **20% full**                                |
+| Features (`src/features/` entries)              | 63 (60 dirs + 3 files)                      | 1 full, 38 partial, 24 absent                           | **1.6% full**                               |
+| Menu items                                      | 360 distinct action ids                     | 225 resolve at runtime                                  | **62.5%**                                   |
+| Reference action ids                            | 2854 namespaced ids                         | 233 declared                                            | **8.2%**                                    |
+| Keymap ids                                      | 553 declared, 391 with strokes, 420 strokes | 166 ids, 175 strokes; 151 answer, 15 dead               | **26% of the reference's bound ids answer** |
+| Status bar items                                | 23                                          | 7                                                       | **30%**                                     |
+| Settings pages                                  | 126 static pages                            | 109 keys reachable in one flat schema dialog, 17 absent | **86% of keys, 0 structured editors**       |
+| UI primitives                                   | 43 components                               | 18 used, 12 more in `nsh/base` unused, 14 no equivalent | **42% used**                                |
+| Editor kinds / banners                          | 43 kinds, 19 banners                        | 0, 0                                                    | **0%**                                      |
+| Icons                                           | 1305 SVGs                                   | 129                                                     | **9.9%**                                    |
+| Themes                                          | 5 built-ins + plugin themes                 | 3 generated, light/dark only at runtime                 | **2 of 5**                                  |
+| Dialogs asked by chrome                         | 17                                          | 8 in reduced form                                       | **47%**                                     |
+
+Two caveats worth keeping honest. The 39% window figure and the wave 7 6% figure rate the same
+code: wave 7 required every operation of a window, wave 8 accepts the primary job. Neither is a
+regression; they are different bars, so the number to quote must name the bar. The keymap "420
+strokes" is the reference at `e40669431` counted per declared id: 420 inline over 391 ids, plus
+five entries that share a const array of 2 each, 430 strokes over 396 ids in all. The 418 in the
+older row is the same rule on a reference two commits earlier (`633392d1d4`, 2026-12-18), not a
+different bar.
+
+The reconciliation: the wave-7 text still says 51 editor surfaces (10/5/36), 62 feature
+dirs (3/29/30), 162 menu ids and 418 strokes. The re-measure gives 61 editor surfaces (12/18/31),
+63 feature entries (1/38/24), 220 of 360 menu ids resolving at runtime and 553 keymap ids. Where
+they disagree the counted value replaces the estimate; the docs above keep the wave-7 text as
+the dated record. The static menu spec itself holds 376 distinct `act`/`accel`/`hinted`/`toggle`
+ids, which is a wider bar than the 360 the runtime dump sees; the wave-8 "163 menu ids" was
+that wave's count and is superseded by the 220 above.
+
+### What is still missing, ranked by visibility
+
+1. **No image, hex, media or Markdown viewer**: a PNG shows nothing, a README shows raw text
+   (`src/features/viewers/index.ts:239,245,251,257`).
+2. **Editor splits, sticky scroll, breadcrumbs, editor context menu**: one buffer, one view
+   (`src/editor/core/view/EditorArea.tsx:310-349`, `cm/stickyScroll.ts:1-6`,
+   `core/contextMenus.ts:54`).
+3. **Gutter work**: no breakpoint, VCS change bar, blame, bookmark, run or colour-preview gutter,
+   and no diagnostics overview ruler (`src/features/debugger/editor/breakpointGutter.ts:1-5`,
+   `src/editor/core/cm/lanes.ts:2-8`).
+4. **`nuget` is the one shell**: it lists versions and cannot search, install, update or remove
+   (`src/features/dotnet/edit.ts:25-31` vs `nsh/src/panels/nuget.tsx:15`).
+5. **No plugin system**: no plugins page, no plugin views, no plugin themes
+   (`src/features/plugins/settingsPages.ts:29`, `views/viewWindows.tsx:192`).
+6. **No project trust dialog** (`src/features/project-trust/index.tsx:30`).
+7. **Search Everywhere and Run Anything** do not exist, and `Shift Shift` cannot be spelled in
+   nsh's keymap (`src/platform/keymaps/intellij-macos.ts:11`, `src/features/run-anything/index.ts:12`).
+8. **Status bar is 7 items of 23**: no run config, memory indicator, LSP status, interpreter,
+   recording, no task progress with cancel (`src/workbench/StatusBar.tsx:344`).
+9. **15 dead shortcuts remain of 166 bound** (`nsh/src/platform/keymap.test.ts`): the refactor
+   extract family, `code.generate` / `code.insertLiveTemplate` / `code.surroundWithLiveTemplate`,
+   the split/window ids, and the configuration pickers. Closed since this list was written:
+   `code.completion` (Ctrl+Space), `code.extendSelection`, `code.shrinkSelection`,
+   `navigate.gotoLine` (Cmd+L), `navigate.findAction` (Cmd+Shift+A), `code.optimizeImports`
+   (Ctrl+Alt+O), `navigate.selectIn` (Alt+F1, reveals the open file in the Project tree; the
+   reference's chooser over several targets is skipped for that one destination),
+   `navigate.showFilePath` (Cmd+Alt+F12, copies the path: there is no reveal-in-file-manager
+   command to open a file manager on it), `code.moveStatementUp` / `code.moveStatementDown`
+   (Cmd+Shift+Up/Down, the native line move; the reference moves by syntax tree when it can) and
+   `navigate.back` / `navigate.forward` / `navigate.lastEditLocation` (Cmd+[ / Cmd+] /
+   Cmd+Shift+Backspace over the ported navigation and edit histories; one pane, no input
+   targets, so Back never returns to a search box or a terminal, which the reference's history
+   does), `navigate.recentLocations` (Cmd+Shift+E, the same history in the picker; the
+   reference's Recent Files popup and its edited-only filter are not ported) and
+   `run.chooseConfig` / `run.chooseDebugConfig` (Ctrl+Alt+R / Ctrl+Alt+D, pickers over the run
+   and debug panels' own configuration lists; the reference's popup also offers Edit and Add) and
+   `code.showErrorDescription` (Cmd+F1, the diagnostics at the caret in a notification rather than
+   the reference's anchored hint), `debug.showExecutionPoint` (Alt+F10, the Debug window's frame
+   selection now also opens the frame's source; the window's own frame rows still do not) and
+   `db.openConsole` (Cmd+Shift+L, the Database window's single SQL field takes the focus; the
+   reference opens a console tab per data source, which this port does not have) and
+   `code.implementMethods` / `code.overrideMethods` (narrowed from the server's own code actions,
+   as the reference does; no separate dialog, the picker already there) and the refactor family
+   `refactor.thisMenu` / extract / inline / move / changeSignature (the reference's catalog ported;
+   Safe Delete stays out: it needs its dialog, and Rename is registered on its own name prompt
+   rather than through the catalog) and `navigate.nextMethod` /
+   `navigate.previousMethod` (the document outline's methods and types, walked from the caret)
+   `code.pasteAsPlainText` (the clipboard's text inserted at the caret through the native
+   editor's own insert) and `navigate.toggleBookmarkWithMnemonic` (a picker over the Bookmarks
+   window's 36 mnemonics; taking one moves the bookmark that held it, as the reference's
+   per-project uniqueness implies), `code.expressionTypeInfo` (Ctrl+Shift+P, the hover's code
+   block reduced to the symbol's type in the popup the pointer's hover already uses; the reference
+   builds its own popup from the same text) and `navigate.superMethod` (⌘U, up to three levels of
+   supertypes through `lsp_type_hierarchy`, then the files' outlines; servers without a type
+   hierarchy answer nothing, which is why rust-analyzer gets no super method here, and a hit in
+   a library source the server provides, a `jdt://` document, is reported rather than opened
+   because this port has no viewer for virtual documents),
+   `debug.quickEvaluate` (the selection, else the expression at the caret from the line's text,
+   evaluated with the "watch" context and shown in a notification; the reference shows a value
+   hint and reads an operator's expression from its parse tree, which this editor does not
+   expose) and `project.copyElement` (F5, the tree's selected row or the open file, copied beside
+   itself under a name suggested the reference's way; the reference's Copy dialog also picks a
+   destination folder and can open the copy in the editor) and `file.saveAs` (the open file's
+   buffer copied to a new name in the same folder through `doc_copy_as`, unsaved edits included;
+   the reference's dialog also picks a folder and a Java class's name must be renamed with it) and
+   `navigate.relatedSymbol` (the C family's other side, header ↔ source, by name through
+   `find_files_named`; the reference's provider registry for component files, Python stubs and
+   framework counterparts is not ported) and `run.editConfigs` (the Run window's Edit button and
+   the Configurations editor: name, kind, command, arguments, working directory and environment
+   over `run_save_configs`; only user configurations are written, an edited detected one becomes
+   a user override, and removed detections are suppressed; the reference's dialog also has
+   folders, templates, per-type fields and `.vscode/launch.json` import) and
+   `debug.toggleTemporaryBreakpoint` (the project's
+   breakpoints are a per-file map with a `temporary` flag, toggled at the editor's caret line, and
+   a breakpoint stop spends the temporary one that the top frame hit; the reference also keeps
+   the list in localStorage across a restart, which this port does not), `debug.forceStepInto`
+   (Alt+Shift+F7, the same step in as Step Into: DAP has no ignore-filters flag, and the
+   reference itself maps it that way), and `code.cyclicExpandWord` /
+   `code.cyclicExpandWordBackward` (Alt+/ and Alt+Shift+/, the caret's word prefix completed from
+   the open file's words and the other open editors', cycling on repeated presses; the native
+   editor has no hippie completion, so the action runs it on the text the editor shows),
+   `code.generate` (the server's code actions narrowed to the generate family by kind, title or
+   java-analyzer's `implement_methods` data id; the reference's per-language generate entries are
+   not ported), `code.quickDefinition` (the definition's target read with `fs_read_text` and shown
+   as a few lines in the hover popup; the reference peeks it in an editor of its own) and
+   `layout.restoreCurrent` (Shift+F12, the default layout: this port stores no named layouts, so
+   the default is the one it restores, as the reference does when none is active) and
+   `navigate.methodHierarchy` (the class hierarchy of the method's class, the outline naming the
+   method and the server resolving its declaring type; each class is marked by whether it declares
+   the method, and stays unmarked where the outline cannot tell, as Rust nests methods under an
+   `impl` block), `view.quickSwitchScheme` (the reference's picker reduced to its Theme section:
+   Light, Dark and Follow System over `setColorScheme`, since this port has one keymap, one
+   generated theme and no view modes; only the effective appearance is readable, so Follow System
+   never carries the Current marker), `run.runContext` / `run.debugContext` (a Rust file's Cargo
+   target derived from `run_cargo_targets` the reference's `cargoTargetProduction` way, one target
+   run directly and several offered in a picker, Debug dropping a bench target because it has no
+   debug adapter; the reference also derives targets for Go, Python,
+   JVM and script files and picks tests and elements inside a file, which this port has no lookup
+   for) and `navigate.gotoTest` (the reference's naming conventions per language plus the Rust
+   `#[cfg(test)]` module as a candidate, resolved through `find_files_named`; this port has no
+   source/test roots to rank by and no file templates, so "Create New Test…" is not offered),
+   `code.unwrap` (the syntax-tree chain at the caret, one candidate applied at once and several
+   through the picker, with the edit going through `doc_edit`), `find.replaceInPath` (a Replace
+   toggle, a replacement field, Preserve Case and Replace All over `replace_in_files` with
+   `allInScope`, then the search re-runs; single-match replace and the file mask fields are not
+   ported) and `navigate.customRegion` (the buffer's region markers picked by name with their
+   line, picking one putting the caret on the marker line; the reference's hint popup at the caret
+   is a notification here, and the reference also adds the first non-space column, which the
+   native editor's reveal does not).
+   Still unbound: Cmd+G (find next), Shift+Enter, Ctrl+Shift+J.
+10. **Editor kinds and settings structure**: notebooks, Docker logs, GitHub issues and DB tables
+    have no editor kind (0 of 41), and every list-valued settings page is read-only
+    (`nsh/src/ui/settingsDialog.tsx:14-17`).
+
+## What parity actually requires
+
+Written before wave 2 and left in place as the plan of record. What each item became: hooks are
+bound (waves 2, 3, 5, 6), the context menu primitive exists with 8 panels on it (waves 4 and 7),
+header actions exist on 9 windows and not 32, overlays and the settings dialog ship with the 28
+pages still absent, and the five missing windows were declared in wave 4. The list below still
+marks the order of what remains.
+
+1. **Bind the native editor's hooks**: completion, hover, diagnostics, decorations, folds, search,
+   context menu. The API exists; this alone moves the editor from 8% to most of its surface.
+2. **A `showContextMenu` equivalent** plus per-item enabled/checked state, used by the tree, the
+   lists and the editor. This unlocks the operations behind most of the 33 partial windows.
+3. **Header actions**: the action row and ⋮ menu on each window, so 32 windows gain their own
+   operations.
+4. **Overlay + settings surfaces**: the 6 missing primitives, then the 28 pages.
+5. Icons (682 names), the status bar, and the five missing windows. Mechanical, large.

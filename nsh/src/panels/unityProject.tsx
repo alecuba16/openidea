@@ -1,0 +1,360 @@
+/**
+ * The Unity Project tool window: editor version, installed packages, assembly
+ * definitions and diagnostics of the opened Unity project, ported from the
+ * desktop `unity` feature's project-model view.
+ *
+ * The project decides its own relevance: `project_current`'s `unity` field is
+ * set only for a Unity project, and without it the window shows its honest
+ * "No Unity project" state instead of inventing one. The model itself comes
+ * from `unity_project_model`, a cancellable read (`RequestId` +
+ * `cancel_request`), exactly as the desktop view calls it. The pipeline line
+ * under the header comes from `unity_pipeline_state`, whose `notConnected`
+ * kind is the normal state when no Unity Editor has the project open.
+ *
+ * Not ported yet, deliberately rather than faked: the Model / JSON tab pair
+ * (the model view alone is the surface; the JSON dump is a desktop tab), the
+ * assembly-reference and .asmref cards' full detail (paths and GUIDs are
+ * rendered as plain lines), `unity_editor_state`'s transport commands
+ * (`unity_editor_command`, `unity_recompile_scripts`,
+ * `unity_capture_screenshot`, `unity_add_package`, `debug_unity_processes`):
+ * they belong to the desktop's toolbar / status-item and debugger surfaces,
+ * not to this window.
+ */
+import { effect, signal, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+
+type UnityProjectInfo = {
+  editorVersion: string | null;
+  solutions: string[];
+  projects: string[];
+  package: string;
+};
+
+type ProjectInfo = { root: string; unity?: UnityProjectInfo | null } | null;
+
+type UnityReference = {
+  reference: string;
+  kind: "guid" | "name";
+  resolved: boolean;
+  path: string | null;
+  assembly: string | null;
+  guid: string | null;
+};
+
+type UnityAssembly = {
+  name: string;
+  rootNamespace: string | null;
+  path: string;
+  guid: string | null;
+  references: UnityReference[];
+  includePlatforms: string[];
+  excludePlatforms: string[];
+  autoReferenced: boolean;
+};
+
+type UnityAssemblyRef = { path: string; guid: string | null; reference: UnityReference };
+
+type UnityDiagnostic =
+  | { kind: "missingMeta"; path: string }
+  | { kind: "invalidMeta"; path: string; message: string }
+  | { kind: "invalidDefinition"; path: string; message: string }
+  | { kind: "unresolvedReference"; path: string; reference: string }
+  | { kind: "duplicateAssemblyName"; name: string; paths: string[] };
+
+type UnityPackage = { name: string; version: string; source: string | null; depth: number | null };
+
+type UnityProjectModel = {
+  editorVersion: string | null;
+  packageSource: "lockfile" | "manifest" | null;
+  packages: UnityPackage[];
+  assemblies: UnityAssembly[];
+  asmrefs: UnityAssemblyRef[];
+  diagnostics: UnityDiagnostic[];
+};
+
+/** No pipeline service answers, it is restarting, or it reports play mode and compilation. */
+type UnityPipelineState =
+  | { kind: "notConnected" }
+  | { kind: "reconnecting" }
+  | { kind: "connected"; playMode: "stopped" | "playing" | "paused"; compiling: boolean; domainReload: boolean };
+
+/** `{ type: "unityPipeline" }` events carry a fresh pipeline state. */
+type UnityPipelineEvent = { type: "unityPipeline"; state: UnityPipelineState };
+
+/** What a reference points at, when it resolved (the desktop's `referenceTarget`). */
+function referenceTarget(reference: UnityReference): string {
+  if (!reference.resolved) return "Unresolved";
+  const parts: string[] = [];
+  if (reference.assembly) parts.push(reference.assembly);
+  if (reference.path) parts.push(reference.path);
+  if (reference.guid) parts.push(`GUID:${reference.guid}`);
+  return parts.join(" · ") || "Resolved";
+}
+
+/** Human-readable label for a model diagnostic (the desktop's `diagnosticText`). */
+function diagnosticText(diagnostic: UnityDiagnostic): string {
+  switch (diagnostic.kind) {
+    case "missingMeta":
+      return `Missing .meta file: ${diagnostic.path}`;
+    case "invalidMeta":
+      return `Invalid .meta file ${diagnostic.path}: ${diagnostic.message}`;
+    case "invalidDefinition":
+      return `Invalid assembly definition ${diagnostic.path}: ${diagnostic.message}`;
+    case "unresolvedReference":
+      return `Unresolved reference "${diagnostic.reference}" in ${diagnostic.path}`;
+    case "duplicateAssemblyName":
+      return `Duplicate assembly name "${diagnostic.name}": ${diagnostic.paths.join(", ")}`;
+  }
+}
+
+function packageSourceLabel(source: UnityProjectModel["packageSource"]): string {
+  if (source === "lockfile") return "Packages/packages-lock.json";
+  if (source === "manifest") return "Packages/manifest.json";
+  return "None";
+}
+
+/** Platform constraints written in an `.asmdef` (the desktop's `platformsText`). */
+function platformsText(include: readonly string[], exclude: readonly string[]): string {
+  if (!include.length && !exclude.length) return "All platforms";
+  const parts: string[] = [];
+  if (include.length) parts.push(`Include: ${include.join(", ")}`);
+  if (exclude.length) parts.push(`Exclude: ${exclude.join(", ")}`);
+  return parts.join("; ");
+}
+
+function pipelineLabel(state: UnityPipelineState | null): string {
+  if (!state) return "";
+  if (state.kind === "notConnected") return "Editor not connected";
+  if (state.kind === "reconnecting") return "Editor reconnecting";
+  const parts: string[] = [];
+  parts.push(state.playMode === "stopped" ? "Stopped" : state.playMode === "playing" ? "Playing" : "Paused");
+  if (state.compiling) parts.push("Compiling");
+  if (state.domainReload) parts.push("Domain reload");
+  return `Editor ${parts.join(", ")}`;
+}
+
+type Row =
+  | { kind: "header"; key: string; text: string }
+  | { kind: "field"; key: string; label: string; value: string }
+  | { kind: "package"; key: string; text: string; detail: string | null }
+  | { kind: "assembly"; key: string; text: string; detail: string | null }
+  | { kind: "reference"; key: string; depth: number; text: string; detail: string }
+  | { kind: "asmref"; key: string; text: string; detail: string }
+  | { kind: "diagnostic"; key: string; text: string };
+
+const isUnityProject = signal(false);
+const model = signal<UnityProjectModel | null>(null);
+const pipeline = signal<UnityPipelineState | null>(null);
+const failure = signal("");
+const loading = signal(false);
+let request: number | null = null;
+
+function stop() {
+  if (request === null) return;
+  const id = request;
+  request = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+/** Reads the model; `refresh` drops the cached one first. */
+async function load(refresh: boolean) {
+  stop();
+  failure.set("");
+  if (refresh) model.set(null);
+  loading.set(true);
+  const id = nextRequestId();
+  request = id;
+  try {
+    const result = await invoke<UnityProjectModel>("unity_project_model", { request: id });
+    if (request !== id) return;
+    request = null;
+    if (result.status === "error") failure.set(result.error.message);
+    else model.set(result.data);
+  } catch (e) {
+    if (request === id) failure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (request === id) {
+      request = null;
+      loading.set(false);
+    } else if (request === null) loading.set(false);
+  }
+}
+
+async function loadPipeline() {
+  try {
+    pipeline.set(await call(invoke<UnityPipelineState>("unity_pipeline_state")));
+  } catch {
+    pipeline.set(null);
+  }
+}
+
+/** The rows the window draws for a model (the desktop view's sections, in order). */
+function rows(): Row[] {
+  const m = model();
+  if (!m) return [];
+  const out: Row[] = [];
+  out.push({ kind: "header", key: "project", text: "Project" });
+  out.push({ kind: "field", key: "project:editor", label: "Editor version", value: m.editorVersion ?? "Unknown" });
+  out.push({
+    kind: "field",
+    key: "project:source",
+    label: "Packages from",
+    value: packageSourceLabel(m.packageSource),
+  });
+  out.push({ kind: "header", key: "packages", text: `Packages (${m.packages.length})` });
+  for (const pkg of m.packages) {
+    const detail = [pkg.source ? `Source ${pkg.source}` : null, pkg.depth != null ? `Depth ${pkg.depth}` : null].filter(
+      Boolean,
+    );
+    out.push({
+      kind: "package",
+      key: `package:${pkg.name}`,
+      text: `${pkg.name} ${pkg.version}`,
+      detail: detail.join(" ") || null,
+    });
+  }
+  out.push({ kind: "header", key: "assemblies", text: `Assembly definitions (${m.assemblies.length})` });
+  for (const assembly of m.assemblies) {
+    const detail = [
+      assembly.path,
+      assembly.rootNamespace ? `Namespace ${assembly.rootNamespace}` : null,
+      platformsText(assembly.includePlatforms, assembly.excludePlatforms),
+      assembly.autoReferenced ? "Auto referenced" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    out.push({ kind: "assembly", key: `assembly:${assembly.path}`, text: assembly.name, detail });
+    for (const reference of assembly.references)
+      out.push({
+        kind: "reference",
+        key: `assembly:${assembly.path}:${reference.reference}`,
+        depth: 2,
+        text: reference.reference,
+        detail: `→ ${referenceTarget(reference)}`,
+      });
+  }
+  out.push({ kind: "header", key: "asmrefs", text: `.asmref files (${m.asmrefs.length})` });
+  for (const file of m.asmrefs)
+    out.push({
+      kind: "asmref",
+      key: `asmref:${file.path}`,
+      text: file.path,
+      detail: `${file.reference.reference} → ${referenceTarget(file.reference)}`,
+    });
+  out.push({ kind: "header", key: "diagnostics", text: `Diagnostics (${m.diagnostics.length})` });
+  for (let i = 0; i < m.diagnostics.length; i++)
+    out.push({ kind: "diagnostic", key: `diagnostic:${i}`, text: diagnosticText(m.diagnostics[i]) });
+  return out;
+}
+
+function RowView(props: { row: Row }) {
+  const row = props.row;
+  const indent = row.kind === "reference" ? row.depth : 0;
+  if (row.kind === "header")
+    return (
+      <View style={{ height: metrics.toolwindowHeader }} class="flex-row items-center border-b border-border">
+        <Text class="text-[11px] text-fg-secondary uppercase px-2 truncate">{row.text}</Text>
+      </View>
+    );
+  if (row.kind === "field")
+    return (
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+        <Text class="text-[12px] text-fg-muted">{row.label}</Text>
+        <Text class="text-[12px] text-fg truncate">{row.value}</Text>
+      </View>
+    );
+  if (row.kind === "diagnostic")
+    return (
+      <View class="flex-row items-center px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+        <Text class="text-[12px] text-warning truncate">{row.text}</Text>
+      </View>
+    );
+  return (
+    <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+      <Text class="text-[12px] truncate text-fg">{row.text}</Text>
+      <If when={row.detail}>
+        <Text class="text-[11px] text-fg-muted truncate">{row.detail}</Text>
+      </If>
+    </View>
+  );
+}
+
+function UnityProjectPanel() {
+  effect(() => {
+    let live = true;
+    void call(invoke<ProjectInfo>("project_current"))
+      .then((info) => {
+        if (!live) return;
+        isUnityProject.set(!!info?.unity);
+        if (info?.unity) void load(false);
+        return undefined;
+      })
+      .catch((e) => failure.set(e instanceof Error ? e.message : String(e)));
+    void loadPipeline();
+    const off = onEvent("unityPipeline", (event) => {
+      const e = event as UnityPipelineEvent;
+      pipeline.set(e.state);
+    });
+    return () => {
+      live = false;
+      stop();
+      off();
+    };
+  });
+  return (
+    <View class="flex-1">
+      <If when={isUnityProject()}>
+        <View
+          style={{ height: metrics.toolwindowHeader }}
+          class="flex-row items-center gap-2 px-2 border-b border-border"
+        >
+          <Button
+            accessibilityLabel="Refresh Unity Project Model"
+            disabled={loading()}
+            onPress={() => void load(true)}
+            class="px-2 py-1 rounded-md bg-bg-control"
+          >
+            <Text class="text-[11px] text-fg">Refresh</Text>
+          </Button>
+          <Text class="text-[11px] text-fg-secondary truncate flex-1">
+            {pipelineLabel(pipeline()) || (loading() ? "Reading Unity project…" : "")}
+          </Text>
+        </View>
+      </If>
+      <View class="flex-1">
+        <If when={isUnityProject()} else={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project</Text>}>
+          <If
+            when={!!failure()}
+            else={
+              <If
+                when={!!model()}
+                else={<Text class="p-2 text-[12px] text-fg-secondary">{loading() ? "Loading…" : "No model"}</Text>}
+              >
+                <List
+                  each={rows()}
+                  keyExtractor={(row) => row.key}
+                  style={{ flex: 1 }}
+                  empty={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project model</Text>}
+                >
+                  {(row) => <RowView row={row()} />}
+                </List>
+              </If>
+            }
+          >
+            <View class="p-2">
+              <Text class="text-[12px] text-destructive">{failure()}</Text>
+            </View>
+          </If>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "unityProject",
+  render: () => <UnityProjectPanel />,
+};

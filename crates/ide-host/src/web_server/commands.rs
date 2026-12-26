@@ -389,7 +389,6 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("plugin_catalog", Always),
         ("plugin_installed_intellij_themes", Always),
         ("git_credentials", Always),
-        ("android_devices", Trusted),
         ("clipboard_file_list", Always),
     ] {
         dispatcher.add(empty_list, trust, |_| async move { Ok(Vec::<Value>::new()) });

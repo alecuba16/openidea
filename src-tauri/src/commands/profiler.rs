@@ -6,22 +6,19 @@ use ide_core::{IdeError, IdeResult, RequestId, RunId};
 use ide_host::ops::blocking;
 use ide_host::ops::coverage::KEEP_RUNS;
 use ide_profiler::dotnet_diag::{DotnetCounters, DotnetTarget, GcHeap};
-use ide_profiler::{Profile, ProfileMode, ProfilePrepared, ProfileSpec};
+use ide_profiler::{ProfileMode, ProfilePrepared, ProfileSpec};
 use ide_run::{RunConfig, RunInfo};
 use std::path::PathBuf;
 use tauri::ipc::Channel;
-use tauri::{State, Window};
+use tauri::{Manager, State, Window};
 
 /// How to run `config` under a profiler, or which profiler is missing.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn profiler_prepare(
+pub(crate) async fn profiler_prepare(
     window: Window,
-    state: State<'_, AppState>,
     config: RunConfig,
     mode: ProfileMode,
 ) -> IdeResult<ProfilePrepared> {
+    let state = window.state::<AppState>();
     let project = state.project(window.label())?;
     let (root, cache) = (project.root.clone(), project.cache_dir.join("profiles"));
     let python_profiler = project.settings.effective().languages.python.profiler;
@@ -155,21 +152,11 @@ pub async fn dotnet_gcdump(
 const DOTNET_COUNTERS: &str = "dotnet-counters";
 const DOTNET_GCDUMP: &str = "dotnet-gcdump";
 
-/// Reads the profile a profiled run left behind.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn profiler_collect(spec: ProfileSpec) -> IdeResult<Profile> {
-    blocking(move || ide_profiler::collect(&spec)).await
-}
-
 /// Runs a full garbage collection in the JVMs of a running local run, so a live-object profile
 /// written when it stops holds only reachable objects. Returns how many JVMs collected; 0 for a
 /// run that is gone, remote, or has no JVM with an attach listener.
-#[desktop_command(trust = trusted)]
-#[tauri::command]
-#[specta::specta]
-pub async fn profiler_gc_before_stop(window: Window, state: State<'_, AppState>, run: RunId) -> IdeResult<u32> {
+pub(crate) async fn profiler_gc_before_stop(window: Window, run: RunId) -> IdeResult<u32> {
+    let state = window.state::<AppState>();
     state.project(window.label())?;
     let remote = state.host.remote.runs.contains(run);
     let Some(pid) = local_pid(remote, &state.host.processes.list(), run) else { return Ok(0) };
@@ -261,11 +248,4 @@ mod tests {
     }
 }
 
-ide_command::desktop_domain!(
-    dotnet_counters,
-    dotnet_gcdump,
-    profiler_collect,
-    profiler_gc_before_stop,
-    profiler_jfr_dump_before_stop,
-    profiler_prepare
-);
+ide_command::desktop_domain!(dotnet_counters, dotnet_gcdump, profiler_jfr_dump_before_stop);

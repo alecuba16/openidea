@@ -47,6 +47,7 @@ use app::{
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
+use profiler::{profiler_gc_before_stop, profiler_prepare};
 use workspace::{workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.

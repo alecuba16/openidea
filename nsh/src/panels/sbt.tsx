@@ -1,0 +1,429 @@
+/**
+ * The sbt tool window: each build's projects with their tasks and the build's
+ * sbt run configurations, ported from the desktop `build-tools` feature's
+ * SbtView.
+ *
+ * The tree comes from `build_model`'s `sbt` list: each build's root project
+ * with Tasks (the basic tasks), Dependencies (what the last sync resolved)
+ * and the sbt run configurations `run_configs` lists for the build, then the
+ * build's other projects. Double-pressing a task starts it through `run_start`
+ * as the sbt run configuration of that task, streamed over the shared socket;
+ * `run_stop` ends it. Reload runs `sbt_sync` (the sbt report task of every
+ * build), whose `on_progress` channel carries the sync's progress lines.
+ *
+ * Not ported yet, deliberately rather than faked: linking and unlinking
+ * external builds (`sbt_link_projects` / `sbt_unlink_projects` need a folder
+ * picker and a linked-builds surface), the sync output history (only the last
+ * progress line shows), expand / collapse all, settings, the context menu and
+ * its Create Run Configuration… entry, and the per-project test tasks a sync
+ * reports (`SbtProject.testTasks`).
+ */
+import { effect, signal, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+
+type SbtDependency = {
+  group: string;
+  name: string;
+  version: string;
+};
+
+type SbtProject = {
+  id: string;
+  dir: string;
+  root: boolean;
+  dependencies?: SbtDependency[];
+  testTasks?: { path: string; sourceFolders: string[] }[] | null;
+};
+
+type SbtBuild = {
+  /** Folder of `build.sbt`, relative to the project root (`""` for the root itself). */
+  dir: string;
+  command: string;
+  version: string | null;
+  projects: SbtProject[];
+  syncedAt?: number | null;
+  stale?: boolean;
+};
+
+type RunConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string | null;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+} & Record<string, unknown>;
+
+type SyncProgress = { message: string; fraction: number | null; line: string | null };
+type RunInfo = { id: number; name: string; running: boolean };
+type OutputChunk = { kind: "stdout" | "stderr" | "system"; text: string };
+type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
+
+/** The tasks listed for every project (the desktop view's default list). */
+const SBT_TASKS = ["compile", "test", "run", "clean", "package", "doc", "update", "publishLocal"];
+
+type Node =
+  | { kind: "project"; key: string; build: SbtBuild; project: SbtProject }
+  | { kind: "tasks"; key: string; build: SbtBuild; project: SbtProject }
+  | { kind: "task"; key: string; build: SbtBuild; project: SbtProject; task: string }
+  | { kind: "deps"; key: string; build: SbtBuild; project: SbtProject }
+  | { kind: "dep"; key: string; dependency: SbtDependency }
+  | { kind: "runs"; key: string; configs: RunConfig[] }
+  | { kind: "run"; key: string; config: RunConfig };
+
+const builds = signal<SbtBuild[] | null>(null);
+const configs = signal<readonly RunConfig[]>([]);
+const expanded = signal<Record<string, boolean>>({});
+const selected = signal<string | null>(null);
+const failure = signal("");
+const running = signal<RunInfo | null>(null);
+/** The configuration the Rerun button restarts. */
+const lastStarted = signal<RunConfig | null>(null);
+const lines = signal<readonly { key: number; kind: OutputChunk["kind"]; text: string }[]>([]);
+const syncing = signal(false);
+/** The last `sbt_sync` progress line. */
+const syncLine = signal("");
+
+let nextKey = 1;
+/** Partial line per stream, kept until its closing newline arrives. */
+const pending = new Map<OutputChunk["kind"], string>();
+const MAX_LINES = 4000;
+
+function projectKey(build: SbtBuild, project: SbtProject): string {
+  return `sbt:${JSON.stringify([build.dir, project.id])}`;
+}
+
+const normalizeDir = (cwd: string | null | undefined) =>
+  (cwd ?? "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\/?/, "")
+    .replace(/\/+$/, "");
+
+/** The sbt run configurations started in `build`'s folder. */
+function buildRuns(build: SbtBuild, all: readonly RunConfig[]): RunConfig[] {
+  return all.filter((c) => c.kind === "sbt" && normalizeDir(c.cwd) === normalizeDir(build.dir));
+}
+
+/** The command line argument running `task` in `project`: unscoped on the root project. */
+function taskArg(project: SbtProject, task: string): string {
+  return project.root ? task : `${project.id}/${task}`;
+}
+
+/** A configuration running `tasks` of `project` in one sbt invocation. */
+function taskConfig(build: SbtBuild, project: SbtProject, tasks: readonly string[]): RunConfig {
+  return {
+    id: `sbt:task:${JSON.stringify([build.dir, project.id])}:${tasks.join(" ")}`,
+    name: `${project.id} [${tasks.join(",")}]`,
+    kind: "sbt",
+    command: build.command,
+    args: tasks.map((t) => taskArg(project, t)),
+    cwd: build.dir || null,
+    env: {},
+    detected: false,
+    isTest: tasks.some((t) => t === "test"),
+    debugAdapter: null,
+  };
+}
+
+/** Splits a chunk into complete lines, buffering the unterminated tail. */
+function append(kind: OutputChunk["kind"], text: string) {
+  let rest = (pending.get(kind) ?? "") + text;
+  const done: { key: number; kind: OutputChunk["kind"]; text: string }[] = [];
+  let at = rest.indexOf("\n");
+  while (at !== -1) {
+    done.push({ key: nextKey++, kind, text: rest.slice(0, at) });
+    rest = rest.slice(at + 1);
+    at = rest.indexOf("\n");
+  }
+  pending.set(kind, rest);
+  if (!done.length) return;
+  lines.update((all) => {
+    const next = [...all, ...done];
+    return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+  });
+}
+
+async function start(config: RunConfig) {
+  if (running()) return;
+  failure.set("");
+  lines.set([]);
+  pending.clear();
+  lastStarted.set(config);
+  const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
+    const c = chunk as OutputChunk;
+    if (typeof c?.text === "string") append(c.kind ?? "stdout", c.text);
+  });
+  if (result.status === "error") {
+    failure.set(result.error.message);
+    return;
+  }
+  running.set(result.data);
+}
+
+async function stop() {
+  const info = running();
+  if (!info) return;
+  try {
+    await call(invoke<null>("run_stop", { id: info.id }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Reload: `sbt_sync` over every build, its progress line shown as it arrives. */
+async function sync() {
+  if (syncing()) return;
+  syncing.set(true);
+  failure.set("");
+  syncLine.set("");
+  const request = nextRequestId();
+  const result = await invokeStream<{ sbt: SbtBuild[] | null }>("sbt_sync", { request }, "onProgress", (raw) => {
+    const p = raw as SyncProgress;
+    if (p?.line) syncLine.set(p.line);
+    else if (p?.message) syncLine.set(p.message + (p.fraction != null ? ` ${Math.round(p.fraction * 100)}%` : ""));
+  });
+  syncing.set(false);
+  if (result.status === "error") failure.set(result.error.message);
+  else builds.set(result.data.sbt ?? []);
+}
+
+function load() {
+  failure.set("");
+  void call(invoke<{ sbt: SbtBuild[] | null }>("build_model"))
+    .then((m) => builds.set(m.sbt ?? []))
+    .catch((e) => failure.set(e instanceof Error ? e.message : String(e)));
+  void call(invoke<RunConfig[]>("run_configs"))
+    .then((list) => configs.set(list))
+    .catch(() => {});
+}
+
+function roots(): Node[] {
+  const all = builds();
+  if (!all) return [];
+  const out: Node[] = [];
+  for (const build of all) {
+    const root = build.projects.find((p) => p.root);
+    if (root) out.push({ kind: "project", key: projectKey(build, root), build, project: root });
+  }
+  return out;
+}
+
+function children(node: Node): Node[] | null {
+  switch (node.kind) {
+    case "project": {
+      const { build, project } = node;
+      const key = projectKey(build, project);
+      const out: Node[] = [{ kind: "tasks", key: `${key}:tasks`, build, project }];
+      if (project.dependencies?.length) out.push({ kind: "deps", key: `${key}:deps`, build, project });
+      if (!project.root) return out;
+      const runs = buildRuns(build, configs());
+      if (runs.length) out.push({ kind: "runs", key: `${key}:runs`, configs: runs });
+      for (const p of build.projects)
+        if (!p.root) out.push({ kind: "project", key: projectKey(build, p), build, project: p });
+      return out;
+    }
+    case "tasks":
+      return SBT_TASKS.map((task) => ({
+        kind: "task",
+        key: `${node.key}:${task}`,
+        build: node.build,
+        project: node.project,
+        task,
+      }));
+    case "deps":
+      return (node.project.dependencies ?? []).map((dependency, i) => ({
+        kind: "dep",
+        key: `${node.key}:${dependency.group}:${dependency.name}:${i}`,
+        dependency,
+      }));
+    case "runs":
+      return node.configs.map((config) => ({ kind: "run", key: `${node.key}:${config.id}`, config }));
+    default:
+      return null;
+  }
+}
+
+function label(node: Node): string {
+  switch (node.kind) {
+    case "project":
+      return node.project.id;
+    case "tasks":
+      return "Tasks";
+    case "task":
+      return node.task;
+    case "deps":
+      return "Dependencies";
+    case "dep":
+      return `${node.dependency.group}:${node.dependency.name}:${node.dependency.version}`;
+    case "runs":
+      return "Run Configurations";
+    case "run":
+      return node.config.name;
+  }
+}
+
+function detail(node: Node): string | null {
+  if (node.kind === "project" && node.project.root && node.build.version) return `sbt ${node.build.version}`;
+  return null;
+}
+
+/** The rows a user sees: the roots and each expanded node's children under it. */
+function visible(): { node: Node; depth: number }[] {
+  const rows: { node: Node; depth: number }[] = [];
+  const walk = (nodes: Node[], depth: number) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (expanded()[node.key]) walk(children(node) ?? [], depth + 1);
+    }
+  };
+  walk(roots(), 0);
+  return rows;
+}
+
+function toggle(node: Node) {
+  const open = !expanded()[node.key];
+  expanded.update((e) => ({ ...e, [node.key]: open }));
+}
+
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function RowView(props: { node: Node; depth: number; isSelected: () => boolean }) {
+  const node = props.node;
+  const kids = () => (node.kind === "task" || node.kind === "run" ? false : !!children(node)?.length);
+  const open = () => !!expanded()[node.key];
+  const detailText = detail(node);
+  return (
+    <View
+      class={
+        "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
+        (props.isSelected() ? "bg-bg-tree-selected" : "")
+      }
+      style={{ height: metrics.row, paddingLeft: 8 + props.depth * 12 }}
+      onPress={(e) => {
+        selected.set(node.key);
+        if (e.clickCount === 2) {
+          if (node.kind === "task") void start(taskConfig(node.build, node.project, [node.task]));
+          else if (node.kind === "run") void start(node.config);
+          else if (kids()) toggle(node);
+        } else if (kids()) toggle(node);
+      }}
+    >
+      {kids() ? <Chevron open={open()} /> : <View class="w-[10px]" />}
+      <Text class="text-[12px] truncate text-fg">{label(node)}</Text>
+      <If when={detailText}>
+        <Text class="text-[11px] text-fg-muted">{detailText}</Text>
+      </If>
+    </View>
+  );
+}
+
+function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) {
+  const line = props.line;
+  const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
+  return (
+    <View class="px-1" style={{ minHeight: metrics.row }}>
+      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+        {line.text || " "}
+      </Text>
+    </View>
+  );
+}
+
+function SbtPanel() {
+  effect(() => {
+    load();
+    const off = onEvent("runExited", (event) => {
+      const e = event as RunExitedEvent;
+      if (running()?.id !== e.run) return;
+      running.set(null);
+    });
+    return off;
+  });
+  return (
+    <View class="flex-1">
+      <If when={!!failure()}>
+        <View class="px-2" style={{ height: metrics.row }}>
+          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+        </View>
+      </If>
+      <View class="flex-1">
+        <If when={builds() !== null} else={<Text class="p-2 text-[12px] text-fg-secondary">No sbt projects</Text>}>
+          <List
+            each={visible()}
+            keyExtractor={(row) => row.node.key}
+            style={{ flex: 1 }}
+            empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+          >
+            {(row) => (
+              <RowView node={row().node} depth={row().depth} isSelected={() => selected() === row().node.key} />
+            )}
+          </List>
+        </If>
+      </View>
+      <View
+        style={{ height: metrics.toolwindowHeader }}
+        class="flex-row items-center gap-2 px-2 border-t border-border"
+      >
+        <Button
+          accessibilityLabel="Reload"
+          disabled={syncing()}
+          onPress={() => void sync()}
+          class="px-2 py-1 rounded-md bg-bg-control"
+        >
+          <Text class="text-[11px] text-fg">{syncing() ? "Syncing…" : "Reload"}</Text>
+        </Button>
+        <Text class="text-[11px] text-fg-secondary truncate flex-1">
+          {running() ? running()?.name : syncLine() || "Double-press a task or run configuration to run it"}
+        </Text>
+        <If
+          when={!!running()}
+          else={
+            <Button
+              accessibilityLabel="Rerun"
+              disabled={!lastStarted()}
+              onPress={() => void start(lastStarted()!)}
+              class="px-2 py-1 rounded-md bg-accent"
+            >
+              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
+            </Button>
+          }
+        >
+          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </If>
+      </View>
+      <List
+        each={lines()}
+        keyExtractor={(line) => String(line.key)}
+        estimatedItemSize={metrics.row}
+        initialScrollAtEnd
+        style={{ height: 180 }}
+        class="bg-bg-editor"
+        contentClass="p-1"
+        accessibilityLabel="sbt console"
+        empty={
+          <View class="flex-1 items-center justify-center">
+            <Text class="text-[12px] text-fg-secondary">sbt output appears here</Text>
+          </View>
+        }
+      >
+        {(line) => <LineView line={line()} />}
+      </List>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "sbt",
+  render: () => <SbtPanel />,
+};

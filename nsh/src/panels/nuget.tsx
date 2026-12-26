@@ -1,0 +1,466 @@
+/**
+ * The NuGet Packages tool window, ported from the desktop `dotnet` feature's
+ * NuGet view: the solution's projects and their packages with versions.
+ *
+ * The desktop builds the .NET workspace model in the frontend
+ * (`platform/dotnet.ts`): it walks repo dirs with `fs_read_dir`, follows the
+ * projects each `.sln` lists, and evaluates each project with MSBuild through
+ * `run_start`. MSBuild is not a wire the web target can assume, so this port
+ * reads what the same evaluation reads from disk: each project's
+ * `<PackageReference>` lines from its own `.*proj` file, plus the resolved
+ * versions and transitive packages of `obj/project.assets.json` (the
+ * `ProjectAssetsFile` MSBuild reports), which exist once the project is
+ * restored. `fs_read_dir` / `fs_read_text` are the only commands used.
+ *
+ * Not ported, deliberately rather than faked: package search, install /
+ * update / remove, the update check and the audit (the desktop runs them as
+ * `dotnet package search|add|remove|list` and `dotnet list package
+ * --vulnerable --deprecated` through `run_start`; none is a server command,
+ * and the file-based model here has no index to ask), central package
+ * management, sources, per-project framework / configuration selection
+ * (MSBuild evaluation), and transitive-package pinning.
+ */
+import { computed, effect, signal, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { metrics } from "../ui/metrics";
+import { projectRoot } from "./project";
+let scanSeq = 0;
+
+import type { Panel } from "./types";
+
+type EntryKind = "file" | "dir" | "symlink";
+
+/** What `fs_read_dir` returns, matching `bindings.ts`' `FileEntry`. */
+type FileEntry = {
+  name: string;
+  path: string;
+  kind: EntryKind;
+  size: number;
+  mtimeMs: number | null;
+  ignored: boolean;
+  excluded: boolean;
+  hidden: boolean;
+  targetKind?: EntryKind | null;
+};
+
+type Package = { id: string; version: string; transitive: boolean };
+
+/** A `dotnet list package --outdated --format:json` report, as `dotnet` writes it. */
+type OutdatedJson = {
+  projects: Array<{
+    frameworks?: Array<{ topLevelPackages?: Array<{ id: string; latestVersion: string; resolvedVersion: string }> }>;
+  }>;
+};
+
+/** The shell configuration `run_start` takes, the shape the Run window uses. */
+type ShellConfig = {
+  id: string;
+  name: string;
+  kind: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: { [key: string]: string };
+  detected: boolean;
+  isTest: boolean;
+  debugAdapter: string | null;
+} & Record<string, unknown>;
+
+type Project = {
+  /** Absolute, `/`-separated path of the `.*proj` file. */
+  path: string;
+  name: string;
+  packages: Package[];
+};
+
+/** A visible row: a project, or a package under it. */
+type Row =
+  | { kind: "project"; key: string; project: Project }
+  | { kind: "package"; key: string; pkg: Package; depth: number };
+
+const projects = signal<readonly Project[]>([]);
+const loaded = signal(false);
+const failure = signal("");
+const expanded = signal<Record<string, boolean>>({});
+const selected = signal<string | null>(null);
+const loading = signal(false);
+/** Newest `latestVersion` per package, from the last update check. */
+const outdated = signal<Record<string, string>>({});
+const checking = signal(false);
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const LANGUAGE_PROJECT = /\.(?:cs|fs|vb)proj$/i;
+const SOLUTION_PROJECT = /\.\w*proj$/i;
+/** The dirs the desktop's workspace scan does not enter. */
+const SKIP_DIR = /^(?:\.|bin$|obj$|node_modules$|target$|packages$)/;
+
+/** Absolute `relative` resolved against `base`, `/`-separated. */
+function absolutePath(base: string, relative: string): string {
+  const path = relative.replace(/\\/g, "/");
+  if (/^(?:[A-Za-z]:\/|\/)/.test(path)) return path;
+  const parts = base.replace(/\\/g, "/").split("/");
+  for (const part of path.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+const baseName = (path: string) => path.replace(/\\/g, "/").split("/").pop() ?? path;
+const dirName = (path: string) => {
+  const parts = path.replace(/\\/g, "/").split("/");
+  parts.pop();
+  return parts.join("/");
+};
+
+/** The project files a `.sln`'s `Project("…") = "Name", "path", …` lines list. */
+function solutionProjects(text: string, dir: string): string[] {
+  const names = [...text.matchAll(/^Project\([^\r\n]+?=\s*"[^"]*",\s*"([^"]+)"/gm)].map((m) => m[1]!);
+  return [...new Set(names.filter((p) => SOLUTION_PROJECT.test(p)).map((p) => absolutePath(dir, p)))];
+}
+
+/** The `<PackageReference Include Version>` items of an MSBuild project file. */
+function projectReferences(text: string): Package[] {
+  const out: Package[] = [];
+  for (const m of text.matchAll(/<PackageReference\b[^>]*>/gis)) {
+    const tag = m[0];
+    const include = /\bInclude\s*=\s*"([^"]*)"/i.exec(tag)?.[1] ?? "";
+    if (!include) continue;
+    const version = /\bVersion\s*=\s*"([^"]*)"/i.exec(tag)?.[1] ?? "";
+    if (out.some((p) => p.id === include)) continue;
+    out.push({ id: include, version, transitive: false });
+  }
+  return out;
+}
+
+/**
+ * The packages `obj/project.assets.json` resolved: direct ones at their
+ * requested version, library ones NuGet pulled in. A project that was never
+ * restored has no file, and its `.*proj` references stand alone.
+ */
+function assetsPackages(text: string, direct: readonly Package[]): Package[] {
+  let assets: {
+    libraries?: Record<string, unknown>;
+    targets?: Record<string, Record<string, { dependencies?: Record<string, string> }>>;
+  };
+  try {
+    assets = JSON.parse(text);
+  } catch {
+    return [...direct];
+  }
+  const libraryIds = new Set(Object.keys(assets.libraries ?? {}));
+  const requested = new Map(direct.map((p) => [p.id.toLowerCase(), p]));
+  const resolved = new Map<string, Package>();
+  for (const framework of Object.keys(assets.targets ?? {}))
+    for (const [key, entry] of Object.entries(assets.targets![framework]!)) {
+      const [id, version] = key.split("/");
+      if (!id || !version) continue;
+      const lower = id.toLowerCase();
+      const directHit = requested.get(lower);
+      resolved.set(lower, {
+        id: directHit?.id ?? id,
+        version: directHit?.version || version,
+        transitive: directHit ? false : libraryIds.has(key),
+      });
+      for (const dep of Object.keys(entry.dependencies ?? {}))
+        if (!requested.has(dep.toLowerCase()) && !resolved.has(dep.toLowerCase()))
+          resolved.set(dep.toLowerCase(), { id: dep, version: "", transitive: true });
+    }
+  // Keep the declared order of direct references; then the transitives.
+  const out: Package[] = [];
+  for (const p of direct) {
+    const hit = resolved.get(p.id.toLowerCase());
+    out.push({ id: p.id, version: hit?.version ?? p.version, transitive: false });
+  }
+  const seen = new Set(out.map((p) => p.id.toLowerCase()));
+  for (const [lower, p] of resolved)
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(p);
+    }
+  return out;
+}
+
+/** Reads one project's packages: its `.*proj` file, then its restored assets. */
+async function readProject(path: string): Promise<Project> {
+  const name = baseName(path).replace(/\.\w+$/, "");
+  const direct = projectReferences(await call(invoke<string>("fs_read_text", { path })));
+  let packages = direct;
+  try {
+    const assets = await call(invoke<string>("fs_read_text", { path: `${dirName(path)}/obj/project.assets.json` }));
+    packages = assetsPackages(assets, direct);
+  } catch {
+    /* Not restored yet: the declared references are all the disk has. */
+  }
+  return { path, name, packages };
+}
+
+/** Reads a dir's entries once per scan; a missing dir is empty, not an error. */
+async function readDir(path: string): Promise<FileEntry[]> {
+  try {
+    return await call(invoke<FileEntry[]>("fs_read_dir", { path }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The projects of the workspace: the ones each solution lists, then the ones
+ * the dir walk finds (the desktop's `dotnetWorkspace` order). `obj` is never
+ * entered but its assets are read per project, as MSBuild reports them.
+ */
+async function scan(root: string): Promise<Project[]> {
+  const byPath = new Map<string, Project>();
+  const slnDirs = new Set<string>();
+  const queue = [root];
+  while (queue.length) {
+    const dir = queue.shift()!;
+    for (const entry of await readDir(dir)) {
+      if (entry.kind === "dir" && !entry.excluded && !SKIP_DIR.test(entry.name)) queue.push(entry.path);
+      else if (entry.kind !== "dir" && LANGUAGE_PROJECT.test(entry.name) && !byPath.has(entry.path))
+        byPath.set(entry.path, await readProject(entry.path));
+      else if (entry.kind !== "dir" && /\.slnx?$/i.test(entry.name)) {
+        const text = await call(invoke<string>("fs_read_text", { path: entry.path }));
+        slnDirs.add(dirName(entry.path));
+        for (const path of solutionProjects(text, dirName(entry.path)))
+          if (LANGUAGE_PROJECT.test(path) && !byPath.has(path)) byPath.set(path, await readProject(path));
+      }
+    }
+  }
+  return [...byPath.values()].sort((a, b) => {
+    const aSln = slnDirs.has(dirName(a.path)) ? 0 : 1;
+    const bSln = slnDirs.has(dirName(b.path)) ? 0 : 1;
+    return aSln - bSln || a.path.localeCompare(b.path);
+  });
+}
+
+/** A newer run's answer replaces an older one's. */
+async function load() {
+  const root = projectRoot();
+  if (!root) {
+    loaded.set(true);
+    return;
+  }
+  const mine = nextRequestId();
+  scanSeq = mine;
+  loading.set(true);
+  failure.set("");
+  try {
+    const found = await scan(root);
+    if (mine !== scanSeq) return;
+    projects.set(found);
+  } catch (e) {
+    if (mine !== scanSeq) return;
+    failure.set(msg(e));
+  } finally {
+    if (mine === scanSeq) {
+      loading.set(false);
+      loaded.set(true);
+    }
+  }
+}
+
+/** The rows: each project, then its packages when it is expanded. */
+const rows = computed<Row[]>(() => {
+  const out: Row[] = [];
+  for (const project of projects()) {
+    out.push({ kind: "project", key: project.path, project });
+    if (!expanded()[project.path]) continue;
+    for (const pkg of project.packages) out.push({ kind: "package", key: `${project.path}:${pkg.id}`, pkg, depth: 1 });
+  }
+  return out;
+});
+
+function toggle(project: Project) {
+  expanded.update((e) => ({ ...e, [project.path]: !e[project.path] }));
+}
+
+/** The newest `latestVersion` per package id across all projects. */
+function parseOutdated(json: string): Record<string, string> {
+  let report: OutdatedJson;
+  try {
+    report = JSON.parse(json);
+  } catch {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const project of report.projects ?? [])
+    for (const framework of project.frameworks ?? [])
+      for (const pkg of framework.topLevelPackages ?? []) {
+        const prev = out[pkg.id];
+        if (!prev || compareVersions(pkg.latestVersion, prev) > 0) out[pkg.id] = pkg.latestVersion;
+      }
+  return out;
+}
+
+/** Dot-separated numerics compared field by field; prerelease loses to its release. */
+function compareVersions(a: string, b: string): number {
+  const strip = (v: string) => v.split("-")[0]?.split(".") ?? [];
+  const [ap, bp] = [strip(a), strip(b)];
+  for (let i = 0; i < Math.max(ap.length, bp.length); i++) {
+    const d = (Number(ap[i]) || 0) - (Number(bp[i]) || 0);
+    if (d) return d;
+  }
+  return (a.includes("-") ? -1 : 0) - (b.includes("-") ? -1 : 0);
+}
+
+/** Runs `dotnet list package --outdated` per project and records the newest latest per package. */
+async function checkUpdates() {
+  const root = projectRoot();
+  if (!root || !projects().length || checking()) return;
+  checking.set(true);
+  failure.set("");
+  try {
+    const found: Record<string, string> = {};
+    for (const project of projects()) {
+      // One dotnet invocation per project, as the desktop's refresh does.
+      // oxlint-disable-next-line no-await-in-loop -- invocations are sequential; each report is parsed before the next starts.
+      const out = await runDotnet(["list", dirName(project.path), "package", "--outdated", "--format:json"], root);
+      for (const [id, version] of Object.entries(parseOutdated(out))) found[id] = version;
+    }
+    outdated.set(found);
+  } catch (e) {
+    failure.set(msg(e));
+  } finally {
+    checking.set(false);
+  }
+}
+
+/** `dotnet` through `run_start`, its stdout collected; the Run window's configuration shape. */
+async function runDotnet(args: string[], cwd: string): Promise<string> {
+  const config: ShellConfig = {
+    id: `nuget-outdated:${crypto.randomUUID()}`,
+    name: `dotnet ${args[0]}`,
+    kind: "shell",
+    command: "dotnet",
+    args,
+    cwd,
+    env: { DOTNET_CLI_UI_LANGUAGE: "en" },
+    detected: true,
+    isTest: false,
+    debugAdapter: null,
+  };
+  let out = "";
+  const result = await invokeStream<unknown>("run_start", { config, request: null }, "onOutput", (chunk) => {
+    const c = chunk as { kind?: string; text?: string };
+    // `--format:json` output only stays parseable without the run's own chatter.
+    if (typeof c?.text === "string" && c.kind === "stdout") out += c.text;
+  });
+  if (result.status === "error") throw new Error(result.error.message);
+  return out;
+}
+
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function RowView(props: { row: Row }) {
+  const row = props.row;
+  if (row.kind === "package") {
+    const latest = () => outdated()[row.pkg.id.toLowerCase()] ?? null;
+    return (
+      <View
+        class={
+          "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
+          (selected() === row.key ? "bg-bg-tree-selected" : "")
+        }
+        style={{ height: metrics.row, paddingLeft: 8 + row.depth * 12 }}
+        onPress={() => selected.set(row.key)}
+      >
+        <View class="w-[10px]" />
+        <Text class="text-[12px] truncate text-fg">{row.pkg.id}</Text>
+        <View class="flex-1" />
+        <If when={!!row.pkg.version}>
+          <Text class="text-[11px] text-fg-secondary truncate">{row.pkg.version}</Text>
+        </If>
+        <If when={!!latest()}>
+          <Text class="text-[11px] text-warning truncate">{`→ ${latest()}`}</Text>
+        </If>
+        <If when={row.pkg.transitive}>
+          <Text class="text-[11px] text-fg-muted">(transitive)</Text>
+        </If>
+      </View>
+    );
+  }
+  const project = row.project;
+  const open = () => !!expanded()[project.path];
+  return (
+    <View
+      class={
+        "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
+        (selected() === project.path ? "bg-bg-tree-selected" : "")
+      }
+      style={{ height: metrics.row, paddingLeft: 8 }}
+      onPress={(e) => {
+        selected.set(project.path);
+        if (e.clickCount === 2 || !open()) toggle(project);
+      }}
+    >
+      <Chevron open={open()} />
+      <Text class="text-[12px] font-medium truncate text-fg">{project.name}</Text>
+      <View class="flex-1" />
+      <Text class="text-[11px] text-fg-secondary truncate">{`${project.packages.length} package${project.packages.length === 1 ? "" : "s"}`}</Text>
+    </View>
+  );
+}
+
+function NugetPanel() {
+  effect(() => {
+    void projectRoot();
+    void load();
+  });
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+        <Button
+          accessibilityLabel="Refresh"
+          disabled={loading()}
+          onPress={() => {
+            expanded.set({});
+            void load();
+          }}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg">Refresh</Text>
+        </Button>
+        <If when={loading()}>
+          <Text class="text-[11px] text-fg-secondary">Loading…</Text>
+        </If>
+        <View class="flex-1" />
+        <If when={!!failure()}>
+          <Text class="text-[11px] text-danger truncate">{failure()}</Text>
+        </If>
+      </View>
+      <List
+        each={rows()}
+        keyExtractor={(row) => row.key}
+        estimatedItemSize={metrics.row}
+        class="flex-1"
+        accessibilityLabel="NuGet packages"
+        empty={
+          <View class="flex-1 items-center justify-center px-4">
+            <Text class="text-[12px] text-fg-secondary text-center">{loading() ? "Loading…" : "No .NET project"}</Text>
+          </View>
+        }
+      >
+        {(row) => <RowView row={row()} />}
+      </List>
+    </View>
+  );
+}
+
+export const panel: Panel = {
+  id: "nuget",
+  render: () => <NugetPanel />,
+  header: () => (
+    <Button
+      accessibilityLabel="Check for package updates"
+      disabled={!projects().length || checking() || loading()}
+      onPress={() => void checkUpdates()}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover"
+    >
+      <Text class="text-[11px] text-fg-secondary">{checking() ? "Checking…" : "Check Updates"}</Text>
+    </Button>
+  ),
+};

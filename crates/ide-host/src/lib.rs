@@ -168,6 +168,8 @@ pub struct Host {
     pub remote: Arc<ide_remote::RemoteService>,
     /// Tunnels of Docker connections made through an SSH configuration.
     pub docker_tunnels: ops::docker::DockerTunnels,
+    /// Ports forwarded from SSH hosts through `ports_forward`.
+    pub port_forwards: ops::ports::PortForwards,
     /// What child processes get beyond this process's environment (Reload Environment, `remoteEnv`).
     pub environment: environment::Environment,
     /// The built-in web server (Open In › Browser, the editor's browser bar). On a remote host the
@@ -376,6 +378,7 @@ impl Host {
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
             docker_tunnels: Default::default(),
+            port_forwards: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),
             global_settings,

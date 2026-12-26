@@ -1,0 +1,934 @@
+/**
+ * The editor surface: the ordered open documents and the focused one, rendered
+ * by nsh's native `Editor`, as the desktop app's `model/tabs.ts` keeps them.
+ *
+ * The documents come from the backend (`doc_open` / `doc_save`), so buffers
+ * stay authoritative there and this view is a client of them, as the desktop
+ * app's CodeMirror editor is. Only the visible text is held here. One native
+ * `Editor` renders the focused document; a tab per document sits above it,
+ * with the reference's `Tabs.tsx` gestures this shell's primitives cover
+ * (press to focus, close button, middle-click close, wheel-scrolling strip).
+ * No primitive here can list the tabs that overflow the strip, so the
+ * reference's overflow dropdown is not ported; the strip scrolls instead.
+ */
+import { AlertDialog, Editor, type EditorRef } from "nsh/base";
+import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds, type ViewRef } from "nsh";
+import { Image, token } from "nsh";
+import { call, invoke, nextRequestId, onEvent, status as connection } from "../platform/ipc";
+import { setCaret, setStatusDocument } from "../workbench/statusBar";
+import { metrics } from "../ui/metrics";
+import { definitionSnippet } from "./definitionPeek";
+import { selectionSize } from "./selectionSize";
+import {
+  completions,
+  definitionTarget,
+  fileDiagnostics,
+  hoverContents,
+  hoverText,
+  inlineCompletion,
+  resendDiagnostics,
+  signatureHelp,
+  signatureParts,
+  watchDiagnostics,
+  type SignatureHelpView,
+} from "./lsp";
+import { editorFontSize } from "./zoom";
+import { clearCodeLens, lensBlocks, LensBlockView, refreshCodeLens } from "./codeLens";
+import { clearInlayHints, inlayDecorations, refreshInlayHints } from "./inlayHints";
+import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLinks } from "./documentLinks";
+import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
+import { fileIconFor, iconFor } from "../workbench/icons";
+import { showContextMenu } from "../ui/contextMenu";
+import { getAction } from "../platform/actions";
+import {
+  appendAndFocus,
+  closeAt,
+  focusedIndex,
+  focusTab,
+  indexOfPath,
+  openDocuments,
+  type DocumentInfo,
+  type IndentInfo,
+} from "./tabs";
+import { EditHistory, NavigationHistory, type Place } from "./navHistory";
+import { extractTypeInfo } from "./typeInfo";
+
+export { focusTab };
+
+/** The focused document, or null when none is open; the callers' name for it. */
+export const openDocument = computed<DocumentInfo | null>(() => openDocuments()[focusedIndex()] ?? null);
+
+/** The wire's `editorconfig` indent fields, as far as they are set: no invented default, as the item shows nothing when empty. */
+function withIndent(doc: DocumentInfo): DocumentInfo {
+  const cfg = (
+    doc as DocumentInfo & {
+      editorconfig?: {
+        indentStyle?: "space" | "tab" | null;
+        indentSize?: number | null;
+        tabWidth?: number | null;
+      } | null;
+    }
+  ).editorconfig;
+  const style = cfg?.indentStyle ?? null;
+  const size = cfg?.indentSize ?? cfg?.tabWidth ?? null;
+  const indent = style && size !== null ? ({ style, size } satisfies IndentInfo) : null;
+  return indent ? { ...doc, indent } : doc;
+}
+
+/** What the position widget reports for one selection, over the focused text. */
+function selectionFor(anchor: { line: number; column: number }, head: { line: number; column: number }) {
+  return selectionSize(openDocument()?.text ?? "", anchor, head);
+}
+
+/**
+ * The text the backend holds for the focused document. `openDocument().text` is
+ * the editor's value and runs ahead of it while the user types, so an edit has
+ * to be diffed against this, never against itself.
+ */
+let backendText = "";
+/** The loading or error line under an empty editor area. */
+const status = signal("");
+
+/** The editor's ref, used to reveal a position when a panel opens a file. */
+const editor = signal<EditorRef | null>(null);
+
+/** Whether the editor holds the keyboard focus right now. */
+let editorFocused = false;
+
+/** Back / Forward places and the edits Last Edit Location walks, as the reference keeps them. */
+export const navigation = new NavigationHistory();
+export const edits = new EditHistory();
+
+/** The caret the editor last reported, so an edit records where it actually happened. */
+let lastCaret: { line: number; col: number } = { line: 0, col: 0 };
+
+/** What the hover popup shows and where (the hovered word's box), or null when it is closed. */
+const hover = signal<{ text: string | null; diagnostics: string[]; bounds: Bounds } | null>(null);
+/** Later hover answers drop earlier ones: the pointer moved to another word in between. */
+let hoverSeq = 0;
+/** The in-flight hover request, cancelled when another word is hovered. */
+let hoverRequest: number | null = null;
+/** The inline-completion request in flight, so an older answer never lands. */
+let inlineRequest: number | null = null;
+/** The in-flight completion request, cancelled when the next keystroke asks again. */
+let completionRequest: number | null = null;
+
+/** What the signature-help popup shows and where (the caret's box, or the editor's box when the platform cannot place the caret), or null when it is closed. */
+const signature = signal<(SignatureHelpView & { bounds: Bounds | null }) | null>(null);
+/** Later signature answers drop earlier ones: the caret moved in between. */
+let signatureSeq = 0;
+/** The in-flight signature-help request, cancelled when the caret moves on. */
+let signatureRequest: number | null = null;
+
+function cancelSignatureHelp() {
+  if (signatureRequest === null) return;
+  const id = signatureRequest;
+  signatureRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+/** Closes the signature-help popup, as the reference's does on Escape or a caret move away from a call. */
+export function closeSignatureHelp() {
+  signatureSeq += 1;
+  cancelSignatureHelp();
+  signature.set(null);
+}
+
+/** The editor area's view, the signature popup's anchor when the caret has no box (the web editor answers none). */
+const editorArea = signal<ViewRef | null>(null);
+
+/** Asks the server for the call the caret is in and shows the answer under the caret; false when there is no call. */
+async function presentSignatureHelp(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  // The web editor's caretBounds resolves null; the popup then anchors on the editor itself.
+  const box = await ref.caretBounds().catch(() => null);
+  const pos = await caretPosition();
+  const seq = ++signatureSeq;
+  cancelSignatureHelp();
+  const request = nextRequestId();
+  signatureRequest = request;
+  const help = await signatureHelp(doc.id, pos, request);
+  if (seq !== signatureSeq) return false;
+  signatureRequest = null;
+  if (!help) {
+    signature.set(null);
+    return false;
+  }
+  signature.set({ ...help, bounds: box?.pageBounds ?? null });
+  return true;
+}
+
+/**
+ * Shows the signature help of the call at the caret, as the reference's
+ * Parameter Info key does, and keeps it following the caret inside that call:
+ * every selection change re-asks, and a move out of any call closes it.
+ *
+ * Returns whether there was anything to show, so the key can say nothing
+ * rather than drawing an empty box.
+ */
+export async function showSignatureHelpAtCaret(): Promise<boolean> {
+  const shown = await presentSignatureHelp();
+  if (!shown) closeSignatureHelp();
+  return shown;
+}
+
+/** Whether the signature-help popup is up, for the key that toggles it. */
+export function signatureHelpShown(): boolean {
+  return !!signature();
+}
+
+function cancelHover() {
+  if (hoverRequest === null) return;
+  const id = hoverRequest;
+  hoverRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+function cancelCompletion() {
+  if (completionRequest === null) return;
+  const id = completionRequest;
+  completionRequest = null;
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
+}
+
+/** The editor's ref, for callers that run editor commands on the open buffer. */
+export function editorRef(): EditorRef | null {
+  return editor();
+}
+
+/** Whether the editor holds the keyboard focus; a prompt outside it must not take it. */
+export function editorHasFocus(): boolean {
+  return editorFocused;
+}
+
+/** Replaces one open document, for callers that hold `doc` and update it in place. */
+export function setOpenDocument(doc: DocumentInfo) {
+  openDocuments.update((docs) => docs.map((d) => (d.id === doc.id ? doc : d)));
+}
+
+/**
+ * Updates the backend's authoritative text after an edit this module made on
+ * its behalf, so the next save diffs against what the backend holds.
+ */
+export function backendTextUpdated(text: string) {
+  backendText = text;
+}
+
+/** Scrolls the open document to `line` (0-based) and puts the caret there. */
+export function revealLine(line: number) {
+  editor()?.goToLine(line);
+}
+
+/**
+ * Puts the caret at `place` in the focused document, scrolling it into view.
+ * The editor has no goToLineColumn, so a column goes through the selection.
+ */
+export function revealPlace(place: Place) {
+  const ref = editor();
+  if (!ref) return;
+  if (place.col > 0) {
+    const pos = { line: place.line, column: place.col };
+    ref.setSelections([{ anchor: pos, head: pos }]);
+  } else {
+    ref.goToLine(place.line);
+  }
+}
+
+/**
+ * Moves to `place`, as a Back / Forward walk does. `back` and `forward` have
+ * already moved `index` onto the entry, so this refreshes it in place instead
+ * of recording a new one, which would drop the stack ahead of it.
+ */
+export async function goToPlace(place: Place) {
+  await openTab(place.path);
+  revealPlace(place);
+  navigation.update(place);
+}
+
+/** The caret, 0-based line and column, or the top-left of the buffer with no selection. */
+export async function caretPosition(): Promise<{ line: number; col: number }> {
+  const selections = await editor()?.selections();
+  const primary = selections?.[selections.length - 1];
+  return { line: primary?.head.line ?? 0, col: primary?.head.column ?? 0 };
+}
+
+/** The line the caret is on, 0-based. */
+export async function caretLine(): Promise<number> {
+  return (await caretPosition()).line;
+}
+
+/**
+ * Shows the same popup the pointer's hover uses, for the symbol at the caret:
+ * what the reference's Quick Documentation key does.
+ *
+ * Returns whether there was anything to show. The docs come from the server, so
+ * an empty answer leaves the popup closed rather than drawing an empty box.
+ */
+export async function showHoverAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const seq = ++hoverSeq;
+  const request = nextRequestId();
+  hoverRequest = request;
+  const text = await hoverText(doc.id, pos, request);
+  if (seq !== hoverSeq || !text) return false;
+  hoverRequest = null;
+  hover.set({ text, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
+/**
+ * View > Expression Type Info: the hover's code block, reduced to the type, in
+ * the same popup the pointer's hover uses. Returns whether there was a type.
+ */
+export async function showTypeInfoAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const seq = ++hoverSeq;
+  const request = nextRequestId();
+  hoverRequest = request;
+  const contents = await hoverContents(doc.id, pos, request);
+  if (seq !== hoverSeq) return false;
+  const info = extractTypeInfo(contents);
+  if (!info) return false;
+  hoverRequest = null;
+  const fenced = info.language ? `\`\`\`${info.language}\n${info.text}\n\`\`\`` : `\`${info.text}\``;
+  hover.set({ text: fenced, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
+/**
+ * Code > Quick Definition: the source of the symbol at the caret, the lines
+ * around its definition, in the same popup the pointer's hover uses. The
+ * reference peeks it in place from the server's resolved target; this reads the
+ * target file's text, since the hover popup takes markdown rather than an editor
+ * of its own. Returns whether there was anything to show.
+ */
+export async function showQuickDefinitionAtCaret(): Promise<boolean> {
+  const doc = openDocument();
+  const ref = editor();
+  if (!doc || !ref) return false;
+  const box = await ref.caretBounds();
+  if (!box) return false;
+  const pos = await caretPosition();
+  const target = await definitionTarget(doc.id, { line: pos.line, col: pos.col });
+  if (!target) return false;
+  let text: string;
+  try {
+    text = await call(invoke<string>("fs_read_text", { path: target.path }));
+  } catch {
+    return false;
+  }
+  const snippet = definitionSnippet(text, target.range.start.line, target.range.end.line);
+  if (!snippet.trim()) return false;
+  const fenced = doc.language ? `\`\`\`${doc.language}\n${snippet}\n\`\`\`` : `\`${snippet}\``;
+  hover.set({ text: fenced, diagnostics: [], bounds: box.pageBounds });
+  return true;
+}
+
+/** The focused tab's index, for the actions that walk the strip. */
+export function focusedTabIndex(): number {
+  return focusedIndex();
+}
+
+/**
+ * Switches to tab `index` as a user gesture (a click, Next / Previous Tab). The
+ * reference counts a tab switch as a navigation, so the place left stays
+ * reachable with Back; an internal focus change (closing a tab, saving a dirty
+ * one) uses `focusTab` and records nothing.
+ */
+export function selectTab(index: number) {
+  const doc = openDocuments()[index];
+  if (!doc) return;
+  focusTab(index);
+  // The editor puts the caret of a freshly shown buffer at its start; an edit
+  // before the first selection report must not record the previous file's.
+  lastCaret = { line: 0, col: 0 };
+  navigation.update({ path: doc.path, line: 0, col: 0 }, true);
+}
+
+/** How many tabs are open, for the actions that walk the strip. */
+export function openTabCount(): number {
+  return openDocuments().length;
+}
+
+/**
+ * Drops a tab without asking: the caller has already settled the buffer's
+ * edits. Focus follows the reference's `removeTabs` with its MRU collapsed to
+ * a list: the tab after the closed one, else the one before it, else none.
+ */
+export function closeTabAt(index: number): DocumentInfo | null {
+  const closed = closeAt(index);
+  if (closed) backendText = openDocuments()[focusedIndex()]?.text ?? "";
+  return closed;
+}
+
+/**
+ * Closes the focused tab without asking, as the old single-document
+ * `closeFile` did; the dirty guard below sits in front of the callers that
+ * can drop edits, and the actions use it.
+ */
+export function closeFile() {
+  closeTabAt(focusedIndex());
+}
+
+/**
+ * Opens `path`, reusing its tab when it is already open, as the reference's
+ * `openInput` dedupes by input: a repeated open only focuses, so the buffer
+ * keeps its edits and its backend handle. A new tab lands at the end, focused.
+ */
+export async function openFile(path: string) {
+  await openTab(path);
+  // A file switch is a navigation, as the reference's `update` treats a tab
+  // change: the place left behind stays reachable with Back.
+  navigation.update({ path, line: 0, col: 0 }, true);
+}
+
+/** Opens `path` without touching the navigation history; `openFile` records it. */
+async function openTab(path: string) {
+  const open = indexOfPath(path);
+  if (open !== -1) {
+    focusTab(open);
+    lastCaret = { line: 0, col: 0 };
+    return;
+  }
+  status.set("opening");
+  try {
+    const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
+    appendAndFocus(withIndent(doc));
+    backendText = doc.text;
+    status.set("");
+  } catch (e) {
+    status.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
+ * Saves the focused buffer, storing `text` first when the editor holds edits
+ * the backend has not seen.
+ *
+ * `doc_edit` takes a `ChangeSet` in character offsets (UTF-16, as the protocol
+ * counts everywhere) plus the version it applies to, and the backend rejects a
+ * stale base rather than guessing. Replacing the whole buffer from the editor's
+ * value is the honest mapping for a client that does not track incremental
+ * changes: on a stale base the save reloads the document and reports it instead
+ * of overwriting another window's edit.
+ */
+export async function saveFile(text: string) {
+  const doc = openDocument();
+  if (!doc) return;
+  try {
+    let version = doc.version;
+    if (text !== backendText) {
+      version = await call(
+        invoke<number>("doc_edit", {
+          doc: doc.id,
+          baseVersion: doc.version,
+          changes: { changes: [{ from: 0, to: backendText.length, insert: text }] },
+        }),
+      );
+      backendText = text;
+    }
+    await call(invoke<number>("doc_save", { doc: doc.id }));
+    const saved = openDocument();
+    if (saved && saved.id === doc.id) setOpenDocument({ ...saved, text, version, dirty: false });
+    // What the servers deduced from the file before the save is stale now.
+    void refreshInlayHints({ ...doc, text });
+    void refreshCodeLens(doc);
+  } catch (e) {
+    status.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
+ * Closes tab `index`, asking about unsaved edits first, as the reference's
+ * `removeGuarded` asks for each document losing its last tab. Save uses
+ * `saveFile`, which needs the focused tab, so a dirty unfocused tab is focused
+ * before its save runs. Resolves with the closed document, for the caller that
+ * releases its backend buffer, or null when the close did not happen.
+ */
+export async function closeTabGuarded(index: number): Promise<DocumentInfo | null> {
+  const doc = openDocuments()[index];
+  if (!doc) return null;
+  if (doc.dirty) {
+    focusTab(index);
+    const result = await AlertDialog.show({
+      title: "Unsaved Changes",
+      description: `${tabTitle(doc.path)} has unsaved changes. Save before closing?`,
+      actions: [
+        { id: "discard", label: "Discard", role: "destructive" },
+        { id: "save", label: "Save", role: "default" },
+        { id: "cancel", label: "Cancel", role: "cancel" },
+      ],
+    });
+    if (result.action === "cancel" || !result.action) return null;
+    if (result.action === "save") await saveFile(doc.text);
+  }
+  return closeTabAt(index);
+}
+
+/** The focused tab, guarded against unsaved edits; for the menu's Close Tab. */
+export async function closeFocusedTab(): Promise<DocumentInfo | null> {
+  return closeTabGuarded(focusedIndex());
+}
+
+/**
+ * Closes every tab but `index`, asking about each dirty one as `closeTabGuarded`
+ * does; a Cancel stops with the rest untouched, as the reference's close keeps
+ * what an earlier refusal left. Resolves with what it closed.
+ */
+export async function closeOtherTabsGuarded(index: number): Promise<DocumentInfo[]> {
+  const keep = openDocuments()[index];
+  if (!keep) return [];
+  return closeOthersUpTo(keep, []);
+}
+
+/** Closes the rest one at a time, because a Cancel stops the ones after it. */
+async function closeOthersUpTo(keep: DocumentInfo, closed: DocumentInfo[]): Promise<DocumentInfo[]> {
+  const doc = openDocuments().find((d) => d.id !== keep.id);
+  if (!doc) {
+    focusTab(
+      Math.max(
+        openDocuments().findIndex((d) => d.id === keep.id),
+        0,
+      ),
+    );
+    return closed;
+  }
+  const gone = await closeTabGuarded(openDocuments().findIndex((d) => d.id === doc.id));
+  if (!gone) return closed;
+  return closeOthersUpTo(keep, [...closed, gone]);
+}
+
+/**
+ * Closes every tab, asking about each dirty one as `closeTabGuarded` does;
+ * a Cancel stops the close with the rest untouched. Resolves with what it
+ * closed, for the caller that releases the backend buffers.
+ */
+export async function closeAllTabsGuarded(): Promise<DocumentInfo[]> {
+  return closeAllUpTo([]);
+}
+
+/** Closes the first tab again and again, because a Cancel stops the ones after it. */
+async function closeAllUpTo(closed: DocumentInfo[]): Promise<DocumentInfo[]> {
+  if (!openDocuments()[0]) return closed;
+  const gone = await closeTabGuarded(0);
+  if (!gone) return closed;
+  return closeAllUpTo([...closed, gone]);
+}
+
+/** Releases the backend buffers of the documents a close took, as the desktop's close does. */
+export async function release(closed: DocumentInfo[]) {
+  await Promise.all(closed.map((doc) => call(invoke("doc_close", { doc: doc.id })).catch(() => {})));
+}
+
+/** One tab's file name, as the reference's tab titles read. */
+function tabTitle(path: string) {
+  return path.split("/").pop() ?? path;
+}
+
+/**
+ * One tab: file icon, file name, the modified dot while the buffer holds
+ * unsaved edits, a close button and middle-click close, as the reference's
+ * `Tabs.tsx` draws them. The close button is a sibling, not a child: a press
+ * has no `stopPropagation` here, so the button must not sit inside the view
+ * that focuses the tab.
+ */
+function Tab(props: { index: number }) {
+  const doc = () => openDocuments()[props.index];
+  const focused = () => focusedIndex() === props.index;
+  const name = () => tabTitle(doc()?.path ?? "");
+  return (
+    <View class="flex-row items-center gap-1 shrink-0">
+      <View
+        class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
+        style={{ height: metrics.tabStrip - 6 }}
+        role="tab"
+        accessibilityLabel={doc()?.path}
+        accessibilityState={{ selected: focused() }}
+        onPress={() => selectTab(props.index)}
+        onAuxClick={(e) => {
+          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+        }}
+        onContextMenu={(e) => void tabMenu(props.index, e.pagePosition)}
+      >
+        <Image src={fileIconFor(name())} style={{ width: 14, height: 14 }} />
+        <Text class="text-[12px] text-fg-secondary selected:text-fg">{name()}</Text>
+        <If when={doc()?.dirty}>
+          <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
+        </If>
+      </View>
+      <View
+        class="items-center justify-center rounded-sm hover:bg-bg-hover"
+        role="button"
+        accessibilityLabel={`Close ${name()}`}
+        style={{ width: 16, height: 16 }}
+        onPress={() => void closeTabGuarded(props.index).then((doc) => doc && void release([doc]))}
+        onAuxClick={(e) => {
+          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+        }}
+      >
+        <Image src={iconFor("close")} style={{ width: 11, height: 11, tintColor: token("fg-icon") }} />
+      </View>
+    </View>
+  );
+}
+
+/** The tab's context menu, as the reference's `contextMenus.ts` builds from the tab. */
+function tabMenu(index: number, at: { x: number; y: number }) {
+  const ids = ["editor.closeTab", "editor.closeOtherTabs", "editor.closeAllTabs"] as const;
+  return showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: ids.map((id) => ({ value: id, label: getAction(id)?.title ?? id })),
+  }).then(async (picked) => {
+    if (!picked) return;
+    const closed =
+      picked === "editor.closeTab"
+        ? [await closeTabGuarded(index)].filter((doc): doc is DocumentInfo => !!doc)
+        : picked === "editor.closeOtherTabs"
+          ? await closeOtherTabsGuarded(index)
+          : await closeAllTabsGuarded();
+    await release(closed);
+  });
+}
+
+/**
+ * The tab strip: every open document as a tab, horizontally scrollable so many
+ * tabs clip instead of squeezing the editor below. The wheel scrolls it, as
+ * the reference's strip scrolls its own.
+ */
+function TabStrip() {
+  return (
+    <View class="bg-background" style={{ height: metrics.tabStrip }}>
+      <Scroll class="flex-1" horizontal bounces={false} style={{ height: metrics.tabStrip }}>
+        <View class="flex-row items-center gap-1 px-1 py-1">
+          <Each of={openDocuments()} key={(doc) => doc.id}>
+            {(_, index) => <Tab index={index()} />}
+          </Each>
+        </View>
+      </Scroll>
+    </View>
+  );
+}
+
+/** The document whose hints and lenses were last asked for, so an edit does not ask again: the save and the diagnostics effects do. */
+const askedFor = signal<number | null>(null);
+export function EditorArea() {
+  const doc = () => openDocument();
+  const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
+  effect(() => {
+    cleanup(watchDiagnostics());
+  });
+  effect(() => {
+    // Diagnostics that arrived before this client mounted never re-emit on
+    // their own; the resend covers a reconnect or a late opening the same way
+    // the Problems panel's does.
+    if (connection() !== "connected") return;
+    void resendDiagnostics();
+  });
+  effect(() => {
+    // A reload may learn new values without a tab change, as the backend emits
+    // `docEncoding`; the status items read them off the open documents.
+    cleanup(
+      onEvent("docEncoding", (raw) => {
+        const event = raw as { doc: number; encoding: string; lineEnding: string };
+        const current = openDocuments().find((d) => d.id === event.doc);
+        if (current) setOpenDocument({ ...current, encoding: event.encoding, lineEnding: event.lineEnding });
+      }),
+    );
+  });
+  effect(() => {
+    // The focused document's own attributes fill the status bar's document
+    // items; they change with the tab, not with the connection.
+    const current = doc();
+    setStatusDocument(
+      current && {
+        lineEnding: current.lineEnding ?? "",
+        encoding: current.encoding ?? "",
+        indent: current.indent ?? null,
+        readOnly: current.readOnly,
+      },
+    );
+  });
+  effect(() => {
+    // Hints and lenses belong to one document: ask when another is focused
+    // (its text edits do not ask again, the save and the diagnostics below
+    // do), and show none when the editor empties out.
+    const current = doc();
+    if (!current) {
+      askedFor.set(null);
+      clearInlayHints();
+      clearCodeLens();
+      clearDocumentLinks();
+      return;
+    }
+    const askedForDoc = askedFor();
+    if (askedForDoc === current.id) return;
+    askedFor.set(current.id);
+    void refreshInlayHints(current);
+    void refreshCodeLens(current);
+    void refreshDocumentLinks(current);
+  });
+  effect(() => {
+    // A diagnostic the servers emit means the text they saw changed: their
+    // hints moved with it, so ask again while their answers are still fresh.
+    if (!diagnostics()) return;
+    const current = doc();
+    if (current) void refreshInlayHints(current);
+  });
+  return (
+    <View class="flex-1 bg-card rounded-lg">
+      <If when={!!doc()} else={<EmptyEditor status={status()} />}>
+        <View class="flex-1">
+          <TabStrip />
+          <View
+            class="flex-1"
+            ref={(node) => {
+              editorArea.set(node);
+            }}
+          >
+            {/* Floats over the buffer's top-right, as the reference's does, so
+                opening it does not move the text the user is reading. */}
+            <View class="absolute top-1 right-1 z-10">
+              <FindBar />
+            </View>
+            <Editor
+              ref={(node) => {
+                editor.set(node);
+                setFindTarget(node);
+              }}
+              value={doc()?.text ?? ""}
+              language={doc()?.language}
+              readOnly={doc()?.readOnly}
+              lineNumbers
+              softWrap={false}
+              // Zoom is the editor's alone: nsh cannot scale a native surface.
+              fontSize={editorFontSize()}
+              search={editorSearch()}
+              onSearchChange={(e) => reportSearchResult(e.result)}
+              style={{ flex: 1 }}
+              autoFocus
+              onFocus={() => {
+                editorFocused = true;
+              }}
+              onBlur={() => {
+                editorFocused = false;
+              }}
+              diagnostics={diagnostics()}
+              // The hints are the decorations; the diagnostics above are the
+              // editor's own prop, so neither list replaces the other.
+              decorations={inlayDecorations()}
+              blocks={lensBlocks()}
+              renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
+              completion
+              onChange={(e) => {
+                const current = doc();
+                if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
+                // A user edit is a Last Edit Location candidate, as the reference's
+                // `onUserEdit` records: where the caret was when the text changed.
+                if (current) edits.record({ path: current.path, ...lastCaret });
+              }}
+              onSelectionChange={(e) => {
+                // The status bar's position widget reads this; the editor is the
+                // only thing that knows where the caret is.
+                const primary = e.selections[e.selections.length - 1];
+                if (!primary) return setCaret(null);
+                const { anchor, head } = primary;
+                setCaret({
+                  line: head.line,
+                  col: head.column,
+                  ...selectionFor(anchor, head),
+                });
+                lastCaret = { line: head.line, col: head.column };
+                // A caret move keeps the current history entry up to date without
+                // adding one: only jumps record entries, so typing fills nothing.
+                const open = doc();
+                if (open) navigation.update({ path: open.path, ...lastCaret });
+                // While the popup is up it follows the caret inside the call;
+                // outside any call the empty answer closes it.
+                if (signature()) void presentSignatureHelp();
+              }}
+              onHover={(e) => {
+                const current = doc();
+                if (!current) return;
+                const seq = ++hoverSeq;
+                cancelHover();
+                const request = nextRequestId();
+                hoverRequest = request;
+                const messages = e.diagnostics.map((d) => d.message);
+                // The diagnostics in the event answer at once; the server's text follows.
+                if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
+                void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then((text) => {
+                  if (seq !== hoverSeq) return;
+                  hoverRequest = null;
+                  if (!text && !messages.length) {
+                    hover.set(null);
+                    return;
+                  }
+                  hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
+                });
+              }}
+              onHoverEnd={() => {
+                hoverSeq += 1;
+                cancelHover();
+                hover.set(null);
+              }}
+              onCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                cancelCompletion();
+                const request = nextRequestId();
+                completionRequest = request;
+                // The snapshot command sees the editor's own text, so typing is
+                // never answered against the last saved version.
+                void completions(
+                  current.path,
+                  current.text,
+                  { line: e.position.line, col: e.position.column },
+                  request,
+                ).then((items) => {
+                  completionRequest = null;
+                  if (editor() !== ref) return;
+                  ref.presentCompletions(e.id, items);
+                });
+              }}
+              onInlineCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                // The editor asks after its own pause in typing, so one request
+                // per ask and the stale answer dropped by request id.
+                const request = nextRequestId();
+                inlineRequest = request;
+                const pos = { line: e.position.line, col: e.position.column };
+                void inlineCompletion(current.id, pos, request, true).then((text) => {
+                  if (inlineRequest !== request || editor() !== ref) return;
+                  inlineRequest = null;
+                  if (text) ref.presentInlineCompletion(e.id, text);
+                  else ref.hideInlineCompletion();
+                });
+              }}
+              onDefinitionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                const pos = { line: e.position.line, col: e.position.column };
+                if (e.trigger === "hover") {
+                  // Mod held over a word: underline it when a definition exists.
+                  void definitionTarget(current.id, pos).then((target) => {
+                    if (!target || editor() !== ref) return;
+                    ref.presentDefinitionLink(e.id, e.range);
+                  });
+                  return;
+                }
+                void definitionTarget(current.id, pos).then((target) => {
+                  if (target) {
+                    void openFile(target.path);
+                    revealLine(target.range.start.line);
+                    return;
+                  }
+                  // No definition: a document link the server reported may
+                  // still cover the word, as the reference's editor falls back
+                  // to its links for the same press.
+                  const link = linkAt(documentLinks(), pos);
+                  if (link) void openLink(link, openFile, revealLine);
+                });
+              }}
+            />
+          </View>
+        </View>
+      </If>
+      <HoverPopup />
+      <SignatureHelpPopup />
+    </View>
+  );
+}
+
+function HoverPopup() {
+  const shown = () => hover();
+  const close = () => {
+    hoverSeq += 1;
+    cancelHover();
+    hover.set(null);
+  };
+  return (
+    <If when={!!shown()}>
+      <Overlay
+        anchor={shown()?.bounds ?? null}
+        placement="top"
+        offset={4}
+        margin={8}
+        class="bg-popover rounded-md border border-border px-3 py-2"
+        style={{ maxWidth: 360 }}
+        onCancel={close}
+        onPressOutside={close}
+      >
+        <View class="gap-1">
+          <Each of={shown()?.diagnostics ?? []}>
+            {(message) => <Text class="text-[12px] text-fg">{message()}</Text>}
+          </Each>
+          <If when={!!shown()?.text}>
+            <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+              {shown()?.text ?? ""}
+            </Text>
+          </If>
+        </View>
+      </Overlay>
+    </If>
+  );
+}
+
+function SignatureHelpPopup() {
+  const shown = () => signature();
+  return (
+    <If when={!!shown()}>
+      <Overlay
+        anchor={shown()?.bounds ?? editorArea()}
+        placement="bottom"
+        align="start"
+        offset={4}
+        margin={8}
+        class="bg-popover rounded-md border border-border px-3 py-2"
+        style={{ maxWidth: 480 }}
+        onCancel={closeSignatureHelp}
+        onPressOutside={closeSignatureHelp}
+      >
+        {/* The active parameter is the part the caret is in; bold is how the
+            reference's popup marks it, and a plain Text cannot style a span. */}
+        <View class="flex-row flex-wrap">
+          {signatureParts(shown()).map(([text, active]) => (
+            <Text
+              class={active ? "text-[12px] font-semibold text-fg" : "text-[12px] text-fg-secondary"}
+              style={{ fontFamily: "var(--font-mono)" }}
+            >
+              {text}
+            </Text>
+          ))}
+        </View>
+      </Overlay>
+    </If>
+  );
+}
+
+function EmptyEditor(props: { status: string }) {
+  return (
+    <View class="flex-1 items-center justify-center gap-2">
+      <Text class="text-[13px] text-fg-secondary">No file open</Text>
+      <If when={!!props.status}>
+        <Text class="text-[12px] text-fg-secondary">{props.status}</Text>
+      </If>
+    </View>
+  );
+}

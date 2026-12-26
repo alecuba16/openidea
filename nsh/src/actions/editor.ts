@@ -1,0 +1,470 @@
+/**
+ * The Editor menu's window entries and the Window menu's tool-window ids,
+ * ported from `src/editor/core/actions.ts` (tabs, splits, Copy Reference,
+ * Context Info, Distraction Free) and `src/workbench/toolwindows/actions.ts`.
+ *
+ * This shell's editor is one buffer in one editor (`EditorArea`), and its
+ * tool windows are the workbench's three anchors; every id below either does
+ * what its panel and signals can really do, or stays unregistered, never a
+ * fake.
+ *
+ * Left unregistered, because nothing real can run them here:
+ * `editor.reopenClosedTab` / `pinTab` (no closed-tab history or pin state in
+ * this port's tab list), `editor.closeUnmodifiedTabs` / `closeAllButPinned` /
+ * `closeTabsToLeft` / `closeTabsToRight` / `closeReadOnlyTabs` (the same
+ * variants with no surface the strip's menu has), `editor.goToTab1`…
+ * `goToTab10` / `goToLastTab` (the strip has no numbers and no picker for
+ * them), `editor.splitRight` / `splitDown` / `unsplit` /
+ * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
+ * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
+ * `openInOppositeGroup` (one editor group, so no split to make, walk or
+ * unmake), `editor.resetFontSize` / `resetFontSizeAll` (the native editor
+ * has no font-size API), `editor.toggleColumnSelection` (its selection is
+ * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` /
+ * `toggleLocalIndentGuides` / `toggleLocalLineNumbers` /
+ * `toggleLocalWhitespaces` / `toggleSoftWrap` / `toggleRenderedDocs` (line
+ * numbers are all it draws, set on its mount, not per view).
+ *
+ * The tab ids themselves live in `editorTabs.ts`: this module's one buffer
+ * became the document list, so closing, walking and focusing tabs is a
+ * different surface from the menu entries here.
+ */
+import { effect, windowSize, Clipboard } from "nsh";
+import type { EditorCommand } from "nsh/base";
+import { registerActions, type Action } from "../platform/actions";
+import { call, invoke } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
+import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "../workbench/Workbench";
+import { byId, type Anchor } from "../workbench/toolWindows";
+import { projectRoot } from "../panels/project";
+
+type Pos = { line: number; col: number };
+type Range = { start: Pos; end: Pos };
+
+/** Runs one native editor command, the mechanism the Edit menu's six ids map to. */
+async function editorRun(command: EditorCommand): Promise<void> {
+  const editor = editorRef();
+  if (!editor) {
+    notify({ kind: "info", text: "No file is open" });
+    return;
+  }
+  editor.run(command);
+}
+
+type OutlineItem = {
+  name: string;
+  detail: string | null;
+  kind: string;
+  range: Range;
+  selection_range: Range;
+  children: OutlineItem[];
+};
+
+const before = (a: Pos, b: Pos) => a.line < b.line || (a.line === b.line && a.col <= b.col);
+
+/** Outline items enclosing (line, col), outermost first, as the reference's outline builds it. */
+function symbolChain(items: readonly OutlineItem[], line: number, col: number): OutlineItem[] {
+  const pos = { line, col };
+  const out: OutlineItem[] = [];
+  let level: readonly OutlineItem[] = items;
+  for (;;) {
+    const hit = level.find((i) => before(i.range.start, pos) && before(pos, i.range.end));
+    if (!hit) return out;
+    out.push(hit);
+    level = hit.children;
+  }
+}
+
+/**
+ * The tool window used last, tracked from the same `active`/`shown` signals the
+ * stripes write, as the reference's `lastUsedToolWindow` does from its store.
+ */
+const lastUsed = (() => {
+  let value: string | null = null;
+  effect(() => {
+    for (const anchor of ["left", "right", "bottom"] as const) {
+      const id = active()[anchor];
+      if (id && shown()[anchor]) value = id;
+    }
+  });
+  return () => value;
+})();
+
+/** Reveals a tool window, as `navigate.ts` does for its menu ids. */
+function showWindow(id: string): boolean {
+  const window = byId(id);
+  if (!window) return false;
+  active.update((a) => ({ ...a, [window.anchor]: id }));
+  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  return true;
+}
+
+/** The anchor whose panel is showing; the last used one's, as the reference's resize does. */
+function activeAnchor(): Anchor | null {
+  const id = lastUsed();
+  const window = id ? byId(id) : undefined;
+  return window && shown()[window.anchor] ? window.anchor : null;
+}
+
+/** Moves a shown anchor's size by `delta`, clamped to the window and the reference's floor. */
+function resizeAnchor(anchor: Anchor, delta: number): boolean {
+  if (!shown()[anchor]) return false;
+  const room = anchor === "bottom" ? windowSize().height : windowSize().width;
+  const next = Math.min(Math.max(room - 160, 120), sizes()[anchor] + delta);
+  if (next === sizes()[anchor]) return false;
+  sizes.update((s) => ({ ...s, [anchor]: next }));
+  return true;
+}
+
+/** One resize step of the shown anchor, as the reference's `RESIZE_STEP` does. */
+function resize(dir: "left" | "right" | "up" | "down") {
+  const anchor = activeAnchor();
+  if (!anchor) {
+    notify({ kind: "info", text: "No tool window is showing" });
+    return;
+  }
+  const grow = { left: "right", right: "left", bottom: "up" }[anchor];
+  const shrink = { left: "left", right: "right", bottom: "down" }[anchor];
+  resizeAnchor(anchor, dir === grow ? 24 : dir === shrink ? -24 : 0);
+}
+
+const relative = (path: string, root: string | null) =>
+  root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+
+/**
+ * Copy Reference (⌥⇧⌘C), as the reference's `copyReference.ts` builds it: the
+ * declaration chain around the caret from `doc_outline`, joined by the
+ * language's own separators; `path:line` off every name, as IDEA's fallback.
+ */
+async function resolveReference(): Promise<string | null> {
+  const doc = openDocument();
+  if (!doc) return null;
+  const caret = await caretPosition();
+  let outline: OutlineItem[] = [];
+  try {
+    outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+  } catch {
+    return null;
+  }
+  const pos = { line: caret.line, col: caret.col };
+  const chain = symbolChain(outline, caret.line, caret.col);
+  const named = chain.findLastIndex((i) => before(i.selection_range.start, pos) && before(pos, i.selection_range.end));
+  const names = chain.slice(0, named + 1).map((i) => i.name.split("(")[0]!.trim());
+  if (!names.length) return `${relative(doc.path, projectRoot())}:${caret.line + 1}`;
+  const root = projectRoot();
+  const declared = (re: RegExp) => re.exec(doc.text)?.[1] ?? null;
+  switch (doc.language) {
+    case "java":
+    case "groovy":
+    case "kotlin":
+    case "scala": {
+      const pkg = declared(/^\s*package\s+([\w.]+)/m);
+      const [type, ...rest] = names;
+      const typePath = [pkg, type].filter(Boolean).join(".");
+      return rest.length ? `${[typePath, ...rest.slice(0, -1)].join(".")}#${rest[rest.length - 1]}` : typePath;
+    }
+    case "rust": {
+      const src = doc.path.lastIndexOf("/src/");
+      const parts = (src >= 0 ? doc.path.slice(src + 5) : doc.path.slice(doc.path.lastIndexOf("/") + 1))
+        .replace(/\.rs$/, "")
+        .split("/");
+      const last = parts[parts.length - 1];
+      if (last === "mod" || ((last === "lib" || last === "main") && parts.length === 1)) parts.pop();
+      const type = (n: string) => n.replace(/^impl\b.*?\s+for\s+/, "").replace(/<.*$/, "");
+      return ["crate", ...parts, ...names.map(type)].join("::");
+    }
+    case "python": {
+      const parts = relative(doc.path, root)
+        .replace(/\.pyi?$/, "")
+        .split("/");
+      const src = parts.lastIndexOf("src");
+      if (src >= 0 && src < parts.length - 1) parts.splice(0, src + 1);
+      if (parts[parts.length - 1] === "__init__") parts.pop();
+      return [...parts, ...names].join(".");
+    }
+    case "go": {
+      const pkg = declared(/^\s*package\s+(\w+)/m) ?? doc.path.split("/").pop()?.replace(/\.go$/, "") ?? "";
+      return [pkg, ...names].join(".");
+    }
+    case "cpp":
+    case "c":
+    case "objective-cpp":
+      return names.join("::");
+    case "php": {
+      const namespace = declared(/^\s*namespace\s+([\w\\]+)\s*[;{]/m);
+      const first = `\\${[namespace?.replace(/^\\+|\\+$/g, ""), names[0]].filter(Boolean).join("\\")}`;
+      return names.length > 1 ? [first, ...names.slice(1)].join("::") : first;
+    }
+    case "yaml":
+      return names.join(".");
+    default:
+      return `${relative(doc.path, root)}:${names.join(".")}`;
+  }
+}
+
+/** The layout `hideAll` hid, as the reference's restorable state, for its second press. */
+let hiddenLayout: Record<Anchor, boolean> | null = null;
+
+/** Hides every panel, or restores the layout the previous press hid, as the reference's Hide All does. */
+function hideAll() {
+  const current = shown();
+  if (current.left || current.right || current.bottom) {
+    hiddenLayout = { ...current };
+    shown.update(() => ({ left: false, right: false, bottom: false }));
+    return false;
+  }
+  if (hiddenLayout) {
+    shown.update(() => ({ ...hiddenLayout! }));
+    hiddenLayout = null;
+  }
+  return true;
+}
+
+const actions: Action[] = [
+  {
+    id: "edit.undo",
+    title: "Undo",
+    run: () => void editorRun("undo"),
+  },
+  {
+    id: "edit.redo",
+    title: "Redo",
+    run: () => void editorRun("redo"),
+  },
+  {
+    id: "edit.cut",
+    title: "Cut",
+    run: () => void editorRun("cut"),
+  },
+  {
+    id: "edit.copy",
+    title: "Copy",
+    run: () => void editorRun("copy"),
+  },
+  {
+    // The editor's own paste, not the plain-text route `code.pasteAsPlainText` takes.
+    id: "edit.paste",
+    title: "Paste",
+    run: () => void editorRun("paste"),
+  },
+  {
+    id: "edit.selectAll",
+    title: "Select All",
+    run: () => void editorRun("selectAll"),
+  },
+  {
+    id: "editor.copyPath",
+    title: "Absolute Path",
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) {
+        notify({ kind: "info", text: "No file is open" });
+        return;
+      }
+      await Clipboard.writeText(doc.path);
+      notify({ kind: "info", text: `Copied ${doc.path}` });
+    },
+  },
+  {
+    id: "editor.copyReference",
+    title: "Copy Reference",
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) {
+        notify({ kind: "info", text: "No file is open" });
+        return;
+      }
+      const reference = await resolveReference();
+      if (!reference) {
+        notify({ kind: "info", text: "No reference at the caret" });
+        return;
+      }
+      await Clipboard.writeText(reference);
+      notify({ kind: "info", text: `Copied ${reference}` });
+    },
+  },
+  {
+    id: "editor.contextInfo",
+    title: "Context Info",
+    // No hint overlay here; the notification is the surface this shell has for
+    // the reference's `editor.showHint`.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) {
+        notify({ kind: "info", text: "No file is open" });
+        return;
+      }
+      const caret = await caretPosition();
+      let outline: OutlineItem[] = [];
+      try {
+        outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+      } catch {
+        // Without an outline there is no declaration to name.
+      }
+      const chain = symbolChain(outline, caret.line, caret.col);
+      const text = chain.map((i) => i.name).join(" › ");
+      notify({ kind: "info", text: text || "No context information here" });
+    },
+  },
+  {
+    id: "editor.closeTab",
+    title: "Close Tab",
+    // The focused tab, guarded against unsaved edits, then released on the
+    // backend with `doc_close`, as the desktop's close does.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc) {
+        notify({ kind: "info", text: "No file is open" });
+        return;
+      }
+      const { closeFocusedTab } = await import("../editor/EditorArea");
+      const closed = await closeFocusedTab();
+      if (closed) await call(invoke("doc_close", { doc: closed.id }));
+    },
+  },
+  {
+    id: "editor.toggleZen",
+    title: "Distraction Free Mode",
+    // The reference's mode hides tool windows and keeps stripes for the way
+    // back; this shell hides the panels and leaves the stripes, so the same
+    // action also leaves the mode.
+    run: () => {
+      const restored = hideAll();
+      notify({
+        kind: "info",
+        text: restored ? "Distraction free mode off" : "Distraction free mode; the stripes bring the panels back",
+      });
+    },
+  },
+  {
+    id: "toolwindow.hideAll",
+    title: "Hide All Tool Windows",
+    run: () => hideAll(),
+  },
+  {
+    id: "toolwindow.hideSide",
+    title: "Hide Side Tool Windows",
+    // The reference hides the side the active window is docked on; without a
+    // focused window both sides go, which is what its state collapses to here.
+    run: () => {
+      const anchor = activeAnchor();
+      if (anchor && anchor !== "bottom") {
+        shown.update((s) => ({ ...s, [anchor]: false }));
+        return;
+      }
+      shown.update((s) => ({ ...s, left: false, right: false }));
+    },
+  },
+  {
+    id: "toolwindow.hideActive",
+    title: "Hide Active Tool Window",
+    run: () => {
+      const anchor = activeAnchor();
+      if (!anchor) {
+        notify({ kind: "info", text: "No tool window is showing" });
+        return;
+      }
+      shown.update((s) => ({ ...s, [anchor]: false }));
+    },
+  },
+  {
+    id: "toolwindow.jumpToLast",
+    title: "Jump to Last Tool Window",
+    run: () => {
+      const id = lastUsed() ?? "project";
+      if (!showWindow(id)) notify({ kind: "info", text: "No tool window to jump to" });
+    },
+  },
+  {
+    id: "toolwindow.focusEditor",
+    title: "Focus Editor",
+    run: () => {
+      const editor = editorRef();
+      if (!editor) {
+        notify({ kind: "info", text: "No file is open" });
+        return;
+      }
+      editor.focus();
+    },
+  },
+  {
+    id: "toolwindow.closeContent",
+    title: "Close Tool Window Tab",
+    // No closable content tabs exist in this port, so it hides the window, as
+    // the reference does when the selected tab is not closable.
+    run: () => {
+      const anchor = activeAnchor();
+      if (!anchor) return;
+      shown.update((s) => ({ ...s, [anchor]: false }));
+    },
+  },
+  {
+    id: "toolwindow.maximize",
+    title: "Maximize Tool Window",
+    // No stored layout to restore; the size before maximizing is kept here.
+    run: () => {
+      const anchor = activeAnchor();
+      if (!anchor) {
+        notify({ kind: "info", text: "No tool window is showing" });
+        return;
+      }
+      const room = anchor === "bottom" ? windowSize().height : windowSize().width;
+      if (maximized.anchor === anchor) {
+        maximized.anchor = null;
+        sizes.update((s) => ({ ...s, [anchor]: restoreSize.get(anchor) ?? room - 160 }));
+        return;
+      }
+      restoreSize.set(anchor, sizes()[anchor]);
+      maximized.anchor = anchor;
+      sizes.update((s) => ({ ...s, [anchor]: Math.max(room - 160, 120) }));
+    },
+  },
+  {
+    id: "toolwindow.resizeLeft",
+    title: "Stretch to Left",
+    run: () => resize("left"),
+  },
+  {
+    id: "toolwindow.resizeRight",
+    title: "Stretch to Right",
+    run: () => resize("right"),
+  },
+  {
+    id: "toolwindow.resizeUp",
+    title: "Stretch to Top",
+    run: () => resize("up"),
+  },
+  {
+    id: "toolwindow.resizeDown",
+    title: "Stretch to Bottom",
+    run: () => resize("down"),
+  },
+  {
+    id: "layout.restoreCurrent",
+    title: "Restore Current Layout",
+    // Shift+F12. The reference restores the active saved layout, else the
+    // default one; this port stores no named layouts, so its default layout is
+    // the one it restores, as the reference does when none is active.
+    run: () => {
+      active.set({ ...DEFAULT_ACTIVE });
+      shown.set({ ...DEFAULT_SHOWN });
+      sizes.set({ ...DEFAULT_SIZES });
+      hiddenLayout = null;
+      maximized.anchor = null;
+      restoreSize.clear();
+    },
+  },
+];
+
+/** The anchor the maximize toggle holds, and the size it replaces. */
+const maximized: { anchor: Anchor | null } = { anchor: null };
+const restoreSize = new Map<Anchor, number>();
+
+/**
+ * Registers the ids this module owns. The returned disposer removes them, as
+ * `registerActions` builds it.
+ */
+export function registerEditorActions2(): () => void {
+  return registerActions(actions);
+}

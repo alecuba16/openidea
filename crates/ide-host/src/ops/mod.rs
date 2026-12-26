@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod analysis;
+pub mod android;
 pub mod android_preview;
 pub mod android_resources;
 pub mod assembly;
@@ -37,6 +38,8 @@ pub mod maven_placeholder;
 pub mod nav;
 pub mod notebook;
 pub mod plots;
+pub mod ports;
+pub mod profiler;
 pub mod project;
 pub mod pytest_fixtures;
 mod python;
@@ -98,6 +101,7 @@ impl<T> Clone for Channel<T> {
 ide_command::domains!(
     agent: crate::ops::agent,
     analysis: crate::ops::analysis,
+    android: crate::ops::android,
     android_preview: crate::ops::android_preview,
     assembly: crate::ops::assembly,
     bdd: crate::ops::bdd,
@@ -130,6 +134,8 @@ ide_command::domains!(
     nav: crate::ops::nav,
     notebook: crate::ops::notebook,
     plots: crate::ops::plots,
+    ports: crate::ops::ports,
+    profiler: crate::ops::profiler,
     plugins_commands: crate::plugins::commands,
     plugins_commit: crate::plugins::commit,
     plugins_index_ops: crate::plugins::index_ops,

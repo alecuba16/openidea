@@ -1,0 +1,672 @@
+/**
+ * The Hierarchy tool window, shared by call and type hierarchies, as the
+ * reference's single `hierarchy` window is (`HierarchyView.tsx` switches by
+ * mode; there is no separate Type Hierarchy window to register).
+ *
+ * Method Hierarchy builds on the type mode: the root is the class declaring the
+ * caret's method, and each class of a level is marked by whether its outline
+ * declares that method (the reference marks the same, from the same outlines).
+ *
+ * `lsp_call_hierarchy(request, doc, pos, direction)` answers the prepared root
+ * plus the level under it; `lsp_type_hierarchy(request, doc, pos, direction)`
+ * answers a level the same way, and `lsp_prepare_type_hierarchy(doc, pos)`
+ * names the type at the position. Every level is its own request, so an
+ * expansion can be cancelled through `cancel_request` and a stale answer is
+ * dropped by the generation it was asked in.
+ *
+ * The members section the reference's Pull/Push dialogs have is not ported:
+ * `lsp_hierarchy_members` answers the Java-only pull-up / push-down moves, and
+ * this window has no WorkspaceEdit preview surface to apply
+ * `lsp_hierarchy_refactor` to, so listing members would promise a refactoring
+ * the shell cannot run.
+ */
+import { computed, effect, signal, List, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { call, invoke, nextRequestId } from "../platform/ipc";
+import type { DocumentInfo } from "../editor/tabs";
+import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { metrics } from "../ui/metrics";
+import type { Panel } from "./types";
+import { typeDefinesMethod } from "../editor/structureNav";
+import {
+  CALLABLE_KINDS,
+  TYPE_KINDS,
+  enclosingDeclaration,
+  type MethodPresence,
+  type OutlineItem,
+  hierarchyRows,
+  itemKey,
+  methodRoot,
+  targetOf,
+} from "./hierarchyTree";
+
+export type Pos = { line: number; col: number };
+export type Range = { start: Pos; end: Pos };
+
+export type HierarchyDirection = "incoming" | "outgoing";
+export type HierarchyMode = "call" | "type" | "method";
+
+export type HierarchyItem = {
+  name: string;
+  kind: string;
+  detail: string | null;
+  /** File path, or the URI of a virtual document when `uri` is set. */
+  path: string;
+  uri?: string | null;
+  range: Range;
+  selectionRange: Range;
+  /** Call sites, for call hierarchy. */
+  fromRanges: Range[];
+  fromPath?: string | null;
+};
+
+type ReferencesIncomplete = "indexing" | "tooManyFiles" | "filesSkipped" | "serverFailed";
+
+type CallHierarchy = {
+  root?: HierarchyItem | null;
+  items: HierarchyItem[];
+  incomplete: ReferencesIncomplete | null;
+};
+
+export const mode = signal<HierarchyMode>("call");
+export const direction = signal<HierarchyDirection>("incoming");
+/** The method a method hierarchy roots on, as its outline signature names it. */
+const rootMethod = signal<string | null>(null);
+/** Where that method is: a reload or a direction switch asks from the method, not its class. */
+const methodAt = signal<Pos | null>(null);
+/** Per node: whether its class declares the root's method, or inherits it. */
+const presence = signal<ReadonlyMap<string, MethodPresence>>(new Map());
+const loading = signal(false);
+const failure = signal("");
+const incompleteNote = signal("");
+
+/**
+ * The whole tree in one signal: the rows are derived from it in a single
+ * step, so a new query replaces the old tree atomically instead of passing
+ * through an empty state the row list would have to rebuild from.
+ */
+type Tree = {
+  root: HierarchyItem;
+  /** Parent id → its loaded level, `ROOT` for the one under the root. */
+  children: ReadonlyMap<string, readonly HierarchyItem[]>;
+  /** Ids whose level failed, so they show no expand arrow rather than spinning. */
+  failed: ReadonlySet<string>;
+};
+const tree = signal<Tree | null>(null);
+
+/** The level under the root, which is a node like any other with a fixed id. */
+const ROOT = "root";
+
+/** Bumped per (re)query, so answers of a replaced tree are dropped. */
+let generation = 0;
+/** Backend request ids in flight, cancelled when the tree they belong to is replaced. */
+const inflight = new Set<number>();
+
+function cancelInflight() {
+  for (const id of inflight) void call(invoke<null>("cancel_request", { id })).catch(() => {});
+  inflight.clear();
+}
+
+/** Drops a stale answer: it belongs to a tree the user has already replaced. */
+const stale = (asked: number) => asked !== generation;
+
+/** Opens `path` as a backend document only for `fn`'s call, as `withDocument` does. */
+async function withDocument<T>(info: DocumentInfo | null, path: string, fn: (doc: number) => Promise<T>): Promise<T> {
+  if (info && info.path === path) return fn(info.id);
+  const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
+  try {
+    return await fn(doc.id);
+  } finally {
+    void call(invoke<null>("doc_close", { doc: doc.id })).catch(() => {});
+  }
+}
+
+/** One level of the hierarchy at `pos`, as the mode's command answers it. The caller owns `request`. */
+async function level(request: number, doc: number, pos: Pos): Promise<HierarchyItem[]> {
+  if (mode() === "call") {
+    const result = await call(
+      invoke<CallHierarchy>("lsp_call_hierarchy", { request, doc, pos, direction: direction() }),
+    );
+    return result.items;
+  }
+  return await call(invoke<HierarchyItem[]>("lsp_type_hierarchy", { request, doc, pos, direction: direction() }));
+}
+
+/** Which file asks for an item's level: an outgoing call's `fromPath` is the file that makes it. */
+function sourcePath(item: HierarchyItem) {
+  return mode() === "call" && direction() === "outgoing" && item.fromPath ? item.fromPath : item.path;
+}
+
+/** IDEA: inside a method / class body the hierarchy is the enclosing declaration's. */
+async function enclosingRoot(doc: DocumentInfo, caret: Pos): Promise<Pos | null> {
+  // A method hierarchy resolves its own root from the method's outline, so the
+  // enclosing-declaration retry would only ask at the class instead.
+  if (mode() === "method") return null;
+  try {
+    const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+    const decl = enclosingDeclaration(outline, caret, mode() === "call" ? CALLABLE_KINDS : TYPE_KINDS);
+    return decl ? decl.selection_range.start : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Position key of the root, matching `itemKey` of the item its position resolves to. */
+function rootKeyOf(item: HierarchyItem) {
+  const at = item.selectionRange.start;
+  return `${item.path}:${at.line}:${at.col}:${item.name}`;
+}
+
+/** A level without the items that repeat an ancestor, so cycles stay flat. */
+function deduped(ancestors: readonly string[], items: readonly HierarchyItem[]) {
+  const seen = new Set(ancestors);
+  const level: HierarchyItem[] = [];
+  for (const item of items) {
+    if (seen.has(itemKey(item))) continue;
+    seen.add(itemKey(item));
+    level.push(item);
+  }
+  return level;
+}
+
+function note(reason: ReferencesIncomplete | null, word: string) {
+  if (reason === "indexing") incompleteNote.set("May be incomplete: the language server is still indexing");
+  else if (reason === "tooManyFiles")
+    incompleteNote.set(`May be incomplete: too many files mention ${word} to search them all`);
+  else if (reason === "filesSkipped") incompleteNote.set("May be incomplete: some files were too large to check");
+  else if (reason === "serverFailed")
+    incompleteNote.set("May be incomplete: the language server could not check this name");
+  else incompleteNote.set("");
+}
+
+/**
+ * How many queries are running or about to: while any is, the panel's own
+ * seed must not start a competing one. A count rather than a flag, because
+ * a retry chains a second query before the first's caller lets go.
+ */
+let running = 0;
+
+/**
+ * Sets the root and loads its level, as the reference's `showHierarchy` does:
+ * the caret's symbol is the root, and the level under it is the first request.
+ * A position with no symbol retries at the enclosing declaration before giving up.
+ * The old tree stays until the answer replaces it, so the rows never pass
+ * through an empty state the list would have to rebuild from.
+ */
+async function showFor(caret: Pos) {
+  const doc = openDocument();
+  if (!doc) return;
+  running += 1;
+  try {
+    await showAt(caret);
+    if (tree()) return;
+    // Nothing at the caret: retry at the enclosing method / class.
+    const at = await enclosingRoot(doc, caret);
+    if (at && (at.line !== caret.line || at.col !== caret.col)) await showAt(at);
+  } finally {
+    running -= 1;
+  }
+}
+
+async function showAt(caret: Pos) {
+  const doc = openDocument();
+  if (!doc) return;
+  // Cancel what is in flight first: the request below must not be one of them.
+  const asked = generation + 1;
+  cancelInflight();
+  generation = asked;
+  const request = nextRequestId();
+  inflight.add(request);
+  loading.set(true);
+  failure.set("");
+  incompleteNote.set("");
+  presence.set(new Map());
+  try {
+    if (mode() === "method") {
+      const outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+      const found = methodRoot(outline, caret);
+      if (stale(asked)) return;
+      if (!found) {
+        tree.set(null);
+        rootMethod.set(null);
+        failure.set("No method at the caret to show the method hierarchy of");
+        return;
+      }
+      rootMethod.set(found.method);
+      methodAt.set(caret);
+      // The server resolves the declaring type from the method's own position,
+      // which is what makes this work where the outline nests methods under an
+      // `impl` block no type kind names (Rust); the outline's type is the
+      // fallback for servers that only answer at a type's declaration.
+      let prepared = await call(
+        invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: found.inMethod }),
+      );
+      if (!prepared)
+        prepared = await call(
+          invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: found.pos }),
+        );
+      if (stale(asked)) return;
+      if (!prepared) {
+        tree.set(null);
+        return;
+      }
+      const items = await withDocument(doc, prepared.path, (id) =>
+        call(
+          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+            request,
+            doc: id,
+            pos: { line: prepared.selectionRange.start.line, col: prepared.selectionRange.start.col },
+            direction: direction(),
+          }),
+        ),
+      );
+      if (stale(asked)) return;
+      tree.set({
+        root: prepared,
+        children: new Map([[ROOT, deduped([itemKey(prepared)], items)]]),
+        failed: new Set(),
+      });
+      void markPresence(asked, ROOT);
+    } else if (mode() === "call") {
+      const result = await call(
+        invoke<CallHierarchy>("lsp_call_hierarchy", {
+          request,
+          doc: doc.id,
+          pos: caret,
+          direction: direction(),
+        }),
+      );
+      if (stale(asked)) return;
+      if (!result.root) {
+        tree.set(null);
+        return;
+      }
+      tree.set({
+        root: result.root,
+        children: new Map([[ROOT, deduped([rootKeyOf(result.root)], result.items)]]),
+        failed: new Set(),
+      });
+      note(result.incomplete, result.root.name);
+    } else {
+      const prepared = await call(
+        invoke<HierarchyItem | null>("lsp_prepare_type_hierarchy", { doc: doc.id, pos: caret }),
+      );
+      if (stale(asked)) return;
+      if (!prepared) {
+        tree.set(null);
+        return;
+      }
+      const items = await withDocument(doc, prepared.path, (id) =>
+        call(
+          invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+            request,
+            doc: id,
+            pos: { line: prepared.selectionRange.start.line, col: prepared.selectionRange.start.col },
+            direction: direction(),
+          }),
+        ),
+      );
+      if (stale(asked)) return;
+      tree.set({
+        root: prepared,
+        children: new Map([[ROOT, deduped([itemKey(prepared)], items)]]),
+        failed: new Set(),
+      });
+    }
+  } catch (e) {
+    if (stale(asked)) return;
+    // The new mode or position has nothing to show: drop the old tree rather
+    // than leaving its rows under a header they do not belong to.
+    tree.set(null);
+    failure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (!stale(asked)) loading.set(false);
+    inflight.delete(request);
+  }
+}
+
+/**
+ * Marks each class of a method hierarchy level by whether its outline declares
+ * the root's method, as the reference's `markPresence` does; a class whose
+ * outline cannot tell (a library class, no outline) stays unmarked.
+ */
+async function markPresence(asked: number, parent: string) {
+  const t = tree();
+  const method = rootMethod();
+  if (!t || !method || mode() !== "method") return;
+  const nodes = t.children.get(parent) ?? [];
+  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
+  const outlineOf = (path: string) => {
+    let outline = outlines.get(path);
+    if (!outline) {
+      outline = withDocument(openDocument()?.path === path ? openDocument() : null, path, (doc) =>
+        call(invoke<OutlineItem[]>("doc_outline", { doc })),
+      ).catch(() => null);
+      outlines.set(path, outline);
+    }
+    return outline;
+  };
+  const marks = await Promise.all(
+    nodes.map(async (node): Promise<[string, MethodPresence] | null> => {
+      const outline = await outlineOf(node.path);
+      if (!outline) return null;
+      // The type's own outline says whether it declares the method; where it
+      // cannot tell (Rust nests methods under `impl`), the class stays unmarked.
+      const defines = typeDefinesMethod(outline, node, method);
+      return defines === null ? null : [`${parent}/${itemKey(node)}`, defines ? "defines" : "absent"];
+    }),
+  );
+  if (stale(asked)) return;
+  presence.update((map) => {
+    const next = new Map(map);
+    for (const mark of marks) if (mark) next.set(...mark);
+    return next;
+  });
+}
+
+/** Loads `item`'s level under its node `id`, as expanding the row asks for it. */
+async function expand(id: string, item: HierarchyItem, ancestors: readonly string[]) {
+  const current = tree();
+  if (!current || current.children.has(id) || current.failed.has(id)) return;
+  const doc = openDocument();
+  const asked = generation;
+  const request = nextRequestId();
+  inflight.add(request);
+  try {
+    const at = item.selectionRange.start;
+    const items = await withDocument(doc, sourcePath(item), (d) => level(request, d, at));
+    if (stale(asked)) return;
+    setChildren(id, ancestors, items);
+    if (mode() === "method") void markPresence(asked, id);
+  } catch (e) {
+    if (stale(asked)) return;
+    const t = tree();
+    if (!t) return;
+    tree.set({ ...t, failed: new Set(t.failed).add(id) });
+    failure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    inflight.delete(request);
+  }
+}
+
+function setChildren(parent: string, ancestors: readonly string[], items: readonly HierarchyItem[]) {
+  const t = tree();
+  if (!t) return;
+  tree.set({ ...t, children: new Map(t.children).set(parent, deduped(ancestors, items)) });
+}
+
+const collapsed = signal<ReadonlySet<string>>(new Set());
+
+/** Rows in display order: the root, then the expanded levels under it. */
+const rows = computed(() => {
+  const t = tree();
+  if (!t) return [];
+  return hierarchyRows(
+    { id: ROOT, item: t.root, ancestors: [rootKeyOf(t.root)] },
+    t.children,
+    collapsed(),
+    mode(),
+    direction(),
+  );
+});
+
+/** Opens the target a press navigates to, as the reference's `hierarchyTarget` picks it. */
+async function openTarget(item: HierarchyItem) {
+  const { uri, path } = item;
+  if (uri && !uri.startsWith("file:")) {
+    failure.set(`${item.name} lives outside the project (${uri})`);
+    return;
+  }
+  const at = targetOf(mode(), direction(), item);
+  if (openDocument()?.path !== path) await openFile(path);
+  revealLine(at.line);
+}
+
+type Row = ReturnType<typeof hierarchyRows>[number];
+
+function RowView(props: { row: Row }) {
+  // Read `props.row` at use, not a copy: the List reuses a cell across
+  // reloads and its row object changes with each tree.
+  const open = () => !collapsed().has(props.row.id);
+  const hasChildren = () => props.row.kind !== "leaf" || props.row.recursion;
+  const kind = () => props.row.item.kind;
+  return (
+    <View
+      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
+      style={{ height: metrics.row, paddingLeft: 4 + props.row.depth * 12 }}
+      onPress={() => void openTarget(props.row.item)}
+    >
+      <View
+        role={hasChildren() ? "button" : undefined}
+        accessibilityLabel={hasChildren() ? (open() ? "Collapse" : "Expand") : undefined}
+        onPress={() => {
+          const { row } = props;
+          if (row.kind === "leaf") return;
+          collapsed.update((set) => {
+            const next = new Set(set);
+            if (next.has(row.id)) next.delete(row.id);
+            else next.add(row.id);
+            return next;
+          });
+        }}
+        class="items-center justify-center"
+        style={{ width: 12 }}
+      >
+        <Text class="text-[10px] text-fg-icon">
+          {props.row.kind === "leaf" && !props.row.recursion ? "" : open() ? "▾" : "▸"}
+        </Text>
+      </View>
+      <Text class="text-[11px] text-fg-icon" style={{ width: 12 }}>
+        {kind() === "function" || kind() === "method" ? "ƒ" : kind() === "class" || kind() === "struct" ? "C" : "•"}
+      </Text>
+      <Text class="text-[12px] text-fg truncate">{props.row.item.name}</Text>
+      <If when={!!props.row.item.detail}>
+        <Text class="text-[11px] text-fg-secondary truncate">{props.row.item.detail ?? ""}</Text>
+      </If>
+      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{props.row.item.path.split("/").pop()}</Text>
+      <If when={props.row.recursion}>
+        <Text class="text-[10px] text-fg-secondary">recursive</Text>
+      </If>
+      <If when={mode() === "method" && !!presence().get(props.row.id)}>
+        <Text class="text-[10px] text-fg-secondary">
+          {presence().get(props.row.id) === "defines" ? "declares method" : "inherits method"}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+function EmptyHierarchy() {
+  const text = () => {
+    if (loading()) return "Asking the language server…";
+    if (!openDocument()) return "No file is open";
+    if (mode() === "call") {
+      return direction() === "incoming"
+        ? "No callers of the symbol at the caret"
+        : "No callees of the symbol at the caret";
+    }
+    if (mode() === "method") {
+      return direction() === "incoming" ? "No supertypes of the method's class" : "No subtypes of the method's class";
+    }
+    return direction() === "incoming"
+      ? "No supertypes of the type at the caret"
+      : "No subtypes of the type at the caret";
+  };
+  return (
+    <View class="flex-1 items-center justify-center px-4">
+      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+    </View>
+  );
+}
+
+/** The mode and direction buttons, as the reference's header row has them. */
+function Header() {
+  return (
+    <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+      <Button
+        accessibilityLabel="Call Hierarchy"
+        selected={mode() === "call"}
+        onPress={() => setMode("call")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={mode() === "call" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          Call Hierarchy
+        </Text>
+      </Button>
+      <Button
+        accessibilityLabel="Type Hierarchy"
+        selected={mode() === "type"}
+        onPress={() => setMode("type")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={mode() === "type" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          Type Hierarchy
+        </Text>
+      </Button>
+      <Button
+        accessibilityLabel="Method Hierarchy"
+        selected={mode() === "method"}
+        onPress={() => setMode("method")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={mode() === "method" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          Method Hierarchy
+        </Text>
+      </Button>
+      <Button
+        accessibilityLabel={mode() === "call" ? "Callers" : "Supertypes"}
+        selected={direction() === "incoming"}
+        onPress={() => setDirection("incoming")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={direction() === "incoming" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          {mode() === "call" ? "Callers" : "Supertypes"}
+        </Text>
+      </Button>
+      <Button
+        accessibilityLabel={mode() === "call" ? "Callees" : "Subtypes"}
+        selected={direction() === "outgoing"}
+        onPress={() => setDirection("outgoing")}
+        class="px-2 rounded-md hover:bg-bg-hover"
+      >
+        <Text class={direction() === "outgoing" ? "text-[11px] text-accent" : "text-[11px] text-fg-secondary"}>
+          {mode() === "call" ? "Callees" : "Subtypes"}
+        </Text>
+      </Button>
+      <View class="flex-1" />
+      <Text class="text-[11px] text-fg-secondary truncate">{tree()?.root.name ?? ""}</Text>
+    </View>
+  );
+}
+
+/** The panel's own copy of `showFor`, so actions can trigger a fresh hierarchy. */
+export async function showHierarchy(at: Pos, next?: HierarchyMode) {
+  if (next) {
+    mode.set(next);
+    direction.set(next === "call" ? "incoming" : "outgoing");
+    if (next !== "method") {
+      rootMethod.set(null);
+      methodAt.set(null);
+    }
+  }
+  await showFor(at);
+}
+
+/** Switches mode, as the reference keeps the position and asks again. */
+export function setMode(next: HierarchyMode) {
+  if (mode() === next) return;
+  mode.set(next);
+  direction.set(next === "call" ? "incoming" : "outgoing");
+  presence.set(new Map());
+  if (next !== "method") {
+    rootMethod.set(null);
+    methodAt.set(null);
+  }
+  void reload();
+}
+
+/** Switches direction and reloads, as the reference's `setDirection` does. */
+export function setDirection(next: HierarchyDirection) {
+  if (direction() === next) return;
+  direction.set(next);
+  void reload();
+}
+
+async function reload() {
+  const r = tree()?.root;
+  if (!r) return;
+  // A method hierarchy reloads from its method: the class the root names has
+  // no method at its first line for the outline to find.
+  if (mode() === "method") {
+    const at = methodAt();
+    if (!at) return;
+    await showFor(at);
+    return;
+  }
+  await showFor(r.selectionRange.start);
+}
+
+/** Seeds the window at the caret, as the reference opens it on the caret's symbol. */
+async function seed() {
+  const at = await caretPosition();
+  if (running === 0 && !tree()) await showFor(at);
+}
+
+function HierarchyPanel() {
+  // Seeds the window when it opens with no tree; a running query is not a
+  // missing one, so the guard is re-checked after the caret is read.
+  effect(() => {
+    const doc = openDocument();
+    void doc;
+    if (!tree() && doc && running === 0) void seed();
+  });
+  return (
+    <View class="flex-1">
+      <Header />
+      <If when={!!incompleteNote()}>
+        <View class="px-2">
+          <Text class="text-[11px] text-fg-secondary">{incompleteNote()}</Text>
+        </View>
+      </If>
+      <If when={!!failure()}>
+        <View class="px-2">
+          <Text class="text-[11px] text-destructive">{failure()}</Text>
+        </View>
+      </If>
+      <List
+        class="flex-1"
+        each={rows()}
+        keyExtractor={(row) => row.id}
+        empty={<EmptyHierarchy />}
+        accessibilityLabel={
+          mode() === "call" ? "Call hierarchy" : mode() === "type" ? "Type hierarchy" : "Method hierarchy"
+        }
+      >
+        {(row) => <HierarchyRow row={row()} onExpand={(id, item, ancestors) => void expand(id, item, ancestors)} />}
+      </List>
+    </View>
+  );
+}
+
+/** A row that asks for its level when it is first expanded. */
+function HierarchyRow(props: {
+  row: Row;
+  onExpand: (id: string, item: HierarchyItem, ancestors: readonly string[]) => void;
+}) {
+  const { onExpand } = props;
+  effect(() => {
+    const doc = openDocument();
+    void doc;
+    const t = tree();
+    const row = props.row;
+    if (t && row.kind !== "leaf" && !collapsed().has(row.id) && !t.children.has(row.id) && !t.failed.has(row.id)) {
+      onExpand(row.id, row.item, row.ancestors);
+    }
+  });
+  return <RowView row={props.row} />;
+}
+
+export const panel: Panel = {
+  id: "hierarchy",
+  render: () => <HierarchyPanel />,
+};
