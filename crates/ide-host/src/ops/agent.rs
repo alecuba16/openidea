@@ -1029,7 +1029,7 @@ fn session_preview(entries: &[AgentEntry], max_lines: Option<u32>) -> AgentSessi
         .filter_map(|entry| {
             let (role, text) = match entry {
                 AgentEntry::User { text, .. } => (AgentSessionPreviewRole::User, text),
-                AgentEntry::Agent { text } => (AgentSessionPreviewRole::Agent, text),
+                AgentEntry::Agent { text, .. } => (AgentSessionPreviewRole::Agent, text),
                 AgentEntry::Tool { title, .. } => (AgentSessionPreviewRole::Tool, title),
                 _ => return None,
             };
@@ -4795,11 +4795,12 @@ mod preview_tests {
             retry_attempt: None,
             turn_tokens: None,
             turn_diffs: Vec::new(),
+            turn_summary: None,
         }
     }
 
     fn agent(text: &str) -> AgentEntry {
-        AgentEntry::Agent { text: text.into() }
+        AgentEntry::Agent { text: text.into(), sent_ms: None }
     }
 
     fn tool(title: &str) -> AgentEntry {
@@ -4818,6 +4819,7 @@ mod preview_tests {
             raw_command: None,
             description: None,
             attribution: None,
+            compaction: None,
         }
     }
 
