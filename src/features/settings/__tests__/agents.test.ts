@@ -34,6 +34,7 @@ describe("agent chat settings", () => {
       resumeInterrupted: "ask",
       confirmTerminateOnClose: true,
       idleReleaseMinutes: 5,
+      previewLines: 20,
       chatUseUiFont: true,
       chatFontFamily: "Inter",
       chatFontFallback: "",
@@ -72,7 +73,12 @@ describe("agent chat settings", () => {
       },
     });
     const stored = validateSettings({
-      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
+      agents: {
+        showUsageLimits: false,
+        showCost: true,
+        showWorkTime: "no",
+        fitWindowWidth: true,
+      },
     }).agents;
     expect(stored).toMatchObject({
       showContextUsage: true,
@@ -84,10 +90,22 @@ describe("agent chat settings", () => {
     });
     expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
     const fonts = validateSettings({
-      agents: { chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16, codeFontSize: 999 },
+      agents: {
+        chatUseUiFont: false,
+        chatFontFamily: "Maple Mono NF CN",
+        chatFontSize: 16,
+        codeFontSize: 999,
+      },
     }).agents;
-    expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
+    expect(fonts).toMatchObject({
+      chatUseUiFont: false,
+      chatFontFamily: "Maple Mono NF CN",
+      chatFontSize: 16,
+    });
     expect(fonts.codeFontSize).toBe(72);
+    expect(validateSettings({ agents: { previewLines: 40 } }).agents.previewLines).toBe(40);
+    expect(validateSettings({ agents: { previewLines: 999 } }).agents.previewLines).toBe(100);
+    expect(validateSettings({ agents: { previewLines: "many" } }).agents.previewLines).toBe(20);
   });
 
   it("keeps the Claude status line enabled and falls back to the default for invalid values", () => {
@@ -118,7 +136,12 @@ describe("agent chat settings", () => {
 
   it("keeps the voice choices and drops invalid ones", () => {
     const stored = validateSettings({
-      agents: { dictationButton: false, readAloudVoice: "Kanya", readAloudSpeed: "faster", readRepliesAloud: true },
+      agents: {
+        dictationButton: false,
+        readAloudVoice: "Kanya",
+        readAloudSpeed: "faster",
+        readRepliesAloud: true,
+      },
     }).agents;
     expect(stored).toMatchObject({
       dictationButton: false,
@@ -127,9 +150,17 @@ describe("agent chat settings", () => {
       readRepliesAloud: true,
     });
     const invalid = validateSettings({
-      agents: { readAloudSpeed: "warp", readAloudVoice: 3, readRepliesAloud: "yes" },
+      agents: {
+        readAloudSpeed: "warp",
+        readAloudVoice: 3,
+        readRepliesAloud: "yes",
+      },
     }).agents;
-    expect(invalid).toMatchObject({ readAloudSpeed: "normal", readAloudVoice: "", readRepliesAloud: false });
+    expect(invalid).toMatchObject({
+      readAloudSpeed: "normal",
+      readAloudVoice: "",
+      readRepliesAloud: false,
+    });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {
@@ -203,7 +234,11 @@ describe("swarm settings", () => {
           machines: {
             local: { parallel: 99 },
             legacy: { enabled: true, parallel: 3 },
-            b1: { parallel: 2, excludedAgents: ["gemini", 3], remoteRepoPath: " /srv/repos/app " },
+            b1: {
+              parallel: 2,
+              excludedAgents: ["gemini", 3],
+              remoteRepoPath: " /srv/repos/app ",
+            },
           },
           memberModels: { codex: " gpt-5 ", claude: "" },
           memberEfforts: { codex: " high ", claude: "" },
@@ -214,7 +249,12 @@ describe("swarm settings", () => {
       machines: {
         local: { enabled: true, parallel: 32 },
         legacy: { enabled: true, parallel: 3 },
-        b1: { enabled: false, parallel: 2, excludedAgents: ["gemini"], remoteRepoPath: "/srv/repos/app" },
+        b1: {
+          enabled: false,
+          parallel: 2,
+          excludedAgents: ["gemini"],
+          remoteRepoPath: "/srv/repos/app",
+        },
       },
       memberModels: { codex: "gpt-5" },
       memberEfforts: { codex: "high" },
