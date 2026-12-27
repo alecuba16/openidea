@@ -35,9 +35,9 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `309 tests: 309 passed, 0 failed` (58 test files)
-- `pnpm exec oxlint nsh` → `0 warnings and 0 errors` (186 files)
-- `pnpm exec oxfmt --check nsh` → clean (190 files)
+- `cd nsh && nsh test` → `316 tests: 316 passed, 0 failed` (59 test files)
+- `pnpm exec oxlint nsh` → `0 warnings and 0 errors` (188 files)
+- `pnpm exec oxfmt --check nsh` → clean (192 files)
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
   files this branch does not touch (checked file by file against the branch diff)
 - `cargo fmt --all --check` → clean
@@ -233,6 +233,35 @@ The chrome tests now assert the measured set rather than the registry: the pinne
 right-stripe order, the separator's place, the lower group's foot, the gated windows the project
 does not have, and the theme kind mapping. The separator and lower-group assertions were shown to
 fail with the fix reverted.
+
+A fifth round measured the title bar, the tool window headers and the status bar the same way. The
+reference's own title bar at 1440 draws twelve things; the port drew three. What it found and fixed:
+
+- The title bar's metrics were the port's own, not the reference's: `padding: 2px 8px 0 10px` and a
+  10px `--toolbar-item-gap`, 13px `--fg-strong` for the project and branch labels (the port drew
+  them 12px semibold), and `--titlebar-tool-button` 30x30 for the gear, which was 28. The tool
+  window header's gap is `--space-1` 4, not 8, and its title is 13px `--fg-strong`, not 12px
+  semibold. The status bar pads `0 10px 3px` with a 4px inset per item and draws its items at
+  13px `--fg-muted`, where the port had 12px padding and 11px text.
+- The reference's frameless Main Menu button was missing. It now draws the backend's whole menu
+  model (`menu_model`, 13 menus three levels deep) as a native popup at the press, so the cascade is
+  the platform's own. Shown only on the web target, which is the reference's own rule
+  (`showMainMenu = framelessTitleBar || isWebMode()`, and `framelessTitleBar` is Windows/Linux
+  only): a desktop keeps its native menu bar.
+- The run widget was missing entirely. The title bar now draws the reference's right group in its
+  order: Build, the configuration combo (`cargo run inventory` on the fixture, from `run_configs`),
+  Run and Debug naming the configuration, Stop only while something runs, then More Actions, then
+  the gear last. Every button runs the same action id the menus do, and `run.reloadConfigs` was
+  registered so the More Actions entry is not dead. Verified live: pressing the title bar's Run
+  started the fixture's program and the console printed its output.
+- A real defect the round exposed: the Run window's first `run_configs` can fire before `connect`
+  resolves, and the panel kept `not connected to openidea-server` for good while the status bar
+  said connected. Its effect now reads the connection status, the port's pattern for every panel's
+  first read, so the list fills as the socket comes up.
+
+The chrome tests now assert these too: the title bar's paddings and the 30x30 gear, the Main Menu's
+platform rule, the run widget's order and the combo's label. The padding and gear assertions were
+shown to fail with the fixes reverted.
 
 Measured live on two bundles served by the same `openidea-server --web`, the commit before this
 round and after it, against the same projects (`fixtures/rust-app`, a scratch crate, and a git repo
