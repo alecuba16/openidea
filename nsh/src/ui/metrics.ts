@@ -17,6 +17,8 @@ export const metrics = {
   stripeIcon: 20,
   tabStrip: 38,
   toolwindowHeader: 41,
+  /** `--titlebar-tool-button`: the title bar's own buttons, the gear among them. */
+  titlebarButton: 30,
   row: 22,
   radius: 8,
   radiusControl: 4,

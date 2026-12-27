@@ -6,7 +6,7 @@
  * resolves from the theme's tokens; only sizes the user drags are inline.
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
-import { Image, Scroll, signal, Text, token, View } from "nsh";
+import { Image, platform, Scroll, signal, Text, token, View } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { EditorArea } from "../editor/EditorArea";
 import { getAction, runAction } from "../platform/actions";
@@ -14,6 +14,7 @@ import { panelFor } from "../panels/registry";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
+import { popupMenu } from "./MenuBar";
 import {
   byId,
   hasStripeButton,
@@ -230,15 +231,50 @@ function VerticalStripe(props: { side: "left" | "right" }) {
   );
 }
 
+/**
+ * Whether the title bar draws the frameless Main Menu button.
+ *
+ * The reference's rule is `showMainMenu = framelessTitleBar || isWebMode()`, and
+ * `framelessTitleBar` is Windows/Linux desktop only: macOS has a native menu bar,
+ * so it draws no second one. This port's desktop targets use nsh's own window menu
+ * bar (from `Menu.setApplicationMenu`), which covers the same ground, so only the
+ * web target, where nothing else shows the menu, draws the button.
+ */
+export const showsMainMenu = (os: string): boolean => os === "web";
+
 function TitleBar(props: { project: string; branch: string }) {
   return (
     <View
       testID="titlebar"
-      class="flex-row items-center gap-3 px-3 bg-background"
-      style={{ height: metrics.titlebar }}
+      class="flex-row items-center bg-background"
+      style={{
+        height: metrics.titlebar,
+        gap: metrics.stripeGap,
+        paddingTop: 2,
+        paddingRight: 8,
+        paddingLeft: 10,
+      }}
       desktop={{ windowDrag: true }}
     >
-      <Text class="text-[13px] font-semibold text-fg">{props.project}</Text>
+      {/* The backend's whole menu model as a native popup, so its three levels
+          are the platform's own cascade rather than a redrawn one. */}
+      <If when={showsMainMenu(platform.os)}>
+        <View
+          role="button"
+          accessibilityLabel="Main Menu"
+          onPress={(e) => void popupMenu(e.pagePosition)}
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">Main Menu</Text>
+            </Tooltip>
+          }
+        >
+          <Image src={iconFor("main-menu")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+        </View>
+      </If>
+      <Text class="text-[13px] text-fg-strong">{props.project}</Text>
       {/*
        * The main toolbar's two wireable rows, as far as the shell's action
        * registry goes: the VCS branch widget opens the reference's
@@ -253,7 +289,7 @@ function TitleBar(props: { project: string; branch: string }) {
       >
         <View class="flex-row items-center gap-1">
           <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-          <Text class="text-[12px] text-fg-secondary">{props.branch || "Version Control"}</Text>
+          <Text class="text-[13px] text-fg-strong">{props.branch || "Version Control"}</Text>
         </View>
       </Button>
       <View class="flex-1" />
@@ -261,7 +297,7 @@ function TitleBar(props: { project: string; branch: string }) {
         accessibilityLabel="Settings"
         onPress={() => void runAction("file.settings")}
         class="items-center justify-center rounded-md hover:bg-bg-hover"
-        style={{ width: metrics.titlebar - 12, height: metrics.titlebar - 12 }}
+        style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
       >
         <Image src={iconFor("settings")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
       </Button>
@@ -280,8 +316,8 @@ function StatusBar() {
   return (
     <View
       testID="statusbar"
-      class="flex-row items-center gap-3 px-3 bg-background"
-      style={{ height: metrics.statusbar }}
+      class="flex-row items-center bg-background"
+      style={{ height: metrics.statusbar, paddingHorizontal: 10, paddingBottom: metrics.islandEdge }}
     >
       <Each of={left()} key={(item: StatusItem) => item.id}>
         {(item: () => StatusItem) => <StatusEntry item={item()} />}
@@ -297,7 +333,9 @@ function StatusBar() {
 /** One status item; a pressable one is a button, the rest are plain text. */
 function StatusEntry(props: { item: StatusItem }) {
   const text = () => statusText(props.item);
-  const tint = () => (props.item.action ? "text-[11px] text-fg" : "text-[11px] text-fg-secondary");
+  // The reference's `.item` is `--fg-muted` with a 4px inset per side and the
+  // chrome font (`--fs-chrome` = `--fs-ui` = 13px), whatever the item's own font.
+  const tint = () => (props.item.action ? "text-[13px] text-fg-emphasis" : "text-[13px] text-fg-muted");
   const icon = () => iconFor(props.item.icon ?? "");
   // The item's hint is its tooltip; a bar with nothing to say about an item
   // shows none.
@@ -310,7 +348,7 @@ function StatusEntry(props: { item: StatusItem }) {
     ) : undefined;
   return (
     <If when={!!text()}>
-      <View class="flex-row items-center gap-1" tooltip={tooltip()}>
+      <View class="flex-row items-center gap-1 px-1" tooltip={tooltip()}>
         {icon() ? <Image src={icon()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} /> : null}
         <If when={!!props.item.action}>
           <Button
@@ -339,11 +377,11 @@ function ToolWindowPanel(props: { anchor: Anchor }) {
     <View class="flex-1">
       <View
         testID="toolwindow-header"
-        class="flex-row items-center gap-2 px-2"
-        style={{ height: metrics.toolwindowHeader }}
+        class="flex-row items-center px-2"
+        style={{ height: metrics.toolwindowHeader, gap: 4 }}
       >
         {icon() ? <Image src={icon()} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} /> : null}
-        <Text class="text-[12px] font-semibold text-fg">{title()}</Text>
+        <Text class="text-[13px] text-fg-strong">{title()}</Text>
         <View class="flex-1" />
         {/* The actions take what space is left and scroll, as the reference's
             `.headerContributedActions` does: at the 240px island the git row is

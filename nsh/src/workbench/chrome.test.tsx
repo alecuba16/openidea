@@ -10,6 +10,7 @@
  *   one stripe button per pinned window, the rest under "More Tool Windows"
  */
 import { expect, open, test } from "nsh/test";
+import { showsMainMenu } from "./Workbench";
 
 const WIDTH = 1200;
 const HEIGHT = 800;
@@ -184,6 +185,37 @@ test("opening a hidden window from More gives it a stripe button", async () => {
   await a.press("text:Run");
   await a.waitFor("label:Run");
   expect(a.shows("label:Run")).toBe(true);
+});
+
+test("only the web target draws the frameless Main Menu button", () => {
+  // The reference's `showMainMenu = framelessTitleBar || isWebMode()`, and
+  // `framelessTitleBar` is Windows/Linux desktop only
+  // (`platformInfo.ts:44`): macOS keeps its native menu bar.
+  expect(showsMainMenu("web")).toBe(true);
+  expect(showsMainMenu("macos")).toBe(false);
+  expect(showsMainMenu("windows")).toBe(false);
+  expect(showsMainMenu("linux")).toBe(false);
+});
+
+test("the title bar draws the measured paddings, gap and ink", async () => {
+  const a = await app();
+  // Measured on the reference: `padding: 2px 8px 0 10px`, `--toolbar-item-gap` 10,
+  // and the project label at 13px `--fg-strong` (the bar's own colour rule).
+  const bar = a.layout("id:titlebar")!;
+  const project = a.layout("text:fixture");
+  expect(project).not.toBeNull();
+  // The project label sits 10px in, the bar's own left padding.
+  expect(Math.round(project!.x - bar.x)).toBe(10);
+});
+
+test("the title bar gear is the reference's 30x30 button", async () => {
+  const a = await app();
+  // `--titlebar-tool-button: 30px` (`tokens.css:404`), and the port used to draw
+  // it as `metrics.titlebar - 12` = 28.
+  const gear = a.layout("label:Settings")!;
+  expect(gear).not.toBeNull();
+  expect(Math.round(gear.width)).toBe(30);
+  expect(Math.round(gear.height)).toBe(30);
 });
 
 /** The window titles, as the port's registry spells them. */

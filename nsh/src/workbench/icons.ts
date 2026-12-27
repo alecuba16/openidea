@@ -127,6 +127,7 @@ import error from "../../assets/icons/error.svg";
 import external_link from "../../assets/icons/external-link.svg";
 import history from "../../assets/icons/history.svg";
 import info from "../../assets/icons/info.svg";
+import mainMenu from "../../assets/icons/mainMenu.svg";
 import plus from "../../assets/icons/plus.svg";
 import refresh from "../../assets/icons/refresh.svg";
 import search from "../../assets/icons/search.svg";
@@ -201,6 +202,7 @@ const icons: Record<string, ImageAsset> = {
   "external-link": external_link,
   history,
   info,
+  "main-menu": mainMenu,
   plus,
   refresh,
   search,

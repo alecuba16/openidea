@@ -53,8 +53,8 @@ function toItem(node: MenuNode): MenuItem | false {
   }
 }
 
-/** Reads the menu and installs it as the application menu. */
-export async function installMenu() {
+/** Reads the menu model and publishes it, without touching the platform menu. */
+async function readMenu(): Promise<MenuNode[]> {
   let nodes: MenuNode[];
   try {
     nodes = await call(invoke<MenuNode[]>("menu_model"));
@@ -62,6 +62,12 @@ export async function installMenu() {
     nodes = [];
   }
   menuNodes.set(nodes);
+  return nodes;
+}
+
+/** Reads the menu and installs it as the application menu. */
+export async function installMenu() {
+  const nodes = await readMenu();
   const items: MenuItem[] = [
     { label: "OpenIDEA", submenu: appMenu },
     ...nodes.map(toItem).filter((item): item is MenuItem => item !== false),
@@ -72,6 +78,21 @@ export async function installMenu() {
 /** One menu's items, for a panel or a dialog that shows a menu of its own. */
 export function menuById(id: string): MenuNode | undefined {
   return menuNodes().find((node) => "id" in node && node.id === id);
+}
+
+/**
+ * The whole menu model as a native popup at `at`, the reference's Main Menu
+ * button in the frameless title bar. `Menu.popup` takes the same items the
+ * application menu does, so the depth (the backend's 13 menus go three levels
+ * deep) is the platform's own rather than a redrawn cascade.
+ *
+ * The model is re-read first: a menu built from the launch-time copy would show
+ * stale enabled state after a project switch.
+ */
+export async function popupMenu(at: { x: number; y: number }): Promise<void> {
+  const items = (await readMenu()).map(toItem).filter((item): item is MenuItem => item !== false);
+  if (items.length === 0) return;
+  await Menu.popup(items, at);
 }
 
 export type { MenuNode };
