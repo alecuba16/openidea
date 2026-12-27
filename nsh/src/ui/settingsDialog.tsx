@@ -25,6 +25,7 @@
  * not either), so the frame is the only thing that says it is modal.
  */
 import { computed, signal, Text, Scroll, View } from "nsh";
+import { Window } from "nsh/desktop";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -252,7 +253,101 @@ function Field(props: { leaf: SettingField; prefix: string }) {
   );
 }
 
-/** The Settings dialog; mounted once, opened by the `file.settings` action. */
+/** The Settings content, shared by the window and the in-page fallback. */
+function SettingsBody(props: { width: number; height: number }) {
+  return (
+    <View class="flex-row gap-2 p-3" style={{ width: props.width, height: props.height }}>
+      <View class="gap-1" style={{ width: 190 }}>
+        <Select
+          value={scope()}
+          accessibilityLabel="Settings scope"
+          items={[
+            { value: "project", title: "Project" },
+            { value: "global", title: "Global" },
+          ]}
+          onChange={(e: { value: string | null }) => void load((e.value ?? "project") as SettingsScope)}
+        />
+        <Input
+          value={filter()}
+          placeholder="Search"
+          accessibilityLabel="Search settings"
+          onChange={(e: { value: string }) => filter.set(e.value)}
+        />
+        <Scroll class="flex-1">
+          <View class="gap-0.5">
+            <Each of={pages()} key={(g: Group) => g.name}>
+              {(g: () => Group) => (
+                <Button
+                  accessibilityLabel={g().name}
+                  onPress={() => page.set(g().name)}
+                  class={g().name === current().name ? "rounded-sm bg-accent-soft px-2 py-1" : "rounded-sm px-2 py-1"}
+                >
+                  <Text class="text-[12px] text-fg">{label(g().name)}</Text>
+                </Button>
+              )}
+            </Each>
+          </View>
+        </Scroll>
+      </View>
+      <View class="gap-1" style={{ width: 520 }}>
+        <Text class="text-[13px] font-semibold text-fg">{label(current().name)}</Text>
+        <Text class="text-[11px] text-fg-secondary">{scope() === "project" ? "This project" : "All projects"}</Text>
+        <If when={!!failure()}>
+          <Text class="text-[11px] text-destructive">{failure()}</Text>
+        </If>
+        <Scroll class="flex-1">
+          <View class="gap-1">
+            <Each of={current().sections} key={(section: Section) => section.name}>
+              {(section: () => Section) => (
+                <View class="gap-0.5">
+                  <If when={!!section().name}>
+                    <Text class="pt-2 pb-1 text-[11px] font-semibold text-fg-secondary">{label(section().name)}</Text>
+                  </If>
+                  <Each of={section().leaves} key={(leaf: SettingField) => leaf.path}>
+                    {(leaf: () => SettingField) => <Field leaf={leaf()} prefix={current().name} />}
+                  </Each>
+                  <Each of={section().opaque} key={(name: string) => name}>
+                    {(name: () => string) => (
+                      <Text class="py-1 text-[11px] text-fg-secondary">
+                        {name()} (edited per page in the reference, not ported yet)
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+              )}
+            </Each>
+            <If when={current().sections.length === 0}>
+              <Text class="py-2 text-[11px] text-fg-secondary">No setting matches the search</Text>
+            </If>
+          </View>
+        </Scroll>
+      </View>
+    </View>
+  );
+}
+
+/**
+ * Settings as the reference opens it: a window of its own (`settings-<parent>`
+ * there, `settings` here), 980x720 with a 900x700 minimum, kept where the user
+ * left it. The in-page dialog below stays as the fallback for a platform that
+ * cannot open a window or an app whose capabilities do not grant one.
+ */
+export const SETTINGS_SIZE = { width: 980, height: 720 } as const;
+
+/** The reference's window minimum, `SETTINGS_MIN` in `src-tauri/src/windows.rs`. */
+export const SETTINGS_MIN_SIZE = { width: 900, height: 700 } as const;
+
+const SETTINGS_WINDOW_ID = "settings";
+
+function SettingsWindow() {
+  return (
+    <View testID="settings-window-body" class="flex-1 bg-popover">
+      <SettingsBody width={SETTINGS_SIZE.width} height={SETTINGS_SIZE.height} />
+    </View>
+  );
+}
+
+/** The Settings dialog, the fallback surface; opened by the `file.settings` action. */
 export function SettingsDialog() {
   return (
     <Dialog
@@ -263,80 +358,42 @@ export function SettingsDialog() {
       class="bg-popover rounded-md border border-border"
       style={{ width: 760, height: 560 }}
     >
-      <View class="flex-row gap-2 p-3" style={{ width: 740, height: 540 }}>
-        <View class="gap-1" style={{ width: 190 }}>
-          <Select
-            value={scope()}
-            accessibilityLabel="Settings scope"
-            items={[
-              { value: "project", title: "Project" },
-              { value: "global", title: "Global" },
-            ]}
-            onChange={(e: { value: string | null }) => void load((e.value ?? "project") as SettingsScope)}
-          />
-          <Input
-            value={filter()}
-            placeholder="Search"
-            accessibilityLabel="Search settings"
-            onChange={(e: { value: string }) => filter.set(e.value)}
-          />
-          <Scroll class="flex-1">
-            <View class="gap-0.5">
-              <Each of={pages()} key={(g: Group) => g.name}>
-                {(g: () => Group) => (
-                  <Button
-                    accessibilityLabel={g().name}
-                    onPress={() => page.set(g().name)}
-                    class={g().name === current().name ? "rounded-sm bg-accent-soft px-2 py-1" : "rounded-sm px-2 py-1"}
-                  >
-                    <Text class="text-[12px] text-fg">{label(g().name)}</Text>
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </Scroll>
-        </View>
-        <View class="gap-1" style={{ width: 520 }}>
-          <Text class="text-[13px] font-semibold text-fg">{label(current().name)}</Text>
-          <Text class="text-[11px] text-fg-secondary">{scope() === "project" ? "This project" : "All projects"}</Text>
-          <If when={!!failure()}>
-            <Text class="text-[11px] text-destructive">{failure()}</Text>
-          </If>
-          <Scroll class="flex-1">
-            <View class="gap-1">
-              <Each of={current().sections} key={(section: Section) => section.name}>
-                {(section: () => Section) => (
-                  <View class="gap-0.5">
-                    <If when={!!section().name}>
-                      <Text class="pt-2 pb-1 text-[11px] font-semibold text-fg-secondary">{label(section().name)}</Text>
-                    </If>
-                    <Each of={section().leaves} key={(leaf: SettingField) => leaf.path}>
-                      {(leaf: () => SettingField) => <Field leaf={leaf()} prefix={current().name} />}
-                    </Each>
-                    <Each of={section().opaque} key={(name: string) => name}>
-                      {(name: () => string) => (
-                        <Text class="py-1 text-[11px] text-fg-secondary">
-                          {name()} (edited per page in the reference, not ported yet)
-                        </Text>
-                      )}
-                    </Each>
-                  </View>
-                )}
-              </Each>
-              <If when={current().sections.length === 0}>
-                <Text class="py-2 text-[11px] text-fg-secondary">No setting matches the search</Text>
-              </If>
-            </View>
-          </Scroll>
-        </View>
-      </View>
+      <SettingsBody width={740} height={540} />
     </Dialog>
   );
 }
 
 /** Opens Settings (⌘,) at `initial` when given. */
 export async function openSettings(initial?: string) {
-  open.set(true);
   if (initial) page.set(initial);
+  if (windowed && openSettingsWindow()) return;
+  open.set(true);
   await load(scope());
+}
+
+/** Dropped when the platform cannot open a window (the web build). */
+let windowed = true;
+
+/** Forces the in-page dialog; the fallback path, and the one tests drive. */
+export function forceInPageSettings(on: boolean) {
+  windowed = !on;
+}
+
+function openSettingsWindow(): boolean {
+  try {
+    Window.open(SettingsWindow, {
+      id: SETTINGS_WINDOW_ID,
+      kind: "normal",
+      title: "Settings",
+      defaultSize: { ...SETTINGS_SIZE },
+      minSize: { ...SETTINGS_MIN_SIZE },
+      defaultPosition: "center",
+      restoreBounds: true,
+    });
+    return true;
+  } catch {
+    // No windows capability (ERR_ACCESS_DENIED) or no desktop window kind
+    // (ERR_FEATURE_UNAVAILABLE_ON_PLATFORM): the dialog still works.
+    return false;
+  }
 }

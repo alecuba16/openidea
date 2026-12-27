@@ -610,7 +610,7 @@ function tabMenu(index: number, at: { x: number; y: number }) {
  */
 function TabStrip() {
   return (
-    <View class="bg-background" style={{ height: metrics.tabStrip }}>
+    <View testID="tab-strip" class="bg-background" style={{ height: metrics.tabStrip }}>
       <Scroll class="flex-1" horizontal bounces={false} style={{ height: metrics.tabStrip }}>
         <View class="flex-row items-center gap-1 px-1 py-1">
           <Each of={openDocuments()} key={(doc) => doc.id}>

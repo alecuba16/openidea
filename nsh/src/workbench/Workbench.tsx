@@ -14,7 +14,17 @@ import { panelFor } from "../panels/registry";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
-import { byId, stripe, type Anchor, type ToolWindow } from "./toolWindows";
+import {
+  byId,
+  hasStripeButton,
+  hiddenWindows,
+  moreSide,
+  pinStripeButton,
+  stripe,
+  unpinStripeButton,
+  type Anchor,
+  type ToolWindow,
+} from "./toolWindows";
 import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusText, type StatusItem } from "./statusBar";
 
 /** The layout the shell starts with, and what Restore Current Layout goes back to. */
@@ -49,6 +59,8 @@ export function toggleWindow(window: ToolWindow) {
   }
   active.update((a) => ({ ...a, [anchor]: window.id }));
   shown.update((s) => ({ ...s, [anchor]: true }));
+  // Opening a window puts its button on the stripe, as it does in the reference.
+  pinStripeButton(window.id);
 }
 
 /**
@@ -58,21 +70,32 @@ export function toggleWindow(window: ToolWindow) {
  * (data), not strings to translate.
  */
 function showStripeMenu(window: ToolWindow, at: { x: number; y: number }) {
+  const ids = ["toolwindow.hideSide", "toolwindow.maximize", "toolwindow.focusEditor", "toolwindow.closeContent"];
   void showContextMenu({
     x: at.x,
     y: at.y,
-    items: ["toolwindow.hideSide", "toolwindow.maximize", "toolwindow.focusEditor", "toolwindow.closeContent"].map(
-      (id) => ({ value: id, label: getAction(id)?.title ?? id }),
-    ),
+    items: [
+      ...ids.map((id) => ({ value: id, label: getAction(id)?.title ?? id })),
+      { kind: "separator" as const },
+      { value: "stripe.hide", label: hasStripeButton(window) ? "Hide" : "Show" },
+    ],
   }).then((picked) => {
+    if (picked === "stripe.hide") {
+      if (hasStripeButton(window)) {
+        if (active()[window.anchor] === window.id) shown.update((s) => ({ ...s, [window.anchor]: false }));
+        unpinStripeButton(window.id);
+      } else pinStripeButton(window.id);
+      return;
+    }
     if (picked) void runAction(picked, window.id);
   });
 }
 
 /**
- * A stripe entry: the reference's 16px icon, tinted by the theme's stripe ink
- * and by the accent when its panel is showing. A window without an icon asset
- * falls back to the first letter, which is still better than a gap.
+ * A stripe entry: the reference's 20px icon (`--stripe-icon-button` is 30, the
+ * icon 20), tinted by the theme's stripe ink and by `fg-emphasis` when its panel
+ * is showing. A window without an icon asset falls back to the first letter,
+ * which is still better than a gap.
  */
 function StripeButton(props: { window: ToolWindow }) {
   const selected = () => active()[props.window.anchor] === props.window.id && shown()[props.window.anchor];
@@ -96,14 +119,61 @@ function StripeButton(props: { window: ToolWindow }) {
         <Image
           src={icon()}
           style={{
-            width: 16,
-            height: 16,
-            tintColor: selected() ? token("accent") : token("fg-stripe-label"),
+            width: metrics.stripeIcon,
+            height: metrics.stripeIcon,
+            tintColor: selected() ? token("fg-emphasis") : token("fg-stripe-label"),
           }}
         />
       ) : (
-        <Text class="text-[11px] text-fg-stripe-label selected:text-accent">{props.window.title.slice(0, 1)}</Text>
+        <Text class="text-[11px] text-fg-stripe-label selected:text-fg-emphasis">{props.window.title.slice(0, 1)}</Text>
       )}
+    </View>
+  );
+}
+
+/**
+ * The stripe's "…": the windows with no button of their own. Opening one from
+ * here gives it a button, as it does in the reference.
+ */
+function StripeMore() {
+  const hidden = () => hiddenWindows();
+  return (
+    <View
+      role="button"
+      accessibilityLabel="More Tool Windows"
+      onPress={(e) => {
+        const point = e.pagePosition;
+        void showContextMenu({
+          x: point.x,
+          y: point.y,
+          items: [...hidden()]
+            .sort((a, b) => a.title.localeCompare(b.title))
+            .map((w) => ({ value: w.id, label: w.title })),
+        }).then((picked) => {
+          const window = picked ? byId(picked) : undefined;
+          if (window) toggleWindow(window);
+        });
+      }}
+      // As in the reference: the "…" moves to the other stripe from its own menu.
+      onContextMenu={(e) => {
+        const point = e.pagePosition;
+        void showContextMenu({
+          x: point.x,
+          y: point.y,
+          items: [{ value: "move", label: `Move to ${moreSide() === "left" ? "Right" : "Left"}` }],
+        }).then((picked) => {
+          if (picked) void runAction("toolwindow.moveMore");
+        });
+      }}
+      tooltip={
+        <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+          <Text class="text-[11px] text-fg-secondary">More Tool Windows</Text>
+        </Tooltip>
+      }
+      class="items-center justify-center rounded-md hover:bg-bg-stripe-hover"
+      style={{ width: metrics.stripeButton, height: metrics.stripeButton }}
+    >
+      <Text class="text-[14px] text-fg-stripe-label">⋮</Text>
     </View>
   );
 }
@@ -113,19 +183,26 @@ function VerticalStripe(props: { side: "left" | "right" }) {
   const lower = () => stripe(props.side).filter((w) => w.anchor === "bottom");
   const split = () => upper().filter((w) => w.secondary);
   return (
-    <View class="items-center gap-1 py-1 bg-background" style={{ width: metrics.stripe }}>
+    <View
+      testID={props.side === "left" ? "stripe-left" : "stripe-right"}
+      class="items-center bg-transparent"
+      style={{ width: metrics.stripe, gap: metrics.stripeGap, paddingTop: 6, paddingBottom: 6 }}
+    >
       <Each of={upper()} key={(w) => w.id}>
         {(w) => <StripeButton window={w()} />}
       </Each>
       <If when={split().length > 0}>
-        <View class="bg-border" style={{ height: 1, width: 20 }} />
+        <View class="bg-border-strong" style={{ height: 1, width: metrics.stripeButton - 6 }} />
+      </If>
+      <If when={props.side === moreSide() && hiddenWindows().length > 0}>
+        <StripeMore />
       </If>
       {/* The catalogue outgrew the stripe: fifteen bottom windows need more
           height than a small window has, and the tail used to sit under the
           status bar, unclickable. Scrolling the lower group keeps every entry
           reachable at any window height instead of hiding the last ones. */}
       <Scroll class="flex-1" style={{ width: metrics.stripe }} bounces={false}>
-        <View class="items-center gap-1">
+        <View class="items-center" style={{ gap: metrics.stripeGap }}>
           <Each of={lower()} key={(w) => w.id}>
             {(w) => <StripeButton window={w()} />}
           </Each>
@@ -138,6 +215,7 @@ function VerticalStripe(props: { side: "left" | "right" }) {
 function TitleBar(props: { project: string; branch: string }) {
   return (
     <View
+      testID="titlebar"
       class="flex-row items-center gap-3 px-3 bg-background"
       style={{ height: metrics.titlebar }}
       desktop={{ windowDrag: true }}
@@ -182,7 +260,11 @@ function StatusBar() {
   const left = statusItems("left");
   const right = statusItems("right");
   return (
-    <View class="flex-row items-center gap-3 px-3 bg-background" style={{ height: metrics.statusbar }}>
+    <View
+      testID="statusbar"
+      class="flex-row items-center gap-3 px-3 bg-background"
+      style={{ height: metrics.statusbar }}
+    >
       <Each of={left()} key={(item: StatusItem) => item.id}>
         {(item: () => StatusItem) => <StatusEntry item={item()} />}
       </Each>
@@ -237,7 +319,11 @@ function ToolWindowPanel(props: { anchor: Anchor }) {
   const header = () => panelFor(id())?.header?.() ?? null;
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+      <View
+        testID="toolwindow-header"
+        class="flex-row items-center gap-2 px-2"
+        style={{ height: metrics.toolwindowHeader }}
+      >
         {icon() ? <Image src={icon()} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} /> : null}
         <Text class="text-[12px] font-semibold text-fg">{title()}</Text>
         <View class="flex-1" />

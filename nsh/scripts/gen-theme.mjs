@@ -91,7 +91,7 @@ const roles = {
   "muted-foreground": "fg-secondary",
   accent: "accent-soft",
   "accent-foreground": "fg",
-  destructive: "palette-red",
+  destructive: "danger",
   border: "border",
   input: "border",
   ring: "accent",

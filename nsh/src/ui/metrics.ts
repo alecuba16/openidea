@@ -7,11 +7,16 @@
  */
 export const metrics = {
   titlebar: 40,
-  statusbar: 24,
+  statusbar: 32,
   stripe: 40,
   stripeButton: 30,
-  tabStrip: 34,
-  toolwindowHeader: 32,
+  /** `--h-titlebar - --stripe-icon-button`: buttons repeat at the title bar's pitch. */
+  stripeGap: 10,
+  /** `--stripe-outer-padding` / `--stripe-inner-padding`. */
+  stripePad: 5,
+  stripeIcon: 20,
+  tabStrip: 38,
+  toolwindowHeader: 41,
   row: 22,
   radius: 8,
   radiusControl: 4,

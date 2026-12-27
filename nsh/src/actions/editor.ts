@@ -36,7 +36,7 @@ import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
 import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "../workbench/Workbench";
-import { byId, type Anchor } from "../workbench/toolWindows";
+import { byId, toggleMoreSide, type Anchor } from "../workbench/toolWindows";
 import { projectRoot } from "../panels/project";
 
 type Pos = { line: number; col: number };
@@ -341,6 +341,11 @@ const actions: Action[] = [
     id: "toolwindow.hideAll",
     title: "Hide All Tool Windows",
     run: () => hideAll(),
+  },
+  {
+    id: "toolwindow.moveMore",
+    title: "Move More Tool Windows Button",
+    run: () => toggleMoreSide(),
   },
   {
     id: "toolwindow.hideSide",

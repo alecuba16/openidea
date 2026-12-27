@@ -21,6 +21,10 @@
     },
     "clipboard": true,
     "notifications": true,
+    "windows": {
+      "kinds": ["normal", "dialog"],
+      "max": 4
+    },
     "process": {
       "execute": ["git", "sh", "bash", "zsh", "node", "pnpm", "cargo"],
       "env": ["OPENIDEA_TOKEN", "OPENIDEA_SERVER"]

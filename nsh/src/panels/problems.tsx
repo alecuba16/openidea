@@ -251,7 +251,12 @@ function ProblemsPanel() {
   });
   const filterInput = () =>
     query() ? (
-      <Button accessibilityLabel="Clear Filter" onPress={() => query.set("")} class="rounded-md hover:bg-bg-hover">
+      <Button
+        accessibilityLabel="Clear Filter"
+        onPress={() => query.set("")}
+        class="rounded-md px-2 hover:bg-bg-hover"
+        style={{ height: metrics.row }}
+      >
         <Text class="text-[11px] text-fg-secondary">Clear</Text>
       </Button>
     ) : null;

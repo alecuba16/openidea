@@ -123,13 +123,16 @@ const DIFF_INK: Record<DiffRow["kind"], string> = {
 /** One row of the side-by-side diff: the revision's line on the left, the working tree's on the right. */
 function DiffRowView(props: { row: DiffRow }) {
   const ink = () => DIFF_INK[props.row.kind];
+  // The theme's own diff backgrounds: the reference paints these rows with
+  // --diff-inserted / --diff-deleted / --diff-modified, not a leftover success
+  // or warning tint.
   const bg = () =>
     props.row.kind === "added"
-      ? "bg-success-soft"
+      ? "bg-diff-inserted"
       : props.row.kind === "deleted"
-        ? "bg-destructive-soft"
+        ? "bg-diff-deleted"
         : props.row.kind === "modified"
-          ? "bg-warning-soft"
+          ? "bg-diff-modified"
           : "";
   return (
     <View class={`flex-row ${bg()}`} style={{ minHeight: metrics.row }}>
