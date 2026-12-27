@@ -50,6 +50,37 @@ OPENIDEA_TOKEN=<token from the server output> nsh run . --target macos
 `OPENIDEA_SERVER` overrides the address. The same app runs on the web target with
 `nsh package --target web`, and its tests run headless with `nsh test`.
 
+### Driving the app without taking the keyboard
+
+`nsh run --headless` runs the app with no window on screen at all, so the machine
+stays with whoever is using it, and `nsh test --attach` drives that session as it
+is, in the window it would have shown. Both of the app's introspection APIs work
+over it: `app.layout`, `app.viewStyle`, `app.shows`, `app.accessibility`, and the
+same `press`/`type`/`scroll` steps a test uses.
+
+```sh
+# a development build ships no assets, so name the server it talks to
+./target/debug/openidea-server --web --port 8990 --project ../fixtures/rust-app
+
+cd nsh
+OPENIDEA_SERVER=http://127.0.0.1:8990 OPENIDEA_TOKEN=<printed token> \
+  nsh run --headless App.tsx
+
+# from another shell: steps on stdin, each line a step
+printf 'await app.press("label:More Tool Windows")\nconsole.log(JSON.stringify(app.layout("id:stripe-left")))\n' \
+  | nsh test --attach
+```
+
+A step that cannot be taken prints the app's on-screen text, which is the quickest
+way to see what a panel actually drew. Two notes on the headless host: no window
+is created, so `Window.open` throws and the app takes its fallback path (Settings
+opens its in-page dialog), and the desktop-only `--background` flag does the same
+job with a real window when the window itself has to be checked.
+
+The GPUI target (`nsh run --target gpui`) has no inspector of its own, and the
+nsh binary carries no devtools for the TSX side, so this attach loop is the
+debugging loop: nothing here reads the code to guess what was drawn.
+
 ## The self-contained app
 
 One `.app`, no server to start: the bundle ships `openidea-server` and the app
