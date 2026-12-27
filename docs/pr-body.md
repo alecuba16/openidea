@@ -35,9 +35,9 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `292 tests: 292 passed, 0 failed` (57 test files)
-- `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (170 files)
-- `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
+- `cd nsh && nsh test` → `309 tests: 309 passed, 0 failed` (58 test files)
+- `pnpm exec oxlint nsh` → `0 warnings and 0 errors` (186 files)
+- `pnpm exec oxfmt --check nsh` → clean (190 files)
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
   files this branch does not touch (checked file by file against the branch diff)
 - `cargo fmt --all --check` → clean
@@ -50,7 +50,9 @@ The self-contained macOS app, built from the final branch and launched from `~/A
 `Contents/Resources/nsh/assets/worker/openidea-server`, the app log records its listening line and
 `opened …/fixtures/rust-app in window main`, `/api/health` answers `{"protocol":5,"status":"ok"}`,
 the window shows the workbench with `connected` and the reopened project, and quitting the app
-leaves no server process behind. The Tauri `~/Applications/OpenIDEA.app` is untouched.
+leaves no server process behind. The Tauri `~/Applications/OpenIDEA.app` is untouched. Repackaged
+and reinstalled after the measured round: the window reads Project, Commit, Structure and the lower
+Terminal, Problems, Git with `connected` in the status bar (background OCR of the installed app).
 
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
@@ -197,6 +199,40 @@ them the backend could support: the Edit menu. Undo, Redo, Cut, Copy, Paste and 
 press only logged `no action registered for edit.undo`; they now run the native editor's own
 commands. The other six need surfaces nsh does not have, and their reasons are recorded in
 `docs/parity-status.md`.
+
+A fourth round stopped reading code and measured the drawn shell instead: the reference served its
+own `dist/` from an `openidea-server --web --no-auth` on `fixtures/rust-app`, the port ran
+`nsh run --headless` against the same project, and both sides were read at 1440x900 in dark. The
+port already had nsh's layout introspection, so every difference below is a number from
+`app.layout`/`app.viewStyle`, not an eyeball. What it found and fixed:
+
+- The port drew the wrong stripe buttons. Compare, Maven, Gradle, sbt, Unity Project and the six
+  Flutter windows are pinned but project-gated, so a Rust project draws left Project, Commit,
+  Structure, More; right Notifications, Agents, Endpoints; lower Terminal, Problems, Git. The gates
+  follow the reference's own registration: `build_model` per build system, `project_current.unity`,
+  and the Flutter windows only while the root `pubspec.yaml` contains `sdk: flutter`. A first
+  attempt gated Flutter on a Dart file appearing in the index, which left Flutter Inspector on the
+  right stripe of a Rust project and was caught by measuring again.
+- The port ignored `appearance.theme`, which `~/.openidea/config/settings.toml` sets to `dark`, so it
+  drew Islands Light against the reference's Islands Dark: every colour read as wrong, including the
+  selected stripe button's ink. It now maps the theme id (and `syncWithOs`, and the `system` theme)
+  onto the host's own light/dark switch, re-reading after `settings_set` as well.
+- The frame geometry was the old one: `--island-gap` is 6 and `--island-edge` 3, the stripes are
+  flush at the window edge rather than inset by a padding, and the default left panel is 240 wide,
+  not 300. Measured after the fix: stripes at x 0 and x 1400, 40 wide, y 40, h 828; tool window
+  header x 40, y 43, 240x41; status bar y 868, h 32.
+- Two stripe ordering defects the reference does not have: the separator now sits between the
+  primary and split groups and shows only while both have a button, and the lower group is pushed to
+  the foot of the stripe by the same spacer the reference uses.
+- A real interaction bug the narrower panel exposed: at 240px the git tool window's own header
+  buttons (Refresh, Fetch, Pull, Push) are wider than the header and pushed the kebab out of the
+  island, where it could not be pressed. The actions now take the remaining width and scroll, as the
+  reference's `.headerContributedActions` does. The kebab is at x 239 inside the 240px island again.
+
+The chrome tests now assert the measured set rather than the registry: the pinned windows drawn,
+right-stripe order, the separator's place, the lower group's foot, the gated windows the project
+does not have, and the theme kind mapping. The separator and lower-group assertions were shown to
+fail with the fix reverted.
 
 Measured live on two bundles served by the same `openidea-server --web`, the commit before this
 round and after it, against the same projects (`fixtures/rust-app`, a scratch crate, and a git repo
