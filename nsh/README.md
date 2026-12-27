@@ -90,8 +90,16 @@ project reopens, as the desktop app does, and quitting the app stops the server.
 ```sh
 cargo build --release -p ide-host --bin openidea-server
 node nsh/scripts/stage-server.mjs          # copies the binary into nsh/worker/
-cd nsh && nsh package --target macos --sign -
+cd nsh && nsh package --target macos --sign "CodeSign"
 ```
+
+Sign with a real identity, not `--sign -` (ad hoc): macOS keys a privacy grant to the bundle's
+designated requirement, which an ad hoc signature makes the binary's cdhash, so every rebuild
+looks like a different app and the Documents permission is asked again. With an identity the
+requirement is `identifier "dev.openidea.nsh" and certificate leaf = H"…"`, the same on every
+build, and the grant survives. Check with `codesign -d -r - <app>`; both builds must print the
+same line. A machine with no such identity (`security find-identity -v -p codesigning` empty)
+falls back to `--sign -` and pays the prompt again on each rebuild.
 
 `worker/dist/index.html` is a stub: the server refuses to start without a web
 directory, and the native window loads nothing from it. A server named through

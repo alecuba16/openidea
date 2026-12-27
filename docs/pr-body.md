@@ -68,6 +68,13 @@ with `connected` in the status bar. `nsh.json` `macos.infoPlist` now carries
 `NSDocumentsFolderUsageDescription` so the prompt explains itself. The web target still packages
 from the same source (13.0 MB).
 
+The package is signed with an identity, not ad hoc, so the grant survives rebuilds: an ad hoc
+signature makes the designated requirement the binary cdhash, so every rebuild looked like a new app
+and macOS asked for Documents again. With an identity `codesign -d -r -` prints `identifier
+"dev.openidea.nsh" and certificate leaf = H"aacb139c…"`, byte-identical on two consecutive builds,
+and `codesign --verify --deep --strict` passes (the nested server is signed too). `nsh/README.md`
+carries the command.
+
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
 The web target draws to canvas, so proofs are keyboard/mouse driven with `document.body.innerText`
