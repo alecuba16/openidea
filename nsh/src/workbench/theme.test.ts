@@ -1,10 +1,6 @@
 /**
- * The backend's `appearance.theme` mapped onto nsh's own light/dark switch.
- *
- * The reference's five built-in themes carry a kind, and the whole palette hangs
- * off it, so a port that ignored the setting drew Islands Light while the
- * reference drew Islands Dark. nsh has two appearances, not five themes: this
- * checks each id lands on the reference's kind.
+ * The backend's `appearance.theme` mapped onto nsh's two appearances: the
+ * reference's five built-in themes carry a kind, and nsh draws that kind.
  */
 import { expect, test } from "nsh/test";
 import { appearanceOf, schemeOf } from "./theme";

@@ -1,15 +1,10 @@
 /**
- * The theme the backend says to use, applied to the nsh host.
+ * The theme the backend names, applied to the nsh host.
  *
- * `settings.toml` holds `appearance.theme` (`dark` in the reference's own
- * profile), and the reference's whole palette hangs off it. nsh reads its theme
- * file's `light` or `dark` appearance by the system's, so a port that ignores the
- * setting draws Islands Light while the reference draws Islands Dark: every
- * colour then reads as wrong, including the selected stripe button's ink.
- *
- * `setColorScheme` is the host's own lever: it shows the app in the appearance
- * asked for whatever the system's is, and the theme file's two palettes are
- * already the reference's tokens. So the setting maps to it one-to-one.
+ * `settings.toml` holds `appearance.theme` (`dark` in the reference's profile) and
+ * the whole palette hangs off it, while nsh reads its own theme by the OS
+ * appearance: ignoring the setting draws Islands Light against Islands Dark.
+ * `setColorScheme` is the host's own lever for it.
  */
 import { effect, setColorScheme, signal } from "nsh";
 import { call, invoke, status } from "../platform/ipc";

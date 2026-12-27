@@ -1,13 +1,8 @@
 /**
- * Which project-gated tool windows the open project has, as the backend reports
- * it. The reference registers Maven, Gradle and sbt only while `build_model`
- * reports that build system, Unity Project only while `project_current.unity` is
- * set, and the Flutter windows only while the root `pubspec.yaml` depends on
- * Flutter. A window that does not apply is not in the stripe and not under the
- * "…", which is what the reference's own absence looks like.
- *
- * Read once per project and again when the project or the connection changes, so
- * a window appears with the pom.xml that made it relevant.
+ * Which project-gated windows the open project has, as the backend reports it:
+ * Maven/Gradle/sbt from `build_model`, Unity Project from `project_current`, the
+ * Flutter six only while the root `pubspec.yaml` has `sdk: flutter`. A window
+ * that does not apply is in neither the stripe nor the "…".
  */
 import { effect } from "nsh";
 import { call, invoke, status } from "../platform/ipc";
@@ -39,9 +34,8 @@ const FLUTTER_WINDOWS = [
 
 const GATES: Gate[] = [
   {
-    // `build_model` names each build system it found; a Maven project reports
-    // `maven` and an empty `gradle` list, and the reference registers the three
-    // windows independently.
+    // `build_model` names each build system it found: a Maven project reports
+    // `maven` and an empty `gradle` list, so the three gates are independent.
     ids: ["maven", "gradle", "sbt"],
     present: async () => {
       const model = await call(invoke<BuildModel>("build_model"));
@@ -77,8 +71,7 @@ const GATES: Gate[] = [
 
 /** Re-reads the backend's facts and publishes the set of windows that do not apply. */
 export async function refreshAvailability(): Promise<void> {
-  // Without a project they all apply: the reference registers the ungated ones
-  // and shows no project-gated window before a project opens.
+  // Without a project they all apply, as the reference registers them only per project.
   if (!projectPath()) {
     unavailable.set(new Set());
     return;
@@ -86,8 +79,7 @@ export async function refreshAvailability(): Promise<void> {
   const results = await Promise.all(GATES.map(async (gate) => [gate, await gate.present().catch(() => null)] as const));
   const next = new Set<string>();
   for (const [gate, has] of results) {
-    // A gate that could not answer hides nothing: the project-gated windows are
-    // the reference's registration, and a failed question is not a "no".
+    // A gate that could not answer hides nothing: a failed question is not a "no".
     if (!has) continue;
     for (const id of gate.ids) {
       if (!has.has(id)) next.add(id);
@@ -97,9 +89,8 @@ export async function refreshAvailability(): Promise<void> {
 }
 
 /**
- * Keeps the availability set current: on boot, on a project switch, and when
- * the connection comes back (the first read after launch fails while the socket
- * is still opening, and that would leave every window looking available).
+ * Keeps the set current: on boot, on a project switch, and when the connection
+ * comes back (the first read fails while the socket is still opening).
  */
 export function installToolWindowAvailability(): void {
   effect(() => {

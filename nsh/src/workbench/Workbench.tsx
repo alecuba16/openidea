@@ -29,7 +29,7 @@ import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusTex
 
 /**
  * The layout the shell starts with, and what Restore Current Layout goes back
- * to. Widths are the reference's own: a dot 240px island, and its
+ * to. Widths are the reference's own: a 240px left island, and its
  * `--island-gap` of 6 between islands.
  */
 export const DEFAULT_ACTIVE: Readonly<Record<Anchor, string | null>> = {
@@ -186,10 +186,8 @@ function StripeMore() {
 }
 
 function VerticalStripe(props: { side: "left" | "right" }) {
-  // The reference's stripe order: the side's own windows, the separator, its
-  // split group, the More button on whichever side holds it, the spacer, then
-  // the lower group. The separator marks the boundary between the primary and
-  // split groups and shows only while both have a button.
+  // The reference's stripe order: primary group, separator, split group, More,
+  // spacer, lower group. The separator shows only while both groups have a button.
   const primary = () => stripe(props.side).filter((w) => w.anchor !== "bottom" && !w.secondary);
   const split = () => stripe(props.side).filter((w) => w.anchor !== "bottom" && w.secondary);
   const lower = () => stripe(props.side).filter((w) => w.anchor === "bottom");

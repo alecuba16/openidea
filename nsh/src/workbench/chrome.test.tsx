@@ -29,10 +29,9 @@ const REF = {
 };
 
 /**
- * Windows pinned on the stripe by default. Measured against the reference at
- * 1440x900 on `fixtures/rust-app`: left Project, Commit, Structure; right
- * Notifications, Agents, Endpoints; lower Terminal, Problems, Git. Compare is
- * NOT here: the reference hides it until two files are comparable.
+ * Windows pinned on the stripe by default, measured on `fixtures/rust-app`: left
+ * Project, Commit, Structure; right Notifications, Agents, Endpoints; lower
+ * Terminal, Problems, Git. Compare is absent until two files are comparable.
  */
 const PINNED = [
   "project",
