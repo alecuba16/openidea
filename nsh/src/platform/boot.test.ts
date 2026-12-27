@@ -21,8 +21,7 @@ test("newestRecentPath takes the newest project that is still on disk", () => {
 });
 
 // The window stayed on its welcome screen for good when one boot command never
-// answered: macOS holds the project read while it asks about the folder. Boot
-// now gives up waiting, so the shell paints.
+// answered (macOS holds the project read behind its Documents prompt).
 test("within gives up on work that never answers, and passes an answer through", async () => {
   const never = new Promise<string>(() => {});
   expect(await within(never, 20)).toBe(null);

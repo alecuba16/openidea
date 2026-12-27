@@ -69,12 +69,7 @@ async function refreshBranch() {
   }
 }
 
-/**
- * Opens the launch project, or this session's last recent one.
- *
- * A server this app started reopens the last project; a server someone else
- * runs serves its own `--project`, so it is used as it is.
- */
+/** Opens the launch project, or the last recent one for a server this app started. */
 async function restoreProject(ownServer: boolean): Promise<void> {
   const launch = await call(invoke<Launch | null>("window_take_launch"));
   if (launch?.project) {
@@ -114,9 +109,8 @@ async function boot() {
     installThemeSync();
     installRunCount();
     onEvent("vcsChanged", () => void refreshBranch());
-    // Both are bounded: a command the backend never answers (macOS holds the
-    // project read while it asks about the folder) must not keep the window on
-    // its welcome screen. A late answer still opens the project.
+    // Bounded: a command the backend never answers (macOS holds the project read
+    // behind its Documents prompt) must not keep the window on its welcome screen.
     await within(Promise.all([restoreProject(launchOwned), installMenu()]), BOOT_MS);
     ready.set(true);
   } catch (e) {

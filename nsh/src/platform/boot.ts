@@ -53,12 +53,7 @@ export function welcomeText(connection: string, failed: boolean): string {
 
 /**
  * Waits for boot work that must not hold the window, and gives up after `ms`.
- *
- * The shell paints nothing until its boot steps answer, so one command the
- * backend never answers left the window on its welcome screen for good. Work
- * that outlives the wait keeps its own promise: a later answer still reaches
- * its continuation (the project opens once the prompt is answered). A real
- * failure still reaches the caller; only the wait gives up.
+ * A late answer still reaches its own continuation, and a real failure throws.
  */
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve, reject) => {
