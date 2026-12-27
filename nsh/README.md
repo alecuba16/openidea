@@ -20,12 +20,11 @@ both can run side by side.
 | Native window, self-contained    | the same `.app` plus an `openidea-server` beside it, started by the app          | nothing else                        |
 
 The third one is the shape `pnpm dogfood:local` already ships for the Tauri app:
-one folder with the app and the server binary. nsh has no sidecar slot for a
-second binary inside a packaged `.app`, so the server lives beside it in that
-folder and the app starts it through the `process` capability this app already
-declares. Linking the server crates into the nsh Rust app is the alternative;
-both are written up in `../docs/plan-nsh-port.md`, and neither is needed for the
-first two.
+one folder with the app and the server binary. `nsh.json` `assets` ships the
+binary and a stub web directory inside the `.app`, and the app starts the
+server itself on launch (`src/platform/boot.ts`). Linking the server crates
+into the nsh Rust app is the alternative; both are written up in
+`../docs/plan-nsh-port.md`, and neither is needed for the first two.
 
 ## Layout
 
@@ -50,6 +49,23 @@ OPENIDEA_TOKEN=<token from the server output> nsh run . --target macos
 
 `OPENIDEA_SERVER` overrides the address. The same app runs on the web target with
 `nsh package --target web`, and its tests run headless with `nsh test`.
+
+## The self-contained app
+
+One `.app`, no server to start: the bundle ships `openidea-server` and the app
+spawns it on launch, on an ephemeral port with its own token. The last recent
+project reopens, as the desktop app does, and quitting the app stops the server.
+
+```sh
+cargo build --release -p ide-host --bin openidea-server
+node nsh/scripts/stage-server.mjs          # copies the binary into nsh/worker/
+cd nsh && nsh package --target macos --sign -
+```
+
+`worker/dist/index.html` is a stub: the server refuses to start without a web
+directory, and the native window loads nothing from it. A server named through
+`OPENIDEA_SERVER` or `host.params` is left alone, so the packaged app also
+drives a backend somewhere else.
 
 ## Status
 

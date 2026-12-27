@@ -8,6 +8,7 @@
  */
 import { effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call, onEvent } from "./src/platform/ipc";
+import { ensureBundledServer, newestRecentPath, type RecentEntry } from "./src/platform/boot";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
@@ -37,6 +38,21 @@ const ready = signal(false);
 
 type Launch = { project?: string | null };
 
+/**
+ * Reopens the last project when this launch named none, as the desktop app's
+ * `reopen_last_project` does. Only for the server this app started: a server
+ * someone else runs serves its own `--project`.
+ */
+async function reopenLastProject() {
+  try {
+    const recent = await call(invoke<RecentEntry[]>("recent_projects"));
+    const path = newestRecentPath(recent);
+    if (path) await openProject(path, false);
+  } catch {
+    // A welcome screen is the honest state: the list is best-effort.
+  }
+}
+
 /** The project's git branch, as the backend names it; "" when there is none. */
 async function refreshBranch() {
   try {
@@ -65,13 +81,17 @@ async function boot() {
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
     bindDefaultKeymap();
+    const ownServer = await ensureBundledServer();
     await connect("main");
     onEvent("vcsChanged", () => void refreshBranch());
-    const launch = await call(invoke<Launch>("window_take_launch"));
-    if (launch.project) {
+    const launch = await call(invoke<Launch | null>("window_take_launch"));
+    if (launch?.project) {
       // The launch switch is the shell's first paint, not a user action, so
       // no notification comes with it.
       await openProject(launch.project, false);
+      await refreshBranch();
+    } else if (ownServer) {
+      await reopenLastProject();
       await refreshBranch();
     }
     await installMenu();

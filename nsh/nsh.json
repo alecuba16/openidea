@@ -6,6 +6,7 @@
   "singleInstance": true,
   "theme": "openidea-theme.json",
   "icon": "icon.png",
+  "assets": ["worker/openidea-server", "worker/dist"],
   "capabilities": {
     "application": true,
     "network": {

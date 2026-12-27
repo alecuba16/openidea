@@ -75,14 +75,33 @@ const handlers = new Map<string, Set<(event: unknown) => void>>();
  * serves this bundle and its `api/ws` from one port, so a bundle moved to
  * another port or host follows it instead of reaching for a fixed dev port.
  * The token for that case is the `?token=` the server prints on start-up.
+ *
+ * A packaged app starts its own server (`./boot.ts`), which wins over the two
+ * above: that server is on an ephemeral port this launch picked.
  */
 function params(): { server?: string; token?: string } {
+  if (bundled) return bundled;
   const host = (globalThis as { host?: { params?: { server?: string; token?: string } } }).host;
   const env: Record<string, string> = process.env ?? {};
   return {
     server: host?.params?.server ?? env.OPENIDEA_SERVER ?? webOrigin(),
     token: host?.params?.token ?? env.OPENIDEA_TOKEN ?? webToken(),
   };
+}
+
+/** The server a packaged app started itself, and the token it gave it. */
+let bundled: { server: string; token: string } | null = null;
+
+/** Points the client at the server this app started. */
+export function setBundledServer(server: string, token: string) {
+  bundled = { server, token };
+}
+
+/** Whether something named the server to use, so the app starts none itself. */
+export function namedServer(): boolean {
+  const host = (globalThis as { host?: { params?: { server?: string } } }).host;
+  const env: Record<string, string> = process.env ?? {};
+  return Boolean(host?.params?.server ?? env.OPENIDEA_SERVER ?? webOrigin());
 }
 
 function webOrigin(): string | undefined {
