@@ -16,7 +16,7 @@
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, onEvent, status } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -196,8 +196,16 @@ function EmptyConsole() {
   );
 }
 
+/** The panel may read `run_configs` only with a socket: before `connect` there is none. */
+export const canLoadConfigs = (connection: string): boolean => connection === "connected";
+
 function RunPanel() {
   effect(() => {
+    // The window draws its islands before `connect` resolves, so this panel can
+    // mount with no socket and its first read would answer `unavailable` forever
+    // (the status bar said connected while the window offered no configuration).
+    // Reading `status()` makes the effect re-run when the connection comes up.
+    if (!canLoadConfigs(status())) return;
     void loadConfigs();
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
