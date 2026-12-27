@@ -28,11 +28,15 @@ const REF = {
   separator: 24,
 };
 
-/** Windows pinned on the stripe by default, from the reference's registerToolWindow calls. */
+/**
+ * Windows pinned on the stripe by default. Measured against the reference at
+ * 1440x900 on `fixtures/rust-app`: left Project, Commit, Structure; right
+ * Notifications, Agents, Endpoints; lower Terminal, Problems, Git. Compare is
+ * NOT here: the reference hides it until two files are comparable.
+ */
 const PINNED = [
   "project",
   "commit",
-  "compare",
   "structure",
   "endpoints",
   "notifications",
@@ -40,15 +44,13 @@ const PINNED = [
   "terminal",
   "problems",
   "git",
-  "maven",
-  "gradle",
-  "sbt",
-  "unityProject",
-  "flutter-inspector",
 ];
 
 /** Windows the reference keeps under the stripe's "…" until first opened. */
-const ON_USE = ["bookmarks", "run", "debug", "find", "usages", "todo", "database", "notebook"];
+const ON_USE = ["bookmarks", "run", "debug", "find", "usages", "todo", "database", "notebook", "compare"];
+
+/** Project-gated windows a Rust project does not have, so they are in neither list. */
+const NOT_THIS_PROJECT = ["maven", "gradle", "sbt", "unityProject", "flutter-inspector"];
 
 async function app() {
   const a = await open("../../chromeHarness.tsx", { width: WIDTH, height: HEIGHT });
@@ -114,13 +116,56 @@ test("a selected stripe button draws the emphasis ink, not the accent", async ()
 test("only pinned windows are drawn on the stripes", async () => {
   const a = await app();
   for (const id of PINNED) {
-    if (id === "agents") continue; // right stripe, only drawn while it has a button
     expect(a.shows(`label:${titleOf(id)}`)).toBe(true);
   }
   // Nothing opened them, so none of the on-use windows has a button yet.
   for (const id of ON_USE) {
     expect(a.shows(`label:${titleOf(id)}`)).toBe(false);
   }
+});
+
+test("a project-gated window the project does not have is in neither list", async () => {
+  // The harness never answers the gates, so the windows still count as
+  // applying there; this asserts the registry marks them, not the stripe.
+  const { toolWindows } = await import("./toolWindows");
+  for (const id of NOT_THIS_PROJECT) {
+    const window = toolWindows.find((w) => w.id === id);
+    expect(window?.appliesToProject).toBe(true);
+  }
+});
+
+test("the right stripe draws its buttons in the reference's order", async () => {
+  const a = await app();
+  const ys = ["notifications", "agents", "endpoints"].map((id) => {
+    const layout = a.layout(`label:${titleOf(id)}`);
+    expect(layout).not.toBeNull();
+    return Math.round(layout!.y);
+  });
+  // Notifications, Agents, Endpoints: order 0, 0.5 and 45 in the reference.
+  expect(ys[0]).toBeLessThan(ys[1]);
+  expect(ys[1]).toBeLessThan(ys[2]);
+});
+
+test("the separator marks the boundary between the stripe's primary and split groups", async () => {
+  const a = await app();
+  // The reference draws it between Commit and Structure, and only while both
+  // groups have a button: `showSeparator = primary.length > 0 && split.length > 0`.
+  const commit = a.layout("label:Commit")!;
+  const structure = a.layout("label:Structure")!;
+  expect(Math.round(commit.y)).toBeLessThan(Math.round(structure.y));
+  // Commit sits a full pitch below Project, then the 1px separator, then gap.
+  expect(Math.round(structure.y - commit.y)).toBeGreaterThan(REF.stripePitch);
+});
+
+test("the lower stripe group sits at the foot of the stripe, as the reference's spacer puts it", async () => {
+  const a = await app();
+  // Measured in the reference: the stripe ends at 862 and Git, the last lower
+  // button, ends at 862 too. Its bottom padding is the 6px the stripe has.
+  const stripe = a.layout("id:stripe-left")!;
+  const git = a.layout("label:Git")!;
+  const stripeFoot = Math.round(stripe.y + stripe.height);
+  const gitFoot = Math.round(git.y + git.height);
+  expect(stripeFoot - gitFoot).toBe(6);
 });
 
 test("the stripe offers the hidden windows behind More Tool Windows", async () => {

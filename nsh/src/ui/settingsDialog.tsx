@@ -28,6 +28,7 @@ import { computed, signal, Text, Scroll, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
+import { refreshTheme } from "../workbench/theme";
 import { notify } from "../platform/notifications";
 
 export type SettingsScope = "global" | "project";
@@ -201,6 +202,8 @@ async function write(path: string, value: string) {
   try {
     const tree = await call(invoke<Record<string, unknown>>("settings_set", { scope: scope(), key: path, value }));
     settings.set(tree);
+    // `appearance.theme` is one of these leaves: re-read it so the choice shows.
+    void refreshTheme();
     notify({ kind: "info", text: `${label(path)} saved` });
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));

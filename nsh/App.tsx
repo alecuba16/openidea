@@ -28,6 +28,8 @@ import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
 import { registerFindActions } from "./src/editor/findBar";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
+import { installToolWindowAvailability } from "./src/workbench/availability";
+import { installThemeSync } from "./src/workbench/theme";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
 import { Shell } from "./src/workbench/Shell";
@@ -83,6 +85,9 @@ async function boot() {
     bindDefaultKeymap();
     const ownServer = await ensureBundledServer();
     await connect("main");
+    // After connect: the gates ask the backend which windows the project has.
+    installToolWindowAvailability();
+    installThemeSync();
     onEvent("vcsChanged", () => void refreshBranch());
     const launch = await call(invoke<Launch | null>("window_take_launch"));
     if (launch?.project) {

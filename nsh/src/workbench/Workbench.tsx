@@ -27,7 +27,11 @@ import {
 } from "./toolWindows";
 import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusText, type StatusItem } from "./statusBar";
 
-/** The layout the shell starts with, and what Restore Current Layout goes back to. */
+/**
+ * The layout the shell starts with, and what Restore Current Layout goes back
+ * to. Widths are the reference's own: a dot 240px island, and its
+ * `--island-gap` of 6 between islands.
+ */
 export const DEFAULT_ACTIVE: Readonly<Record<Anchor, string | null>> = {
   left: "project",
   right: null,
@@ -39,10 +43,13 @@ export const DEFAULT_SHOWN: Readonly<Record<Anchor, boolean>> = {
   bottom: false,
 };
 export const DEFAULT_SIZES: Readonly<Record<Anchor, number>> = {
-  left: 300,
+  left: 240,
   right: 300,
   bottom: 260,
 };
+
+/** The reference's `--island-gap`: between islands, and never outside them. */
+const ISLAND_GAP = metrics.islandGap;
 
 /** Which tool window is active per anchor, and whether the panel is shown. */
 export const active = signal<Record<Anchor, string | null>>({ ...DEFAULT_ACTIVE });
@@ -179,29 +186,42 @@ function StripeMore() {
 }
 
 function VerticalStripe(props: { side: "left" | "right" }) {
-  const upper = () => stripe(props.side).filter((w) => w.anchor !== "bottom");
+  // The reference's stripe order: the side's own windows, the separator, its
+  // split group, the More button on whichever side holds it, the spacer, then
+  // the lower group. The separator marks the boundary between the primary and
+  // split groups and shows only while both have a button.
+  const primary = () => stripe(props.side).filter((w) => w.anchor !== "bottom" && !w.secondary);
+  const split = () => stripe(props.side).filter((w) => w.anchor !== "bottom" && w.secondary);
   const lower = () => stripe(props.side).filter((w) => w.anchor === "bottom");
-  const split = () => upper().filter((w) => w.secondary);
   return (
     <View
       testID={props.side === "left" ? "stripe-left" : "stripe-right"}
       class="items-center bg-transparent"
       style={{ width: metrics.stripe, gap: metrics.stripeGap, paddingTop: 6, paddingBottom: 6 }}
     >
-      <Each of={upper()} key={(w) => w.id}>
+      <Each of={primary()} key={(w) => w.id}>
         {(w) => <StripeButton window={w()} />}
       </Each>
-      <If when={split().length > 0}>
+      <If when={primary().length > 0 && split().length > 0}>
         <View class="bg-border-strong" style={{ height: 1, width: metrics.stripeButton - 6 }} />
       </If>
+      <Each of={split()} key={(w) => w.id}>
+        {(w) => <StripeButton window={w()} />}
+      </Each>
       <If when={props.side === moreSide() && hiddenWindows().length > 0}>
         <StripeMore />
       </If>
-      {/* The catalogue outgrew the stripe: fifteen bottom windows need more
-          height than a small window has, and the tail used to sit under the
-          status bar, unclickable. Scrolling the lower group keeps every entry
-          reachable at any window height instead of hiding the last ones. */}
-      <Scroll class="flex-1" style={{ width: metrics.stripe }} bounces={false}>
+      {/* The reference's spacer pushes the lower group to the foot of the stripe.
+          It is a scroll view rather than a spacer because fifteen bottom windows
+          need more height than a small window has: scrolling keeps every entry
+          reachable at any window height instead of hiding the tail under the
+          status bar. `grow justify-end` is the spacer's bottom alignment. */}
+      <Scroll
+        class="flex-1"
+        contentClass="grow justify-end items-center"
+        style={{ width: metrics.stripe }}
+        bounces={false}
+      >
         <View class="items-center" style={{ gap: metrics.stripeGap }}>
           <Each of={lower()} key={(w) => w.id}>
             {(w) => <StripeButton window={w()} />}
@@ -327,8 +347,14 @@ function ToolWindowPanel(props: { anchor: Anchor }) {
         {icon() ? <Image src={icon()} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} /> : null}
         <Text class="text-[12px] font-semibold text-fg">{title()}</Text>
         <View class="flex-1" />
+        {/* The actions take what space is left and scroll, as the reference's
+            `.headerContributedActions` does: at the 240px island the git row is
+            wider than the header, and without `min-w-0` its buttons pushed the
+            kebab out of the island where it could not be pressed. */}
         <If when={!!header()}>
-          <View class="flex-row items-center gap-1">{header()}</View>
+          <Scroll class="flex-1 min-w-0" horizontal bounces={false}>
+            <View class="flex-row items-center gap-1">{header()}</View>
+          </Scroll>
         </If>
         <View
           role="button"
@@ -379,15 +405,25 @@ export function Workbench(props: { project: string; branch: string; info: string
   return (
     <View class="flex-1 bg-background">
       <TitleBar project={props.project} branch={props.branch} />
-      <View class="flex-1 flex-row gap-1 p-1">
+      {/* No outer padding: the reference's grid puts the stripes at the window
+          edge (x 0 and width - 40). Its gap sits only between islands, so the
+          side panel starts right at the stripe's edge, not after a gap. */}
+      <View class="flex-1 flex-row">
         <VerticalStripe side="left" />
-        <View class="flex-1 flex-row gap-1">
+        {/* The islands keep a 3px block margin, the reference's `--island-edge`:
+            IDEA paints each island inside its bounds, so the editor and the
+            panels sit that far below the toolbar and above the status bar while
+            the stripes run the full height. */}
+        <View
+          class="flex-1 flex-row"
+          style={{ gap: ISLAND_GAP, marginTop: metrics.islandEdge, marginBottom: metrics.islandEdge }}
+        >
           <If when={shown().left}>
             <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
               <ToolWindowPanel anchor="left" />
             </View>
           </If>
-          <View class="flex-1 gap-1">
+          <View class="flex-1" style={{ gap: ISLAND_GAP }}>
             <EditorArea />
             <If when={shown().bottom}>
               <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>

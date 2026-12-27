@@ -20,7 +20,10 @@ export const metrics = {
   row: 22,
   radius: 8,
   radiusControl: 4,
-  islandGap: 4,
+  /** The reference's `--island-gap`. */
+  islandGap: 6,
+  /** `--island-edge`: IDEA paints each island inside its bounds (borderWidth / 2). */
+  islandEdge: 3,
 } as const;
 
 export const font = {
