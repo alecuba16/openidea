@@ -35,7 +35,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `316 tests: 316 passed, 0 failed` (59 test files)
+- `cd nsh && nsh test` → `318 tests: 318 passed, 0 failed` (59 test files)
 - `pnpm exec oxlint nsh` → `0 warnings and 0 errors` (188 files)
 - `pnpm exec oxfmt --check nsh` → clean (192 files)
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
@@ -54,6 +54,17 @@ leaves no server process behind. The Tauri `~/Applications/OpenIDEA.app` is unto
 and reinstalled after the measured round: the window reads Project, Commit, Structure and the lower
 Terminal, Problems, Git with `connected` in the status bar (background OCR of the installed app).
 
+One real defect from that launch, found by sampling the bundled server: the window sat on
+`Connecting to openidea-server…` for good. `boot()` awaited `recent_projects`, which reads each
+recent project's `.git/HEAD` in the blocking pool; macOS holds that `open()` behind its Documents
+prompt, so the command never answered and the shell never reached its workbench. Boot now waits at
+most 5 s for the project restore and the menu, then paints either way, and a late answer still
+opens the project (`nsh/src/platform/boot.ts` `within`, the welcome line following `status()`).
+Proven live: a harness that answered `window_take_launch` 8 s late got `menu_model` exactly 5000 ms
+after it, the window painted `No project open`, then switched to the project's workbench when the
+late answer landed. `nsh.json` `macos.infoPlist` now carries `NSDocumentsFolderUsageDescription`
+so the prompt explains itself.
+
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
 The web target draws to canvas, so proofs are keyboard/mouse driven with `document.body.innerText`
@@ -70,7 +81,8 @@ not the app under test); and with no `adb` and no SSH host on this machine the L
 windows were verified on their real empty and error paths, not their populated ones.
 
 Defects found and fixed while verifying, each with a test or a wire probe (recorded in
-`docs/panel-audit.md`): request ids collided backend-wide; `sbt_sync` sent `request: null` where a
+`docs/panel-audit.md`): a stalled backend command could hold the whole window on its welcome screen
+for good; request ids collided backend-wide; `sbt_sync` sent `request: null` where a
 `RequestId` is required; three menu actions called commands with no arguments; panels leaked backend
 jobs and PTYs on unmount; the socket never reconnected after a server restart; the notification store
 kept no history; `file.openRecentProject` re-rooted the backend and left the window on the old
