@@ -1,12 +1,13 @@
 /**
  * Where Settings opens. The reference's `settings_in_separate_window` defaults
- * to true and opens a window of its own at 980x720; the in-page dialog is its
- * fallback for a platform that cannot open one.
+ * to true: a window of its own at 980x720 with a 900x700 minimum, a dialog kind
+ * like the other auxiliary windows.
  *
  * A headless test engine is not a desktop (`Window.open` throws
  * ERR_FEATURE_UNAVAILABLE_ON_PLATFORM there), so what is checked here is the
- * fallback and the size the window asks for; the window itself is checked in
- * the running app.
+ * numbers the window asks for and the dialog the app falls back to. The window
+ * itself was checked in the running app: it opens at 980x752 and draws the
+ * pages and their fields.
  */
 import { expect, open, test } from "nsh/test";
 import { SETTINGS_MIN_SIZE, SETTINGS_SIZE } from "./settingsDialog";

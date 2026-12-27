@@ -254,9 +254,12 @@ function Field(props: { leaf: SettingField; prefix: string }) {
 }
 
 /** The Settings content, shared by the window and the in-page fallback. */
-function SettingsBody(props: { width: number; height: number }) {
+function SettingsBody(props: { width?: number; height?: number }) {
   return (
-    <View class="flex-row gap-2 p-3" style={{ width: props.width, height: props.height }}>
+    <View
+      class="flex-1 flex-row gap-2 p-3"
+      style={props.width ? { width: props.width, height: props.height } : undefined}
+    >
       <View class="gap-1" style={{ width: 190 }}>
         <Select
           value={scope()}
@@ -289,7 +292,7 @@ function SettingsBody(props: { width: number; height: number }) {
           </View>
         </Scroll>
       </View>
-      <View class="gap-1" style={{ width: 520 }}>
+      <View class="flex-1 gap-1">
         <Text class="text-[13px] font-semibold text-fg">{label(current().name)}</Text>
         <Text class="text-[11px] text-fg-secondary">{scope() === "project" ? "This project" : "All projects"}</Text>
         <If when={!!failure()}>
@@ -342,7 +345,7 @@ const SETTINGS_WINDOW_ID = "settings";
 function SettingsWindow() {
   return (
     <View testID="settings-window-body" class="flex-1 bg-popover">
-      <SettingsBody width={SETTINGS_SIZE.width} height={SETTINGS_SIZE.height} />
+      <SettingsBody />
     </View>
   );
 }
@@ -366,7 +369,12 @@ export function SettingsDialog() {
 /** Opens Settings (⌘,) at `initial` when given. */
 export async function openSettings(initial?: string) {
   if (initial) page.set(initial);
-  if (windowed && openSettingsWindow()) return;
+  // The tree is read either way: the window shows what the dialog shows.
+  if (windowed && openSettingsWindow()) {
+    open.set(false);
+    await load(scope());
+    return;
+  }
   open.set(true);
   await load(scope());
 }
@@ -383,17 +391,19 @@ function openSettingsWindow(): boolean {
   try {
     Window.open(SettingsWindow, {
       id: SETTINGS_WINDOW_ID,
-      kind: "normal",
-      title: "Settings",
+      // A dialog window, as the reference's auxiliary windows are: no OS title
+      // bar, so macOS draws no tab strip for it.
+      kind: "dialog",
       defaultSize: { ...SETTINGS_SIZE },
       minSize: { ...SETTINGS_MIN_SIZE },
       defaultPosition: "center",
       restoreBounds: true,
     });
     return true;
-  } catch {
+  } catch (e) {
     // No windows capability (ERR_ACCESS_DENIED) or no desktop window kind
     // (ERR_FEATURE_UNAVAILABLE_ON_PLATFORM): the dialog still works.
+    console.warn(`settings: window unavailable (${e instanceof Error ? e.message : String(e)}), using the dialog`);
     return false;
   }
 }
