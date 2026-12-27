@@ -32,5 +32,10 @@
     "openUrl": {
       "schemes": ["https"]
     }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSDocumentsFolderUsageDescription": "OpenIDEA reads and edits the projects you open, including ones under Documents."
+    }
   }
 }

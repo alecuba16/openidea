@@ -43,6 +43,48 @@ export function newestRecentPath(items: RecentEntry[]): string | null {
   return live[0]?.path ?? null;
 }
 
+/** The welcome screen's one line: the connection is not up yet, or nothing is open. */
+export function welcomeText(connection: string, failed: boolean): string {
+  // A connected backend whose project answer is still pending (a macOS privacy
+  // prompt on the folder, say) is not `connecting`: nothing is open yet.
+  if (failed || connection === "connected") return "No project open";
+  return "Connecting to openidea-server…";
+}
+
+/**
+ * Waits for boot work that must not hold the window, and gives up after `ms`.
+ *
+ * The shell paints nothing until its boot steps answer, so one command the
+ * backend never answers left the window on its welcome screen for good. Work
+ * that outlives the wait keeps its own promise: a later answer still reaches
+ * its continuation (the project opens once the prompt is answered). A real
+ * failure still reaches the caller; only the wait gives up.
+ */
+export async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, ms);
+    work.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
 /** Waits for the port the server picked, or rejects with its output. */
 function listeningPort(child: ChildProcess): Promise<number> {
   return new Promise((resolve, reject) => {

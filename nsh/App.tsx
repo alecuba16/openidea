@@ -8,7 +8,7 @@
  */
 import { effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call, onEvent } from "./src/platform/ipc";
-import { ensureBundledServer, newestRecentPath, type RecentEntry } from "./src/platform/boot";
+import { ensureBundledServer, newestRecentPath, welcomeText, within, type RecentEntry } from "./src/platform/boot";
 import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
@@ -41,6 +41,9 @@ const ready = signal(false);
 
 type Launch = { project?: string | null };
 
+/** How long boot waits on a command before it lets the window paint. */
+const BOOT_MS = 5000;
+
 /**
  * Reopens the last project when this launch named none, as the desktop app's
  * `reopen_last_project` does. Only for the server this app started: a server
@@ -66,6 +69,26 @@ async function refreshBranch() {
   }
 }
 
+/**
+ * Opens the launch project, or this session's last recent one.
+ *
+ * A server this app started reopens the last project; a server someone else
+ * runs serves its own `--project`, so it is used as it is.
+ */
+async function restoreProject(ownServer: boolean): Promise<void> {
+  const launch = await call(invoke<Launch | null>("window_take_launch"));
+  if (launch?.project) {
+    // The launch switch is the shell's first paint, not a user action, so
+    // no notification comes with it.
+    await openProject(launch.project, false);
+  } else if (ownServer) {
+    await reopenLastProject();
+  } else {
+    return;
+  }
+  await refreshBranch();
+}
+
 async function boot() {
   try {
     registerDocumentActions();
@@ -84,24 +107,17 @@ async function boot() {
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
     bindDefaultKeymap();
-    const ownServer = await ensureBundledServer();
+    const launchOwned = await ensureBundledServer();
     await connect("main");
     // After connect: the gates ask the backend which windows the project has.
     installToolWindowAvailability();
     installThemeSync();
     installRunCount();
     onEvent("vcsChanged", () => void refreshBranch());
-    const launch = await call(invoke<Launch | null>("window_take_launch"));
-    if (launch?.project) {
-      // The launch switch is the shell's first paint, not a user action, so
-      // no notification comes with it.
-      await openProject(launch.project, false);
-      await refreshBranch();
-    } else if (ownServer) {
-      await reopenLastProject();
-      await refreshBranch();
-    }
-    await installMenu();
+    // Both are bounded: a command the backend never answers (macOS holds the
+    // project read while it asks about the folder) must not keep the window on
+    // its welcome screen. A late answer still opens the project.
+    await within(Promise.all([restoreProject(launchOwned), installMenu()]), BOOT_MS);
     ready.set(true);
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
@@ -115,9 +131,7 @@ function Welcome() {
   return (
     <View class="flex-1 items-center justify-center gap-3 bg-background">
       <Text class="text-[22px] font-semibold text-fg">OpenIDEA</Text>
-      <Text class="text-[13px] text-fg-secondary">
-        {ready() ? "No project open" : "Connecting to openidea-server…"}
-      </Text>
+      <Text class="text-[13px] text-fg-secondary">{welcomeText(status(), !!error())}</Text>
       <If when={!!error()}>
         <Text class="text-[12px] text-destructive">{error()}</Text>
       </If>
