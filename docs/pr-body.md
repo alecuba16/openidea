@@ -62,8 +62,11 @@ most 5 s for the project restore and the menu, then paints either way, and a lat
 opens the project (`nsh/src/platform/boot.ts` `within`, the welcome line following `status()`).
 Proven live: a harness that answered `window_take_launch` 8 s late got `menu_model` exactly 5000 ms
 after it, the window painted `No project open`, then switched to the project's workbench when the
-late answer landed. `nsh.json` `macos.infoPlist` now carries `NSDocumentsFolderUsageDescription`
-so the prompt explains itself.
+late answer landed. The other half is proven too: run from a context that already has Documents
+access, the final installed build logs `opened …/tinyproj in window main` and draws the workbench
+with `connected` in the status bar. `nsh.json` `macos.infoPlist` now carries
+`NSDocumentsFolderUsageDescription` so the prompt explains itself. The web target still packages
+from the same source (13.0 MB).
 
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
