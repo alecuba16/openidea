@@ -48,7 +48,7 @@ import { applySurrounder, surroundersFor, type Surrounder } from "../editor/surr
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { buildProject, compileFile } from "../panels/build";
-import { chooseConfig, selectedConfig, startSelected as startRun, startConfig } from "../panels/run";
+import { chooseConfig, reloadConfigs, selectedConfig, startSelected as startRun, startConfig } from "../panels/run";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
 import { chooseDebugConfig, startSelected as startDebug, startConfigDebug } from "../panels/debug";
 import { projectRoot } from "../panels/project";
@@ -572,6 +572,16 @@ export function registerTaskActions(): () => void {
         requireWindow("run");
         const id = typeof ctx.arg === "string" ? ctx.arg : selectedConfig()?.id;
         await openRunConfigEditor(id);
+      },
+    },
+    {
+      id: "run.reloadConfigs",
+      title: "Reload Run Configurations",
+      // The reference re-reads `run_configs`, so a configuration a build file
+      // gained shows without a restart.
+      run: async () => {
+        requireWindow("run");
+        await reloadConfigs();
       },
     },
     {

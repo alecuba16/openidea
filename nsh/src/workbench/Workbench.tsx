@@ -15,6 +15,7 @@ import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
 import { popupMenu } from "./MenuBar";
+import { RunWidget } from "./runWidget";
 import {
   byId,
   hasStripeButton,
@@ -276,11 +277,9 @@ function TitleBar(props: { project: string; branch: string }) {
       </If>
       <Text class="text-[13px] text-fg-strong">{props.project}</Text>
       {/*
-       * The main toolbar's two wireable rows, as far as the shell's action
-       * registry goes: the VCS branch widget opens the reference's
-       * `vcs.branches`, and the gear opens `file.settings`. The reference's
-       * search entry (`navigate.searchEverywhere`) and its per-widget
-       * customization stay out: neither id is registered here.
+       * The VCS branch widget opens the reference's `vcs.branches`. The
+       * reference's search entry (`navigate.searchEverywhere`) and its
+       * per-widget customization stay out: neither id is registered here.
        */}
       <Button
         accessibilityLabel="Version Control"
@@ -293,6 +292,9 @@ function TitleBar(props: { project: string; branch: string }) {
         </View>
       </Button>
       <View class="flex-1" />
+      {/* The reference's right group in its own order: the run widget, then the
+          gear last. Measured at 1440: Build at 1021.8 and the gear at 1402. */}
+      <RunWidget />
       <Button
         accessibilityLabel="Settings"
         onPress={() => void runAction("file.settings")}

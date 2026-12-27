@@ -118,9 +118,12 @@ test("only pinned windows are drawn on the stripes", async () => {
   for (const id of PINNED) {
     expect(a.shows(`label:${titleOf(id)}`)).toBe(true);
   }
-  // Nothing opened them, so none of the on-use windows has a button yet.
+  // Nothing opened them, so none of the on-use windows has a button yet. The
+  // stripe containers are named because the title bar carries a Run button of
+  // its own now, as the reference's toolbar does.
   for (const id of ON_USE) {
-    expect(a.shows(`label:${titleOf(id)}`)).toBe(false);
+    expect(a.shows(`id:stripe-left >> label:${titleOf(id)}`)).toBe(false);
+    expect(a.shows(`id:stripe-right >> label:${titleOf(id)}`)).toBe(false);
   }
 });
 
@@ -180,11 +183,12 @@ test("the stripe offers the hidden windows behind More Tool Windows", async () =
 
 test("opening a hidden window from More gives it a stripe button", async () => {
   const a = await app();
-  expect(a.shows("label:Run")).toBe(false);
+  const inStripe = "id:stripe-left >> label:Run";
+  expect(a.shows(inStripe)).toBe(false);
   await a.press("label:More Tool Windows");
   await a.press("text:Run");
-  await a.waitFor("label:Run");
-  expect(a.shows("label:Run")).toBe(true);
+  await a.waitFor(inStripe);
+  expect(a.shows(inStripe)).toBe(true);
 });
 
 test("only the web target draws the frameless Main Menu button", () => {
@@ -216,6 +220,32 @@ test("the title bar gear is the reference's 30x30 button", async () => {
   expect(gear).not.toBeNull();
   expect(Math.round(gear.width)).toBe(30);
   expect(Math.round(gear.height)).toBe(30);
+});
+
+test("the run widget sits in the title bar's right group, before the gear", async () => {
+  const a = await app();
+  // Measured on the reference: Build at x 1021.8, the combo at 1061.8 and the
+  // gear last at 1402. Every button is the reference's 30x30
+  // (`--titlebar-tool-button`).
+  const build = a.layout("label:Build Project");
+  const combo = a.layout("label:Run/Debug Configurations");
+  const gear = a.layout("label:Settings");
+  expect(build).not.toBeNull();
+  expect(combo).not.toBeNull();
+  expect(gear).not.toBeNull();
+  expect(Math.round(build!.width)).toBe(30);
+  expect(Math.round(build!.height)).toBe(30);
+  // Build, the combo, the run buttons, then the gear: left to right.
+  expect(build!.x).toBeLessThan(combo!.x);
+  expect(combo!.x).toBeLessThan(gear!.x);
+  // All of it on one row, the title bar's 40.
+  expect(Math.round(build!.y + build!.height / 2)).toBeLessThan(41);
+});
+
+test("the run combo shows the configuration's name, as the reference's does", async () => {
+  const a = await app();
+  // The harness answers no `run_configs`, so the reference's own words show.
+  expect(a.shows("text:Select Configuration")).toBe(true);
 });
 
 /** The window titles, as the port's registry spells them. */

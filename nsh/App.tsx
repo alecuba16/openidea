@@ -30,6 +30,7 @@ import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
 import { installToolWindowAvailability } from "./src/workbench/availability";
 import { installThemeSync } from "./src/workbench/theme";
+import { installRunCount } from "./src/workbench/runWidget";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
 import { Shell } from "./src/workbench/Shell";
@@ -88,6 +89,7 @@ async function boot() {
     // After connect: the gates ask the backend which windows the project has.
     installToolWindowAvailability();
     installThemeSync();
+    installRunCount();
     onEvent("vcsChanged", () => void refreshBranch());
     const launch = await call(invoke<Launch | null>("window_take_launch"));
     if (launch?.project) {
