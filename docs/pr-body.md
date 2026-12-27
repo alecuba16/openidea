@@ -7,6 +7,12 @@ One TSX codebase renders the workbench on two targets: a native macOS window (`n
 macos`) and the static bundle `openidea-server --web` serves. It replaces both frontends: the React
 UI inside the Tauri window and the UI the web server serves today.
 
+The macOS bundle is self-contained: `nsh.json` `assets` ships `openidea-server` and a stub web
+directory inside the `.app`, and the app spawns the server itself on launch, on an ephemeral port
+with a per-launch token, then reopens the last recent project. Quitting the app stops the server.
+A server someone names through `OPENIDEA_SERVER` or `host.params` is still used as it is, so the
+same bundle drives a backend elsewhere.
+
 The shell had been ported to nsh for the window chrome only. All 50 tool windows exist by name and
 have a panel, but the editor could not complete, hover, find, or keep two files open, no panel had a
 context menu, no window had its own actions, and roughly 90 of the bound shortcuts answered nothing.
@@ -29,7 +35,7 @@ The Rust backend is untouched except where a served client genuinely could not r
 Run on the rebased branch, on `origin/main`:
 
 - `cd nsh && nsh check` → `No type errors in .`
-- `cd nsh && nsh test` → `290 tests: 290 passed, 0 failed` (56 test files)
+- `cd nsh && nsh test` → `292 tests: 292 passed, 0 failed` (57 test files)
 - `pnpm exec oxlint nsh/src nsh/App.tsx` → `0 warnings and 0 errors` (170 files)
 - `pnpm exec oxfmt --check nsh/src nsh/App.tsx` → clean
 - `pnpm typecheck` → exit 0; `pnpm knip` → exit 0; `pnpm lint` → 0 errors, 14 warnings, all 14 in
@@ -38,6 +44,13 @@ Run on the rebased branch, on `origin/main`:
 - `pnpm vitest run src/features/remote-dev/ports.test.tsx` → 12 passed (the one root frontend test
   affected by the new host `HostForwardedPort` type)
 - Working tree clean, on branch `feat/nsh-shell` off current `origin/main`.
+
+The self-contained macOS app, built from the final branch and launched from `~/Applications`:
+`openidea-server --web --host 127.0.0.1 --port 0 --token <uuid>` starts from
+`Contents/Resources/nsh/assets/worker/openidea-server`, the app log records its listening line and
+`opened …/fixtures/rust-app in window main`, `/api/health` answers `{"protocol":5,"status":"ok"}`,
+the window shows the workbench with `connected` and the reopened project, and quitting the app
+leaves no server process behind. The Tauri `~/Applications/OpenIDEA.app` is untouched.
 
 Every claim below was proven in the packaged web build (`nsh package --target web`) served by a real
 `openidea-server --web` with real rust-analyzer against `fixtures/rust-app`, driven by Playwright.
