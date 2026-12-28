@@ -13,6 +13,14 @@ import { signal } from "nsh";
 
 export type IndentInfo = { style: "space" | "tab"; size: number };
 
+/** The page a page tab shows: the reference's editor tabs carry `kind`/`pageId` the same way. */
+export type PageTabKind = "newTask";
+
+/**
+ * `file` is a document the backend holds a buffer for. A page tab carries its
+ * kind and has empty file fields, so the list work below needs no branching;
+ * `isPageTab` is the guard the ipc side uses before a file call.
+ */
 export type DocumentInfo = {
   /** The backend's handle for this buffer; every later call names it, not the path. */
   id: number;
@@ -22,6 +30,8 @@ export type DocumentInfo = {
   language: string;
   dirty: boolean;
   readOnly: boolean;
+  /** Set for a tab that is a page rather than a file. */
+  page?: PageTabKind;
   /** The buffer's encoding name, as `doc_open` reports it. */
   encoding?: string;
   /** The buffer's line separator, serialized as `lf`, `crLf` or `cr`. */
@@ -29,6 +39,19 @@ export type DocumentInfo = {
   /** The file's effective indentation from its editorconfig, when one applies. */
   indent?: IndentInfo | null;
 };
+
+/** Whether `doc` is a page tab: no backend buffer, so no save and no release. */
+export function isPageTab(doc: DocumentInfo | null): boolean {
+  return !!doc?.page;
+}
+
+/** Below the file ids' range, so a page tab's id never collides with a buffer's. */
+let lastPageId = -1;
+
+/** A page tab of `page`, with the file fields empty. */
+export function pageTab(page: PageTabKind): DocumentInfo {
+  return { id: lastPageId--, path: "", text: "", version: 0, language: "", dirty: false, readOnly: false, page };
+}
 
 /** The open documents, in tab order. */
 export const openDocuments = signal<DocumentInfo[]>([]);
@@ -43,6 +66,11 @@ export function focusedDocument(): DocumentInfo | null {
 /** The tab already open at `path`, or -1: an open reuses it instead of appending. */
 export function indexOfPath(path: string): number {
   return openDocuments().findIndex((d) => d.path === path);
+}
+
+/** The page tab already open, or -1: New Task focuses its tab instead of opening a second. */
+export function indexOfPage(page: PageTabKind): number {
+  return openDocuments().findIndex((d) => d.page === page);
 }
 
 /** Appends `doc` as a new tab at the end and focuses it. */

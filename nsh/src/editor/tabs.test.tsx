@@ -15,8 +15,11 @@ import {
   closeAt,
   cycledIndex,
   focusedIndex,
+  indexOfPage,
   indexOfPath,
+  isPageTab,
   openDocuments,
+  pageTab,
   type DocumentInfo,
 } from "./tabs";
 
@@ -94,4 +97,31 @@ test("closing a dirty tab asks, and Discard closes while Cancel keeps it", async
   cancelApp.onDialog(() => "Cancel");
   await cancelApp.press("label:Close dirty tab");
   await cancelApp.waitFor("text:closed:null");
+});
+
+// Reference: New Task opens an editor tab titled `New Agent Task` (measured on
+// the web build), not a tool window. A page tab has no backend buffer, so the
+// file fields stay empty and the list work needs no branch of its own.
+test("a page tab carries its kind, not a buffer, and one exists per page", () => {
+  seed(doc(1, "/p/main.rs"));
+  const page = pageTab("newTask");
+  appendAndFocus(page);
+  expect(openDocuments()).toHaveLength(2);
+  expect(isPageTab(page)).toBe(true);
+  expect(isPageTab(doc(1, "/p/main.rs"))).toBe(false);
+  expect(page.path).toBe("");
+  expect(indexOfPage("newTask")).toBe(1);
+  // A second New Task focuses the open one: `openPageTab` asks `indexOfPage` first.
+  expect(indexOfPage("newTask")).not.toBe(-1);
+  // Its id sits below the file ids, so a buffer's handle never matches a page's.
+  expect(page.id).toBeLessThan(1);
+});
+
+test("closing a page tab moves the focus like any other tab", () => {
+  seed(doc(1, "/p/a.rs"), pageTab("newTask"), doc(2, "/p/b.rs"));
+  focusedIndex.set(1);
+  const closed = closeAt(1);
+  expect(closed?.page).toBe("newTask");
+  expect(openDocuments().map((d) => d.path)).toEqual(["/p/a.rs", "/p/b.rs"]);
+  expect(indexOfPage("newTask")).toBe(-1);
 });

@@ -286,6 +286,22 @@ test("the New Task entry is the reference's button plus its Choose Agent chevron
   expect(chevron.x).toBeLessThan(search.x);
 });
 
+// Reference: pressing New Task opens an editor tab titled `New Agent Task` with
+// the composer, not a tool window (measured on the reference's web build: an
+// `editor-pane tab` reading `New Agent Task`, heading `What should the agent
+// do?`, `Describe a task. @ for files, / for commands`, and the Agent rows).
+test("New Task opens a page tab with the reference's composer", async () => {
+  const a = await app();
+  await a.press("label:New Task");
+  await a.waitFor("text:What should the agent do?");
+  // The tab, titled as the reference titles it, and the composer's own copy.
+  expect(a.shows("label:New Agent Task")).toBe(true);
+  expect(a.shows("text:Describe a task. @ for files, / for commands")).toBe(true);
+  for (const label of ["Message", "Add Context", "Agent", "Model", "Start"]) {
+    expect(a.layout(`label:${label}`)).not.toBeNull();
+  }
+});
+
 // Reference: the gear opens a menu whose Theme entry has its own submenu (measured
 // on the reference's gear menu: Theme / Keymap / View Mode / Customize Toolbar).
 test("the gear menu opens with its entries, and its Theme submenu with its own", async () => {

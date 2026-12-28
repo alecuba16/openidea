@@ -58,6 +58,7 @@ import { pickOne } from "../ui/pickOne";
 import { openSettings } from "../ui/settingsDialog";
 import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
 import { openPairMobileDialog } from "../ui/pairMobileDialog";
+import { openPageTab } from "../editor/EditorArea";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
@@ -691,6 +692,13 @@ const actions: Action[] = [
     id: "mobile.pair",
     title: "Pair Mobile Device…",
     run: () => openPairMobileDialog(),
+  },
+  {
+    id: "agents.newTask",
+    title: "New Agent Task",
+    // The reference's `agents.newTask` opens its New Task page tab; a session
+    // started here is the same `agent_create` the Agents panel sends.
+    run: () => openPageTab("newTask"),
   },
   {
     id: "settings.keymap",

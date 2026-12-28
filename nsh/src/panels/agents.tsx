@@ -203,6 +203,15 @@ async function answerQuestion(task: string, question: string, answer: string | n
 async function send() {
   const text = draft().trim();
   if (!text) return;
+  await startTask(text);
+}
+
+/**
+ * Starts a new session on `text` with the picked provider and model, focusing it
+ * when it lands. Shared by the Agents panel's composer and the New Task page
+ * (`src/ui/newTaskPage.tsx`), so both start a session the same way.
+ */
+export async function startTask(text: string): Promise<void> {
   const open = selectedId();
   failure.set("");
   try {
@@ -1118,6 +1127,13 @@ export const panel: Panel = {
 export const agentChoices = {
   providers,
   selected: newProviderId,
+  /** The composer's text, shared with the New Task page's message box. */
+  draft,
+  setDraft(text: string) {
+    draft.set(text);
+  },
+  /** The model the next session starts with, or null when the provider reports none. */
+  model: newModel,
   /** Sets the provider the next session starts on, as the panel's own picker does. */
   choose(id: string) {
     newProviderId.set(id);

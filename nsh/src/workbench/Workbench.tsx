@@ -356,7 +356,8 @@ function ProjectWidget(props: { project: string }) {
 
 /**
  * The reference's New Task entry: the label plus its 24px Choose Agent chevron
- * (`NewTaskTitleItem.tsx`). It opens the Agents window, this shell's surface for a session.
+ * (`NewTaskTitleItem.tsx`). It opens the New Task page tab, as the reference's
+ * `agents.newTask` does.
  */
 function NewTaskWidget() {
   const installed = () => agentChoices.providers().filter((p) => p.installed);
@@ -366,10 +367,7 @@ function NewTaskWidget() {
     <View class="flex-row items-center" style={{ gap: 2, marginLeft: 3 }}>
       <Button
         accessibilityLabel="New Task"
-        onPress={() => {
-          const window = byId("agents");
-          if (window) toggleWindow(window);
-        }}
+        onPress={() => void runAction("agents.newTask")}
         class="flex-row items-center rounded-md hover:bg-bg-hover"
         style={{ height: metrics.toolbarWidget, paddingLeft: 10, paddingRight: 6, gap: 6 }}
         tooltip={

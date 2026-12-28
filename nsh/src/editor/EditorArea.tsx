@@ -39,16 +39,21 @@ import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLin
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
+import { NewTaskPage } from "../ui/newTaskPage";
 import { getAction } from "../platform/actions";
 import {
   appendAndFocus,
   closeAt,
   focusedIndex,
   focusTab,
+  indexOfPage,
   indexOfPath,
+  isPageTab,
   openDocuments,
+  pageTab,
   type DocumentInfo,
   type IndentInfo,
+  type PageTabKind,
 } from "./tabs";
 import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 import { extractTypeInfo } from "./typeInfo";
@@ -354,7 +359,8 @@ export function selectTab(index: number) {
   // The editor puts the caret of a freshly shown buffer at its start; an edit
   // before the first selection report must not record the previous file's.
   lastCaret = { line: 0, col: 0 };
-  navigation.update({ path: doc.path, line: 0, col: 0 }, true);
+  // A page tab has no place of its own to come back to, so it records nothing.
+  if (!isPageTab(doc)) navigation.update({ path: doc.path, line: 0, col: 0 }, true);
 }
 
 /** How many tabs are open, for the actions that walk the strip. */
@@ -394,6 +400,19 @@ export async function openFile(path: string) {
   navigation.update({ path, line: 0, col: 0 }, true);
 }
 
+/**
+ * Opens the page tab of `page`, focusing the open one rather than appending a
+ * second, as the reference's home tab does. No backend buffer is involved.
+ */
+export function openPageTab(page: PageTabKind) {
+  const open = indexOfPage(page);
+  if (open !== -1) {
+    focusTab(open);
+    return;
+  }
+  appendAndFocus(pageTab(page));
+}
+
 /** Opens `path` without touching the navigation history; `openFile` records it. */
 async function openTab(path: string) {
   const open = indexOfPath(path);
@@ -426,7 +445,8 @@ async function openTab(path: string) {
  */
 export async function saveFile(text: string) {
   const doc = openDocument();
-  if (!doc) return;
+  // A page tab has no backend buffer to save into.
+  if (!doc || isPageTab(doc)) return;
   try {
     let version = doc.version;
     if (text !== backendText) {
@@ -529,12 +549,22 @@ async function closeAllUpTo(closed: DocumentInfo[]): Promise<DocumentInfo[]> {
 
 /** Releases the backend buffers of the documents a close took, as the desktop's close does. */
 export async function release(closed: DocumentInfo[]) {
-  await Promise.all(closed.map((doc) => call(invoke("doc_close", { doc: doc.id })).catch(() => {})));
+  await Promise.all(
+    closed
+      // A page tab never had a buffer, so there is nothing to release.
+      .filter((doc) => !isPageTab(doc))
+      .map((doc) => call(invoke("doc_close", { doc: doc.id })).catch(() => {})),
+  );
 }
 
 /** One tab's file name, as the reference's tab titles read. */
 function tabTitle(path: string) {
   return path.split("/").pop() ?? path;
+}
+
+/** A page tab's title: the reference titles its New Task page tab `New Agent Task` (measured). */
+export function pageTabTitle(page: PageTabKind): string {
+  return page === "newTask" ? "New Agent Task" : page;
 }
 
 /**
@@ -547,14 +577,17 @@ function tabTitle(path: string) {
 function Tab(props: { index: number }) {
   const doc = () => openDocuments()[props.index];
   const focused = () => focusedIndex() === props.index;
-  const name = () => tabTitle(doc()?.path ?? "");
+  const name = () => {
+    const d = doc();
+    return d?.page ? pageTabTitle(d.page) : tabTitle(d?.path ?? "");
+  };
   return (
     <View class="flex-row items-center gap-1 shrink-0">
       <View
         class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
         style={{ height: metrics.tabStrip - 6 }}
         role="tab"
-        accessibilityLabel={doc()?.path}
+        accessibilityLabel={doc()?.page ? name() : doc()?.path}
         accessibilityState={{ selected: focused() }}
         onPress={() => selectTab(props.index)}
         onAuxClick={(e) => {
@@ -562,7 +595,7 @@ function Tab(props: { index: number }) {
         }}
         onContextMenu={(e) => void tabMenu(props.index, e.pagePosition)}
       >
-        <Image src={fileIconFor(name())} style={{ width: 14, height: 14 }} />
+        <Image src={doc()?.page ? iconFor("agents") : fileIconFor(name())} style={{ width: 14, height: 14 }} />
         <Text class="text-[12px] text-fg-secondary selected:text-fg">{name()}</Text>
         <If when={doc()?.dirty}>
           <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
@@ -650,23 +683,27 @@ export function EditorArea() {
   });
   effect(() => {
     // The focused document's own attributes fill the status bar's document
-    // items; they change with the tab, not with the connection.
+    // items; they change with the tab, not with the connection. A page tab has
+    // no file, so the items empty out rather than describing one.
     const current = doc();
     setStatusDocument(
-      current && {
-        lineEnding: current.lineEnding ?? "",
-        encoding: current.encoding ?? "",
-        indent: current.indent ?? null,
-        readOnly: current.readOnly,
-      },
+      current && !isPageTab(current)
+        ? {
+            lineEnding: current.lineEnding ?? "",
+            encoding: current.encoding ?? "",
+            indent: current.indent ?? null,
+            readOnly: current.readOnly,
+          }
+        : null,
     );
   });
   effect(() => {
     // Hints and lenses belong to one document: ask when another is focused
     // (its text edits do not ask again, the save and the diagnostics below
-    // do), and show none when the editor empties out.
+    // do), and show none when the editor empties out. A page tab has no
+    // buffer to ask about.
     const current = doc();
-    if (!current) {
+    if (!current || isPageTab(current)) {
       askedFor.set(null);
       clearInlayHints();
       clearCodeLens();
@@ -692,162 +729,173 @@ export function EditorArea() {
       <If when={!!doc()} else={<EmptyEditor status={status()} />}>
         <View class="flex-1">
           <TabStrip />
-          <View
-            class="flex-1"
-            ref={(node) => {
-              editorArea.set(node);
-            }}
-          >
-            {/* Floats over the buffer's top-right, as the reference's does, so
-                opening it does not move the text the user is reading. */}
-            <View class="absolute top-1 right-1 z-10">
-              <FindBar />
-            </View>
-            <Editor
+          {/* A page tab draws its page instead of a text editor: no buffer, no
+              caret, no diagnostics. */}
+          <If when={!!doc()?.page}>
+            <If when={doc()?.page === "newTask"}>
+              <NewTaskPage />
+            </If>
+          </If>
+          <If when={!doc()?.page}>
+            <View
+              class="flex-1"
               ref={(node) => {
-                editor.set(node);
-                setFindTarget(node);
+                editorArea.set(node);
               }}
-              value={doc()?.text ?? ""}
-              language={doc()?.language}
-              readOnly={doc()?.readOnly}
-              lineNumbers
-              softWrap={false}
-              // Zoom is the editor's alone: nsh cannot scale a native surface.
-              fontSize={editorFontSize()}
-              search={editorSearch()}
-              onSearchChange={(e) => reportSearchResult(e.result)}
-              style={{ flex: 1 }}
-              autoFocus
-              onFocus={() => {
-                editorFocused = true;
-              }}
-              onBlur={() => {
-                editorFocused = false;
-              }}
-              diagnostics={diagnostics()}
-              // The hints are the decorations; the diagnostics above are the
-              // editor's own prop, so neither list replaces the other.
-              decorations={inlayDecorations()}
-              blocks={lensBlocks()}
-              renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
-              completion
-              onChange={(e) => {
-                const current = doc();
-                if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
-                // A user edit is a Last Edit Location candidate, as the reference's
-                // `onUserEdit` records: where the caret was when the text changed.
-                if (current) edits.record({ path: current.path, ...lastCaret });
-              }}
-              onSelectionChange={(e) => {
-                // The status bar's position widget reads this; the editor is the
-                // only thing that knows where the caret is.
-                const primary = e.selections[e.selections.length - 1];
-                if (!primary) return setCaret(null);
-                const { anchor, head } = primary;
-                setCaret({
-                  line: head.line,
-                  col: head.column,
-                  ...selectionFor(anchor, head),
-                });
-                lastCaret = { line: head.line, col: head.column };
-                // A caret move keeps the current history entry up to date without
-                // adding one: only jumps record entries, so typing fills nothing.
-                const open = doc();
-                if (open) navigation.update({ path: open.path, ...lastCaret });
-                // While the popup is up it follows the caret inside the call;
-                // outside any call the empty answer closes it.
-                if (signature()) void presentSignatureHelp();
-              }}
-              onHover={(e) => {
-                const current = doc();
-                if (!current) return;
-                const seq = ++hoverSeq;
-                cancelHover();
-                const request = nextRequestId();
-                hoverRequest = request;
-                const messages = e.diagnostics.map((d) => d.message);
-                // The diagnostics in the event answer at once; the server's text follows.
-                if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
-                void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then((text) => {
-                  if (seq !== hoverSeq) return;
-                  hoverRequest = null;
-                  if (!text && !messages.length) {
-                    hover.set(null);
-                    return;
-                  }
-                  hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
-                });
-              }}
-              onHoverEnd={() => {
-                hoverSeq += 1;
-                cancelHover();
-                hover.set(null);
-              }}
-              onCompletionRequest={(e) => {
-                const current = doc();
-                const ref = editor();
-                if (!current || !ref) return;
-                cancelCompletion();
-                const request = nextRequestId();
-                completionRequest = request;
-                // The snapshot command sees the editor's own text, so typing is
-                // never answered against the last saved version.
-                void completions(
-                  current.path,
-                  current.text,
-                  { line: e.position.line, col: e.position.column },
-                  request,
-                ).then((items) => {
-                  completionRequest = null;
-                  if (editor() !== ref) return;
-                  ref.presentCompletions(e.id, items);
-                });
-              }}
-              onInlineCompletionRequest={(e) => {
-                const current = doc();
-                const ref = editor();
-                if (!current || !ref) return;
-                // The editor asks after its own pause in typing, so one request
-                // per ask and the stale answer dropped by request id.
-                const request = nextRequestId();
-                inlineRequest = request;
-                const pos = { line: e.position.line, col: e.position.column };
-                void inlineCompletion(current.id, pos, request, true).then((text) => {
-                  if (inlineRequest !== request || editor() !== ref) return;
-                  inlineRequest = null;
-                  if (text) ref.presentInlineCompletion(e.id, text);
-                  else ref.hideInlineCompletion();
-                });
-              }}
-              onDefinitionRequest={(e) => {
-                const current = doc();
-                const ref = editor();
-                if (!current || !ref) return;
-                const pos = { line: e.position.line, col: e.position.column };
-                if (e.trigger === "hover") {
-                  // Mod held over a word: underline it when a definition exists.
-                  void definitionTarget(current.id, pos).then((target) => {
-                    if (!target || editor() !== ref) return;
-                    ref.presentDefinitionLink(e.id, e.range);
+            >
+              {/* Floats over the buffer's top-right, as the reference's does, so
+                opening it does not move the text the user is reading. */}
+              <View class="absolute top-1 right-1 z-10">
+                <FindBar />
+              </View>
+              <Editor
+                ref={(node) => {
+                  editor.set(node);
+                  setFindTarget(node);
+                }}
+                value={doc()?.text ?? ""}
+                language={doc()?.language}
+                readOnly={doc()?.readOnly}
+                lineNumbers
+                softWrap={false}
+                // Zoom is the editor's alone: nsh cannot scale a native surface.
+                fontSize={editorFontSize()}
+                search={editorSearch()}
+                onSearchChange={(e) => reportSearchResult(e.result)}
+                style={{ flex: 1 }}
+                autoFocus
+                onFocus={() => {
+                  editorFocused = true;
+                }}
+                onBlur={() => {
+                  editorFocused = false;
+                }}
+                diagnostics={diagnostics()}
+                // The hints are the decorations; the diagnostics above are the
+                // editor's own prop, so neither list replaces the other.
+                decorations={inlayDecorations()}
+                blocks={lensBlocks()}
+                renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
+                completion
+                onChange={(e) => {
+                  const current = doc();
+                  if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
+                  // A user edit is a Last Edit Location candidate, as the reference's
+                  // `onUserEdit` records: where the caret was when the text changed.
+                  if (current) edits.record({ path: current.path, ...lastCaret });
+                }}
+                onSelectionChange={(e) => {
+                  // The status bar's position widget reads this; the editor is the
+                  // only thing that knows where the caret is.
+                  const primary = e.selections[e.selections.length - 1];
+                  if (!primary) return setCaret(null);
+                  const { anchor, head } = primary;
+                  setCaret({
+                    line: head.line,
+                    col: head.column,
+                    ...selectionFor(anchor, head),
                   });
-                  return;
-                }
-                void definitionTarget(current.id, pos).then((target) => {
-                  if (target) {
-                    void openFile(target.path);
-                    revealLine(target.range.start.line);
+                  lastCaret = { line: head.line, col: head.column };
+                  // A caret move keeps the current history entry up to date without
+                  // adding one: only jumps record entries, so typing fills nothing.
+                  const open = doc();
+                  if (open) navigation.update({ path: open.path, ...lastCaret });
+                  // While the popup is up it follows the caret inside the call;
+                  // outside any call the empty answer closes it.
+                  if (signature()) void presentSignatureHelp();
+                }}
+                onHover={(e) => {
+                  const current = doc();
+                  if (!current) return;
+                  const seq = ++hoverSeq;
+                  cancelHover();
+                  const request = nextRequestId();
+                  hoverRequest = request;
+                  const messages = e.diagnostics.map((d) => d.message);
+                  // The diagnostics in the event answer at once; the server's text follows.
+                  if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
+                  void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then(
+                    (text) => {
+                      if (seq !== hoverSeq) return;
+                      hoverRequest = null;
+                      if (!text && !messages.length) {
+                        hover.set(null);
+                        return;
+                      }
+                      hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
+                    },
+                  );
+                }}
+                onHoverEnd={() => {
+                  hoverSeq += 1;
+                  cancelHover();
+                  hover.set(null);
+                }}
+                onCompletionRequest={(e) => {
+                  const current = doc();
+                  const ref = editor();
+                  if (!current || !ref) return;
+                  cancelCompletion();
+                  const request = nextRequestId();
+                  completionRequest = request;
+                  // The snapshot command sees the editor's own text, so typing is
+                  // never answered against the last saved version.
+                  void completions(
+                    current.path,
+                    current.text,
+                    { line: e.position.line, col: e.position.column },
+                    request,
+                  ).then((items) => {
+                    completionRequest = null;
+                    if (editor() !== ref) return;
+                    ref.presentCompletions(e.id, items);
+                  });
+                }}
+                onInlineCompletionRequest={(e) => {
+                  const current = doc();
+                  const ref = editor();
+                  if (!current || !ref) return;
+                  // The editor asks after its own pause in typing, so one request
+                  // per ask and the stale answer dropped by request id.
+                  const request = nextRequestId();
+                  inlineRequest = request;
+                  const pos = { line: e.position.line, col: e.position.column };
+                  void inlineCompletion(current.id, pos, request, true).then((text) => {
+                    if (inlineRequest !== request || editor() !== ref) return;
+                    inlineRequest = null;
+                    if (text) ref.presentInlineCompletion(e.id, text);
+                    else ref.hideInlineCompletion();
+                  });
+                }}
+                onDefinitionRequest={(e) => {
+                  const current = doc();
+                  const ref = editor();
+                  if (!current || !ref) return;
+                  const pos = { line: e.position.line, col: e.position.column };
+                  if (e.trigger === "hover") {
+                    // Mod held over a word: underline it when a definition exists.
+                    void definitionTarget(current.id, pos).then((target) => {
+                      if (!target || editor() !== ref) return;
+                      ref.presentDefinitionLink(e.id, e.range);
+                    });
                     return;
                   }
-                  // No definition: a document link the server reported may
-                  // still cover the word, as the reference's editor falls back
-                  // to its links for the same press.
-                  const link = linkAt(documentLinks(), pos);
-                  if (link) void openLink(link, openFile, revealLine);
-                });
-              }}
-            />
-          </View>
+                  void definitionTarget(current.id, pos).then((target) => {
+                    if (target) {
+                      void openFile(target.path);
+                      revealLine(target.range.start.line);
+                      return;
+                    }
+                    // No definition: a document link the server reported may
+                    // still cover the word, as the reference's editor falls back
+                    // to its links for the same press.
+                    const link = linkAt(documentLinks(), pos);
+                    if (link) void openLink(link, openFile, revealLine);
+                  });
+                }}
+              />
+            </View>
+          </If>
         </View>
       </If>
       <HoverPopup />
