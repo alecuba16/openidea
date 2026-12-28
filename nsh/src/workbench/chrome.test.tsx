@@ -248,6 +248,18 @@ test("the run combo shows the configuration's name, as the reference's does", as
   expect(a.shows("text:Select Configuration")).toBe(true);
 });
 
+// The reference appends the Search Everywhere entry last to the right group (mainToolbar.ts:88).
+test("the title bar ends its right group with Search Everywhere, before the gear", async () => {
+  const a = await app();
+  const search = a.layout("label:Search Everywhere")!;
+  const gear = a.layout("label:Settings")!;
+  expect(search).not.toBeNull();
+  expect(Math.round(search.width)).toBe(30);
+  expect(Math.round(search.height)).toBe(30);
+  expect(search.x).toBeLessThan(gear.x);
+  expect(Math.round(search.y + search.height / 2)).toBeLessThan(41);
+});
+
 /** The window titles, as the port's registry spells them. */
 function titleOf(id: string): string {
   const titles: Record<string, string> = {

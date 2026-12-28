@@ -19,6 +19,14 @@ test("registers navigate.gotoLine", () => {
   expect(getAction("navigate.gotoLine")).toBeUndefined();
 });
 
+// The reference's title bar ends its right group with this action entry (mainToolbar.ts:22).
+test("registers navigate.searchEverywhere", () => {
+  const undo = registerNavigateActions();
+  expect(getAction("navigate.searchEverywhere")?.title).toBe("Search Everywhere");
+  undo();
+  expect(getAction("navigate.searchEverywhere")).toBeUndefined();
+});
+
 test("Find Action lists the registered actions that carry a title", () => {
   const undo = registerNavigateActions();
   expect(getAction("navigate.findAction")?.title).toBe("Find Action");

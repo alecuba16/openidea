@@ -446,6 +446,13 @@ const actions: Action[] = [
     },
   },
   {
+    id: "navigate.searchEverywhere",
+    title: "Search Everywhere",
+    // The reference's tabs (All/Classes/Files/Symbols/Endpoints/Actions/Text)
+    // become one list; the row's kind is its detail line.
+    run: () => void searchEverywhere(),
+  },
+  {
     id: "navigate.gotoFile",
     title: "Go to File",
     // The picker asks the index on every keystroke, which is the reference's
@@ -782,6 +789,54 @@ async function pickSymbol(title: string, filter: "all" | "types") {
   if (!picked) return;
   await openFile(picked.path);
   revealLine(picked.range.start.line);
+}
+
+/** One Search Everywhere row: a file, a symbol, or an action, as the reference mixes them. */
+type EverywhereRow =
+  | { kind: "file"; path: string }
+  | { kind: "symbol"; symbol: SymbolMatch }
+  | { kind: "action"; id: string };
+
+/** One query over the file index, the symbol index and the action registry, as the All tab does. */
+async function searchEverywhere(): Promise<void> {
+  const picked = await pickOne<EverywhereRow>({
+    title: "Search Everywhere",
+    empty: "Nothing found",
+    items: [],
+    search: async (query) => {
+      const rows: Array<PickItem<EverywhereRow>> = [];
+      if (!query.trim()) return rows;
+      const [files, symbols] = await Promise.all([
+        fileRows(query).catch(() => []),
+        symbolRows(query, "all").catch(() => []),
+      ]);
+      for (const file of files) rows.push({ ...file, detail: "File", value: { kind: "file", path: file.value } });
+      for (const symbol of symbols) {
+        rows.push({ ...symbol, value: { kind: "symbol", symbol: symbol.value } });
+      }
+      const needle = query.trim().toLowerCase();
+      const actions = registeredActions()
+        .filter((a) => a.title && a.title.toLowerCase().includes(needle))
+        .map((a) => ({
+          key: `action:${a.id}`,
+          label: a.title ?? a.id,
+          detail: `Action ${a.id}`,
+          value: { kind: "action", id: a.id } as EverywhereRow,
+        }));
+      return [...rows, ...actions];
+    },
+  });
+  if (!picked) return;
+  if (picked.kind === "file") {
+    await openFile(picked.path);
+    return;
+  }
+  if (picked.kind === "symbol") {
+    await openFile(picked.symbol.path);
+    revealLine(picked.symbol.range.start.line);
+    return;
+  }
+  await runAction(picked.id);
 }
 
 export function registerNavigateActions(): () => void {

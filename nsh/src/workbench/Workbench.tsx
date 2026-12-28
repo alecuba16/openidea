@@ -292,9 +292,23 @@ function TitleBar(props: { project: string; branch: string }) {
         </View>
       </Button>
       <View class="flex-1" />
-      {/* The reference's right group in its own order: the run widget, then the
-          gear last. Measured at 1440: Build at 1021.8 and the gear at 1402. */}
+      {/* The reference's right group in its own order: the run widget, the
+          Search Everywhere action entry, then the gear last. */}
       <RunWidget />
+      <View
+        role="button"
+        accessibilityLabel="Search Everywhere"
+        onPress={() => void runAction("navigate.searchEverywhere")}
+        class="items-center justify-center rounded-md hover:bg-bg-hover"
+        style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
+        tooltip={
+          <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+            <Text class="text-[11px] text-fg-secondary">Search Everywhere (⇧⇧)</Text>
+          </Tooltip>
+        }
+      >
+        <Image src={iconFor("search")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+      </View>
       <Button
         accessibilityLabel="Settings"
         onPress={() => void runAction("file.settings")}
