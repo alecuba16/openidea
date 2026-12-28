@@ -19,7 +19,7 @@ test("registers navigate.gotoLine", () => {
   expect(getAction("navigate.gotoLine")).toBeUndefined();
 });
 
-// The reference's title bar ends its right group with this action entry (mainToolbar.ts:22).
+// The reference names the search action's entry id in mainToolbar.ts:22 (`SEARCH_ENTRY`).
 test("registers navigate.searchEverywhere", () => {
   const undo = registerNavigateActions();
   expect(getAction("navigate.searchEverywhere")?.title).toBe("Search Everywhere");

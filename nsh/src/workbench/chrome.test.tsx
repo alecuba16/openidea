@@ -248,7 +248,7 @@ test("the run combo shows the configuration's name, as the reference's does", as
   expect(a.shows("text:Select Configuration")).toBe(true);
 });
 
-// The reference appends the Search Everywhere entry last to the right group (mainToolbar.ts:88).
+// The reference appends the Search Everywhere entry last to the right group (`defaultToolbar`, mainToolbar.ts:60).
 test("the title bar ends its right group with Search Everywhere, before the gear", async () => {
   const a = await app();
   const search = a.layout("label:Search Everywhere")!;
