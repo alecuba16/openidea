@@ -277,9 +277,8 @@ function TitleBar(props: { project: string; branch: string }) {
       </If>
       <Text class="text-[13px] text-fg-strong">{props.project}</Text>
       {/*
-       * The VCS branch widget opens the reference's `vcs.branches`. The
-       * reference's search entry (`navigate.searchEverywhere`) and its
-       * per-widget customization stay out: neither id is registered here.
+       * The VCS branch widget opens the reference's `vcs.branches`. Its
+       * per-widget customization stays out: that id is not registered here.
        */}
       <Button
         accessibilityLabel="Version Control"
@@ -295,8 +294,7 @@ function TitleBar(props: { project: string; branch: string }) {
       {/* The reference's right group in its own order: the run widget, the
           Search Everywhere action entry, then the gear last. */}
       <RunWidget />
-      <View
-        role="button"
+      <Button
         accessibilityLabel="Search Everywhere"
         onPress={() => void runAction("navigate.searchEverywhere")}
         class="items-center justify-center rounded-md hover:bg-bg-hover"
@@ -308,7 +306,7 @@ function TitleBar(props: { project: string; branch: string }) {
         }
       >
         <Image src={iconFor("search")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
-      </View>
+      </Button>
       <Button
         accessibilityLabel="Settings"
         onPress={() => void runAction("file.settings")}
