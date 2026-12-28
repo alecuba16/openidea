@@ -245,11 +245,7 @@ function VerticalStripe(props: { side: "left" | "right" }) {
  */
 export const showsMainMenu = (os: string): boolean => os === "web";
 
-/**
- * A title bar menu: the reference's dropdowns, which open a menu at their own
- * button. nsh's `Menu` takes the trigger, so the popup's placement, keyboard
- * focus, Escape and focus return are the platform's.
- */
+/** A title bar dropdown: nsh's `Menu` takes the trigger, so focus and Escape are the platform's. */
 function TitleMenu(props: { trigger: JSX.Element; children: JSX.Element }) {
   return (
     <Menu
@@ -293,12 +289,8 @@ function projectAvatarColor(name: string): string {
 }
 
 /**
- * The reference's project widget: a 20px avatar in one of nine colour slots
- * plus the name and a chevron, the whole 30 tall (`TitleBar.tsx:99`).
- *
- * Its menu keeps the reference's own order for the entries this shell has:
- * the reference's New Project and Open… need a folder picker the platform does
- * not expose here, so they are left out rather than drawn dead.
+ * The reference's project widget: a 20px avatar in a colour slot plus the name
+ * and a chevron, 30 tall (`TitleBar.tsx:99`), opening its own menu.
  */
 function ProjectWidget(props: { project: string }) {
   return (
@@ -347,12 +339,8 @@ function ProjectWidget(props: { project: string }) {
 }
 
 /**
- * The reference's New Task entry: the label button with the selected agent's
- * icon, plus a 24px "Choose Agent" chevron (`NewTaskTitleItem.tsx`).
- *
- * The reference opens its New Task page; this shell's surface for a session is
- * the Agents window, so the button reveals that window and the chevron sets the
- * provider the next session starts on, which is what the reference's menu does.
+ * The reference's New Task entry: the label plus its 24px Choose Agent chevron
+ * (`NewTaskTitleItem.tsx`). It opens the Agents window, this shell's surface for a session.
  */
 function NewTaskWidget() {
   const installed = () => agentChoices.providers().filter((p) => p.installed);
@@ -408,9 +396,7 @@ function NewTaskWidget() {
 
 /**
  * The reference's gear: `IDE and Project Settings`, 30x30, opening its menu
- * (`TitleBar.tsx:202`). Its entries are the ids this shell registers; the
- * reference's Plugins, Pair Mobile Device and Keymap submenu have no surface
- * here, so they are left out rather than drawn dead.
+ * (`TitleBar.tsx:202`) over the ids this shell registers.
  */
 function SettingsMenu() {
   return (
