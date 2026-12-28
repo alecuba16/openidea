@@ -27,9 +27,12 @@ import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import {
   FILTER_LABELS,
+  problemsEmptyText,
   SEVERITY_ORDER,
+  scopedFiles,
   visibleRows,
   type Diagnostic,
+  type ProblemsTab,
   type Severity,
   type ShowSeverities,
 } from "./problemsFilters";
@@ -85,8 +88,21 @@ const showSeverity = signal<ShowSeverities>({ error: true, warning: true, info: 
 /** The text filter, matching a row's message or its path. */
 const query = signal("");
 
+/** The scope tab, as the reference's header tabs read: File (the focused document) then Project Errors. */
+const tab = signal<ProblemsTab>("file");
+
+/** Sets the scope tab, as the reference's `setTab` does. */
+export function setProblemsTab(next: ProblemsTab) {
+  tab.set(next);
+}
+
+/** The focused document's path, read live so a tab switch or editor change re-filters. */
+export function currentFile(): string | null {
+  return openDocument()?.path ?? null;
+}
+
 const shownFiles = computed(() =>
-  files()
+  scopedFiles(files(), tab(), openDocument()?.path ?? null)
     .map((f) => ({
       ...f,
       items: visibleRows([f], showSeverity(), query()).map((r) => r.d),
@@ -233,10 +249,59 @@ function Row(props: { row: TreeEntry }) {
   );
 }
 
+/** The tree's empty text per scope, as the reference's `EmptyState` titles read. */
+function emptyText(): string {
+  return problemsEmptyText(tab(), currentFile());
+}
+
 function EmptyProblems() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">No problems in the project</Text>
+      <Text class="text-[12px] text-fg-secondary">{emptyText()}</Text>
+    </View>
+  );
+}
+
+/** A scope tab's trailing count, as the reference's `tabCount` shows: File errors + warnings, Project errors only. */
+function tabCount(scope: ProblemsTab): number {
+  const scoped = scopedFiles(files(), scope, currentFile());
+  return scoped.reduce((n, f) => n + f.items.length, 0);
+}
+
+/** The scope tabs, in the reference's order: File (with its name) then Project Errors, each with its count. */
+function ScopeTabs() {
+  const fileTabLabel = () => {
+    const current = currentFile();
+    return current ? `File ${current.split("/").pop() ?? current}` : "File";
+  };
+  const count = (scope: ProblemsTab) => {
+    const n = tabCount(scope);
+    return n > 0 ? String(n) : "";
+  };
+  return (
+    <View class="flex-row items-center gap-1 px-2 py-1 border-b border-border">
+      <Button
+        accessibilityLabel="File"
+        selected={tab() === "file"}
+        onPress={() => setProblemsTab("file")}
+        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover selected:bg-bg-selected"
+      >
+        <Text class="text-[11px] text-fg-secondary">{fileTabLabel()}</Text>
+        <If when={!!count("file")}>
+          <Text class="text-[11px] text-fg-muted">{count("file")}</Text>
+        </If>
+      </Button>
+      <Button
+        accessibilityLabel="Project Errors"
+        selected={tab() === "project"}
+        onPress={() => setProblemsTab("project")}
+        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover selected:bg-bg-selected"
+      >
+        <Text class="text-[11px] text-fg-secondary">Project Errors</Text>
+        <If when={!!count("project")}>
+          <Text class="text-[11px] text-fg-muted">{count("project")}</Text>
+        </If>
+      </Button>
     </View>
   );
 }
@@ -262,6 +327,7 @@ function ProblemsPanel() {
     ) : null;
   return (
     <View class="flex-1">
+      <ScopeTabs />
       <View class="flex-row items-center gap-2 px-2 py-1 border-b border-border">
         <Input
           value={query()}

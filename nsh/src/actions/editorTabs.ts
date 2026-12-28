@@ -10,6 +10,8 @@
  * editorService function, not an action id), and no id is invented here.
  */
 import { registerActions, type Action } from "../platform/actions";
+import { recordClosedTab } from "../editor/closedTabs";
+import type { DocumentInfo } from "../editor/tabs";
 import {
   closeAllTabsGuarded,
   closeOtherTabsGuarded,
@@ -19,13 +21,19 @@ import {
   selectTab,
 } from "../editor/EditorArea";
 
+/** Releases the buffers of the closed documents; the close path records them for Reopen Closed Tab. */
+async function closeAndRecord(closed: DocumentInfo[]) {
+  for (const doc of closed) recordClosedTab(doc);
+  await release(closed);
+}
+
 const actions: Action[] = [
   {
     id: "editor.closeOtherTabs",
     title: "Close Other Tabs",
     run: async () => {
       const docs = await closeOtherTabsGuarded(focusedTabIndex());
-      await release(docs);
+      await closeAndRecord(docs);
     },
   },
   {
@@ -33,7 +41,7 @@ const actions: Action[] = [
     title: "Close All Tabs",
     run: async () => {
       const docs = await closeAllTabsGuarded();
-      await release(docs);
+      await closeAndRecord(docs);
     },
   },
   {

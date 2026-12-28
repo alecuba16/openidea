@@ -9,8 +9,8 @@
  * fake.
  *
  * Left unregistered, because nothing real can run them here:
- * `editor.reopenClosedTab` / `pinTab` (no closed-tab history or pin state in
- * this port's tab list), `editor.closeUnmodifiedTabs` / `closeAllButPinned` /
+ * `editor.pinTab` (no pin state in this port's tab list),
+ * `editor.closeUnmodifiedTabs` / `closeAllButPinned` /
  * `closeTabsToLeft` / `closeTabsToRight` / `closeReadOnlyTabs` (the same
  * variants with no surface the strip's menu has), `editor.goToTab1`…
  * `goToTab10` / `goToLastTab` (the strip has no numbers and no picker for
@@ -18,12 +18,14 @@
  * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
  * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
  * `openInOppositeGroup` (one editor group, so no split to make, walk or
- * unmake), `editor.resetFontSize` / `resetFontSizeAll` (the native editor
- * has no font-size API), `editor.toggleColumnSelection` (its selection is
+ * unmake), `editor.resetFontSize` / `resetFontSizeAll` (`view.resetZoom`
+ * already resets the only editor the port has; no per-window "all editors"
+ * surface to reset), `editor.toggleColumnSelection` (its selection is
  * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` /
  * `toggleLocalIndentGuides` / `toggleLocalLineNumbers` /
  * `toggleLocalWhitespaces` / `toggleSoftWrap` / `toggleRenderedDocs` (line
- * numbers are all it draws, set on its mount, not per view).
+ * numbers are all it draws, set on its mount, not per view; the API's gutter
+ * mark strip is unused by this shell).
  *
  * The tab ids themselves live in `editorTabs.ts`: this module's one buffer
  * became the document list, so closing, walking and focusing tabs is a
@@ -35,6 +37,7 @@ import { registerActions, type Action } from "../platform/actions";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
+import { recordClosedTab, takeLastClosed } from "../editor/closedTabs";
 import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "../workbench/Workbench";
 import { byId, toggleMoreSide, type Anchor } from "../workbench/toolWindows";
 import { projectRoot } from "../panels/project";
@@ -311,7 +314,8 @@ const actions: Action[] = [
     id: "editor.closeTab",
     title: "Close Tab",
     // The focused tab, guarded against unsaved edits, then released on the
-    // backend with `doc_close`, as the desktop's close does.
+    // backend with `doc_close`, as the desktop's close does. The closed path
+    // feeds `closedTabs`, so Reopen Closed Tab has something to reopen.
     run: async () => {
       const doc = openDocument();
       if (!doc) {
@@ -320,7 +324,22 @@ const actions: Action[] = [
       }
       const { closeFocusedTab } = await import("../editor/EditorArea");
       const closed = await closeFocusedTab();
-      if (closed) await call(invoke("doc_close", { doc: closed.id }));
+      if (closed) {
+        recordClosedTab(closed);
+        await call(invoke("doc_close", { doc: closed.id }));
+      }
+    },
+  },
+  {
+    id: "editor.reopenClosedTab",
+    title: "Reopen Closed Tab",
+    // The reference reopens through its editor controller; this port replays
+    // the recorded closes through the same `openFile` every open takes.
+    run: async () => {
+      const path = takeLastClosed();
+      if (!path) return;
+      const { openFile } = await import("../editor/EditorArea");
+      await openFile(path);
     },
   },
   {
@@ -451,6 +470,20 @@ const actions: Action[] = [
     // Shift+F12. The reference restores the active saved layout, else the
     // default one; this port stores no named layouts, so its default layout is
     // the one it restores, as the reference does when none is active.
+    run: () => {
+      active.set({ ...DEFAULT_ACTIVE });
+      shown.set({ ...DEFAULT_SHOWN });
+      sizes.set({ ...DEFAULT_SIZES });
+      hiddenLayout = null;
+      maximized.anchor = null;
+      restoreSize.clear();
+    },
+  },
+  {
+    id: "layout.restoreDefault",
+    title: "Restore Default Layout",
+    // The port has no named layouts, so the default one is the same reset the
+    // active-layout id runs; one body backs both menu entries.
     run: () => {
       active.set({ ...DEFAULT_ACTIVE });
       shown.set({ ...DEFAULT_SHOWN });

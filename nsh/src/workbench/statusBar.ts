@@ -11,9 +11,13 @@
  * An item returns text and an optional action id; pressing it runs that action
  * through the registry, which is how the reference's clickable widgets behave.
  */
-import { computed, signal } from "nsh";
-import { runAction } from "../platform/actions";
+import { computed, effect, signal } from "nsh";
+import { registerAction, runAction } from "../platform/actions";
+import { call, invoke, onEvent } from "../platform/ipc";
 import type { IndentInfo } from "../editor/tabs";
+import { focusedIndex, openDocuments } from "../editor/tabs";
+import type { OutlineItem } from "../panels/structureView";
+import { projectRoot } from "../panels/projectRoot";
 
 export type StatusAlign = "left" | "right";
 
@@ -85,6 +89,39 @@ const items = signal<readonly StatusItem[]>([
     hint: () => "Read-only Attribute",
   },
   { id: "workbench.info", align: "right", priority: 0, text: () => info(), icon: "info" },
+  // The reference's Navigation Bar item: the focused file, then the symbols
+  // around the caret.
+  {
+    id: "editor.breadcrumbs",
+    align: "left",
+    priority: 5,
+    text: () => breadcrumbs(),
+    hint: () => "Navigation Bar",
+  },
+  // The reference's ServerStatus ("Language Services"): what `lsp_servers`
+  // answers, worded as its `serversSummary`. No popover for the full list
+  // here, so the hint carries it.
+  {
+    id: "code-insight.servers",
+    align: "right",
+    priority: 25,
+    text: () => serversLabel(),
+    hint: () => serversHint(),
+  },
+  // The reference's TaskStatus: the task the backend's `Task` events report.
+  // No popup of all tasks here; the item hides when none is running.
+  {
+    id: "workbench.tasks",
+    align: "right",
+    priority: 0,
+    text: () => tasksLabel(),
+    hint: () => {
+      const current = task();
+      if (!current) return "";
+      return current.cancellable ? "Cancel the background task" : "Background tasks";
+    },
+    action: "workbench.cancelTask",
+  },
 ]);
 
 /** The open document's line ending, encoding and indentation, and its read-only attribute, set by the editor when it opens one. */
@@ -124,6 +161,59 @@ const info = signal("");
 /** The caret and selection the editor reports, for the position widget. */
 const caret = signal<{ line: number; col: number; selected: number; breaks?: number } | null>(null);
 
+/** The chain of crumbs the last outline answer resolved, outermost first. */
+const crumbs = signal<string[]>([]);
+
+/**
+ * The Navigation Bar item: the focused file, then the outline's chain around
+ * the caret, falling back to the file name, as the reference's first crumb
+ * does. A page or viewer tab has no file and no buffer, so it says nothing.
+ */
+function breadcrumbs() {
+  const doc = openDocuments()[focusedIndex()];
+  if (!doc || doc.page || doc.viewer) return "";
+  return [fileName(doc.path), ...crumbs()].filter(Boolean).join(" › ");
+}
+
+// Each caret or tab move asks the outline for the chain around it, as the
+// reference's bar does. The stale-answer check drops a slow reply for a tab
+// the user already left.
+effect(() => {
+  const doc = openDocuments()[focusedIndex()];
+  const at = caret();
+  crumbs.set([]);
+  if (!doc || doc.page || doc.viewer || !at) return;
+  void (async () => {
+    let outline: OutlineItem[] = [];
+    try {
+      outline = await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+    } catch {
+      // A backend error or a closed project hides the chain, never an error string.
+      outline = [];
+    }
+    if (openDocuments()[focusedIndex()]?.id !== doc.id) return;
+    crumbs.set(chainNames(outline, at.line, at.col));
+  })();
+});
+
+/** The outermost-first names enclosing `line:col`, as the reference's outline chain builds it. */
+function chainNames(items: readonly OutlineItem[], line: number, col: number): string[] {
+  const before = (a: { line: number; col: number }, b: { line: number; col: number }) =>
+    a.line < b.line || (a.line === b.line && a.col <= b.col);
+  const pos = { line, col };
+  const out: string[] = [];
+  let level: readonly OutlineItem[] = items;
+  for (;;) {
+    const hit = level.find((i) => before(i.range.start, pos) && before(pos, i.range.end));
+    if (!hit) return out;
+    out.push(hit.name.split("(")[0]!.trim());
+    level = hit.children;
+  }
+}
+
+/** The focused file's name, as the reference's first crumb is. */
+const fileName = (path: string) => path.split("/").pop() ?? path;
+
 /** Set by the editor as its selection moves; `selected` is UTF-16 units, `breaks` the line breaks in it. */
 export function setCaret(at: { line: number; col: number; selected: number; breaks?: number } | null) {
   caret.set(at);
@@ -138,6 +228,101 @@ export function setStatusBranch(value: string) {
 export function setStatusInfo(value: string) {
   info.set(value);
 }
+
+/** The running task the backend's `Task` events report, or null when none is. */
+const task = signal<{ id: number; title: string; fraction: number | null; cancellable: boolean } | null>(null);
+
+/** The label the TaskStatus words: the title, then the fraction when there is one. */
+function tasksLabel() {
+  const current = task();
+  if (!current) return "";
+  return current.fraction === null ? current.title : `${current.title} ${Math.round(current.fraction * 100)}%`;
+}
+
+// Pressing the item stops the task, as the reference's widget does; the backend
+// answers whether it stopped, and the next `Task` event says the rest.
+registerAction({
+  id: "workbench.cancelTask",
+  title: "Cancel Background Task",
+  run: () => {
+    const current = task();
+    if (!current?.cancellable) return;
+    void call(invoke("cancel_task", { id: current.id })).catch(() => {
+      // A task that ended between the event and the press needs no report.
+    });
+  },
+});
+
+/**
+ * The backend's `Task` events, as the wire's `#[serde(tag = "type")]` names
+ * them (`IdeEvent::Task`); `done` drops the task, so the item empties.
+ */
+function onTaskEvent(raw: unknown) {
+  const e = raw as { id: number; title: string; fraction: number | null; done: boolean; cancellable: boolean };
+  task.set(e.done ? null : { id: e.id, title: e.title, fraction: e.fraction, cancellable: e.cancellable });
+}
+
+/** The server list `lsp_servers` answered, as the reference's `ServerEntry` map holds it. */
+const servers = signal<readonly ServerSummary[]>([]);
+
+/**
+ * The servers item's label, worded as the reference's `serversSummary`: one
+ * name, or the first with how many more; `+N` because the hint names them all.
+ */
+function serversLabel() {
+  const list = servers();
+  if (!list.length) return "";
+  return list.length === 1 ? list[0]!.name : `${list[0]!.name} +${list.length - 1}`;
+}
+
+/** The whole list, named, as the popover the port leaves out would show. */
+function serversHint() {
+  const list = servers();
+  return list.length ? list.map((s) => s.name).join(", ") : "";
+}
+
+/** A `lsp_servers` answer, as the reference's summary filters it (stopped left out). */
+function summarize(list: readonly ServerInfo[]): ServerSummary[] {
+  const active = list.filter((s) => s.status !== "stopped");
+  return [...new Set((active.length ? active : list).map((s) => s.label ?? s.name))].map((name) => ({ name }));
+}
+
+/**
+ * Refreshes the servers whenever a project is open, as the reference does on
+ * its `languageServer` events; this shell does not consume those events yet,
+ * so the project's own events (`vcsChanged` among them) carry the refresh.
+ */
+function refreshServers() {
+  void (async () => {
+    let list: ServerInfo[] = [];
+    try {
+      list = await call(invoke<ServerInfo[]>("lsp_servers"));
+    } catch {
+      // A failed command or a closed project hides the item, never an error string.
+      list = [];
+    }
+    servers.set(summarize(list));
+  })();
+}
+
+// Opening a project answers the servers question; closing one empties it.
+effect(() => {
+  if (projectRoot()) refreshServers();
+  else servers.set([]);
+});
+
+// Server state events are not consumed here yet, so the events that follow a
+// project's life carry the refresh instead.
+for (const type of ["languageServer", "languageServerRemoved", "projectRootsChanged", "indexState"])
+  onEvent(type, () => {
+    if (projectRoot()) refreshServers();
+  });
+
+/** A `lsp_servers` answer, as the wire's `ServerInfo` (camelCase) shapes it. */
+type ServerInfo = { id: number; name: string; label: string | null; status: string };
+
+/** What the servers item shows: one label per server, deduplicated as the reference's summary does. */
+type ServerSummary = { name: string };
 
 /** Adds an item; the returned disposer removes it, as the other registries do. */
 export function addStatusItem(item: StatusItem): () => void {
@@ -173,5 +358,8 @@ export function statusText(item: StatusItem): string {
 export function pressStatusItem(item: StatusItem) {
   if (item.action) void runAction(item.action);
 }
+
+// The tasks item listens for the backend's `Task` events for the module's life.
+onEvent("task", onTaskEvent);
 
 export type { StatusItem as StatusItemType };

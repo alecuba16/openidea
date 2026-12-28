@@ -36,10 +36,13 @@ import { editorFontSize } from "./zoom";
 import { clearCodeLens, lensBlocks, LensBlockView, refreshCodeLens } from "./codeLens";
 import { clearInlayHints, inlayDecorations, refreshInlayHints } from "./inlayHints";
 import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLinks } from "./documentLinks";
+import { recordClosedTab } from "./closedTabs";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
 import { NewTaskPage } from "../ui/newTaskPage";
+import { HexViewer } from "../ui/hexViewer";
+import { ImageViewer } from "../ui/imageViewer";
 import { getAction } from "../platform/actions";
 import {
   appendAndFocus,
@@ -49,11 +52,14 @@ import {
   indexOfPage,
   indexOfPath,
   isPageTab,
+  isViewerDocument,
   openDocuments,
   pageTab,
+  viewerTab,
   type DocumentInfo,
   type IndentInfo,
   type PageTabKind,
+  type ViewerKind,
 } from "./tabs";
 import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 import { extractTypeInfo } from "./typeInfo";
@@ -360,7 +366,7 @@ export function selectTab(index: number) {
   // before the first selection report must not record the previous file's.
   lastCaret = { line: 0, col: 0 };
   // A page tab has no place of its own to come back to, so it records nothing.
-  if (!isPageTab(doc)) navigation.update({ path: doc.path, line: 0, col: 0 }, true);
+  if (!isPageTab(doc) && !isViewerDocument(doc)) navigation.update({ path: doc.path, line: 0, col: 0 }, true);
 }
 
 /** How many tabs are open, for the actions that walk the strip. */
@@ -375,6 +381,8 @@ export function openTabCount(): number {
  */
 export function closeTabAt(index: number): DocumentInfo | null {
   const closed = closeAt(index);
+  // Every close path passes here, so Reopen Closed Tab sees them all.
+  if (closed) recordClosedTab(closed);
   if (closed) backendText = openDocuments()[focusedIndex()]?.text ?? "";
   return closed;
 }
@@ -413,6 +421,14 @@ export function openPageTab(page: PageTabKind) {
   appendAndFocus(pageTab(page));
 }
 
+/** The image extensions the reference's image viewer takes, case-insensitive. */
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"]);
+
+const isImagePath = (path: string) => {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  return path.includes(".") && IMAGE_EXTENSIONS.has(ext);
+};
+
 /** Opens `path` without touching the navigation history; `openFile` records it. */
 async function openTab(path: string) {
   const open = indexOfPath(path);
@@ -423,6 +439,16 @@ async function openTab(path: string) {
   }
   status.set("opening");
   try {
+    // The reference opens binary and oversized files in viewers, not editors.
+    const probe = await call(invoke<{ size: number; binary: boolean; tooLarge: boolean }>("fs_probe", { path }));
+    if (probe.binary || probe.tooLarge) {
+      const viewer: ViewerKind = isImagePath(path) ? "image" : "hex";
+      const doc = viewerTab(path, viewer);
+      appendAndFocus(doc);
+      backendText = "";
+      status.set("");
+      return;
+    }
     const doc = await call(invoke<DocumentInfo>("doc_open", { path }));
     appendAndFocus(withIndent(doc));
     backendText = doc.text;
@@ -445,8 +471,8 @@ async function openTab(path: string) {
  */
 export async function saveFile(text: string) {
   const doc = openDocument();
-  // A page tab has no backend buffer to save into.
-  if (!doc || isPageTab(doc)) return;
+  // A page or viewer tab has no backend buffer to save into.
+  if (!doc || isPageTab(doc) || isViewerDocument(doc)) return;
   try {
     let version = doc.version;
     if (text !== backendText) {
@@ -551,8 +577,8 @@ async function closeAllUpTo(closed: DocumentInfo[]): Promise<DocumentInfo[]> {
 export async function release(closed: DocumentInfo[]) {
   await Promise.all(
     closed
-      // A page tab never had a buffer, so there is nothing to release.
-      .filter((doc) => !isPageTab(doc))
+      // A page or viewer tab never had a buffer, so there is nothing to release.
+      .filter((doc) => !isPageTab(doc) && !isViewerDocument(doc))
       .map((doc) => call(invoke("doc_close", { doc: doc.id })).catch(() => {})),
   );
 }
@@ -687,7 +713,7 @@ export function EditorArea() {
     // no file, so the items empty out rather than describing one.
     const current = doc();
     setStatusDocument(
-      current && !isPageTab(current)
+      current && !isPageTab(current) && !isViewerDocument(current)
         ? {
             lineEnding: current.lineEnding ?? "",
             encoding: current.encoding ?? "",
@@ -703,7 +729,7 @@ export function EditorArea() {
     // do), and show none when the editor empties out. A page tab has no
     // buffer to ask about.
     const current = doc();
-    if (!current || isPageTab(current)) {
+    if (!current || isPageTab(current) || isViewerDocument(current)) {
       askedFor.set(null);
       clearInlayHints();
       clearCodeLens();
@@ -736,7 +762,13 @@ export function EditorArea() {
               <NewTaskPage />
             </If>
           </If>
-          <If when={!doc()?.page}>
+          <If when={doc()?.viewer === "image"}>
+            <ImageViewer path={doc()?.path ?? ""} />
+          </If>
+          <If when={doc()?.viewer === "hex"}>
+            <HexViewer path={doc()?.path ?? ""} />
+          </If>
+          <If when={!doc()?.page && !doc()?.viewer}>
             <View
               class="flex-1"
               ref={(node) => {

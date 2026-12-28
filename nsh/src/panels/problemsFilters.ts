@@ -88,3 +88,31 @@ export function visibleRows(
   }
   return out;
 }
+
+/** The Problems window's scope tabs, in the reference's order: File first, then Project Errors. */
+export type ProblemsTab = "file" | "project";
+
+/**
+ * The problems a scope tab holds, as the reference's `roots` picks them: File is
+ * the focused document's alone, Project Errors is every file's errors only.
+ */
+export function scopedFiles(
+  all: ReadonlyArray<{ path: string; items: readonly Diagnostic[] }>,
+  scope: ProblemsTab,
+  current: string | null,
+): ReadonlyArray<{ path: string; items: readonly Diagnostic[] }> {
+  if (scope === "file") {
+    const own = all.find((f) => f.path === current);
+    return own ? [own] : [];
+  }
+  return all.flatMap((f) => {
+    const items = f.items.filter((d) => d.severity === "error");
+    return items.length ? [{ ...f, items }] : [];
+  });
+}
+
+/** The tree's empty text per scope, as the reference's `EmptyState` titles read. */
+export function problemsEmptyText(scope: ProblemsTab, current: string | null): string {
+  if (scope === "file") return current ? "No problems in this file" : "No file is open";
+  return "No problems found";
+}

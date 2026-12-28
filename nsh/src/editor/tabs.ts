@@ -16,6 +16,9 @@ export type IndentInfo = { style: "space" | "tab"; size: number };
 /** The page a page tab shows: the reference's editor tabs carry `kind`/`pageId` the same way. */
 export type PageTabKind = "newTask";
 
+/** The read-only viewer a binary or oversized file opens in, instead of a text buffer. */
+export type ViewerKind = "image" | "hex";
+
 /**
  * `file` is a document the backend holds a buffer for. A page tab carries its
  * kind and has empty file fields, so the list work below needs no branching;
@@ -32,6 +35,8 @@ export type DocumentInfo = {
   readOnly: boolean;
   /** Set for a tab that is a page rather than a file. */
   page?: PageTabKind;
+  /** Set for a tab that is a viewer (image or hex), not a text buffer. */
+  viewer?: ViewerKind;
   /** The buffer's encoding name, as `doc_open` reports it. */
   encoding?: string;
   /** The buffer's line separator, serialized as `lf`, `crLf` or `cr`. */
@@ -45,12 +50,31 @@ export function isPageTab(doc: DocumentInfo | null): boolean {
   return !!doc?.page;
 }
 
+/** Whether `doc` is a viewer tab: read-only, no buffer to save or release. */
+export function isViewerDocument(doc: DocumentInfo | null): boolean {
+  return !!doc?.viewer;
+}
+
 /** Below the file ids' range, so a page tab's id never collides with a buffer's. */
 let lastPageId = -1;
 
 /** A page tab of `page`, with the file fields empty. */
 export function pageTab(page: PageTabKind): DocumentInfo {
   return { id: lastPageId--, path: "", text: "", version: 0, language: "", dirty: false, readOnly: false, page };
+}
+
+/** A viewer tab of `kind`, with the file fields empty: the file is read, never opened as text. */
+export function viewerTab(path: string, viewer: ViewerKind): DocumentInfo {
+  return {
+    id: lastPageId--,
+    path,
+    text: "",
+    version: 0,
+    language: "",
+    dirty: false,
+    readOnly: true,
+    viewer,
+  };
 }
 
 /** The open documents, in tab order. */

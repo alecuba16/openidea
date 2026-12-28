@@ -3,6 +3,11 @@
 Read-only audit. Repo: `/Users/alejandro.blanco/Documents/projects/worktrees/openidea/nsh-shell`
 Reference: `src/` (React + CodeMirror 6 over Tauri). Port: `nsh/` (TypeScript -> nsh native widgets).
 
+Measured before waves 9 to 13 at `43a8a05`, left as written. The wave 14 re-measure in
+`docs/parity-status.md` supersedes the counts and the "What the nsh editor is" section:
+the table below reads 4 full, 5 partial and 42 absent, and the same 51 rows on
+`be4076c2fa` read 16 full, 6 partial and 29 absent.
+
 ## What the reference editor is
 
 `src/editor/` holds 729 files. Subsystems, by directory:

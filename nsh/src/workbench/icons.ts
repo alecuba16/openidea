@@ -28,6 +28,12 @@ import flutter_inspector from "../../assets/icons/flutterInspector.svg";
 import graphql from "../../assets/icons/graphql.svg";
 import sbt from "../../assets/icons/sbt.svg";
 import unityProject from "../../assets/icons/unityProject.svg";
+import actualSize from "../../assets/icons/actual-size.svg";
+import chessboard from "../../assets/icons/chessboard.svg";
+import grid from "../../assets/icons/grid.svg";
+import maximize from "../../assets/icons/maximize.svg";
+import zoomIn from "../../assets/icons/zoom-in.svg";
+import zoomOut from "../../assets/icons/zoom-out.svg";
 import usages from "../../assets/icons/usages.svg";
 import agents from "../../assets/icons/agents.svg";
 import bookmarks from "../../assets/icons/bookmarks.svg";
@@ -214,6 +220,12 @@ const icons: Record<string, ImageAsset> = {
   trash,
   warning,
   folder,
+  "actual-size": actualSize,
+  chessboard,
+  grid,
+  maximize,
+  "zoom-in": zoomIn,
+  "zoom-out": zoomOut,
 };
 
 /** The icon of a tool window or action, or `undefined` while it has none. */

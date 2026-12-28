@@ -117,6 +117,52 @@ const detailsFor = signal<string | null>(null);
 const details = signal<CommitDetails | null>(null);
 const detailsLoading = signal(false);
 
+/**
+ * The log filters, as the reference's FilterBar keeps them. Only the ones the
+ * backend's `LogQuery` really has a field for; the reference's Date and Paths
+ * filters are left out (no dialog to pick a range or a tree with) and its
+ * Regex / Match Case toggles come with the message field once a control for
+ * them exists. Kept lowercase-free: the backend matches as it is told.
+ */
+const logText = signal("");
+const logAuthor = signal("");
+const logBranch = signal<string | null>(null);
+
+/** The `LogQuery` the log runs with, built from the filters above. */
+export function logQuery(): {
+  text: string | null;
+  author: string | null;
+  branch: string | null;
+  skip: number;
+  limit: number;
+} {
+  return {
+    text: logText() || null,
+    author: logAuthor() || null,
+    branch: logBranch(),
+    skip: 0,
+    limit: 20,
+  };
+}
+
+/** Sets the branch filter and reloads, as the reference's Branch picker does. */
+export async function setLogBranchFilter(branch: string | null) {
+  logBranch.set(branch);
+  await refresh();
+}
+
+/** Sets the message or author filter and reloads, debounced as the reference's field does (300ms). */
+let textFilterTimer: ReturnType<typeof setTimeout> | null = null;
+export function setLogTextFilter(field: "text" | "author", value: string) {
+  if (field === "text") logText.set(value);
+  else logAuthor.set(value);
+  if (textFilterTimer) clearTimeout(textFilterTimer);
+  textFilterTimer = setTimeout(() => {
+    textFilterTimer = null;
+    void refresh();
+  }, 300);
+}
+
 /** Deletes the row's file through the project tree's flow; the vcsChanged event reloads the status. */
 async function deleteFile(path: string) {
   if (!(await deletePath(path))) return;
@@ -134,7 +180,7 @@ async function refresh() {
       await call(
         invoke<Commit[]>("vcs_log", {
           repo: null,
-          query: { branch: null, path: null, author: null, text: null, skip: 0, limit: 20 },
+          query: logQuery(),
         }),
       ),
     );
@@ -755,12 +801,72 @@ function GitHeader() {
   );
 }
 
+/** The branch bar's filter twin: picks the log's branch, as the reference's Branch filter does. */
+async function pickLogBranch() {
+  try {
+    const branches = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+    if (!branches.length) {
+      notify({ kind: "info", text: "No branches" });
+      return;
+    }
+    // "All" carries a sentinel, not null: a dismissed picker also resolves null.
+    const ALL = "\u0000all";
+    const picked = await pickOne<string>({
+      title: "Filter by Branch",
+      items: [
+        { key: "all", label: "All", value: ALL },
+        ...branches
+          .filter((b) => !b.name.endsWith("/HEAD"))
+          .map((b) => ({ key: b.name, label: b.name, value: b.name })),
+      ],
+      empty: "No branches",
+    });
+    if (picked === null) return;
+    await setLogBranchFilter(picked === ALL ? null : picked);
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The log's filter row, as the reference's Log filters read: message and author fields, Branch pick, in that order. */
+function LogFilters() {
+  const branchLabel = () => logBranch() ?? "Branch";
+  return (
+    <View class="flex-row items-center gap-2">
+      <Input
+        value={logText()}
+        placeholder="Filter by message"
+        accessibilityLabel="Filter by message"
+        onChange={(e) => void setLogTextFilter("text", e.value)}
+        class="flex-1 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
+        style={{ height: 22 }}
+      />
+      <Input
+        value={logAuthor()}
+        placeholder="User"
+        accessibilityLabel="Filter by user"
+        onChange={(e) => void setLogTextFilter("author", e.value)}
+        class="w-24 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
+        style={{ height: 22 }}
+      />
+      <Button
+        accessibilityLabel="Filter by Branch"
+        onPress={() => void pickLogBranch()}
+        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
+      >
+        {branchLabel()}
+      </Button>
+    </View>
+  );
+}
+
 function GitPanel() {
   void refresh();
   effect(() => onEvent("vcsChanged", () => void refresh()));
   return (
     <View class="flex-1 gap-2 bg-card p-2">
       <BranchBar />
+      <LogFilters />
       <If
         when={!!detailsFor()}
         else={

@@ -5,6 +5,8 @@ import {
   matchesQuery,
   problemLocation,
   problemText,
+  problemsEmptyText,
+  scopedFiles,
   severityGroup,
   visibleRows,
   type Diagnostic,
@@ -73,4 +75,32 @@ test("problemLocation is the reference's path:line:column, 1-based", () => {
   const d = diag("error", "boom", 9);
   d.range.start.col = 4;
   expect(problemLocation("/src/main.rs", d)).toBe("/src/main.rs:10:5");
+});
+
+// The scope tabs, one per kind: File holds the focused document alone, Project Errors every file's errors.
+test("scopedFiles narrows each scope tab to its own kind of problem", () => {
+  const files = [
+    { path: "/a.rs", items: [diag("error", "one", 0), diag("warning", "two", 1)] },
+    { path: "/b.rs", items: [diag("info", "three", 2)] },
+  ];
+  // File: only the focused document's rows, every severity.
+  const fileTab = scopedFiles(files, "file", "/a.rs");
+  expect(fileTab).toHaveLength(1);
+  expect(fileTab[0]?.path).toBe("/a.rs");
+  expect(fileTab[0]?.items.map((d) => d.message)).toEqual(["one", "two"]);
+  // A focused document with no problems at all: the tab holds nothing.
+  expect(scopedFiles(files, "file", "/c.rs")).toEqual([]);
+  // No file open: the File tab holds nothing.
+  expect(scopedFiles(files, "file", null)).toEqual([]);
+  // Project Errors: every file's errors only, files with none drop out.
+  const projectTab = scopedFiles(files, "project", null);
+  expect(projectTab).toHaveLength(1);
+  expect(projectTab[0]?.path).toBe("/a.rs");
+  expect(projectTab[0]?.items.map((d) => d.message)).toEqual(["one"]);
+});
+
+test("the empty state names what each scope tab found nothing of", () => {
+  expect(problemsEmptyText("file", null)).toBe("No file is open");
+  expect(problemsEmptyText("file", "/a.rs")).toBe("No problems in this file");
+  expect(problemsEmptyText("project", null)).toBe("No problems found");
 });

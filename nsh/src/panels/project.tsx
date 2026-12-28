@@ -9,20 +9,25 @@
  * shell's interactions differ from `Tree`'s: a single press on a file opens it,
  * and only a double press on a directory expands it.
  */
-import { effect, signal, Text, View, List, Image, token, Clipboard } from "nsh";
-import { AlertDialog } from "nsh/base";
+import { effect, signal, Text, View, List, Image, token, Clipboard, type ImageAsset } from "nsh";
+import { AlertDialog, Tooltip } from "nsh/base";
 import { promptText } from "../editor/promptText";
 import type { Panel } from "./types";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { openFile } from "../editor/EditorArea";
+import { openFile, openDocument } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import { fileIconFor, folderIcon } from "../workbench/icons";
+import moreHorizontal from "../../assets/icons/moreHorizontal.svg";
+import locateIcon from "../../assets/icons/locate.svg";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
 
 /** The project's root path; the shell sets it after `window_take_launch` or `open_project`. */
-export const projectRoot = signal<string | null>(null);
+export { projectRoot } from "./projectRoot";
+import { projectRoot } from "./projectRoot";
 
 type EntryKind = "file" | "dir" | "symlink";
 
@@ -58,6 +63,60 @@ let listRef: {
 const listReady = signal(false);
 const error = signal("");
 
+/** The view options the port's backend can answer, as the reference's header menu keeps them. */
+export const showHidden = signal(false);
+export const showExcluded = signal(false);
+export const foldersFirst = signal(true);
+
+/** IDEA's titles for the options the port carries; the rest are left out (see the header's comment). */
+export const PROJECT_OPTION_LABELS = {
+  showHidden: "Show Hidden Files",
+  showExcluded: "Show Excluded Files",
+  foldersFirst: "Sort Folders First",
+} as const;
+
+/** Whether `entry` is drawn: the off switches hide, and options default as the reference's do. */
+export function entryVisible(entry: FileEntry): boolean {
+  if (entry.hidden && !showHidden()) return false;
+  if ((entry.ignored || entry.excluded) && !showExcluded()) return false;
+  return true;
+}
+
+/** The visible children of a folder whose listing is cached. */
+function shownChildren(path: string): FileEntry[] {
+  const entries = children()[path];
+  return entries ? entries.filter(entryVisible) : [];
+}
+
+/** The selected row as a tree path, or null when the selection is a file or gone. */
+function selectedDir(): string | null {
+  const current = selected();
+  if (!current) return null;
+  for (const row of visible()) {
+    if (row.entry.path === current && isDir(row.entry)) return current;
+  }
+  return null;
+}
+
+/** Select Opened File, as the reference's action does when its always-select switch is off. */
+async function selectOpenedFile() {
+  const doc = openDocument();
+  if (doc) await revealInTree(doc.path);
+}
+
+/** Expand Selected, reduced to what a folder listing can do: the selected folders open. */
+function expandSelected() {
+  const dir = selectedDir();
+  if (!dir) return;
+  expanded.update((e) => ({ ...e, [dir]: true }));
+  void load(dir);
+}
+
+/** Collapse All, as the reference's action does: every expansion goes at once. */
+function collapseAll() {
+  expanded.set({});
+}
+
 function isDir(entry: FileEntry): boolean {
   if (entry.kind === "dir") return true;
   return entry.kind === "symlink" && entry.targetKind === "dir";
@@ -65,9 +124,11 @@ function isDir(entry: FileEntry): boolean {
 
 function sortEntries(entries: FileEntry[]): FileEntry[] {
   return [...entries].sort((a, b) => {
-    const aDir = isDir(a);
-    const bDir = isDir(b);
-    if (aDir !== bDir) return aDir ? -1 : 1;
+    if (foldersFirst()) {
+      const aDir = isDir(a);
+      const bDir = isDir(b);
+      if (aDir !== bDir) return aDir ? -1 : 1;
+    }
     return a.name.localeCompare(b.name);
   });
 }
@@ -92,13 +153,13 @@ async function load(path: string) {
 /** The rows a user sees: the root's children, and each expanded directory's under it. */
 function visible(): Row[] {
   const root = projectRoot();
-  const rootChildren = root ? children()[root] : undefined;
-  if (!rootChildren) return [];
+  const rootChildren = root ? shownChildren(root) : [];
+  if (!rootChildren.length) return [];
   const rows: Row[] = [];
   const walk = (entries: FileEntry[], depth: number) => {
     for (const entry of entries) {
       rows.push({ entry, depth });
-      if (isDir(entry) && expanded()[entry.path]) walk(children()[entry.path] ?? [], depth + 1);
+      if (isDir(entry) && expanded()[entry.path]) walk(shownChildren(entry.path), depth + 1);
     }
   };
   walk(rootChildren, 0);
@@ -448,6 +509,68 @@ function RowView(props: { row: () => Row; isSelected: () => boolean }) {
   );
 }
 
+type OptionPick = "showHidden" | "showExcluded" | "foldersFirst";
+
+/**
+ * The Project header, as the reference's own reads: Select Opened File,
+ * Expand Selected, Collapse All and an Options menu, in that order. Left out,
+ * with the reason: the pane switcher and the sort / behavior options run off
+ * view modes and settings this shell has no backend wire for, so the Options
+ * menu carries only the three a folder listing answers (Show Hidden Files,
+ * Show Excluded Files, Sort Folders First) and no pane switcher is drawn.
+ */
+function ProjectHeader() {
+  const optionsMenu = (at: { x: number; y: number }) =>
+    void showContextMenu<OptionPick>({
+      x: at.x,
+      y: at.y,
+      items: [
+        { value: "showHidden", label: PROJECT_OPTION_LABELS.showHidden, checked: showHidden() },
+        { value: "showExcluded", label: PROJECT_OPTION_LABELS.showExcluded, checked: showExcluded() },
+        { value: "foldersFirst", label: PROJECT_OPTION_LABELS.foldersFirst, checked: foldersFirst() },
+      ],
+    }).then((picked) => {
+      if (picked === "showHidden") showHidden.set(!showHidden());
+      else if (picked === "showExcluded") showExcluded.set(!showExcluded());
+      else if (picked === "foldersFirst") {
+        foldersFirst.set(!foldersFirst());
+        children.update((c) => {
+          const next: Record<string, FileEntry[] | null> = {};
+          for (const [path, entries] of Object.entries(c)) next[path] = entries ? sortEntries(entries) : null;
+          return next;
+        });
+      }
+    });
+  return (
+    <>
+      <HeaderIconButton title="Select Opened File" icon={locateIcon} onPress={() => void selectOpenedFile()} />
+      <HeaderIconButton title="Expand Selected" icon={expandAllIcon} onPress={() => expandSelected()} />
+      <HeaderIconButton title="Collapse All" icon={collapseAllIcon} onPress={() => collapseAll()} />
+      <HeaderIconButton title="Options" icon={moreHorizontal} onPress={optionsMenu} />
+    </>
+  );
+}
+
+/** The header's own button: the base `Button` drops the press position, so this is the kebab button's shape. */
+function HeaderIconButton(props: { title: string; icon: ImageAsset; onPress: (at: { x: number; y: number }) => void }) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.title}
+      onPress={(e: { pagePosition: { x: number; y: number } }) => props.onPress(e.pagePosition)}
+      tooltip={
+        <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+          <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
+        </Tooltip>
+      }
+      class="items-center justify-center rounded-md hover:bg-bg-hover"
+      style={{ width: metrics.toolwindowHeader - 8, height: metrics.toolwindowHeader - 8 }}
+    >
+      <Image src={props.icon} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+    </View>
+  );
+}
+
 function ProjectTree() {
   const root = () => projectRoot();
   const rows = () => visible();
@@ -497,6 +620,7 @@ function ProjectTree() {
 export const panel: Panel = {
   id: "project",
   render: () => <ProjectTree />,
+  header: () => <ProjectHeader />,
 };
 
 // The root's children load as soon as the root is known, and a new project starts

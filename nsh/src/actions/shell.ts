@@ -10,7 +10,6 @@
  *   platform exposes no file or folder picker, so "New File…" and "Open…"
  *   have no honest form here (`file.openRecentProject` is registered above,
  *   because the menu passes the path as `arg`).
- * - file.newUntitled: the reference gates its body on the desktop build.
  * - file.renameProject: `project_rename` renames the open project, but this
  *   shell has no project-name UI to offer before that.
  * - file.projectStructure / newProjectsSettings / togglePowerSave /
@@ -63,6 +62,7 @@ import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
 import { openDocument, openFile } from "../editor/EditorArea";
+import { appendAndFocus, type DocumentInfo } from "../editor/tabs";
 import { openRecentProject } from "../platform/session";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
@@ -156,6 +156,16 @@ const actions: Action[] = [
       const path = `${dir}/scratch-${Date.now()}.${ext.replace(/[^a-z0-9]/gi, "") || "txt"}`;
       await call(invoke("fs_create_file", { path }));
       await openFile(path);
+    },
+  },
+  {
+    id: "file.newUntitled",
+    title: "New Untitled File",
+    run: async () => {
+      // The reference turns a project-less window into LightEdit first; this
+      // port has no LightEdit, so the backend's own refusal is shown instead.
+      const doc = await call(invoke<DocumentInfo>("doc_open_untitled", { name: null }));
+      appendAndFocus(doc);
     },
   },
   {

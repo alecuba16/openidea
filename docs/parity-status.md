@@ -798,3 +798,34 @@ marks the order of what remains.
    operations.
 4. **Overlay + settings surfaces**: the 6 missing primitives, then the 28 pages.
 5. Icons (682 names), the status bar, and the five missing windows. Mechanical, large.
+
+## Wave 14 re-measure (be4076c2fa)
+
+Read-only audits re-ran the editor and status bar axes on this head. The two rows they
+replace above are stale in both directions: the editor is further along than the "61
+surfaces" line says, and the status bar is thinner than "the status bar" as a pending item
+suggests.
+
+| Axis             | Measured on this head                                 | Method                                                    |
+| ---------------- | ----------------------------------------------------- | --------------------------------------------------------- |
+| Editor surfaces  | 16 full, 6 partial, 29 absent of the 51 itemized rows | `docs/audits/editor-surfaces.md` note, prop wiring grep   |
+| Status bar items | 24 registered by the reference, 7 drawn by the port   | `nsh/src/workbench/statusBar.ts`, reference registrations |
+
+Editor rows that landed after the table was written: tabs, find and replace, completion,
+inline completion, signature help, hover, quick documentation and definition peek,
+diagnostic squiggles, code lens, inlay hints, Go to Line, font zoom, the editor status items
+and the diff tab. Still absent: splits, every gutter marker, the overview ruler,
+breadcrumbs, sticky scroll, the editor text context menu, column selection, occurrence
+highlight, rainbow brackets, whitespace rendering, fold preview, rendered docs, the merge
+editor, notebook cells, overwrite mode and drops.
+
+The native editor's gutter mark strip, overview ruler and `onLineNumberPress` exist in the
+API and no caller uses them; `nsh/src/actions/editor.ts` names them now.
+
+Status bar: the reference hides items with nothing to say, which is why a live probe at
+1440x900 showed four boxes from 24 registrations. Portable and absent in the port:
+`code-insight.servers` (language servers, `lsp_servers`), `editor.breadcrumbs`
+(`doc_outline`), `workbench.tasks` (`IdeEvent::Task`, `cancel_task`) and
+`editor-lsp.usagesStatus`. Not portable without a feature the port lacks: `vim.mode`,
+`unity.pipeline`, `macros.recording`, `mcp.background`, `remote.*`, `app.lightEdit`,
+`plugin.<key>`.
