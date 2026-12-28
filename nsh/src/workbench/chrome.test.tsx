@@ -317,6 +317,75 @@ test("the project widget opens its menu", async () => {
   expect(a.shows("text:About")).toBe(true);
 });
 
+// Reference: the gear's Customize Main Toolbar submenu lists the widgets as
+// checkable items, then Customize Toolbar… and Restore Default Toolbar
+// (measured on the reference's gear menu).
+test("the gear's Customize Main Toolbar submenu lists the widgets, then the dialog and the reset", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Customize Main Toolbar");
+  await a.wait(300);
+  for (const label of [
+    "Project Widget",
+    "VCS Widget",
+    "Build Project",
+    "Run Widget",
+    "New Agent Task",
+    "Search Everywhere",
+    "Customize Toolbar…",
+    "Restore Default Toolbar",
+  ]) {
+    expect(a.shows(`text:${label}`)).toBe(true);
+  }
+});
+
+// Reference: the dialog shows one group per side, its entries named by the
+// widget titles, with the actions row above them.
+test("Customize Toolbar… opens the dialog over the three groups", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Customize Main Toolbar");
+  await a.wait(300);
+  await a.press("text:Customize Toolbar…");
+  await a.waitFor("label:Customize Main Toolbar");
+  for (const label of ["Left", "Center", "Right", "Left group", "Right group"]) {
+    expect(a.shows(`label:${label}`) || a.shows(`text:${label}`)).toBe(true);
+  }
+  for (const label of ["Add…", "Move Up", "Move Down", "Remove", "Restore Defaults", "Add Separator", "OK", "Cancel"]) {
+    expect(a.layout(`label:${label}`)).not.toBeNull();
+  }
+});
+
+// Measured on the reference after unticking VCS Widget: the bar loses the branch
+// and Search Everywhere, keeps build, run and New Task, and the customize list
+// moves the unticked widget to the end with the rest ticked.
+test("a saved layout redraws the bar and its customize list, without a remount", async () => {
+  const a = await open("../../titlebarLayoutHarness.tsx", { width: WIDTH, height: HEIGHT });
+  await a.waitFor("id:layout-harness-ready");
+  // The default toolbar first, then the saved layout under the same mount.
+  expect(a.layout("label:Version Control")).not.toBeNull();
+  expect(a.layout("label:Search Everywhere")).not.toBeNull();
+  await a.press("label:Hide VCS widget");
+  await a.wait(300);
+  expect(a.layout("label:Version Control")).toBeNull();
+  expect(a.layout("label:Search Everywhere")).toBeNull();
+  expect(a.layout("label:fixture")).not.toBeNull();
+  expect(a.layout("label:New Task")).not.toBeNull();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Customize Main Toolbar");
+  await a.wait(300);
+  expect(a.shows("text:VCS Widget")).toBe(true);
+  // Search Everywhere was an action entry: it left the bar without being hidden,
+  // so the list does not name it (measured on the reference).
+  expect(a.shows("text:Search Everywhere")).toBe(false);
+  for (const label of ["Project Widget", "Build Project", "Run Widget", "New Agent Task"]) {
+    expect(a.shows(`text:${label}`)).toBe(true);
+  }
+});
+
 /** The window titles, as the port's registry spells them. */
 function titleOf(id: string): string {
   const titles: Record<string, string> = {

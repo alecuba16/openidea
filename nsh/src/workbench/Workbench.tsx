@@ -16,8 +16,24 @@ import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
 import { popupMenu } from "./MenuBar";
+import {
+  BUILD_WIDGET,
+  customizeItems,
+  isSeparatorEntry,
+  NEW_TASK_WIDGET,
+  PROJECT_WIDGET,
+  resolveToolbar,
+  RUN_WIDGET,
+  saveToolbar,
+  SEARCH_ENTRY,
+  toggleEntry,
+  toolbarLayout,
+  VCS_WIDGET,
+  type CustomizeItem,
+} from "./mainToolbar";
+import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
 import { projectColorIndex, projectInitials } from "./projectBadge";
-import { RunWidget } from "./runWidget";
+import { RunWidget, BuildWidget } from "./runWidget";
 import {
   byId,
   hasStripeButton,
@@ -399,6 +415,12 @@ function NewTaskWidget() {
  * (`TitleBar.tsx:202`) over the ids this shell registers.
  */
 function SettingsMenu() {
+  // The reference's Customize Main Toolbar submenu: its widgets as checkable
+  // items, then the dialog and the reset, in that order.
+  const customize = () => {
+    const saved = toolbarLayout();
+    return customizeItems(resolveToolbar(saved), saved?.hidden ?? []);
+  };
   return (
     <TitleMenu
       trigger={
@@ -437,13 +459,94 @@ function SettingsMenu() {
         </Submenu>
         <TitleMenuItem label="Distraction Free Mode" onSelect={() => void runAction("editor.toggleZen")} />
         <MenuSeparator class="my-1 h-px bg-border" />
+        <Submenu
+          trigger={
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+              indicator={<View style={{ width: 12, height: 12 }} />}
+            >
+              <Text class="text-[12px] text-fg">Customize Main Toolbar</Text>
+            </MenuItem>
+          }
+        >
+          <>
+            <Each of={customize()} key={(item: CustomizeItem) => item.id}>
+              {(item: () => CustomizeItem) => (
+                <TitleMenuItem
+                  label={item().label}
+                  checked={item().checked}
+                  onSelect={() => void toggleEntry(item().id)}
+                />
+              )}
+            </Each>
+            <MenuSeparator class="my-1 h-px bg-border" />
+            <TitleMenuItem label="Customize Toolbar…" onSelect={() => openMainToolbarDialog()} />
+            <TitleMenuItem label="Restore Default Toolbar" onSelect={() => void saveToolbar(null)} />
+          </>
+        </Submenu>
+        <MenuSeparator class="my-1 h-px bg-border" />
         <TitleMenuItem label="About" onSelect={() => void runAction("app.about")} />
       </>
     </TitleMenu>
   );
 }
 
+/** The reference's Search Everywhere button: 30x30 in the right group, last before the gear. */
+function SearchWidget() {
+  return (
+    <Button
+      accessibilityLabel="Search Everywhere"
+      onPress={() => void runAction("navigate.searchEverywhere")}
+      class="items-center justify-center rounded-md hover:bg-bg-hover"
+      style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
+      tooltip={
+        <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+          <Text class="text-[11px] text-fg-secondary">Search Everywhere (⇧⇧)</Text>
+        </Tooltip>
+      }
+    >
+      <Image src={iconFor("search")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+    </Button>
+  );
+}
+
+/** The VCS branch widget, opening the reference's `vcs.branches`. */
+function VcsWidget(props: { branch: string }) {
+  return (
+    <Button
+      accessibilityLabel="Version Control"
+      onPress={() => void runAction("vcs.branches")}
+      class="px-2 py-0.5 rounded-md hover:bg-bg-hover"
+    >
+      <View class="flex-row items-center gap-1">
+        <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
+        <Text class="text-[13px] text-fg-strong">{props.branch || "Version Control"}</Text>
+      </View>
+    </Button>
+  );
+}
+
+/**
+ * One main toolbar entry, by id: a widget of this shell, or a separator. An id
+ * another shell saved draws nothing, as the reference's `ToolbarEntry` does.
+ */
+function ToolbarEntry(props: { id: string; project: string; branch: string }) {
+  if (isSeparatorEntry(props.id)) {
+    return <View style={{ width: 1, height: 16, backgroundColor: token("border-strong") }} />;
+  }
+  if (props.id === PROJECT_WIDGET) return <ProjectWidget project={props.project} />;
+  if (props.id === VCS_WIDGET) return <VcsWidget branch={props.branch} />;
+  if (props.id === BUILD_WIDGET) return <BuildWidget />;
+  if (props.id === RUN_WIDGET) return <RunWidget />;
+  if (props.id === NEW_TASK_WIDGET) return <NewTaskWidget />;
+  if (props.id === SEARCH_ENTRY) return <SearchWidget />;
+  return null;
+}
+
 function TitleBar(props: { project: string; branch: string }) {
+  // The saved layout, resolved against the widgets this shell draws. An
+  // accessor, so a change to `appearance.mainToolbar` redraws the bar.
+  const shown = () => resolveToolbar(toolbarLayout());
   return (
     <View
       testID="titlebar"
@@ -475,39 +578,15 @@ function TitleBar(props: { project: string; branch: string }) {
           <Image src={iconFor("main-menu")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
         </View>
       </If>
-      <ProjectWidget project={props.project} />
-      {/*
-       * The VCS branch widget opens the reference's `vcs.branches`. Its
-       * per-widget customization stays out: that id is not registered here.
-       */}
-      <Button
-        accessibilityLabel="Version Control"
-        onPress={() => void runAction("vcs.branches")}
-        class="px-2 py-0.5 rounded-md hover:bg-bg-hover"
-      >
-        <View class="flex-row items-center gap-1">
-          <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-          <Text class="text-[13px] text-fg-strong">{props.branch || "Version Control"}</Text>
-        </View>
-      </Button>
+      <Each of={shown().left} key={(id: string) => id}>
+        {(id: () => string) => <ToolbarEntry id={id()} project={props.project} branch={props.branch} />}
+      </Each>
       <View class="flex-1" />
-      {/* The reference's right group in its own order: the run widget, New
-          Task, Search Everywhere, then the gear last. */}
-      <RunWidget />
-      <NewTaskWidget />
-      <Button
-        accessibilityLabel="Search Everywhere"
-        onPress={() => void runAction("navigate.searchEverywhere")}
-        class="items-center justify-center rounded-md hover:bg-bg-hover"
-        style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
-        tooltip={
-          <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
-            <Text class="text-[11px] text-fg-secondary">Search Everywhere (⇧⇧)</Text>
-          </Tooltip>
-        }
-      >
-        <Image src={iconFor("search")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
-      </Button>
+      {/* The reference's right group in its own order: build, run, New Task,
+          Search Everywhere, then the gear last. */}
+      <Each of={shown().right} key={(id: string) => id}>
+        {(id: () => string) => <ToolbarEntry id={id()} project={props.project} branch={props.branch} />}
+      </Each>
       <SettingsMenu />
     </View>
   );

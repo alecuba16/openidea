@@ -12,6 +12,7 @@ import { registerEditorActions2 } from "./src/actions/editor";
 import { registerEditorTabActions } from "./src/actions/editorTabs";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
+import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
 import { Workbench } from "./src/workbench/Workbench";
 import { openDocuments } from "./src/editor/tabs";
 import "./src/panels";
@@ -44,6 +45,7 @@ function Harness() {
       <Workbench project="fixture" branch="main" info="connected" />
       <NotificationStack />
       <ContextMenuHost />
+      <MainToolbarDialog />
       <Text testID="harness-ready">ready</Text>
     </View>
   );

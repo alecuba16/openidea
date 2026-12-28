@@ -53,6 +53,7 @@ import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { pickOne } from "../ui/pickOne";
 import { openSettings } from "../ui/settingsDialog";
+import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
@@ -187,6 +188,11 @@ const actions: Action[] = [
     id: "view.toggleTheme",
     title: "Toggle Theme",
     run: () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+  },
+  {
+    id: "toolbar.customize",
+    title: "Customize Main Toolbar…",
+    run: () => openMainToolbarDialog(),
   },
   {
     id: "view.quickSwitchScheme",

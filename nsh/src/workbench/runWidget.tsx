@@ -100,6 +100,22 @@ const MORE_ACTIONS: Array<{ value: string; label?: string; separator?: boolean }
   { value: "run.reloadConfigs", label: "Reload Run Configurations" },
 ];
 
+/** The reference's hammer: its own title bar entry (`build.project`), not part of the run group. */
+export function BuildWidget() {
+  // Measured on the reference: the hammer is absent on tinyproj (no build
+  // system, no configuration) and present on rust-app as `Build 'cargo run
+  // inventory'` (`BuildTitleItem.tsx:21`), so it follows the configuration.
+  const hint = () => {
+    const name = selectedConfig()?.name;
+    return name ? `Build '${name}'` : "Build Project";
+  };
+  return (
+    <If when={!currentFileMode()}>
+      <ToolButton label={hint()} icon="build" onPress={() => void runAction("build.buildProject")} />
+    </If>
+  );
+}
+
 /** The title bar's run group, right-aligned as the reference puts it. */
 export function RunWidget() {
   // The reference's Current File state runs the file's own context through
@@ -131,18 +147,8 @@ export function RunWidget() {
     if (name) return `${word} '${name}'`;
     return currentFileMode() ? `${word} Current File` : word;
   };
-  // Measured on the reference: the hammer is absent on tinyproj (no build
-  // system, no configuration) and present on rust-app as `Build 'cargo run
-  // inventory'` (`BuildTitleItem.tsx:21`), so it follows the configuration.
-  const buildHint = () => {
-    const name = selectedConfig()?.name;
-    return name ? `Build '${name}'` : "Build Project";
-  };
   return (
     <View class="flex-row items-center" style={{ gap: metrics.stripeGap }}>
-      <If when={!currentFileMode()}>
-        <ToolButton label={buildHint()} icon="build" onPress={() => void runAction("build.buildProject")} />
-      </If>
       {/* The reference's combo: 30 tall, at most 260 wide, the name then a 16px
           chevron; pressing it opens the picker (`run.chooseConfig`). */}
       <View

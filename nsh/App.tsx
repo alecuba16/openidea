@@ -13,6 +13,7 @@ import { NotificationStack } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
 import { RunConfigDialog } from "./src/ui/runConfigDialog";
+import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
@@ -31,6 +32,7 @@ import { installMenu } from "./src/workbench/MenuBar";
 import { installToolWindowAvailability } from "./src/workbench/availability";
 import { installThemeSync } from "./src/workbench/theme";
 import { installRunCount } from "./src/workbench/runWidget";
+import { installToolbarSync } from "./src/workbench/mainToolbar";
 import { installAgentProviders } from "./src/panels/agents";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
@@ -110,6 +112,7 @@ async function boot() {
     installThemeSync();
     installRunCount();
     installAgentProviders();
+    installToolbarSync();
     onEvent("vcsChanged", () => void refreshBranch());
     // Bounded: a command the backend never answers (macOS holds the project read
     // behind its Documents prompt) must not keep the window on its welcome screen.
@@ -153,6 +156,7 @@ function App() {
       <PickDialog />
       <SettingsDialog />
       <RunConfigDialog />
+      <MainToolbarDialog />
       <ContextMenuHost />
     </View>
   );
