@@ -220,15 +220,49 @@ async function resetLeaf(path: string) {
   notify({ kind: "info", text: `${label(path)} reset to default` });
 }
 
+/**
+ * The dotted key a leaf is written under. A scalar top-level group's leaf is
+ * already the whole key (`keymap`), so it is not prefixed twice; the backend
+ * rejects `keymap.keymap` as an unknown setting.
+ */
+export function leafWritePath(group: string, leaf: { path: string }): string {
+  return !group || leaf.path === group ? leaf.path : `${group}.${leaf.path}`;
+}
+
+/**
+ * Settings this shell stores but does not apply. The keymap preset is fixed at
+ * the reference's macOS bindings (`src/platform/keymap.ts`), so a written
+ * value changes nothing here.
+ */
+export function notAppliedNote(group: string, leaf: { path: string }): string | null {
+  if (group === "keymap" && leaf.path === "keymap") return "Stored only: this shell binds the macOS preset";
+  return null;
+}
+
+/**
+ * What a page with no editable row says. A search that matched nothing is not
+ * the same thing as a page that has no settings here, and the reference's
+ * Plugins page reads `No local plugin packages.` because the backend's
+ * `plugin_list` answers an empty list.
+ */
+export function emptyPageText(page: string, searching: boolean): string {
+  if (searching) return "No setting matches the search";
+  return page === "plugins" ? "No local plugin packages" : "No settings on this page";
+}
+
 /** The control for one leaf's value, chosen by its type. */
 function Field(props: { leaf: SettingField; prefix: string }) {
-  const path = () => (props.prefix ? `${props.prefix}.${props.leaf.path}` : props.leaf.path);
+  const path = () => leafWritePath(props.prefix, props.leaf);
   const kind = () => props.leaf.kind;
+  const note = () => notAppliedNote(props.prefix, props.leaf);
   return (
     <View class="flex-row items-center gap-2 py-1">
       <View class="flex-1">
         <Text class="text-[12px] text-fg">{label(props.leaf.path)}</Text>
         <Text class="text-[10px] text-fg-secondary">{path()}</Text>
+        <If when={!!note()}>
+          <Text class="text-[10px] text-fg-secondary">{note()}</Text>
+        </If>
       </View>
       <If when={kind() === "boolean"}>
         <Checkbox
@@ -323,7 +357,9 @@ function SettingsBody(props: { width?: number; height?: number }) {
               )}
             </Each>
             <If when={current().sections.length === 0}>
-              <Text class="py-2 text-[11px] text-fg-secondary">No setting matches the search</Text>
+              <Text class="py-2 text-[11px] text-fg-secondary">
+                {emptyPageText(current().name, filter().trim().length > 0)}
+              </Text>
             </If>
           </View>
         </Scroll>

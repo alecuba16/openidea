@@ -14,6 +14,7 @@ import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
 import { RunConfigDialog } from "./src/ui/runConfigDialog";
 import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
+import { PairMobileDialog } from "./src/ui/pairMobileDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
@@ -157,6 +158,7 @@ function App() {
       <SettingsDialog />
       <RunConfigDialog />
       <MainToolbarDialog />
+      <PairMobileDialog />
       <ContextMenuHost />
     </View>
   );

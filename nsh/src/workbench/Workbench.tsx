@@ -440,6 +440,8 @@ function SettingsMenu() {
     >
       <>
         <TitleMenuItem label="Settings…" onSelect={() => void runAction("file.settings")} />
+        <TitleMenuItem label="Plugins…" onSelect={() => void runAction("plugins.settings")} />
+        <TitleMenuItem label="Pair Mobile Device…" onSelect={() => void runAction("mobile.pair")} />
         <TitleMenuItem label="Notifications" onSelect={() => void runAction("view.notifications")} />
         <MenuSeparator class="my-1 h-px bg-border" />
         <Submenu
@@ -455,7 +457,23 @@ function SettingsMenu() {
           <>
             <TitleMenuItem label="Toggle Theme" onSelect={() => void runAction("view.toggleTheme")} />
             <TitleMenuItem label="Quick Switch Scheme…" onSelect={() => void runAction("view.quickSwitchScheme")} />
+            <MenuSeparator class="my-1 h-px bg-border" />
+            <TitleMenuItem label="Appearance…" onSelect={() => void runAction("settings.appearance")} />
           </>
+        </Submenu>
+        {/* The reference lists its 13 presets here; this shell binds one, so only
+            the entry that opens the page is drawn, as with the Theme submenu. */}
+        <Submenu
+          trigger={
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+              indicator={<View style={{ width: 12, height: 12 }} />}
+            >
+              <Text class="text-[12px] text-fg">Keymap</Text>
+            </MenuItem>
+          }
+        >
+          <TitleMenuItem label="Configure Keymap…" onSelect={() => void runAction("settings.keymap")} />
         </Submenu>
         <TitleMenuItem label="Distraction Free Mode" onSelect={() => void runAction("editor.toggleZen")} />
         <MenuSeparator class="my-1 h-px bg-border" />

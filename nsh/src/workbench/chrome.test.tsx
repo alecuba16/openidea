@@ -307,6 +307,61 @@ test("the gear menu opens with its entries, and its Theme submenu with its own",
   expect(a.shows("text:Toggle Theme")).toBe(false);
 });
 
+// Reference gear order, measured on the web build: Settings…, Plugins…, Pair
+// Mobile Device…, then the Theme / Keymap / View Mode submenus. View Mode has no
+// surface here; Check for Updates is not drawn because `BuildInfo.updates` is
+// false on this backend.
+test("the gear lists Plugins… and Pair Mobile Device… in the reference's order", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  for (const label of ["Plugins…", "Pair Mobile Device…", "Keymap"]) {
+    expect(a.shows(`text:${label}`)).toBe(true);
+  }
+  const settings = a.layout("text:Settings…")!;
+  const plugins = a.layout("text:Plugins…")!;
+  const mobile = a.layout("text:Pair Mobile Device…")!;
+  const theme = a.layout("text:Theme")!;
+  expect(settings.y).toBeLessThan(plugins.y);
+  expect(plugins.y).toBeLessThan(mobile.y);
+  expect(mobile.y).toBeLessThan(theme.y);
+});
+
+// The reference's Keymap submenu lists its 13 presets then Configure Keymap…; this
+// shell binds one preset, so only the page entry is drawn.
+test("the Keymap submenu offers Configure Keymap…", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Keymap");
+  await a.wait(300);
+  expect(a.shows("text:Configure Keymap…")).toBe(true);
+});
+
+// The reference's Theme submenu ends with Appearance…, which opens that page.
+test("the Theme submenu ends with Appearance…", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Theme");
+  await a.wait(300);
+  expect(a.shows("text:Appearance…")).toBe(true);
+});
+
+// Over the web backend both mobile commands refuse, and the reference's dialog
+// shows that refusal (measured: `command mobile_pair is not available`).
+test("Pair Mobile Device… opens its dialog and shows what the backend cannot do", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  await a.press("text:Pair Mobile Device…");
+  await a.waitFor("label:Pair Mobile Device with This Computer");
+  expect(a.shows("text:Paired Devices")).toBe(true);
+  for (const label of ["Try Again", "Close"]) {
+    expect(a.layout(`label:${label}`)).not.toBeNull();
+  }
+});
+
 // Reference: the project widget opens its own menu (`TitleBar.tsx:88`), which has
 // Close Project and About here because this shell has no folder picker.
 test("the project widget opens its menu", async () => {

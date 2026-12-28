@@ -28,10 +28,13 @@
  * - window.*: native window management is Tauri-only; the web backend's
  *   equivalents are no-ops.
  * - app.installCli / uninstallCli / checkForUpdates: the web backend has no
- *   updater and no CLI install path.
+ *   updater and no CLI install path. The reference registers `checkForUpdates`
+ *   only when `BuildInfo.updates` is true, and this build answers `false`; its
+ *   `app_check_update` would refuse with `Software updates are managed
+ *   externally in web server mode`. The web gear menu does not draw it either.
  * - help.keymapReference: no popup surface.
- * - toolbar.customize / runAnything.show / vim.toggle / templates.*: no
- *   customize UI, no palette, no vim, no template store.
+ * - runAnything.show / vim.toggle / templates.*: no palette, no vim, no template
+ *   store. `toolbar.customize` is registered above.
  * - remote.connect / disconnect / reopenInContainer / stopBackend and
  *   ssh.startSession / browseHost: desktop-only, a web window has no
  *   connection to drop.
@@ -54,6 +57,7 @@ import { notify } from "../platform/notifications";
 import { pickOne } from "../ui/pickOne";
 import { openSettings } from "../ui/settingsDialog";
 import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
+import { openPairMobileDialog } from "../ui/pairMobileDialog";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
@@ -674,6 +678,30 @@ const actions: Action[] = [
     // ⌘,. The dialog reads the settings tree and writes leaves back by dotted
     // key; the reference's hand-written pages are what it replaces.
     run: () => openSettings(),
+  },
+  {
+    id: "plugins.settings",
+    title: "Plugins…",
+    // The tree's `plugins` group is empty here: the web backend's `plugin_list`
+    // answers `{plugins: [], activeTheme: null, ui: []}`, as the reference's own
+    // Plugins page reports over the same backend.
+    run: () => openSettings("plugins"),
+  },
+  {
+    id: "mobile.pair",
+    title: "Pair Mobile Device…",
+    run: () => openPairMobileDialog(),
+  },
+  {
+    id: "settings.keymap",
+    title: "Keymap…",
+    // On the `keymap` page, whose value this shell stores and does not apply.
+    run: () => openSettings("keymap"),
+  },
+  {
+    id: "settings.appearance",
+    title: "Appearance…",
+    run: () => openSettings("appearance"),
   },
   {
     id: "vcs.log.cherryPick",

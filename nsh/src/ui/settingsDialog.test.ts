@@ -1,5 +1,13 @@
 import { expect, test } from "nsh/test";
-import { at, describeField, flatLeaves, sectionsOf } from "./settingsDialog";
+import {
+  at,
+  describeField,
+  emptyPageText,
+  flatLeaves,
+  leafWritePath,
+  notAppliedNote,
+  sectionsOf,
+} from "./settingsDialog";
 
 // The dialog generates its controls from the settings tree, so the mapping from
 // a value to the control that edits it is the part worth pinning: a boolean
@@ -59,4 +67,36 @@ test("a nested object with nothing editable shows its opaque value under its own
   expect(sections).toHaveLength(1);
   expect(sections[0].name).toBe("onlyObjects");
   expect(sections[0].opaque).toEqual(["a (nested)"]);
+});
+
+// `keymap`, `scopes`, `jsonSchemas`, `quickLists`, `runTargets`, `toolchains` and
+// `externalTools` are scalar or array top-level groups. Their leaf path is the key
+// itself, so prefixing it with the group name sent `keymap.keymap`, which the
+// backend answers `unknown setting "keymap.keymap"`.
+test("a scalar top-level group is written under its own name, not twice", () => {
+  const group = { name: "keymap", sections: sectionsOf({ keymap: "intellij-macos" }), opaque: [] };
+  expect(group.sections[0].leaves.map((leaf) => leafWritePath("keymap", leaf))).toEqual(["keymap"]);
+  // A group that is an object still prefixes its leaves with the group's name.
+  const appearance = sectionsOf({ theme: "dark" });
+  expect(appearance[0].leaves.map((leaf) => leafWritePath("appearance", leaf))).toEqual(["appearance.theme"]);
+  // A section's leaf already carries its section's name, so only the group is added.
+  const editor = sectionsOf({ commit: { nonModal: true } });
+  expect(editor.find((s) => s.name === "commit")!.leaves.map((leaf) => leafWritePath("vcs", leaf))).toEqual([
+    "vcs.commit.nonModal",
+  ]);
+});
+
+// The reference's Plugins page reads `No local plugin packages.` (measured on the
+// web build), which is what `plugin_list` answers here: an empty list.
+test("an empty page says what it has none of, and a search says it matched nothing", () => {
+  expect(emptyPageText("plugins", false)).toBe("No local plugin packages");
+  expect(emptyPageText("tools", false)).toBe("No settings on this page");
+  expect(emptyPageText("plugins", true)).toBe("No setting matches the search");
+});
+
+// The keymap preset is fixed at the reference's macOS bindings, so a written
+// value is stored and never applied.
+test("the keymap preset is marked as stored only", () => {
+  expect(notAppliedNote("keymap", { path: "keymap" })).toBe("Stored only: this shell binds the macOS preset");
+  expect(notAppliedNote("appearance", { path: "theme" })).toBeNull();
 });
