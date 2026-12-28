@@ -100,6 +100,7 @@ type AgentEntry =
 type AgentChange = { relPath: string; kind: string; added: number; removed: number };
 
 type Provider = { id: string; name: string; installed: boolean; config: ConfigOption[] };
+export type AgentProvider = Provider;
 
 /** What `agent_refresh_models` returns and `modelCatalog` events carry. */
 type ModelCatalog = { provider: string; config: ConfigOption[]; refreshing: boolean; error: string | null };
@@ -1109,3 +1110,29 @@ export const panel: Panel = {
   id: "agents",
   render: () => <AgentsPanel />,
 };
+
+/**
+ * The title bar's New Task entry reads and writes the same state the panel does:
+ * the providers the next session can start on, and which one it will use.
+ */
+export const agentChoices = {
+  providers,
+  selected: newProviderId,
+  /** Sets the provider the next session starts on, as the panel's own picker does. */
+  choose(id: string) {
+    newProviderId.set(id);
+    // Each provider offers its own models; a stale pick must not leak into it.
+    newModel.set(null);
+  },
+};
+
+/**
+ * Reads the providers once the socket is up, so the title bar's Choose Agent
+ * menu is populated before the Agents panel has ever been opened.
+ */
+export function installAgentProviders(): void {
+  effect(() => {
+    if (status() !== "connected") return;
+    void reloadProviders();
+  });
+}

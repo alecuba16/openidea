@@ -50,9 +50,17 @@ export function installRunCount(): void {
   });
 }
 
-/** The name the combo shows: the chosen configuration, or the reference's words. */
+/**
+ * The name the combo shows: the chosen configuration, else the reference's
+ * "Current File" (`RunWidget.tsx:113`), which runs the file's own context.
+ */
 export function configLabel(): string {
-  return selectedConfig()?.name ?? configs()[0]?.name ?? "Select Configuration";
+  return selectedConfig()?.name ?? configs()[0]?.name ?? "Current File";
+}
+
+/** Whether the widget is in the reference's Current File state: nothing selected. */
+export function currentFileMode(): boolean {
+  return !selectedConfig() && configs().length === 0;
 }
 
 /** One title bar tool button: the reference's 30x30, 6px radius, 20px glyph. */
@@ -94,8 +102,11 @@ const MORE_ACTIONS: Array<{ value: string; label?: string; separator?: boolean }
 
 /** The title bar's run group, right-aligned as the reference puts it. */
 export function RunWidget() {
+  // The reference's Current File state runs the file's own context through
+  // `run.runContext` / `run.debugContext` `RunWidget.tsx:182`; a configuration's
+  // Run and Debug go through `run.run` / `run.debug`.
   const runSelected = () => {
-    void runAction("run.run");
+    void runAction(currentFileMode() ? "run.runContext" : "run.run");
   };
   const stopSelected = () => {
     void stopRun().then((stopped) => {
@@ -115,13 +126,23 @@ export function RunWidget() {
       if (picked) void runAction(picked);
     });
   };
-  const hint = (verb: string) => {
+  const hint = (word: string) => {
     const name = selectedConfig()?.name;
-    return name ? `${verb} '${name}'` : verb;
+    if (name) return `${word} '${name}'`;
+    return currentFileMode() ? `${word} Current File` : word;
+  };
+  // Measured on the reference: the hammer is absent on tinyproj (no build
+  // system, no configuration) and present on rust-app as `Build 'cargo run
+  // inventory'` (`BuildTitleItem.tsx:21`), so it follows the configuration.
+  const buildHint = () => {
+    const name = selectedConfig()?.name;
+    return name ? `Build '${name}'` : "Build Project";
   };
   return (
     <View class="flex-row items-center" style={{ gap: metrics.stripeGap }}>
-      <ToolButton label="Build Project" icon="build" onPress={() => void runAction("build.buildProject")} />
+      <If when={!currentFileMode()}>
+        <ToolButton label={buildHint()} icon="build" onPress={() => void runAction("build.buildProject")} />
+      </If>
       {/* The reference's combo: 30 tall, at most 260 wide, the name then a 16px
           chevron; pressing it opens the picker (`run.chooseConfig`). */}
       <View
@@ -145,7 +166,7 @@ export function RunWidget() {
       <ToolButton
         label={hint("Debug")}
         icon="action.debug"
-        onPress={() => void runAction("run.debug")}
+        onPress={() => void runAction(currentFileMode() ? "run.debugContext" : "run.debug")}
         hint={hint("Debug")}
       />
       {/* The reference's Stop, shown only while something runs (`count > 0`). */}

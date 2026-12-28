@@ -201,22 +201,29 @@ test("only the web target draws the frameless Main Menu button", () => {
   expect(showsMainMenu("linux")).toBe(false);
 });
 
-test("the title bar draws the measured paddings, gap and ink", async () => {
+test("the project widget draws the reference's avatar, label and chevron", async () => {
   const a = await app();
-  // Measured on the reference: `padding: 2px 8px 0 10px`, `--toolbar-item-gap` 10,
-  // and the project label at 13px `--fg-strong` (the bar's own colour rule).
+  // Measured on the reference at 1440: the project button is 105.8 wide (30 tall),
+  // its avatar 20x20 at 10 from the button's left edge, the label 13px at 36 in
+  // (`--toolbar-dropdown-pad-start` 10 + avatar 20 + `--toolbar-dropdown-gap` 6).
   const bar = a.layout("id:titlebar")!;
-  const project = a.layout("text:fixture");
-  expect(project).not.toBeNull();
-  // The project label sits 10px in, the bar's own left padding.
-  expect(Math.round(project!.x - bar.x)).toBe(10);
+  const button = a.layout("label:fixture")!;
+  expect(button).not.toBeNull();
+  expect(Math.round(button.height)).toBe(30);
+  // The reference's own y: 6 in a 40 bar, its `padding-top` 2 above the 30 row.
+  expect(Math.round(button.y)).toBe(Math.round(bar.y + 6));
+  const label = a.layout("text:fixture")!;
+  expect(Math.round(label.x - button.x)).toBe(36);
+  // The avatar's initials, the reference's `projectInitials`.
+  expect(a.shows("text:F")).toBe(true);
 });
 
 test("the title bar gear is the reference's 30x30 button", async () => {
   const a = await app();
   // `--titlebar-tool-button: 30px` (`tokens.css:404`), and the port used to draw
-  // it as `metrics.titlebar - 12` = 28.
-  const gear = a.layout("label:Settings")!;
+  // it as `metrics.titlebar - 12` = 28. The reference names it IDE and Project
+  // Settings (`TitleBar.tsx:298`).
+  const gear = a.layout("label:IDE and Project Settings")!;
   expect(gear).not.toBeNull();
   expect(Math.round(gear.width)).toBe(30);
   expect(Math.round(gear.height)).toBe(30);
@@ -227,37 +234,87 @@ test("the run widget sits in the title bar's right group, before the gear", asyn
   // Measured on the reference: Build at x 1021.8, the combo at 1061.8 and the
   // gear last at 1402. Every button is the reference's 30x30
   // (`--titlebar-tool-button`).
-  const build = a.layout("label:Build Project");
   const combo = a.layout("label:Run/Debug Configurations");
-  const gear = a.layout("label:Settings");
-  expect(build).not.toBeNull();
+  const gear = a.layout("label:IDE and Project Settings");
   expect(combo).not.toBeNull();
   expect(gear).not.toBeNull();
-  expect(Math.round(build!.width)).toBe(30);
-  expect(Math.round(build!.height)).toBe(30);
-  // Build, the combo, the run buttons, then the gear: left to right.
-  expect(build!.x).toBeLessThan(combo!.x);
-  expect(combo!.x).toBeLessThan(gear!.x);
+  // The combo, the run buttons, then the gear: left to right.
+  const run = a.layout("label:Run Current File");
+  expect(run).not.toBeNull();
+  expect(combo!.x).toBeLessThan(run!.x);
+  expect(run!.x).toBeLessThan(gear!.x);
   // All of it on one row, the title bar's 40.
-  expect(Math.round(build!.y + build!.height / 2)).toBeLessThan(41);
+  expect(Math.round(run!.y + run!.height / 2)).toBeLessThan(41);
 });
 
-test("the run combo shows the configuration's name, as the reference's does", async () => {
+// Measured on the reference: tinyproj (no build system, no configuration) draws no
+// hammer and reads "Current File"; rust-app draws `Build 'cargo run inventory'`.
+test("the run combo and the hammer follow the reference's Current File state", async () => {
   const a = await app();
   // The harness answers no `run_configs`, so the reference's own words show.
-  expect(a.shows("text:Select Configuration")).toBe(true);
+  expect(a.shows("text:Current File")).toBe(true);
+  expect(a.shows("text:Select Configuration")).toBe(false);
+  expect(a.layout("label:Build Project")).toBeNull();
+  expect(a.layout("label:Run Current File")).not.toBeNull();
 });
 
 // The reference appends the Search Everywhere entry last to the right group (`defaultToolbar`, mainToolbar.ts:60).
 test("the title bar ends its right group with Search Everywhere, before the gear", async () => {
   const a = await app();
   const search = a.layout("label:Search Everywhere")!;
-  const gear = a.layout("label:Settings")!;
+  const gear = a.layout("label:IDE and Project Settings")!;
   expect(search).not.toBeNull();
   expect(Math.round(search.width)).toBe(30);
   expect(Math.round(search.height)).toBe(30);
   expect(search.x).toBeLessThan(gear.x);
   expect(Math.round(search.y + search.height / 2)).toBeLessThan(41);
+});
+
+// Reference: the New Task button (30 tall, 6px radius, 10/6 padding, 6 gap) and
+// its 24x30 "Choose Agent" chevron, before Search Everywhere (`NewTaskTitleItem`).
+test("the New Task entry is the reference's button plus its Choose Agent chevron", async () => {
+  const a = await app();
+  const task = a.layout("label:New Task")!;
+  const chevron = a.layout("label:Choose Agent")!;
+  const search = a.layout("label:Search Everywhere")!;
+  expect(task).not.toBeNull();
+  expect(chevron).not.toBeNull();
+  expect(Math.round(task.height)).toBe(30);
+  expect(Math.round(chevron.width)).toBe(24);
+  expect(Math.round(chevron.height)).toBe(30);
+  expect(task.x).toBeLessThan(chevron.x);
+  expect(chevron.x).toBeLessThan(search.x);
+});
+
+// Reference: the gear opens a menu whose Theme entry has its own submenu (measured
+// on the reference's gear menu: Theme / Keymap / View Mode / Customize Toolbar).
+test("the gear menu opens with its entries, and its Theme submenu with its own", async () => {
+  const a = await app();
+  await a.press("label:IDE and Project Settings");
+  await a.wait(300);
+  for (const label of ["Settings…", "Notifications", "Theme", "Distraction Free Mode", "About"]) {
+    expect(a.shows(`text:${label}`)).toBe(true);
+  }
+  await a.press("text:Theme");
+  await a.wait(300);
+  for (const label of ["Toggle Theme", "Quick Switch Scheme…"]) {
+    expect(a.shows(`text:${label}`)).toBe(true);
+  }
+  // Choosing one runs its action and closes the menu.
+  await a.press("text:Toggle Theme");
+  await a.wait(400);
+  expect(a.layout("label:IDE and Project Settings")).not.toBeNull();
+  expect(a.shows("text:Toggle Theme")).toBe(false);
+});
+
+// Reference: the project widget opens its own menu (`TitleBar.tsx:88`), which has
+// Close Project and About here because this shell has no folder picker.
+test("the project widget opens its menu", async () => {
+  const a = await app();
+  await a.press("label:fixture");
+  await a.wait(300);
+  expect(a.shows("text:Close Project")).toBe(true);
+  expect(a.shows("text:About")).toBe(true);
 });
 
 /** The window titles, as the port's registry spells them. */

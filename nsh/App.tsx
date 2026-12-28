@@ -31,6 +31,7 @@ import { installMenu } from "./src/workbench/MenuBar";
 import { installToolWindowAvailability } from "./src/workbench/availability";
 import { installThemeSync } from "./src/workbench/theme";
 import { installRunCount } from "./src/workbench/runWidget";
+import { installAgentProviders } from "./src/panels/agents";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
 import { Shell } from "./src/workbench/Shell";
@@ -108,6 +109,7 @@ async function boot() {
     installToolWindowAvailability();
     installThemeSync();
     installRunCount();
+    installAgentProviders();
     onEvent("vcsChanged", () => void refreshBranch());
     // Bounded: a command the backend never answers (macOS holds the project read
     // behind its Documents prompt) must not keep the window on its welcome screen.

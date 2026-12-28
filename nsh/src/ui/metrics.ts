@@ -19,6 +19,12 @@ export const metrics = {
   toolwindowHeader: 41,
   /** `--titlebar-tool-button`: the title bar's own buttons, the gear among them. */
   titlebarButton: 30,
+  /** `--h-toolbar-widget` and `--w-titlebar-dropdown`: the project / VCS / run dropdowns. */
+  toolbarWidget: 30,
+  /** The project widget's avatar, an IDEA colour slot with the name's initials. */
+  projectAvatar: 20,
+  /** `.chevron` in the reference's TitleBar: `--toolbar-dropdown-chevron-gap` 2 + 16px glyph. */
+  toolbarChevron: 24,
   row: 22,
   radius: 8,
   radiusControl: 4,

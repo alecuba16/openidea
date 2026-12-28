@@ -6,15 +6,17 @@
  * resolves from the theme's tokens; only sizes the user drags are inline.
  * Panels are separate modules mounted by id, so each is ported on its own.
  */
-import { Image, platform, Scroll, signal, Text, token, View } from "nsh";
-import { Button, Tooltip } from "nsh/base";
+import { Image, platform, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { Button, Menu, MenuItem, MenuSeparator, Submenu, Tooltip } from "nsh/base";
 import { EditorArea } from "../editor/EditorArea";
 import { getAction, runAction } from "../platform/actions";
+import { agentChoices } from "../panels/agents";
 import { panelFor } from "../panels/registry";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "./icons";
 import { popupMenu } from "./MenuBar";
+import { projectColorIndex, projectInitials } from "./projectBadge";
 import { RunWidget } from "./runWidget";
 import {
   byId,
@@ -243,6 +245,218 @@ function VerticalStripe(props: { side: "left" | "right" }) {
  */
 export const showsMainMenu = (os: string): boolean => os === "web";
 
+/**
+ * A title bar menu: the reference's dropdowns, which open a menu at their own
+ * button. nsh's `Menu` takes the trigger, so the popup's placement, keyboard
+ * focus, Escape and focus return are the platform's.
+ */
+function TitleMenu(props: { trigger: JSX.Element; children: JSX.Element }) {
+  return (
+    <Menu
+      placement="bottom"
+      align="start"
+      trigger={props.trigger}
+      popupClass="rounded-md bg-bg-tooltip border border-border-tooltip py-1"
+      popupStyle={{ minWidth: 180 }}
+    >
+      {props.children}
+    </Menu>
+  );
+}
+
+/** One menu row, styled as the reference's own items. */
+function TitleMenuItem(props: { label: string; checked?: boolean; onSelect: () => void }) {
+  return (
+    <MenuItem
+      checked={props.checked ?? null}
+      onSelect={props.onSelect}
+      class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+      indicator={<View style={{ width: 12, height: 12 }} />}
+    >
+      <Text class="text-[12px] text-fg">{props.label}</Text>
+    </MenuItem>
+  );
+}
+
+/** The avatar's background: one of the reference's nine colour slots. */
+function projectAvatarColor(name: string): string {
+  const slot = projectColorIndex(name);
+  if (slot === 1) return token("project-color-1");
+  if (slot === 2) return token("project-color-2");
+  if (slot === 3) return token("project-color-3");
+  if (slot === 4) return token("project-color-4");
+  if (slot === 5) return token("project-color-5");
+  if (slot === 6) return token("project-color-6");
+  if (slot === 7) return token("project-color-7");
+  if (slot === 8) return token("project-color-8");
+  return token("project-color-9");
+}
+
+/**
+ * The reference's project widget: a 20px avatar in one of nine colour slots
+ * plus the name and a chevron, the whole 30 tall (`TitleBar.tsx:99`).
+ *
+ * Its menu keeps the reference's own order for the entries this shell has:
+ * the reference's New Project and Open… need a folder picker the platform does
+ * not expose here, so they are left out rather than drawn dead.
+ */
+function ProjectWidget(props: { project: string }) {
+  return (
+    <TitleMenu
+      trigger={
+        <Button
+          accessibilityLabel={props.project}
+          class="flex-row items-center rounded-md hover:bg-bg-hover"
+          style={{ height: metrics.toolbarWidget, paddingLeft: 10, paddingRight: 6, gap: 6 }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">{props.project}</Text>
+            </Tooltip>
+          }
+        >
+          <View
+            class="items-center justify-center"
+            style={{
+              width: metrics.projectAvatar,
+              height: metrics.projectAvatar,
+              borderRadius: metrics.radiusControl,
+              backgroundColor: projectAvatarColor(props.project),
+            }}
+          >
+            <Text class="text-[10px] text-fg-button-primary" style={{ fontFamily: token("font-mono") }}>
+              {projectInitials(props.project)}
+            </Text>
+          </View>
+          <Text class="text-[13px] text-fg-strong" style={{ numberOfLines: 1 }}>
+            {props.project}
+          </Text>
+          <Image
+            src={iconFor("chevronDown")}
+            style={{ width: 16, height: 16, marginLeft: -4, tintColor: token("fg-muted") }}
+          />
+        </Button>
+      }
+    >
+      <>
+        <TitleMenuItem label="Close Project" onSelect={() => void runAction("file.closeProject")} />
+        <MenuSeparator class="my-1 h-px bg-border" />
+        <TitleMenuItem label="About" onSelect={() => void runAction("app.about")} />
+      </>
+    </TitleMenu>
+  );
+}
+
+/**
+ * The reference's New Task entry: the label button with the selected agent's
+ * icon, plus a 24px "Choose Agent" chevron (`NewTaskTitleItem.tsx`).
+ *
+ * The reference opens its New Task page; this shell's surface for a session is
+ * the Agents window, so the button reveals that window and the chevron sets the
+ * provider the next session starts on, which is what the reference's menu does.
+ */
+function NewTaskWidget() {
+  const installed = () => agentChoices.providers().filter((p) => p.installed);
+  const current = () =>
+    installed().find((p) => p.id === agentChoices.selected()) ?? installed()[0] ?? agentChoices.providers()[0];
+  return (
+    <View class="flex-row items-center" style={{ gap: 2, marginLeft: 3 }}>
+      <Button
+        accessibilityLabel="New Task"
+        onPress={() => {
+          const window = byId("agents");
+          if (window) toggleWindow(window);
+        }}
+        class="flex-row items-center rounded-md hover:bg-bg-hover"
+        style={{ height: metrics.toolbarWidget, paddingLeft: 10, paddingRight: 6, gap: 6 }}
+        tooltip={
+          <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+            <Text class="text-[11px] text-fg-secondary">
+              {current() ? `New Agent Task with ${current()!.name}` : "New Agent Task"}
+            </Text>
+          </Tooltip>
+        }
+      >
+        <Image src={iconFor("agents")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+        <Text class="text-[13px] text-fg-strong">New Task</Text>
+      </Button>
+      {/* The reference's `::after` split: 1px `--border-strong`, `--space-4` tall. */}
+      <View style={{ width: 1, height: 16, backgroundColor: token("border-strong") }} />
+      <TitleMenu
+        trigger={
+          <Button
+            accessibilityLabel="Choose Agent"
+            class="items-center justify-center rounded-md hover:bg-bg-hover"
+            style={{ width: metrics.toolbarChevron, height: metrics.toolbarWidget }}
+          >
+            <Image src={iconFor("chevronDown")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
+          </Button>
+        }
+      >
+        <Each of={installed()} key={(p) => p.id}>
+          {(provider) => (
+            <TitleMenuItem
+              label={provider().name}
+              checked={provider().id === current()?.id}
+              onSelect={() => agentChoices.choose(provider().id)}
+            />
+          )}
+        </Each>
+      </TitleMenu>
+    </View>
+  );
+}
+
+/**
+ * The reference's gear: `IDE and Project Settings`, 30x30, opening its menu
+ * (`TitleBar.tsx:202`). Its entries are the ids this shell registers; the
+ * reference's Plugins, Pair Mobile Device and Keymap submenu have no surface
+ * here, so they are left out rather than drawn dead.
+ */
+function SettingsMenu() {
+  return (
+    <TitleMenu
+      trigger={
+        <Button
+          accessibilityLabel="IDE and Project Settings"
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">IDE and Project Settings</Text>
+            </Tooltip>
+          }
+        >
+          <Image src={iconFor("settings")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+        </Button>
+      }
+    >
+      <>
+        <TitleMenuItem label="Settings…" onSelect={() => void runAction("file.settings")} />
+        <TitleMenuItem label="Notifications" onSelect={() => void runAction("view.notifications")} />
+        <MenuSeparator class="my-1 h-px bg-border" />
+        <Submenu
+          trigger={
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+              indicator={<View style={{ width: 12, height: 12 }} />}
+            >
+              <Text class="text-[12px] text-fg">Theme</Text>
+            </MenuItem>
+          }
+        >
+          <>
+            <TitleMenuItem label="Toggle Theme" onSelect={() => void runAction("view.toggleTheme")} />
+            <TitleMenuItem label="Quick Switch Scheme…" onSelect={() => void runAction("view.quickSwitchScheme")} />
+          </>
+        </Submenu>
+        <TitleMenuItem label="Distraction Free Mode" onSelect={() => void runAction("editor.toggleZen")} />
+        <MenuSeparator class="my-1 h-px bg-border" />
+        <TitleMenuItem label="About" onSelect={() => void runAction("app.about")} />
+      </>
+    </TitleMenu>
+  );
+}
+
 function TitleBar(props: { project: string; branch: string }) {
   return (
     <View
@@ -275,7 +489,7 @@ function TitleBar(props: { project: string; branch: string }) {
           <Image src={iconFor("main-menu")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
         </View>
       </If>
-      <Text class="text-[13px] text-fg-strong">{props.project}</Text>
+      <ProjectWidget project={props.project} />
       {/*
        * The VCS branch widget opens the reference's `vcs.branches`. Its
        * per-widget customization stays out: that id is not registered here.
@@ -291,9 +505,10 @@ function TitleBar(props: { project: string; branch: string }) {
         </View>
       </Button>
       <View class="flex-1" />
-      {/* The reference's right group in its own order: the run widget, the
-          Search Everywhere action entry, then the gear last. */}
+      {/* The reference's right group in its own order: the run widget, New
+          Task, Search Everywhere, then the gear last. */}
       <RunWidget />
+      <NewTaskWidget />
       <Button
         accessibilityLabel="Search Everywhere"
         onPress={() => void runAction("navigate.searchEverywhere")}
@@ -307,14 +522,7 @@ function TitleBar(props: { project: string; branch: string }) {
       >
         <Image src={iconFor("search")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
       </Button>
-      <Button
-        accessibilityLabel="Settings"
-        onPress={() => void runAction("file.settings")}
-        class="items-center justify-center rounded-md hover:bg-bg-hover"
-        style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
-      >
-        <Image src={iconFor("settings")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
-      </Button>
+      <SettingsMenu />
     </View>
   );
 }
