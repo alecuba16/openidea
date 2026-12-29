@@ -13,7 +13,7 @@ import { connect } from "./src/platform/ipc";
 import { appendAndFocus } from "./src/editor/tabs";
 import { registerCodeActions } from "./src/actions/code";
 import { runAction } from "./src/platform/actions";
-import { SvnDialogs } from "./src/ui/svnDialog";
+import { SvnDialogs, setExportDestinationPicker } from "./src/ui/svnDialog";
 import { projectRoot } from "./src/panels/projectRoot";
 
 type Frame = { type: string; id?: number; cmd?: string; args?: Record<string, unknown> };
@@ -52,6 +52,10 @@ const answers: Record<string, { data?: unknown; error?: { kind: string; message:
     data: { revision: 5, updated: 2, added: 0, deleted: 0, merged: 1, conflicted: 0, output: [] },
     lines: ["Updating '.':", "At revision 5."],
   },
+  svn_export: {
+    data: null,
+    lines: ["Exported revision 7.", "Export completed."],
+  },
 };
 
 /** What each command was sent with, drawn as `cmd <name> <args>` rows. */
@@ -80,7 +84,13 @@ function respond(frame: Frame) {
   // spins until its JS budget dies, so every frame goes out on a microtask.
   queueMicrotask(() => {
     const frame2 = frame;
-    const answer = answers[frame2.cmd ?? ""];
+    const cmd = frame2.cmd ?? "";
+    let answer = answers[cmd];
+    // The export wire's own refusal: a source the svn command would reject
+    // fails honestly, so the failure row the dialog reports is scripted.
+    if (cmd === "svn_export" && String(frame2.args?.source ?? "").includes("/missing")) {
+      answer = { error: { kind: "failed", message: "svn export failed: repository not found" } };
+    }
     // An unknown command is refused: answering `data: null` with `ok: true`
     // crashes the consumers that dereference the answer (the project tree's
     // `sortEntries`, the status bar's `summarize`) and takes the engine down.
@@ -158,6 +168,9 @@ void connect("main");
 }
 
 registerCodeActions();
+// The export dialog's destination picker is `pickFolder` by default; the
+// harness scripts the pick instead of driving the folder browser on screen.
+setExportDestinationPicker(() => Promise.resolve("/work/exports"));
 appendAndFocus({
   id: 1,
   path: "/work/repo/src/main.rs",
@@ -223,6 +236,16 @@ function Harness() {
         class="px-2 py-1 rounded-md bg-bg-control"
       >
         <Text class="text-[12px] text-fg">switch</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Run svn.export"
+        onPress={() => {
+          projectRoot.set("/work/repo");
+          void runAction("svn.export");
+        }}
+        class="px-2 py-1 rounded-md bg-bg-control"
+      >
+        <Text class="text-[12px] text-fg">export</Text>
       </Button>
       <Each of={rows()} key={(row: { id: number; text: string }) => row.id}>
         {(row: () => { id: number; text: string }) => <Text testID={`sent-${row().id}`}>{row().text}</Text>}

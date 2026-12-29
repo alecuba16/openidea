@@ -4,7 +4,10 @@
  * update-options dialogs), reduced to the wire commands this shell has:
  * `svn_lock`, `svn_unlock`, `svn_repository_info`, `svn_relocate` and
  * `svn_update_options`, plus the Switch-to-URL dialog of
- * `svnPanels.tsx:480-622` over `svn_switch_url` and `svn_branch_layout`.
+ * `svnPanels.tsx:480-622` over `svn_switch_url` and `svn_branch_layout`, and
+ * the Export dialog of `svnBrowser.tsx:407-563` over `svn_export`, opened by
+ * the reference's `svn.export` action (`actions.tsx:1487`, title
+ * "Export from Subversion…").
  *
  * The reference takes its paths from the selection the desktop app tracks
  * (`focusedPaths`); this shell has only the open document, so the dialogs
@@ -13,7 +16,11 @@
  * dialogs are their own forms here, keeping the reference's own checkbox
  * rows ("Steal existing locks", the force flag) instead of dropping them.
  * The switch dialog differs from its reference only in the revision rule,
- * which here is the update dialog's (HEAD or a number, no `{date}` form).
+ * which here is the update dialog's (HEAD or a number, no `{date}` form);
+ * the export dialog keeps the reference's own rule, which takes one.
+ * Its destination row is the reference's picker (`open({directory:true})`),
+ * this wave's `pickFolder` (`ui/folderPicker.tsx`): the wired default, with
+ * a setter the tests use to script the pick instead of driving the browser.
  *
  * Mount next to the other dialogs (App.tsx); the `svn.*` actions in
  * `actions/code.ts` call `openSvnLockDialog` and the other openers.
@@ -24,6 +31,7 @@ import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { openDocument } from "../editor/EditorArea";
 import { projectRoot } from "../panels/projectRoot";
+import { pickFolder } from "./folderPicker";
 
 type SvnDepth = "empty" | "files" | "immediates" | "infinity";
 
@@ -80,6 +88,14 @@ export const SWITCH_DEPTH_OPTIONS: { value: string; title: string }[] = [
   ...DEPTH_OPTIONS,
 ];
 
+/** The export dialog's depth rows: the reference's `SVN_DEPTH_OPTIONS`. */
+export const EXPORT_DEPTH_OPTIONS: { value: SvnDepth; title: string }[] = [
+  { value: "infinity", title: "Infinity (full recursion)" },
+  { value: "immediates", title: "Immediates (direct children)" },
+  { value: "files", title: "Files (direct file children)" },
+  { value: "empty", title: "Empty (target only)" },
+];
+
 /** The reference's `branchChoiceOptions`: trunk first, then branch/tag rows. */
 export function branchChoiceOptions(layout: SvnBranchLayout | null): { value: string; title: string }[] {
   if (!layout) return [];
@@ -110,6 +126,15 @@ export function revisionError(revision: string): string | null {
   const rev = revision.trim();
   if (!rev || rev.toUpperCase() === "HEAD" || /^\d+$/.test(rev)) return null;
   return "Enter HEAD or a numeric revision";
+}
+
+/** The revision the export dialog accepts: the reference's `validateSvnRevision`. */
+export function exportRevisionError(value: string): string | null {
+  const rev = value.trim();
+  if (!rev) return null;
+  if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
+  if (/^\{\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?Z?\}$/.test(rev)) return null;
+  return "Enter HEAD, a numeric revision, or {YYYY-MM-DD}";
 }
 
 /** The reference's switch URL rule: a `://` scheme, then something. */
@@ -147,9 +172,17 @@ type UpdateForm = {
   ignoreExternals: boolean;
 };
 type SwitchForm = { url: string; revision: string; depth: string; ignoreAncestry: boolean };
+type ExportForm = {
+  source: string;
+  dest: string;
+  revision: string;
+  depth: SvnDepth;
+  ignoreExternals: boolean;
+  overwrite: boolean;
+};
 
 /** Which dialog is up; null means none. One at a time, as `pickOne` is. */
-const page = signal<"lock" | "unlock" | "relocate" | "update" | "switch" | null>(null);
+const page = signal<"lock" | "unlock" | "relocate" | "update" | "switch" | "export" | null>(null);
 const lockForm = signal<LockForm>({ path: "", comment: "", steal: false });
 const unlockForm = signal<UnlockForm>({ path: "", force: false });
 const relocateForm = signal<RelocateForm>({ url: "" });
@@ -161,12 +194,32 @@ const updateForm = signal<UpdateForm>({
   ignoreExternals: false,
 });
 const switchForm = signal<SwitchForm>({ url: "", revision: "", depth: "working", ignoreAncestry: false });
+const exportForm = signal<ExportForm>({
+  source: "",
+  dest: "",
+  revision: "",
+  depth: "infinity",
+  ignoreExternals: false,
+  overwrite: false,
+});
+const exportLog = signal<string[]>([]);
 // The layout the switch select draws; null while it loads or after a refusal,
 // where the reference draws no select either.
 const branchLayout = signal<SvnBranchLayout | null>(null);
 const updateLog = signal<string[]>([]);
 const busy = signal(false);
 const failure = signal("");
+
+// The export dialog's destination picker: the reference's
+// `open({directory:true})` titled "Select Export Destination Directory", this
+// wave's `pickFolder`. The tests inject a scripted one so the suite needs no
+// folder browser on screen.
+let exportDestinationPicker: (title: string, start?: string) => Promise<string | null> = pickFolder;
+
+/** Wires a test double in place of `pickFolder`, the shipped default. */
+export function setExportDestinationPicker(picker: (title: string, start?: string) => Promise<string | null>): void {
+  exportDestinationPicker = picker;
+}
 
 /** The dialog's own error text, whatever the wire refused with. */
 function errorText(e: unknown): string {
@@ -262,6 +315,28 @@ export async function openSvnSwitchUrlDialog(): Promise<boolean> {
   branchLayout.set(layout);
   page.set("switch");
   return true;
+}
+
+/**
+ * VCS › Subversion › Export: the unversioned tree of a URL or working
+ * copy path into a directory. The reference opens this dialog from the
+ * repository browser with a filled source; the action here opens it blank,
+ * as the reference's `run` does with no subversion root.
+ */
+export function openSvnExportDialog(): void {
+  if (busy()) return;
+  busy.set(false);
+  failure.set("");
+  exportForm.set({
+    source: "",
+    dest: "",
+    revision: "",
+    depth: "infinity",
+    ignoreExternals: false,
+    overwrite: false,
+  });
+  exportLog.set([]);
+  page.set("export");
 }
 
 function close(): void {
@@ -402,6 +477,61 @@ async function submitUpdate(): Promise<void> {
   }
   const notice = updatedText(result.data);
   notify({ kind: notice.kind, text: notice.text });
+  page.set(null);
+  busy.set(false);
+}
+
+/** The destination picker's fill, the reference's own dialog title. */
+async function browseExportDestination(): Promise<void> {
+  if (busy()) return;
+  const form = exportForm();
+  const dir = await exportDestinationPicker("Select Export Destination Directory", form.dest || undefined);
+  if (dir) exportForm.set({ ...exportForm(), dest: dir });
+}
+
+/** Export: `svn_export` over the streaming channel, the log lines live. */
+async function submitExport(): Promise<void> {
+  const form = exportForm();
+  if (busy()) return;
+  if (!form.source.trim()) {
+    failure.set("Enter a Subversion URL or working copy path to export");
+    return;
+  }
+  if (!form.dest.trim()) {
+    failure.set("Select a destination directory");
+    return;
+  }
+  const revError = exportRevisionError(form.revision);
+  if (revError) {
+    failure.set(revError);
+    return;
+  }
+  busy.set(true);
+  failure.set("");
+  exportLog.set([]);
+  const result = await invokeStream<null>(
+    "svn_export",
+    {
+      request: nextRequestId(),
+      source: form.source.trim(),
+      dest: form.dest.trim(),
+      revision: form.revision.trim() || null,
+      depth: form.depth,
+      ignoreExternals: form.ignoreExternals,
+      overwrite: form.overwrite,
+    },
+    "onOutput",
+    (line) => {
+      const trimmed = String(line).trim();
+      if (trimmed) exportLog.update((prev) => [...prev, trimmed]);
+    },
+  );
+  if (result.status === "error") {
+    failure.set(result.error.message || "The server refused the export");
+    busy.set(false);
+    return;
+  }
+  notify({ kind: "info", text: `Exported Subversion tree to ${form.dest.trim()}` });
   page.set(null);
   busy.set(false);
 }
@@ -647,6 +777,101 @@ const body = () => {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Switching…" : "Switch"} okLabel="Switch" onSubmit={() => void submitSwitch()} />
+      </View>
+    );
+  }
+  if (current === "export") {
+    const form = exportForm();
+    return (
+      <View class="gap-2 p-3" style={{ width: 540 }}>
+        <Text class="text-[13px] font-semibold text-fg">Export from Subversion</Text>
+        <Row label="From URL / Path">
+          <Input
+            value={form.source}
+            placeholder="https://svn.example.com/repos/project/trunk"
+            accessibilityLabel="From URL / Path"
+            disabled={busy()}
+            onSubmit={(e: { text: string }) => exportForm.set({ ...form, source: e.text })}
+          />
+        </Row>
+        <View class="flex-row items-end gap-2">
+          <View class="flex-1">
+            <Row label="To directory">
+              <Input
+                value={form.dest}
+                placeholder="/path/to/export-dir"
+                accessibilityLabel="To directory"
+                disabled={busy()}
+                onSubmit={(e: { text: string }) => exportForm.set({ ...form, dest: e.text })}
+              />
+            </Row>
+          </View>
+          <Button
+            accessibilityLabel="Choose export destination"
+            disabled={busy()}
+            onPress={() => void browseExportDestination()}
+            class="px-2 py-1 rounded-md bg-bg-control"
+          >
+            <Text class="text-[11px] text-fg">Browse…</Text>
+          </Button>
+        </View>
+        <View class="flex-row gap-2">
+          <View class="flex-1">
+            <Row label="Revision">
+              <Input
+                value={form.revision}
+                placeholder="HEAD"
+                accessibilityLabel="Revision"
+                disabled={busy()}
+                onSubmit={(e: { text: string }) => exportForm.set({ ...form, revision: e.text })}
+              />
+            </Row>
+          </View>
+          <View class="flex-1">
+            <Row label="Depth">
+              <Select
+                value={form.depth}
+                accessibilityLabel="Depth"
+                items={EXPORT_DEPTH_OPTIONS}
+                onChange={(e: { value: string | null }) =>
+                  exportForm.set({ ...form, depth: (e.value ?? "infinity") as SvnDepth })
+                }
+                class="w-full bg-bg-field border border-border rounded-md px-2 py-1"
+              />
+            </Row>
+          </View>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Checkbox
+            checked={form.ignoreExternals}
+            class="h-4 w-4"
+            accessibilityLabel="Ignore externals"
+            onChange={(e: { checked: boolean }) => {
+              if (!busy()) exportForm.set({ ...form, ignoreExternals: e.checked });
+            }}
+          />
+          <Text class="text-[11px] text-fg">Ignore externals</Text>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Checkbox
+            checked={form.overwrite}
+            class="h-4 w-4"
+            accessibilityLabel="Overwrite existing files"
+            onChange={(e: { checked: boolean }) => {
+              if (!busy()) exportForm.set({ ...form, overwrite: e.checked });
+            }}
+          />
+          <Text class="text-[11px] text-fg">Overwrite existing files</Text>
+        </View>
+        <If when={exportLog().length > 0}>
+          <Scroll style={{ maxHeight: 140 }}>
+            <Text class="text-[11px] text-fg-secondary">{exportLog().join("\n")}</Text>
+          </Scroll>
+        </If>
+        <If when={!!failure()}>
+          <Text class="text-[11px] text-destructive">{failure()}</Text>
+        </If>
+        <Buttons ok={busy() ? "Exporting…" : "Export"} okLabel="Export" onSubmit={() => void submitExport()} />
       </View>
     );
   }
