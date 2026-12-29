@@ -1190,3 +1190,56 @@ name dialog answers without drawing its field headless, so the save itself is pr
 tests and the harness tests through `app.onDialog`. Gates: `nsh check` clean, `nsh test` 594/594
 (573 at the wave-19 tip), oxlint 0 warnings 0 errors on 297 files, oxfmt clean on 301 files, no em
 dashes.
+
+## Wave 21: the partial menu ids
+
+Wave 20 left 8 of the 111 dead served ids as partial: the wire existed but the port had no view for
+them. This wave checked each again and ported the five that turned out to be honest, plus the
+editor menu row for the clipboard comparison. On this tip: 301 registered actions before, **307
+after**; of the 111 dead ids from wave 20, **10 resolve and 101 stay dead**.
+
+- **`find.structural` / `find.replaceStructural`** ("Search Structurally…" / "Replace Structurally…"):
+  over the wire's own pipeline, `structural_languages` for the language picker (the open document's
+  language first), `structural_validate` before the run and `structural_search` streamed with
+  `StructuralQuery` (`pattern`, `language`, `replacement` template, `maxMatches` 0 for the backend's
+  5000 default) and `SearchScope` project-wide. Results reveal in the existing Find Usages window,
+  as the reference's `find.showUsageResults` routing does; a replacement is applied through
+  `prepare_workspace_edit` + `apply_workspace_edit` after one confirmation naming the match and file
+  counts, and `limitHit`/`cancelled` are honoured. Left out: per-match include/exclude checkboxes and
+  the per-match preview diff (no surface lists matches before the apply here; the module's
+  `buildReplaceEdit` is ready for one), and scope fields beyond project-wide, which matches the
+  port's other searches.
+- **`profiler.openSnapshot`** ("Open Snapshot…") plus the hidden `profiler.openInProfiler`: the file
+  choice is a picker over the project's `.cpuprofile` / `.pstats` / `.prof` / `.jfr` files through
+  `find_files`, falling back to a typed path, because this shell has no platform file picker. Each
+  file is read with `profiler_collect`'s `ProfileSpec::SnapshotFile { path, root, mode }`
+  (`crates/ide-profiler/src/lib.rs:163`), and the Profiler window now keeps one header tab per
+  snapshot over the shared `TabStrip`, so several opened snapshots stay. The reference's failure
+  notice ("Cannot open the profiler snapshot") is kept. Left out: the flame graph, the yappi thread
+  selector, JVM live-objects mode and the editor banner.
+- **`workspace.create`** ("New Workspace…") over a new dialog (`nsh/src/ui/workspaceDialog.tsx` with
+  the pure form in `nsh/src/editor/workspaceForm.ts`): name, location, the projects it links, then
+  `workspace_create`; `workspace_discover_projects` backs Add Projects, and the wire's two answers
+  for an existing workspace (open it, or replace it) and its trust refusal are shown as the wire
+  reports them. The reference's folder-picker buttons stay out: this shell has no folder picker, so
+  the location is typed.
+- **`diff.compareWithClipboard`** ("Compare with Clipboard") as a second Compare tab kind: the
+  clipboard side is read through nsh's `Clipboard`, the file side from the open buffer or
+  `fs_read_text`, and the rows come from `vcs_diff_hunks(oldText, newText)` (trust `always`, a plain
+  two-text diff with no git revision), titled as the reference's `clipboardDiffData` names them. The
+  editor's text context menu now carries the row where the reference has it, and its menu order
+  test was updated. Left out: the reference's editable clipboard side (this Compare window is
+  read-only for both tab kinds) and `diff.compareWith`, which still needs a picker the shell has not
+  built.
+
+The three deployment partials (`deployment.compareWith`, `compareWithDefault`, `syncWith`) stay out:
+each needs a view of the remote copy at a different path, `deploy_compare` answers only the sync
+entry list, and this port has no remote-side diff surface. The remaining 101 dead ids keep their
+per-id reasons in the wave-20 classification.
+
+Verified live headless against a private `openidea-server` on the rust-app fixture: Search
+Everywhere lists `Search Structurally…` (`Action find.structural`), `Replace Structurally…` (`Action
+find.replaceStructural`), `Open Snapshot…` (`Action profiler.openSnapshot`), `New Workspace…`
+(`Action workspace.create`) and `Compare with Clipboard` (`Action diff.compareWithClipboard`). Gates:
+`nsh check` clean, `nsh test` 632/632 (594 at the wave-20 tip), oxlint 0 warnings 0 errors on 312
+files, oxfmt clean on 316 files, no em dashes.
