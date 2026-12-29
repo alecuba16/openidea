@@ -1544,3 +1544,42 @@ Remaining after this wave: 60 dead ids of the reference's served menu (26 refuse
 needing a surface this shell does not have yet). Registered: 348. Bound shortcuts: 9 of 166 answer
 nothing with the app's full registration set (measured at this tip; the keymap test's own list still
 names 12 ids because it registers fewer actions than the app does).
+
+## Wave 28: the file picker cluster (2 ids)
+
+Wave 28 ports the two ids the wave 20 audit filed as "needs-new-surface: file picker". Both need the
+same new surface: a file chooser that returns absolute paths. nsh's own `Picker.pickFiles` was measured
+and is not it: it returns bytes plus name and size, never a path, and `nsh/nsh.json` declares no
+`picker` capability. So the wave extends the folder browser wave 26 built over `fs_read_dir`
+(`nsh/src/ui/folderBrowse.ts` for the pure rules, `nsh/src/ui/folderPicker.tsx` for the dialog, mounted
+once by the shell): the file mode lists directories and files (directories first, dot entries behind
+`Show hidden files`), a directory row still navigates, a file row selects, and the multi-select variant
+keeps the picked set and confirms once. `pickFile(title, start?, extensions?)` and `pickFiles(...)`
+resolve with absolute paths; the folder mode keeps its labels and behaviour unchanged.
+
+On it: `file.openFile` ("Open File…") picks one or more files and opens each with the editor's own
+`openFile(path)` (the reference's `openFiles(await pickFiles(title))`, `windows.ts:699`); and
+`vcs.applyPatch` ("Apply Patch…") picks a file with the reference's `Patch` filter (`patch`, `diff`),
+reads it with `vcs_read_patch` and applies it with `vcs_apply_patch`, the same apply-and-notify its
+already-ported clipboard variant uses (`vcs.applyPatchFromClipboard`, `nsh/src/actions/shell.ts:925`).
+
+Left out, and why: the reference's file chooser is the OS dialog (`@/platform/dialog`), which nsh does
+not expose without a `picker` capability and which would return bytes anyway; the reference's full
+ApplyPatchDialog (patch preview with a per-file include list, repository choice, changelist target,
+excluded files and path mappings: `src/features/vcs/patches.tsx:726`) needs a changelist store and a
+staging area this shell does not have, so the patch is applied whole with the clipboard variant's
+message; and `file.openFile`'s light-edit window of its own (one window here).
+
+Gates on the merged branch: `nsh check` clean, `nsh test` **834/834**, oxlint 0 warnings 0 errors on
+364 files, oxfmt clean on 368 files, no em dashes.
+
+Live (`fixtures/rust-app`, probe server + headless app): `Open File…` draws the file dialog with
+directories and files in one list and opened `Cargo.lock` as a new tab beside `Cargo.toml`; `Apply
+Patch…` draws the same shell in single mode, and on a standalone scratch repo the picked
+`w28-demo.patch` applied for real (`Applied to 1 file(s)`, the file on disk changed, `git status` shows
+it modified); an empty patch says `The patch file is empty` and applies nothing. On `fixtures/rust-app`
+the wire refused honestly (`src/main.rs: does not exist in index`) because that fixture lives inside the
+outer worktree repo, so a patch written relative to the project root does not match its index paths.
+
+Remaining after this wave: 58 dead ids of the reference's served menu (26 refused for good, 32 needing a
+surface this shell does not have yet). Registered: 350.
