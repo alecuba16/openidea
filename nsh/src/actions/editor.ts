@@ -41,7 +41,17 @@ import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
 import { recordClosedTab, takeLastClosed } from "../editor/closedTabs";
-import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "../workbench/Workbench";
+import { active, shown, sizes } from "../workbench/Workbench";
+import {
+  layoutNameIssue,
+  layoutNames,
+  restoreCurrentLayout,
+  restoreDefaultLayout,
+  saveCurrentLayout,
+  saveLayout,
+  toolWindowLayouts,
+} from "../workbench/toolWindowLayouts";
+import { promptText } from "../editor/promptText";
 import { byId, toggleMoreSide, type Anchor } from "../workbench/toolWindows";
 import { projectRoot } from "../panels/project";
 
@@ -468,32 +478,68 @@ const actions: Action[] = [
     run: () => resize("down"),
   },
   {
+    id: "layout.save",
+    title: "Save Current Layout as…",
+    // The port's Action has no `when`, so the reference's projectOpen gate
+    // holds only in the run: these ids need nothing open beyond the layout's
+    // own signals, which exist without a project.
+    run: async () => {
+      const current = toolWindowLayouts().active;
+      const result = await promptText({
+        title: "Save Current Layout as",
+        actions: [
+          { id: "save", label: "Save", role: "default" },
+          { id: "cancel", label: "Cancel", role: "cancel" },
+        ],
+        input: {
+          defaultValue: current ?? "",
+          placeholder: "Layout name",
+          required: true,
+          selectTextOnFocus: true,
+        },
+      });
+      if (result.action !== "save") return;
+      const issue = layoutNameIssue(layoutNames(), result.value ?? "");
+      if (issue) {
+        notify({ kind: "info", text: issue });
+        return;
+      }
+      await saveLayout(result.value ?? "");
+    },
+  },
+  {
+    id: "layout.saveCurrent",
+    title: "Save Changes in Current Layout",
+    // The reference gates this on `toolWindowLayoutActive`; the port has no
+    // `when`, so the run itself does nothing without an active layout, as
+    // `saveCurrentLayout` returns false and the menu entry stays inert.
+    run: async ({ arg }) => {
+      if (typeof arg === "string" && arg !== toolWindowLayouts().active) return;
+      if (!(await saveCurrentLayout())) notify({ kind: "info", text: "No layout is active" });
+    },
+  },
+  {
     id: "layout.restoreCurrent",
     title: "Restore Current Layout",
     // Shift+F12. The reference restores the active saved layout, else the
-    // default one; this port stores no named layouts, so its default layout is
-    // the one it restores, as the reference does when none is active.
-    run: () => {
-      active.set({ ...DEFAULT_ACTIVE });
-      shown.set({ ...DEFAULT_SHOWN });
-      sizes.set({ ...DEFAULT_SIZES });
+    // default one; the store carries the same rule, and the transient state
+    // the reset always cleared goes with it.
+    run: async () => {
       hiddenLayout = null;
       maximized.anchor = null;
       restoreSize.clear();
+      await restoreCurrentLayout();
     },
   },
   {
     id: "layout.restoreDefault",
     title: "Restore Default Layout",
-    // The port has no named layouts, so the default one is the same reset the
-    // active-layout id runs; one body backs both menu entries.
-    run: () => {
-      active.set({ ...DEFAULT_ACTIVE });
-      shown.set({ ...DEFAULT_SHOWN });
-      sizes.set({ ...DEFAULT_SIZES });
+    // The reference's reset: the default layout, and no layout active.
+    run: async () => {
       hiddenLayout = null;
       maximized.anchor = null;
       restoreSize.clear();
+      await restoreDefaultLayout();
     },
   },
 ];

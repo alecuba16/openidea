@@ -29,6 +29,8 @@ test("registers the editor and toolwindow menu actions", () => {
     "toolwindow.resizeRight",
     "toolwindow.resizeUp",
     "toolwindow.resizeDown",
+    "layout.save",
+    "layout.saveCurrent",
     "layout.restoreCurrent",
     "layout.restoreDefault",
     "editor.reopenClosedTab",
@@ -81,5 +83,13 @@ test("Restore Current Layout puts the panels, sizes and maximize back", async ()
   expect(active()).toEqual({ ...DEFAULT_ACTIVE });
   expect(shown()).toEqual({ ...DEFAULT_SHOWN });
   expect(sizes()).toEqual({ ...DEFAULT_SIZES });
+  undo();
+});
+
+test("Save Changes in Current Layout refuses without an active layout", async () => {
+  const undo = registerEditorActions2();
+  clearNotifications();
+  await getAction("layout.saveCurrent")!.run({});
+  expect(notifications()[0]?.text).toBe("No layout is active");
   undo();
 });
