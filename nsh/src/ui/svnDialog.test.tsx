@@ -13,10 +13,14 @@
 import { expect, open, test } from "nsh/test";
 import {
   DEPTH_OPTIONS,
+  SWITCH_DEPTH_OPTIONS,
+  branchChoiceOptions,
   repositoryUrlError,
   revisionError,
+  switchUrlError,
   unlockedText,
   updatedText,
+  type SvnBranchLayout,
   type SvnUpdateResult,
 } from "./svnDialog";
 
@@ -66,6 +70,47 @@ test("the depth rows carry the reference's four values and labels", () => {
   expect(DEPTH_OPTIONS.map((o: { value: string }) => o.value)).toEqual(["infinity", "immediates", "files", "empty"]);
   expect(DEPTH_OPTIONS[0]!.title).toBe("Fully recursive (infinity)");
   expect(DEPTH_OPTIONS[3]!.title).toBe("Only this item (empty)");
+});
+
+test("the switch depth rows are the reference's: keep current first, then the four", () => {
+  expect(SWITCH_DEPTH_OPTIONS.map((o: { value: string }) => o.value)).toEqual([
+    "working",
+    "infinity",
+    "immediates",
+    "files",
+    "empty",
+  ]);
+  expect(SWITCH_DEPTH_OPTIONS[0]!.title).toBe("Working copy depth (keep current)");
+});
+
+// The reference's own layout, as `svn_branch_layout` serializes it: trunk,
+// a branch and a tag.
+const layout: SvnBranchLayout = {
+  currentUrl: "https://svn.example.org/repo/trunk",
+  repositoryRoot: "https://svn.example.org/repo",
+  trunkUrl: "https://svn.example.org/repo/trunk",
+  branchLocations: ["https://svn.example.org/repo/branches"],
+  branches: [
+    { name: "feat", url: "https://svn.example.org/repo/branches/feat", kind: "branch", revision: 5, timeMs: 0 },
+    { name: "v1", url: "https://svn.example.org/repo/tags/v1", kind: "tag", revision: 3, timeMs: 0 },
+  ],
+};
+
+test("known branches list trunk first, then branch and tag entries with the reference's labels", () => {
+  expect(branchChoiceOptions(layout)).toEqual([
+    { value: "https://svn.example.org/repo/trunk", title: "trunk (https://svn.example.org/repo/trunk)" },
+    { value: "https://svn.example.org/repo/branches/feat", title: "branch: feat" },
+    { value: "https://svn.example.org/repo/tags/v1", title: "tag: v1" },
+  ]);
+  // A refused layout draws no select, not an empty picker.
+  expect(branchChoiceOptions(null)).toEqual([]);
+});
+
+test("the switch URL rule matches the reference: a scheme then something", () => {
+  expect(switchUrlError("https://svn.example.org/repo/branches/feat")).toBeNull();
+  expect(switchUrlError("  svn+ssh://host/trunk  ")).toBeNull();
+  expect(switchUrlError("")).toBe("Enter a valid Subversion repository URL");
+  expect(switchUrlError("repo/branches/feat")).toBe("Enter a valid Subversion repository URL");
 });
 
 /**
@@ -192,4 +237,56 @@ test("the open file is what the path dialogs act on", async () => {
     readOnly: false,
   });
   expect(target()).toBe("/work/repo/src/lib.rs");
+});
+
+test("svn.switchUrl fills the picker from svn_branch_layout and sends the wire's arguments", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.switchUrl");
+  await app.waitFor("text:Switch Working Copy URL");
+  // The layout answered, so the Known Branches row draws: a picker with real
+  // choices, not an empty select. The engine's headless run cannot open a
+  // Select popup, so the choices themselves are pinned by the unit tests.
+  expect(app.shows("text:Known Branches")).toBe(true);
+  await app.clear("label:To URL");
+  await app.type("label:To URL", "https://svn.example.org/repo/branches/feat");
+  await app.submit("label:To URL");
+  // The prefill came from the layout's current URL; the typed URL replaces it.
+  await app.press("label:Ignore ancestry");
+  await app.press("label:Switch");
+  const layoutFrame = await sentFrame(app, "svn_branch_layout");
+  expect(layoutFrame).toContain("cmd svn_branch_layout ");
+  const layoutArgs = JSON.parse(layoutFrame.slice("cmd svn_branch_layout ".length)) as {
+    request: number;
+    repo: string;
+  };
+  expect(layoutArgs.request).toBeGreaterThan(0);
+  expect(layoutArgs.repo).toBe("/work/repo");
+  const frame = await sentFrame(app, "svn_switch_url");
+  expect(frame).toContain("cmd svn_switch_url ");
+  const args = JSON.parse(frame.slice("cmd svn_switch_url ".length)) as {
+    request: number;
+    repo: string;
+    url: string;
+    revision: string | null;
+    depth: string | null;
+    ignoreAncestry: boolean;
+  };
+  expect(args.request).toBeGreaterThan(0);
+  expect(args.repo).toBe("/work/repo");
+  expect(args.url).toBe("https://svn.example.org/repo/branches/feat");
+  expect(args.revision).toBeNull();
+  expect(args.depth).toBeNull();
+  expect(args.ignoreAncestry).toBe(true);
+});
+
+test("svn.switchUrl refuses an invalid URL without asking the wire", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.switchUrl");
+  await app.waitFor("text:Switch Working Copy URL");
+  await app.clear("label:To URL");
+  await app.type("label:To URL", "not-a-url");
+  await app.submit("label:To URL");
+  await app.press("label:Switch");
+  expect(app.shows("text:Enter a valid Subversion repository URL")).toBe(true);
+  expect(app.texts().some((t) => t.startsWith("cmd svn_switch_url "))).toBe(false);
 });
