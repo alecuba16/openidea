@@ -12,15 +12,29 @@
  * Not ported, because this shell has no canvas: the flame graph, which draws
  * rectangles of a tree layout. The call tree is ported: `profiler_collect`
  * answers the profile's nodes, so the tree nests them as the reference's Call
- * Tree tab does, hottest path expanded on open. Also left out rather than
- * faked: snapshot tabs (one profile at a time), the yappi thread selector,
- * opening a `.cpuprofile` / `.pstats` file, and the JVM live-objects mode.
+ * Tree tab does, hottest path expanded on open. The yappi thread selector and
+ * the JVM live-objects mode stay out rather than faked.
+ *
+ * The reference's snapshot tabs are here: every opened `.cpuprofile` /
+ * `.pstats` / `.jfr` file (`profiler.openSnapshot`) and every profiled run stay
+ * open in the header's strip, one tab each, the newest active.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { TabStrip, type HeaderTab } from "./panelTabs";
 import { callTreeItems, initiallyExpanded, type Profile as CallTreeProfile, type ProfileFrame } from "./profilerTree";
+import {
+  activeSnapshot,
+  activeSnapshotId,
+  addSnapshot,
+  closeSnapshot,
+  snapshots,
+  tabLabel,
+  tabTooltip,
+  treeNotice,
+} from "./profilerSnapshots";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -59,7 +73,7 @@ type MethodStat = {
   primitiveCalls: number | null;
 };
 
-type Profile = CallTreeProfile & { methods: MethodStat[] };
+type Profile = CallTreeProfile & { methods: MethodStat[]; calls: unknown[] };
 
 type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
 
@@ -80,8 +94,14 @@ const message = signal("");
 const statusText = signal("");
 const profile = signal<Profile | null>(null);
 
+/**
+ * The profile the views show: the active snapshot's while one is open, the
+ * run's own while one is being collected, as the reference's active snapshot.
+ */
+const shownProfile = computed<Profile | null>(() => (activeSnapshot()?.profile as Profile | undefined) ?? profile());
+
 /** The profile as the call tree reads it: frames, nodes and totals. */
-const treeProfile = computed<CallTreeProfile | null>(() => profile());
+const treeProfile = computed<CallTreeProfile | null>(() => shownProfile());
 
 type Prepared = { profiler: string; launch: RunConfig; spec: ProfileSpec };
 const prepared = signal<Prepared | null>(null);
@@ -100,7 +120,7 @@ const commandLine = computed(() => {
   return p ? `${p.profiler}: ${[p.launch.command, ...p.launch.args].join(" ")}` : "";
 });
 /** A call-graph profile (cProfile, yappi) counts calls; a sampling one does not. */
-const counted = computed(() => !!profile()?.methods.some((m: MethodStat) => m.calls !== null));
+const counted = computed(() => !!shownProfile()?.methods.some((m: MethodStat) => m.calls !== null));
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
@@ -213,14 +233,15 @@ async function stop() {
 }
 
 /** Reads the profile the finished run left behind, unless a newer run or an unmount intervened. */
-function collect(seq: number, spec: ProfileSpec) {
+function collect(seq: number, spec: ProfileSpec, name: string) {
   collecting.set(true);
   statusText.set("Collecting the profile…");
   void (async () => {
     try {
       const p = await call(invoke<Profile>("profiler_collect", { spec }));
       if (!mounted || seq !== runSeq) return;
-      profile.set(p);
+      profile.set(null);
+      addSnapshot(name, p, treeNotice(p));
       statusText.set("");
     } catch (e) {
       if (!mounted || seq !== runSeq) return;
@@ -319,7 +340,7 @@ function Toolbar() {
 /** The profile's own totals line, with what its numbers mean. */
 function Summary() {
   const text = () => {
-    const p = profile();
+    const p = shownProfile();
     if (!p) return "";
     const total = formatWeight(p.total ?? 0, p.unit);
     const sampling = counted() ? "" : " · sampling profile, no call counts";
@@ -330,7 +351,7 @@ function Summary() {
 
 function MethodRow(props: { method: MethodStat }) {
   const m = props.method;
-  const p = profile();
+  const p = shownProfile();
   const frame = p?.frames[m.frame];
   const total = p?.total ?? 0;
   const self = m.selfWeight ?? 0;
@@ -364,7 +385,7 @@ function EmptyProfile() {
     if (collecting()) return "Collecting the profile…";
     if (preparing()) return "Preparing…";
     if (running()) return "The profiled run is going; it is collected when it exits";
-    return "Profile a run configuration to see where it spends its time";
+    return "Profile a run configuration or open a snapshot file to see where it spends its time";
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
@@ -384,7 +405,7 @@ function ProfilerPanel() {
       running.set(null);
       const spec = prepared()?.spec;
       if (!spec) return;
-      collect(runSeq, spec);
+      collect(runSeq, spec, info.name);
     });
     return () => {
       mounted = false;
@@ -416,7 +437,7 @@ function ProfilerPanel() {
           </Text>
         </View>
       </If>
-      <If when={!!profile()}>
+      <If when={!!shownProfile()}>
         <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
           <Summary />
         </View>
@@ -439,7 +460,7 @@ function ProfilerPanel() {
       </If>
       <List
         class="flex-1"
-        each={profile()?.methods ?? []}
+        each={shownProfile()?.methods ?? []}
         keyExtractor={(m) => String(m.frame)}
         estimatedItemSize={metrics.row}
         accessibilityLabel="Functions by self time"
@@ -454,4 +475,30 @@ function ProfilerPanel() {
 export const panel: Panel = {
   id: "profiler",
   render: () => <ProfilerPanel />,
+  header: () => <SnapshotTabs />,
 };
+
+/**
+ * The header's snapshot tabs, as the reference's `ProfilerTabs`: one per open
+ * snapshot, the name with its mode when it is not CPU samples, a press
+ * activating it and the close button closing it.
+ */
+function SnapshotTabs() {
+  const list = snapshots();
+  if (!list.length) return null;
+  const items: HeaderTab[] = list.map((s) => ({
+    id: s.id,
+    label: tabLabel(s),
+    tooltip: tabTooltip(s),
+  }));
+  return (
+    <TabStrip
+      items={items}
+      activeId={activeSnapshotId()}
+      onSelect={(id) => activeSnapshotId.set(id)}
+      onClose={(id) => closeSnapshot(id)}
+      testID="profiler-snapshot-tabs"
+      accessibilityLabel="Profiler snapshots"
+    />
+  );
+}
