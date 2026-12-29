@@ -13,11 +13,10 @@ import { registerActions, type Action } from "../platform/actions";
 import { recordClosedTab } from "../editor/closedTabs";
 import type { DocumentInfo } from "../editor/tabs";
 import {
+  closeAllTabsForce,
   closeOtherTabsGuarded,
-  closeUnpinnedTabsGuarded,
   focusedTabIndex,
   openTabCount,
-  PINNED_REFUSAL,
   release,
   selectTab,
 } from "../editor/EditorArea";
@@ -41,12 +40,10 @@ const actions: Action[] = [
   {
     id: "editor.closeAllTabs",
     title: "Close All Tabs",
-    // A pinned tab survives the close, as the reference's `closeAll` keeps it;
-    // the notification says so, instead of a close that silently kept one.
+    // The reference's `closeAllTabs` runs `closeEverything`, and its `closeAll`
+    // defaults to `keepPinned: false`: in the editor variant a pinned tab closes.
     run: async () => {
-      const { closed, pinnedStayed } = await closeUnpinnedTabsGuarded();
-      await closeAndRecord(closed);
-      if (pinnedStayed) notify({ kind: "info", text: `${PINNED_REFUSAL}: pinned tabs stay open` });
+      await closeAndRecord(await closeAllTabsForce());
     },
   },
   {

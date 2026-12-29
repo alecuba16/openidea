@@ -353,8 +353,8 @@ const actions: Action[] = [
         notify({ kind: "info", text: "No file is open" });
         return;
       }
-      const { closeFocusedTabRefusingPinned } = await import("../editor/EditorArea");
-      const closed = await closeFocusedTabRefusingPinned();
+      const { closeFocusedTab } = await import("../editor/EditorArea");
+      const closed = await closeFocusedTab();
       if (closed) {
         recordClosedTab(closed);
         await call(invoke("doc_close", { doc: closed.id }));

@@ -1,17 +1,19 @@
 /**
- * The pinned tab's real resistance, tested without a backend: Close All and
- * Close Others keep a pinned tab, the close of a pinned tab is refused, and
- * the project switch's force close takes it anyway. The dirty guard is a
- * dialog the test bundle cannot answer, so every tab here is clean.
+ * The pinned editor tab's rules, as the reference's `Tabs.tsx` and `model/tabs.ts`
+ * apply them to the editor variant: a pinned tab moves into the pinned group,
+ * survives Close Others and Close To the Right (both protect pinned tabs), and
+ * closes like any other tab on Close Tab and Close All (the reference's
+ * `protectPinned` is false for the editor variant, `closeAll` defaults to
+ * `keepPinned: false`). The dirty guard is a dialog the test bundle cannot
+ * answer, so every tab here is clean.
  */
 import { expect, test } from "nsh/test";
 import { getAction } from "../platform/actions";
 import { clearNotifications, notifications } from "../platform/notifications";
 import { appendAndFocus, focusedIndex, openDocuments, togglePinAt, type DocumentInfo } from "./tabs";
 import { registerEditorTabActions } from "../actions/editorTabs";
-import { registerEditorActions2 } from "../actions/editor";
-import { closeAllTabsForce, closeFocusedTabRefusingPinned, closeOtherTabsGuarded } from "./EditorArea";
-import { recordedTabs, resetClosedTabs } from "./closedTabs";
+import { closeAllTabsForce, closeFocusedTab, closeOtherTabsGuarded } from "./EditorArea";
+import { resetClosedTabs } from "./closedTabs";
 
 const doc = (id: number, path: string): DocumentInfo => ({
   id,
@@ -31,18 +33,18 @@ function seed(...docs: DocumentInfo[]) {
 
 const paths = () => openDocuments().map((d) => d.path);
 
-test("a pinned tab survives Close All Tabs, which says it stayed", async () => {
+test("Close All Tabs closes a pinned editor tab, as the reference's closeAll does", async () => {
   const undoTabs = registerEditorTabActions();
   seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"));
   togglePinAt(0);
   clearNotifications();
   await getAction("editor.closeAllTabs")!.run({});
-  expect(paths()).toEqual(["/p/a.rs"]);
-  expect(notifications()[0]?.text).toBe("Tab is pinned: pinned tabs stay open");
+  expect(paths()).toEqual([]);
+  expect(notifications().map((n) => n.text)).not.toContain("Tab is pinned: pinned tabs stay open");
   undoTabs();
 });
 
-test("a pinned tab survives Close Other Tabs and the kept tab keeps focus", async () => {
+test("Close Other Tabs keeps a pinned tab, as the reference's closeOthers does", async () => {
   seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"), doc(3, "/p/c.rs"));
   togglePinAt(0);
   focusedIndex.set(2);
@@ -53,27 +55,18 @@ test("a pinned tab survives Close Other Tabs and the kept tab keeps focus", asyn
   expect(openDocuments()[focusedIndex()]?.path).toBe("/p/c.rs");
 });
 
-test("the single-tab close of a pinned tab is refused, and unpinning closes it", async () => {
-  const undoEditor = registerEditorActions2();
-  const undoTabs = registerEditorTabActions();
+test("Close Tab closes a pinned editor tab without a refusal", async () => {
   seed(doc(1, "/p/a.rs"));
   togglePinAt(0);
   clearNotifications();
-  await getAction("editor.closeTab")!.run({});
-  expect(paths()).toEqual(["/p/a.rs"]);
-  expect(notifications()[0]?.text).toBe("Tab is pinned: a.rs");
-  await getAction("editor.pinTab")!.run({});
-  expect(openDocuments()[0]?.pinned).toBe(false);
-  // The close itself runs through the exported refuser, not the action: its
-  // `doc_close` release needs a server, and this bundle has none, as
-  // `tabs.test.tsx` keeps the wire out of the model's tests.
+  // The action's own `doc_close` needs a server this bundle has none of, so the
+  // model's helper is what proves the close, as `tabs.test.tsx` keeps the wire
+  // out of the model's tests.
   resetClosedTabs();
-  const closed = await closeFocusedTabRefusingPinned();
+  const closed = await closeFocusedTab();
   expect(closed?.path).toBe("/p/a.rs");
   expect(paths()).toEqual([]);
-  expect(recordedTabs()).toEqual(["/p/a.rs"]);
-  undoTabs();
-  undoEditor();
+  expect(notifications().map((n) => n.text)).not.toContain("Tab is pinned: a.rs");
 });
 
 test("editor.pinTab toggles the focused tab and reports no tab open", async () => {
