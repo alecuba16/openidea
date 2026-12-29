@@ -11,39 +11,25 @@
  * diagnostics the servers push while you work, this one is a deliberate pass over
  * the whole project that reports its own progress.
  */
-import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+import {
+  SEVERITY_DOT,
+  inspectionItems,
+  inspectionNodes,
+  initiallyExpanded,
+  type InspectionNode,
+  type InspectedFile,
+} from "./inspectionTree";
 import type { Panel } from "./types";
-
-type Pos = { line: number; col: number };
-type Range = { start: Pos; end: Pos };
-type Severity = "error" | "warning" | "info" | "hint";
-
-type Diagnostic = {
-  range: Range;
-  severity: Severity;
-  message: string;
-  source: string | null;
-  code: string | null;
-};
-
-type InspectedFile = { path: string; relPath: string; diagnostics: Diagnostic[] };
 
 type InspectEvent =
   | { type: "started"; total: number }
   | { type: "file"; file: InspectedFile; done: number }
   | { type: "done"; summary: { files: number } };
-
-const SEVERITY_ORDER: Record<Severity, number> = { error: 0, warning: 1, info: 2, hint: 3 };
-const SEVERITY_DOT: Record<Severity, string> = {
-  error: "bg-danger",
-  warning: "bg-warning",
-  info: "bg-info",
-  hint: "bg-fg-muted",
-};
 
 const total = signal(0);
 const done = signal(0);
@@ -53,18 +39,29 @@ const finished = signal(false);
 const failure = signal("");
 let request: number | null = null;
 
-/** Files with at least one problem, worst first, as the reference lists them. */
-const problems = computed(() =>
-  found()
-    .filter((file) => file.diagnostics.length > 0)
-    .map((file) => ({
-      ...file,
-      diagnostics: [...file.diagnostics].sort(
-        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.range.start.line - b.range.start.line,
-      ),
-    }))
-    .sort((a, b) => SEVERITY_ORDER[a.diagnostics[0].severity] - SEVERITY_ORDER[b.diagnostics[0].severity]),
-);
+/** The tree: severity > inspection > file > problem, the reference's default grouping. */
+const nodes = computed(() => inspectionNodes(found()));
+const items = computed(() => inspectionItems(nodes()));
+
+/** Every node by id, for the row renderer's own lookups. */
+const byId = computed(() => {
+  const rows = new Map<string, InspectionNode>();
+  const visit = (list: readonly InspectionNode[]) => {
+    for (const n of list) {
+      rows.set(n.id, n);
+      visit(n.children);
+    }
+  };
+  visit(nodes());
+  return rows;
+});
+
+/** The ids the user collapsed; the tree starts with severity and inspection open. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => initiallyExpanded(nodes()).filter((id) => !collapsed().has(id)));
+
+/** The selected row of the tree, owned here and set as the keyboard moves. */
+const selected = signal<string | null>(null);
 
 function stop() {
   if (request === null) return;
@@ -126,36 +123,59 @@ function Progress() {
   return <Text class="text-[11px] text-fg-secondary">{text()}</Text>;
 }
 
-function RowView(props: { file: InspectedFile }) {
-  const name = () => props.file.relPath.split("/").pop() ?? props.file.relPath;
-  return (
-    <View class="rounded-sm">
+/** One row of the tree, as the reference's `renderNode` reads each kind. */
+function RowView(props: { row: TreeEntry }) {
+  const n = () => byId().get(props.row.id);
+  const node = n();
+  if (!node) return null;
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  if (node.kind === "severity") {
+    return (
       <View
-        class="flex-row items-center gap-2 px-2 hover:bg-bg-tree-hover"
-        style={{ height: metrics.row }}
-        onPress={() => void openFile(props.file.path)}
+        class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+        style={{ height: metrics.row, ...pad }}
       >
-        <Text class="text-[12px] font-medium text-fg truncate">{name()}</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(props.file.diagnostics.length)}</Text>
+        <View class={`w-2 h-2 rounded-full ${SEVERITY_DOT[node.severity]}`} />
+        <Text class="text-[12px] font-medium text-fg">{node.label}</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(node.count)}</Text>
       </View>
-      <Each of={props.file.diagnostics.slice(0, 50)} key={(d) => `${d.range.start.line}:${d.message}`}>
-        {(d) => (
-          <View
-            class="flex-row items-center gap-2 hover:bg-bg-tree-hover"
-            style={{ height: metrics.row, paddingLeft: 20 }}
-            onPress={() => void openFile(props.file.path)}
-          >
-            <View class={`w-2 h-2 rounded-full ${SEVERITY_DOT[d().severity]}`} />
-            <Text class="flex-1 text-[11px] text-fg truncate">{d().message.split("\n")[0]}</Text>
-            <Text class="text-[10px] text-fg-secondary" style={{ width: 120 }}>
-              {d().source ?? ""}
-            </Text>
-            <Text class="text-[10px] text-fg-secondary" style={{ width: 50 }}>
-              {`${d().range.start.line + 1}:${d().range.start.col + 1}`}
-            </Text>
-          </View>
-        )}
-      </Each>
+    );
+  }
+  if (node.kind === "inspection") {
+    return (
+      <View
+        class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+        style={{ height: metrics.row, ...pad }}
+      >
+        <Text class="text-[12px] text-fg truncate">{node.label}</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(node.count)}</Text>
+      </View>
+    );
+  }
+  if (node.kind === "file") {
+    return (
+      <View
+        class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+        style={{ height: metrics.row, ...pad }}
+        onPress={() => void openFile(node.path!)}
+      >
+        <Text class="text-[12px] text-fg truncate">{node.label}</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(node.count)}</Text>
+      </View>
+    );
+  }
+  const d = node.d!;
+  return (
+    <View
+      class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+      style={{ height: metrics.row, ...pad }}
+      onPress={() => void openFile(node.path!)}
+    >
+      <View class={`w-2 h-2 rounded-full ${SEVERITY_DOT[d.severity]}`} />
+      <Text class="flex-1 text-[11px] text-fg truncate">{d.message.split("\n")[0]}</Text>
+      <Text class="text-[10px] text-fg-secondary" style={{ width: 50 }}>
+        {`${d.range.start.line + 1}:${d.range.start.col + 1}`}
+      </Text>
     </View>
   );
 }
@@ -203,15 +223,25 @@ function InspectPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={problems()}
-        keyExtractor={(file) => file.path}
-        empty={<EmptyInspect />}
+        items={items()}
+        expanded={expandedIds()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) =>
+          collapsed.set(new Set(initiallyExpanded(nodes()).filter((id) => !e.expanded.includes(id))))
+        }
+        // A problem's row opens its file; groups have no source of their own.
+        onAction={(e) => {
+          const node = byId().get(e.id);
+          if (node?.path) void openFile(node.path);
+        }}
         accessibilityLabel="Inspection results"
-      >
-        {(file) => <RowView file={file()} />}
-      </List>
+        itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        renderItem={(row) => <RowView row={row} />}
+        empty={<EmptyInspect />}
+      />
     </View>
   );
 }

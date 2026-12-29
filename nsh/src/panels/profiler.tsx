@@ -9,15 +9,18 @@
  * desktop's Profiler: functions ranked by self time with their totals, in the
  * units and with the sample or byte count the profile itself carries.
  *
- * Not ported, because this shell has no canvas: the flame graph and the call
- * tree, which draw rectangles of a tree layout. Also left out rather than
+ * Not ported, because this shell has no canvas: the flame graph, which draws
+ * rectangles of a tree layout. The call tree is ported: `profiler_collect`
+ * answers the profile's nodes, so the tree nests them as the reference's Call
+ * Tree tab does, hottest path expanded on open. Also left out rather than
  * faked: snapshot tabs (one profile at a time), the yappi thread selector,
  * opening a `.cpuprofile` / `.pstats` file, and the JVM live-objects mode.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Select } from "nsh/base";
+import { Button, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { callTreeItems, initiallyExpanded, type Profile as CallTreeProfile, type ProfileFrame } from "./profilerTree";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -48,8 +51,6 @@ type ProfilePrepared =
   | { status: "missingTool"; tool: string; message: string; install: ProfilerInstall | null; homepage: string | null }
   | { status: "unsupported"; reason: string };
 
-type ProfileFrame = { name: string; file: string | null; line: number | null; kind: string };
-
 type MethodStat = {
   frame: number;
   selfWeight: number | null;
@@ -58,15 +59,7 @@ type MethodStat = {
   primitiveCalls: number | null;
 };
 
-type Profile = {
-  profiler: string;
-  unit: string;
-  mode: string;
-  total: number | null;
-  frames: ProfileFrame[];
-  methods: MethodStat[];
-  calls: unknown[];
-};
+type Profile = CallTreeProfile & { methods: MethodStat[] };
 
 type RunExitedEvent = { type: "runExited"; run: number; code: number | null };
 
@@ -87,6 +80,9 @@ const message = signal("");
 const statusText = signal("");
 const profile = signal<Profile | null>(null);
 
+/** The profile as the call tree reads it: frames, nodes and totals. */
+const treeProfile = computed<CallTreeProfile | null>(() => profile());
+
 type Prepared = { profiler: string; launch: RunConfig; spec: ProfileSpec };
 const prepared = signal<Prepared | null>(null);
 
@@ -104,7 +100,7 @@ const commandLine = computed(() => {
   return p ? `${p.profiler}: ${[p.launch.command, ...p.launch.args].join(" ")}` : "";
 });
 /** A call-graph profile (cProfile, yappi) counts calls; a sampling one does not. */
-const counted = computed(() => !!profile()?.methods.some((m) => m.calls !== null));
+const counted = computed(() => !!profile()?.methods.some((m: MethodStat) => m.calls !== null));
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
@@ -233,6 +229,51 @@ function collect(seq: number, spec: ProfileSpec) {
       if (mounted && seq === runSeq) collecting.set(false);
     }
   })();
+}
+
+/** The ids the user collapsed; the hottest path starts expanded, as the reference's tree. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => {
+  const p = treeProfile();
+  return p ? initiallyExpanded(p).filter((id) => !collapsed().has(id)) : [];
+});
+
+/** The selected row of the call tree, owned here and set as the keyboard moves. */
+const selectedRow = signal<string | null>(null);
+
+/** The node index a tree row's id carries. */
+function nodeIndex(id: string): number | null {
+  const n = Number(id.slice(2));
+  return id.startsWith("n:") && Number.isInteger(n) ? n : null;
+}
+
+/** One row of the call tree: share, name, location, weights, as the reference renders it. */
+function CallRow(props: { row: TreeEntry }) {
+  const p = treeProfile();
+  const index = nodeIndex(props.row.id);
+  const n = index !== null ? p?.nodes[index] : undefined;
+  const frame = n ? p?.frames[n.frame] : undefined;
+  if (!p || !n || !frame) return null;
+  const total = p.total ?? 0;
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  return (
+    <View class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row, ...pad }}>
+      <Text class="text-[11px] text-accent" style={{ width: 40 }}>
+        {share(n.total, total)}
+      </Text>
+      <Text class="flex-1 text-[12px] text-fg truncate">{frame.name}</Text>
+      <If when={frame.kind === "allocatedType"}>
+        <Text class="text-[11px] text-fg-secondary">allocated</Text>
+      </If>
+      <Text class="text-[11px] text-fg-secondary truncate" style={{ width: 120 }}>
+        {frameLocation(frame) ?? ""}
+      </Text>
+      <Text class="text-[11px] text-fg-secondary" style={{ width: 130 }}>
+        {formatWeight(n.total, p.unit)}
+        {n.selfWeight > 0 ? ` · self ${formatWeight(n.selfWeight, p.unit)}` : ""}
+      </Text>
+    </View>
+  );
 }
 
 function Toolbar() {
@@ -379,6 +420,22 @@ function ProfilerPanel() {
         <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
           <Summary />
         </View>
+      </If>
+      <If when={!!treeProfile()}>
+        <Tree
+          class="flex-1"
+          items={callTreeItems(treeProfile()!)}
+          expanded={expandedIds()}
+          selected={selectedRow()}
+          onSelectedChange={(e) => selectedRow.set(e.selected)}
+          onExpandedChange={(e) =>
+            collapsed.set(new Set(initiallyExpanded(treeProfile()!).filter((id) => !e.expanded.includes(id))))
+          }
+          accessibilityLabel="Call tree"
+          itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+          renderItem={(row) => <CallRow row={row} />}
+          empty={<EmptyProfile />}
+        />
       </If>
       <List
         class="flex-1"

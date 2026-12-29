@@ -16,10 +16,11 @@
  * console: no `runExited` payload carries per-test results.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { classStatus, groupByClass, testResultItems, type TestCaseReport } from "./runTree";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -50,6 +51,9 @@ const running = signal<RunInfo | null>(null);
 const lines = signal<readonly Line[]>([]);
 /** The configuration the Rerun button restarts. */
 const lastStarted = signal<RunConfig | null>(null);
+/** The finished run's JUnit reports, as `run_test_reports` parsed them. */
+const reports = signal<readonly TestCaseReport[]>([]);
+const reportsRun = signal<number | null>(null);
 
 let nextKey = 1;
 /** Partial line per stream, kept until its closing newline arrives. */
@@ -102,6 +106,8 @@ async function start(config: RunConfig): Promise<RunInfo | null> {
   if (running()) return null;
   failure.set("");
   lines.set([]);
+  reports.set([]);
+  reportsRun.set(null);
   pending.clear();
   lastStarted.set(config);
   const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
@@ -166,6 +172,19 @@ async function stop() {
   }
 }
 
+/** Reads the JUnit reports a finished test run left behind, if it wrote any. */
+async function collectReports(run: number) {
+  reportsRun.set(run);
+  try {
+    const list = await call(invoke<TestCaseReport[]>("run_test_reports", { run, sinceMs: 0, module: null }));
+    if (reportsRun() !== run) return;
+    reports.set(list);
+  } catch {
+    // A run with no report files simply keeps its console, as before.
+    if (reportsRun() === run) reports.set([]);
+  }
+}
+
 function LineView(props: { line: Line }) {
   const line = props.line;
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
@@ -193,6 +212,56 @@ function showConfigMenu(config: RunConfig, at: { x: number; y: number }) {
     if (picked === "run") void start(config);
     else void stop();
   });
+}
+
+/** The results tree: run > class > test from the finished run's reports. */
+const resultItems = computed(() => testResultItems(lastStarted()?.name ?? "Tests", reports()));
+
+/** Every class group and case by id, so a row can draw its status. */
+const byId = computed(() => {
+  const classes = new Map<string, { status: ReturnType<typeof classStatus>; cases: TestCaseReport[] }>();
+  const cases = new Map<string, TestCaseReport>();
+  for (const group of groupByClass(reports())) {
+    classes.set(`t:class:${group.className}`, { status: classStatus(group.cases), cases: group.cases });
+    for (const c of group.cases) cases.set(`t:${group.className}:${c.name}`, c);
+  }
+  return { classes, cases };
+});
+
+/** The ids the user collapsed; the run and its classes start open. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => {
+  const base = ["t:root", ...(resultItems()[0]?.children?.map((c) => c.id) ?? [])];
+  return base.filter((id) => !collapsed().has(id));
+});
+
+/** The selected row of the results tree, owned here and set as the keyboard moves. */
+const selectedRow = signal<string | null>(null);
+
+const STATUS_COLOR: Record<string, string> = {
+  passed: "bg-success",
+  failed: "bg-danger",
+  skipped: "bg-fg-muted",
+};
+
+function ResultRowView(props: { row: TreeEntry }) {
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  const group = byId().classes.get(props.row.id);
+  const c = byId().cases.get(props.row.id);
+  const status = group?.status ?? c?.status;
+  return (
+    <View class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row, ...pad }}>
+      <If when={!!status}>
+        <View class={`w-2 h-2 rounded-full ${STATUS_COLOR[status!]}`} />
+      </If>
+      <Text class="flex-1 text-[12px] text-fg truncate">{props.row.label}</Text>
+      <If when={!!c?.durationMs}>
+        <Text class="text-[11px] text-fg-secondary" style={{ width: 60 }}>
+          {`${Math.round(c!.durationMs!)} ms`}
+        </Text>
+      </If>
+    </View>
+  );
 }
 
 function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
@@ -251,8 +320,12 @@ function UnitTestsPanel() {
       } else {
         exitedEarly.add(e.run);
       }
-      if (running()?.id !== e.run) return;
+      if (running()?.id !== e.run) {
+        return;
+      }
+      const wasTest = !!lastStarted()?.isTest;
       running.set(null);
+      if (wasTest) void collectReports(e.run);
     });
     return off;
   });
@@ -295,6 +368,19 @@ function UnitTestsPanel() {
           </List>
         </If>
       </View>
+      <If when={!!resultItems().length}>
+        <Tree
+          style={{ height: 180 }}
+          items={resultItems()}
+          expanded={expandedIds()}
+          selected={selectedRow()}
+          onSelectedChange={(e) => selectedRow.set(e.selected)}
+          onExpandedChange={(e) => collapsed.set(new Set([...expandedIds()].filter((id) => !e.expanded.includes(id))))}
+          accessibilityLabel="Test results"
+          itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+          renderItem={(row) => <ResultRowView row={row} />}
+        />
+      </If>
       <List
         each={lines()}
         keyExtractor={(line) => String(line.key)}
