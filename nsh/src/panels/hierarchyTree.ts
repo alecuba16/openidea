@@ -3,6 +3,7 @@
  * panel draws. Separate so the shape is testable without the backend.
  */
 import type { HierarchyDirection, HierarchyItem, HierarchyMode, Pos } from "./hierarchy";
+import type { TreeItem } from "nsh/base";
 import { outlineSignature } from "../editor/structureNav";
 
 /** Position-unique key of an item: the same symbol always has the same one. */
@@ -74,6 +75,52 @@ export function hierarchyRows(
   };
   walk(root, 0);
   return out;
+}
+
+/** Whether `id`'s level can expand: its level loaded non-empty, or not loaded yet. */
+export function expandable(
+  children: ReadonlyMap<string, readonly HierarchyItem[]>,
+  failed: ReadonlySet<string>,
+  id: string,
+): boolean {
+  if (failed.has(id)) return false;
+  const level = children.get(id);
+  return level === undefined || level.length > 0;
+}
+
+/**
+ * The Tree's items: the root, its loaded levels nested under it, recursion
+ * repeats as an `expandable`-marked leaf. A level the backend has not answered
+ * stays `expandable`, so the Tree offers its expansion arrow.
+ */
+export function hierarchyItems(
+  root: { id: string; item: HierarchyItem; ancestors: readonly string[] },
+  children: ReadonlyMap<string, readonly HierarchyItem[]>,
+  failed: ReadonlySet<string>,
+  collapsed: ReadonlySet<string>,
+): TreeItem[] {
+  const itemOf = (node: { id: string; item: HierarchyItem; ancestors: readonly string[] }): TreeItem => {
+    const level = children.get(node.id);
+    const open = !collapsed.has(node.id);
+    const kids: TreeItem[] = [];
+    if (level && open) {
+      for (const item of level) {
+        const key = itemKey(item);
+        const id = idOf(node.id, item);
+        if (node.ancestors.includes(key)) {
+          kids.push({ id, label: item.name });
+          continue;
+        }
+        kids.push(itemOf({ id, item, ancestors: [...node.ancestors, key] }));
+      }
+    }
+    return {
+      id: node.id,
+      label: node.item.name,
+      ...(kids.length ? { children: kids } : expandable(children, failed, node.id) ? { expandable: true } : {}),
+    };
+  };
+  return [itemOf(root)];
 }
 
 /** An outline item, as `doc_outline` answers it (see the Structure panel). */

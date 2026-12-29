@@ -20,8 +20,8 @@
  * `lsp_hierarchy_refactor` to, so listing members would promise a refactoring
  * the shell cannot run.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, signal, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import type { DocumentInfo } from "../editor/tabs";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
@@ -32,8 +32,10 @@ import {
   CALLABLE_KINDS,
   TYPE_KINDS,
   enclosingDeclaration,
+  expandable as canExpand,
   type MethodPresence,
   type OutlineItem,
+  hierarchyItems,
   hierarchyRows,
   itemKey,
   methodRoot,
@@ -81,18 +83,18 @@ const failure = signal("");
 const incompleteNote = signal("");
 
 /**
- * The whole tree in one signal: the rows are derived from it in a single
+ * The whole hierarchy in one signal: the rows are derived from it in a single
  * step, so a new query replaces the old tree atomically instead of passing
  * through an empty state the row list would have to rebuild from.
  */
-type Tree = {
+type TreeState = {
   root: HierarchyItem;
   /** Parent id → its loaded level, `ROOT` for the one under the root. */
   children: ReadonlyMap<string, readonly HierarchyItem[]>;
   /** Ids whose level failed, so they show no expand arrow rather than spinning. */
   failed: ReadonlySet<string>;
 };
-const tree = signal<Tree | null>(null);
+const tree = signal<TreeState | null>(null);
 
 /** The level under the root, which is a node like any other with a fixed id. */
 const ROOT = "root";
@@ -397,7 +399,7 @@ function setChildren(parent: string, ancestors: readonly string[], items: readon
 
 const collapsed = signal<ReadonlySet<string>>(new Set());
 
-/** Rows in display order: the root, then the expanded levels under it. */
+/** Rows in display order: kept for the presence marks and the expand ask. */
 const rows = computed(() => {
   const t = tree();
   if (!t) return [];
@@ -409,6 +411,28 @@ const rows = computed(() => {
     direction(),
   );
 });
+
+/** The Tree's items: the root, its loaded levels nested under it. */
+const items = computed(() => {
+  const t = tree();
+  if (!t) return [];
+  return hierarchyItems({ id: ROOT, item: t.root, ancestors: [rootKeyOf(t.root)] }, t.children, t.failed, collapsed());
+});
+
+/** The expanded ids the Tree is shown: every node row the user did not collapse. */
+const expandedIds = computed(() =>
+  rows()
+    .filter((row) => row.kind === "node" && !collapsed().has(row.id))
+    .map((row) => row.id),
+);
+
+/** The row a tree id names, for the renderer's item detail and marks. */
+function rowOf(id: string): Row | null {
+  return rows().find((row) => row.id === id) ?? null;
+}
+
+/** The selected row of the tree, owned here and set as the keyboard moves. */
+const selected = signal<string | null>(null);
 
 /** Opens the target a press navigates to, as the reference's `hierarchyTarget` picks it. */
 async function openTarget(item: HierarchyItem) {
@@ -424,47 +448,44 @@ async function openTarget(item: HierarchyItem) {
 
 type Row = ReturnType<typeof hierarchyRows>[number];
 
-function RowView(props: { row: Row }) {
-  // Read `props.row` at use, not a copy: the List reuses a cell across
-  // reloads and its row object changes with each tree.
+function RowView(props: { row: TreeEntry }) {
+  // The tree only makes rows in view, so the row is read where it is used,
+  // not destructured once: a new tree replaces the old rows under it.
+  const row = () => rowOf(props.row.id);
+  const item = () => row()?.item;
   const open = () => !collapsed().has(props.row.id);
-  const hasChildren = () => props.row.kind !== "leaf" || props.row.recursion;
-  const kind = () => props.row.item.kind;
+  const hasChildren = () => {
+    const t = tree();
+    return !!t && canExpand(t.children, t.failed, props.row.id);
+  };
+  const kind = () => item()?.kind;
   return (
-    <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 4 + props.row.depth * 12 }}
-      onPress={() => void openTarget(props.row.item)}
-    >
+    <View class="flex-row items-center gap-2 px-2">
       <View
         role={hasChildren() ? "button" : undefined}
         accessibilityLabel={hasChildren() ? (open() ? "Collapse" : "Expand") : undefined}
         onPress={() => {
-          const { row } = props;
-          if (row.kind === "leaf") return;
           collapsed.update((set) => {
             const next = new Set(set);
-            if (next.has(row.id)) next.delete(row.id);
-            else next.add(row.id);
+            if (next.has(props.row.id)) next.delete(props.row.id);
+            else next.add(props.row.id);
             return next;
           });
         }}
         class="items-center justify-center"
         style={{ width: 12 }}
       >
-        <Text class="text-[10px] text-fg-icon">
-          {props.row.kind === "leaf" && !props.row.recursion ? "" : open() ? "▾" : "▸"}
-        </Text>
+        <Text class="text-[10px] text-fg-icon">{hasChildren() ? (open() ? "▾" : "▸") : ""}</Text>
       </View>
       <Text class="text-[11px] text-fg-icon" style={{ width: 12 }}>
         {kind() === "function" || kind() === "method" ? "ƒ" : kind() === "class" || kind() === "struct" ? "C" : "•"}
       </Text>
-      <Text class="text-[12px] text-fg truncate">{props.row.item.name}</Text>
-      <If when={!!props.row.item.detail}>
-        <Text class="text-[11px] text-fg-secondary truncate">{props.row.item.detail ?? ""}</Text>
+      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      <If when={!!item()?.detail}>
+        <Text class="text-[11px] text-fg-secondary truncate">{item()?.detail ?? ""}</Text>
       </If>
-      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{props.row.item.path.split("/").pop()}</Text>
-      <If when={props.row.recursion}>
+      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{item()?.path.split("/").pop()}</Text>
+      <If when={!!row()?.recursion}>
         <Text class="text-[10px] text-fg-secondary">recursive</Text>
       </If>
       <If when={mode() === "method" && !!presence().get(props.row.id)}>
@@ -620,6 +641,17 @@ function HierarchyPanel() {
     void doc;
     if (!tree() && doc && running === 0) void seed();
   });
+  // A level the tree shows as expandable but has not loaded yet is asked for
+  // here, whether the expansion came from a press or from a reveal.
+  effect(() => {
+    const t = tree();
+    void items();
+    if (!t) return;
+    for (const row of rows()) {
+      if (row.kind !== "node" || collapsed().has(row.id)) continue;
+      if (!t.children.has(row.id) && !t.failed.has(row.id)) void expand(row.id, row.item, row.ancestors);
+    }
+  });
   return (
     <View class="flex-1">
       <Header />
@@ -633,37 +665,40 @@ function HierarchyPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(row) => row.id}
+        items={items()}
+        expanded={expandedIds()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) =>
+          collapsed.set(
+            new Set(
+              rows()
+                .filter((row) => row.kind === "node" && !e.expanded.includes(row.id))
+                .map((row) => row.id),
+            ),
+          )
+        }
+        // The reference's row press opens the target: a single press, every
+        // time, as the reference's `show` does.
+        onItemPress={(e) => {
+          const row = rowOf(e.id);
+          if (row && e.clicks < 2) void openTarget(row.item);
+        }}
+        onAction={(e) => {
+          const row = rowOf(e.id);
+          if (row) void openTarget(row.item);
+        }}
+        itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
+        renderItem={(row) => <RowView row={row} />}
         empty={<EmptyHierarchy />}
         accessibilityLabel={
           mode() === "call" ? "Call hierarchy" : mode() === "type" ? "Type hierarchy" : "Method hierarchy"
         }
-      >
-        {(row) => <HierarchyRow row={row()} onExpand={(id, item, ancestors) => void expand(id, item, ancestors)} />}
-      </List>
+      />
     </View>
   );
-}
-
-/** A row that asks for its level when it is first expanded. */
-function HierarchyRow(props: {
-  row: Row;
-  onExpand: (id: string, item: HierarchyItem, ancestors: readonly string[]) => void;
-}) {
-  const { onExpand } = props;
-  effect(() => {
-    const doc = openDocument();
-    void doc;
-    const t = tree();
-    const row = props.row;
-    if (t && row.kind !== "leaf" && !collapsed().has(row.id) && !t.children.has(row.id) && !t.failed.has(row.id)) {
-      onExpand(row.id, row.item, row.ancestors);
-    }
-  });
-  return <RowView row={props.row} />;
 }
 
 export const panel: Panel = {

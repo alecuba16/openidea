@@ -18,9 +18,10 @@
  * `gradle_*` commands are editor or settings features of the desktop app, not
  * this window.
  */
-import { effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, signal, List, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import { buildTreeItems } from "./buildToolTreeItems";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -328,50 +329,38 @@ function label(node: Node): string {
   }
 }
 
-/** The rows a user sees: the roots and each expanded node's children under it. */
-function visible(): { node: Node; depth: number }[] {
-  const rows: { node: Node; depth: number }[] = [];
-  const walk = (nodes: Node[], depth: number) => {
-    for (const node of nodes) {
-      rows.push({ node, depth });
-      if (expanded()[node.key]) walk(children(node) ?? [], depth + 1);
-    }
-  };
-  walk(roots(), 0);
-  return rows;
-}
+/** The tree's items: the roots, each expanded node's children nested under it. */
+const items = computed((): TreeItem[] => buildTreeItems(roots(), children, (n) => n.key, label));
 
-function toggle(node: Node) {
-  const open = !expanded()[node.key];
-  expanded.update((e) => ({ ...e, [node.key]: open }));
-}
+/** The expanded keys the Tree is shown, from the same record the toolbar keeps. */
+const expandedIds = computed(() => Object.keys(expanded()).filter((key) => expanded()[key]));
 
 function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
-function RowView(props: { node: Node; depth: number; isSelected: () => boolean }) {
-  const node = props.node;
-  const kids = () => (node.kind === "task" || node.kind === "run" ? false : !!children(node)?.length);
-  const open = () => !!expanded()[node.key];
+/** The node a row's key names, for the row renderer and the activation. */
+function nodeOf(key: string): Node | null {
+  const found: Node[] = [];
+  const walk = (nodes: Node[]) => {
+    for (const node of nodes) {
+      if (node.key === key) found.push(node);
+      else walk(children(node) ?? []);
+    }
+  };
+  walk(roots());
+  return found[0] ?? null;
+}
+
+function RowView(props: { row: TreeEntry }) {
+  const node = nodeOf(props.row.id);
+  if (!node) return null;
+  const kids = node.kind === "task" || node.kind === "run" ? false : !!children(node)?.length;
+  const open = !!expanded()[node.key];
   return (
-    <View
-      class={
-        "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
-        (props.isSelected() ? "bg-bg-tree-selected" : "")
-      }
-      style={{ height: metrics.row, paddingLeft: 8 + props.depth * 12 }}
-      onPress={(e) => {
-        selected.set(node.key);
-        if (e.clickCount === 2) {
-          if (node.kind === "task") void start(taskConfig(node.build, node.project, [node.task.name]));
-          else if (node.kind === "run") void start(node.config);
-          else if (kids()) toggle(node);
-        } else if (kids()) toggle(node);
-      }}
-    >
-      {kids() ? <Chevron open={open()} /> : <View class="w-[10px]" />}
-      <Text class="text-[12px] truncate text-fg">{label(node)}</Text>
+    <View class="flex-row items-center gap-1" style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}>
+      {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
+      <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
       {node.kind === "task" ? (
         <If when={node.task.description}>
           <Text class="text-[11px] text-fg-muted truncate flex-1">{node.task.description}</Text>
@@ -421,16 +410,26 @@ function GradlePanel() {
       </If>
       <View class="flex-1">
         <If when={!!builds().length} else={<Text class="p-2 text-[12px] text-fg-secondary">No Gradle project</Text>}>
-          <List
-            each={visible()}
-            keyExtractor={(row) => row.node.key}
-            style={{ flex: 1 }}
+          <Tree
+            class="flex-1"
+            items={items()}
+            expanded={expandedIds()}
+            selected={selected()}
+            onSelectedChange={(e) => selected.set(e.selected)}
+            onExpandedChange={(e) => expanded.set(Object.fromEntries(e.expanded.map((key) => [key, true])))}
+            // The reference's `activate`: a task or a run configuration runs on
+            // activation; every other node only opened its level.
+            onAction={(e) => {
+              const node = nodeOf(e.id);
+              if (!node) return;
+              if (node.kind === "task") void start(taskConfig(node.build, node.project, [node.task.name]));
+              else if (node.kind === "run") void start(node.config);
+            }}
+            accessibilityLabel="Gradle"
+            itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
+            renderItem={(row) => <RowView row={row} />}
             empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
-          >
-            {(row) => (
-              <RowView node={row().node} depth={row().depth} isSelected={() => selected() === row().node.key} />
-            )}
-          </List>
+          />
         </If>
       </View>
       <View

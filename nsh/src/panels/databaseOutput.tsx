@@ -16,11 +16,10 @@
  * (the shell's editor registry does not know the language of an open file),
  * result tabs and grids (the `database` panel owns the query box and its
  * grid; this window is the log), query parameters, manual-commit control and
- * rollback lines, the explain plan path, in-editor results, pinning, and
- * Copy / Save of the log.
+ * rollback lines, in-editor results, pinning, and Copy / Save of the log.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Input, Select } from "nsh/base";
+import { Button, Input, Select, Tree, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -58,6 +57,24 @@ type OutputLine = {
 
 type ConsoleEntry = { path: string; id: string; label: string };
 
+type PlanProperty = { name: string; value: string };
+
+type PlanNode = {
+  /** Index of the parent operation, `null` at the top. */
+  parent: number | null;
+  /** `Full Scan`, `Index Scan`, `Hash Join`… */
+  operation: string;
+  /** The object it works on and its key details (`table: o;`). */
+  params: string;
+  properties: PlanProperty[];
+};
+
+type Plan = {
+  /** The statement's own key, as the reference roots the plan in it. */
+  statement: string;
+  nodes: PlanNode[];
+};
+
 const MAX_OUTPUT = 2000;
 const MAX_ROWS = 500;
 
@@ -68,6 +85,9 @@ const query = signal("");
 const running = signal(false);
 const failure = signal("");
 const output = signal<readonly OutputLine[]>([]);
+/** The explained statement's plan, as the reference's plan result tab shows it. */
+const plan = signal<Plan | null>(null);
+const explaining = signal(false);
 
 let nextKey = 1;
 let runRequest: number | null = null;
@@ -141,6 +161,160 @@ async function loadConsoles() {
 function stopRun() {
   if (runRequest === null) return;
   void call(invoke("cancel_request", { id: runRequest })).catch(() => {});
+}
+
+let explainRequest: number | null = null;
+
+/**
+ * Explain Plan of the console's first statement, as the reference's
+ * `explainConsole` does (its own request, log lines for the explain and its
+ * node count). `db_explain` is cancellable and stays on the shared socket.
+ */
+async function explainConsole() {
+  const path = selectedPath();
+  const id = path ? consoleIds[path] : undefined;
+  const text = query().trim();
+  if (!id || !text || explaining()) return;
+  failure.set("");
+  const request = nextRequestId();
+  if (explainRequest !== null) void call(invoke("cancel_request", { id: explainRequest })).catch(() => {});
+  explainRequest = request;
+  explaining.set(true);
+  try {
+    const statements = await call(
+      invoke<SqlStatement[]>("db_statements", { id, text: query(), from: 0, to: query().length, request }),
+    );
+    if (explainRequest !== request) return;
+    const statement = statements[0];
+    if (!statement) {
+      addLine("info", "Nothing to explain", promptOf(id));
+      return;
+    }
+    const nodes = await call(
+      invoke<PlanNode[]>("db_explain", {
+        request,
+        id,
+        statement: statement.text,
+        schema: null,
+        console: null,
+        consoleManual: null,
+      }),
+    );
+    if (explainRequest !== request) return;
+    addLine("statement", `explain ${statement.text}`, `${promptOf(id)}>`);
+    addLine("result", `${nodes.length} plan node${nodes.length === 1 ? "" : "s"}`);
+    plan.set({ statement: statement.text, nodes });
+  } catch (e) {
+    if (explainRequest === request) {
+      addLine("error", `[${promptOf(id)}] ${msg(e)}`);
+      failure.set(msg(e));
+    }
+  } finally {
+    if (explainRequest === request) {
+      explainRequest = null;
+      explaining.set(false);
+    }
+  }
+}
+
+function stopExplain() {
+  if (explainRequest === null) return;
+  void call(invoke("cancel_request", { id: explainRequest })).catch(() => {});
+}
+
+/** The plan's TreeItems: the statement as the root, operations nested by `parent`. */
+const planItems = computed((): TreeItem[] => {
+  const p = plan();
+  if (!p) return [];
+  const itemOf = (node: PlanNode, index: number): TreeItem => {
+    const kids = p.nodes
+      .map((child, i) => [child, i] as const)
+      .filter(([child]) => child.parent === index)
+      .map(([child, i]) => itemOf(child, i));
+    return { id: `plan:${index}`, label: node.operation, ...(kids.length ? { children: kids } : {}) };
+  };
+  const roots = p.nodes
+    .map((node, i) => [node, i] as const)
+    .filter(([node]) => node.parent === null)
+    .map(([node, i]) => itemOf(node, i));
+  // IDEA roots the operations in the statement itself; the reference derives the
+  // label from the statement's first word (`select` → `Select`).
+  const kind = /^\s*(\w+)/.exec(p.statement)?.[1]?.toLowerCase() ?? "statement";
+  const operation = kind[0]!.toUpperCase() + kind.slice(1);
+  return [{ id: "plan:statement", label: operation, children: roots.length ? roots : undefined, expandable: true }];
+});
+
+/** Every plan node id: a fresh plan starts fully expanded, as the reference's does. */
+const planExpanded = computed(() => {
+  const p = plan();
+  return p ? ["plan:statement", ...p.nodes.map((_, i) => `plan:${i}`)] : [];
+});
+
+/** The plan node a row's id names, for the properties table. */
+const selectedPlanNode = signal<number | null>(null);
+const planProperties = computed(() => {
+  const p = plan();
+  const at = selectedPlanNode();
+  if (!p || at === null || !p.nodes[at]) return [];
+  return p.nodes[at].properties;
+});
+
+function PlanView() {
+  const row = (node: PlanNode) => (
+    <View class="flex-row items-center gap-2 px-1" style={{ minHeight: metrics.row }}>
+      <Text class="text-[12px] text-fg flex-1 truncate">{node.operation}</Text>
+      <Text class="text-[11px] text-fg-secondary truncate flex-1">{node.params}</Text>
+    </View>
+  );
+  const nodeAt = (id: string) => {
+    const index = id === "plan:statement" ? -1 : Number(id.slice("plan:".length));
+    const p = plan();
+    if (!p) return null;
+    if (index === -1) return { operation: p.statement, params: "", properties: [] as PlanProperty[] } as PlanNode;
+    return p.nodes[index] ?? null;
+  };
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Text class="text-[11px] text-fg-secondary flex-1 truncate">Query Plan</Text>
+        <Button
+          accessibilityLabel="Explain Again"
+          disabled={explaining()}
+          onPress={() => void explainConsole()}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">{explaining() ? "Explaining…" : "Explain Again"}</Text>
+        </Button>
+      </View>
+      <Tree
+        class="flex-1"
+        items={planItems()}
+        expanded={planExpanded()}
+        selected={selectedPlanNode() === null ? "plan:statement" : `plan:${selectedPlanNode()}`}
+        onSelectedChange={(e) =>
+          selectedPlanNode.set(e.selected === "plan:statement" ? null : Number(e.selected.slice("plan:".length)))
+        }
+        accessibilityLabel="Query plan"
+        renderItem={(entry) => {
+          const node = nodeAt(entry.id);
+          if (!node) return null;
+          return row(node);
+        }}
+      />
+      <View class="border-t border-border px-2" style={{ maxHeight: 120 }}>
+        <Each of={planProperties()} key={(prop) => prop.name}>
+          {(prop) => (
+            <View class="flex-row items-center gap-2" style={{ minHeight: metrics.row }}>
+              <Text class="text-[11px] text-fg-secondary" style={{ width: 120 }}>
+                {prop().name}
+              </Text>
+              <Text class="text-[11px] text-fg flex-1 truncate">{prop().value}</Text>
+            </View>
+          )}
+        </Each>
+      </View>
+    </View>
+  );
 }
 
 /** Runs the console's text, logging every statement to the Output log. */
@@ -224,6 +398,28 @@ function LineView(props: { line: OutputLine }) {
   );
 }
 
+/** The Output log, as the window shows it when no plan is on. */
+function LogView() {
+  return (
+    <List
+      each={[...output()]}
+      keyExtractor={(line) => String(line.key)}
+      estimatedItemSize={metrics.row}
+      initialScrollAtEnd
+      class="flex-1 bg-bg-editor"
+      contentClass="p-1"
+      accessibilityLabel="Database output"
+      empty={
+        <View class="flex-1 items-center justify-center">
+          <Text class="text-[12px] text-fg-secondary">Run a console to see its output</Text>
+        </View>
+      }
+    >
+      {(line) => <LineView line={line()} />}
+    </List>
+  );
+}
+
 function DatabaseOutputPanel() {
   effect(() => {
     void loadConsoles();
@@ -233,6 +429,7 @@ function DatabaseOutputPanel() {
     return () => {
       off();
       stopRun();
+      stopExplain();
     };
   });
   return (
@@ -262,6 +459,23 @@ function DatabaseOutputPanel() {
             <Text class="text-[11px] text-danger">Stop</Text>
           </Button>
         </If>
+        <If
+          when={explaining()}
+          else={
+            <Button
+              accessibilityLabel="Explain Plan"
+              disabled={!selectedPath() || !query().trim()}
+              onPress={() => void explainConsole()}
+              class="h-6 rounded-md bg-bg-control px-2"
+            >
+              <Text class="text-[11px] text-fg-secondary">Explain</Text>
+            </Button>
+          }
+        >
+          <Button accessibilityLabel="Stop Explain" onPress={stopExplain} class="h-6 rounded-md bg-bg-control px-2">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </If>
         <Button
           accessibilityLabel="Clear All"
           disabled={!output().length}
@@ -288,22 +502,9 @@ function DatabaseOutputPanel() {
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
-      <List
-        each={[...output()]}
-        keyExtractor={(line) => String(line.key)}
-        estimatedItemSize={metrics.row}
-        initialScrollAtEnd
-        class="flex-1 bg-bg-editor"
-        contentClass="p-1"
-        accessibilityLabel="Database output"
-        empty={
-          <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">Run a console to see its output</Text>
-          </View>
-        }
-      >
-        {(line) => <LineView line={line()} />}
-      </List>
+      <If when={!!plan()} else={<LogView />}>
+        <PlanView />
+      </If>
     </View>
   );
 }
