@@ -18,6 +18,7 @@ test("registers the editor and toolwindow menu actions", () => {
     "editor.contextInfo",
     "editor.closeTab",
     "editor.toggleZen",
+    "view.toggleZenMode",
     "toolwindow.hideAll",
     "toolwindow.hideSide",
     "toolwindow.hideActive",
@@ -42,7 +43,6 @@ test("registers the editor and toolwindow menu actions", () => {
     "editor.closeOtherTabs",
     "editor.nextTab",
     "editor.prevTab",
-    "editor.pinTab",
     "editor.splitRight",
     "editor.splitDown",
     "editor.unsplit",
@@ -92,4 +92,19 @@ test("Save Changes in Current Layout refuses without an active layout", async ()
   await getAction("layout.saveCurrent")!.run({});
   expect(notifications()[0]?.text).toBe("No layout is active");
   undo();
+});
+
+test("view.toggleZenMode flips the panels and its title follows the mode", async () => {
+  const undo = registerEditorActions2();
+  const { DEFAULT_SHOWN, shown } = await import("../workbench/Workbench");
+  expect(getAction("view.toggleZenMode")?.title).toBe("Enter Zen Mode");
+  shown.set({ ...DEFAULT_SHOWN, left: true });
+  await getAction("view.toggleZenMode")!.run({});
+  expect(shown()).toEqual({ left: false, right: false, bottom: false });
+  expect(getAction("view.toggleZenMode")?.title).toBe("Exit Zen Mode");
+  await getAction("view.toggleZenMode")!.run({});
+  expect(shown()).toEqual({ ...DEFAULT_SHOWN, left: true });
+  expect(getAction("view.toggleZenMode")?.title).toBe("Enter Zen Mode");
+  undo();
+  expect(getAction("view.toggleZenMode")).toBeUndefined();
 });

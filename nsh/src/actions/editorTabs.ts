@@ -13,13 +13,15 @@ import { registerActions, type Action } from "../platform/actions";
 import { recordClosedTab } from "../editor/closedTabs";
 import type { DocumentInfo } from "../editor/tabs";
 import {
-  closeAllTabsGuarded,
   closeOtherTabsGuarded,
+  closeUnpinnedTabsGuarded,
   focusedTabIndex,
   openTabCount,
+  PINNED_REFUSAL,
   release,
   selectTab,
 } from "../editor/EditorArea";
+import { notify } from "../platform/notifications";
 
 /** Releases the buffers of the closed documents; the close path records them for Reopen Closed Tab. */
 async function closeAndRecord(closed: DocumentInfo[]) {
@@ -39,9 +41,12 @@ const actions: Action[] = [
   {
     id: "editor.closeAllTabs",
     title: "Close All Tabs",
+    // A pinned tab survives the close, as the reference's `closeAll` keeps it;
+    // the notification says so, instead of a close that silently kept one.
     run: async () => {
-      const docs = await closeAllTabsGuarded();
-      await closeAndRecord(docs);
+      const { closed, pinnedStayed } = await closeUnpinnedTabsGuarded();
+      await closeAndRecord(closed);
+      if (pinnedStayed) notify({ kind: "info", text: `${PINNED_REFUSAL}: pinned tabs stay open` });
     },
   },
   {
@@ -61,6 +66,16 @@ const actions: Action[] = [
       const count = openTabCount();
       if (count < 2) return;
       selectTab((focusedTabIndex() - 1 + count) % count);
+    },
+  },
+  {
+    id: "editor.pinTab",
+    title: "Pin / Unpin Tab",
+    // The focused tab's pin, as the reference's `ctrl.togglePin`; the strip's
+    // menu and unpin button run the same flip through `togglePinAt` directly.
+    run: async () => {
+      const { toggleFocusedPin } = await import("../editor/EditorArea");
+      if (!toggleFocusedPin()) notify({ kind: "info", text: "No file is open" });
     },
   },
 ];

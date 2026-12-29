@@ -20,6 +20,8 @@ import {
   isPageTab,
   openDocuments,
   pageTab,
+  togglePinAt,
+  unpinnedIndices,
   type DocumentInfo,
 } from "./tabs";
 
@@ -124,4 +126,26 @@ test("closing a page tab moves the focus like any other tab", () => {
   expect(closed?.page).toBe("newTask");
   expect(openDocuments().map((d) => d.path)).toEqual(["/p/a.rs", "/p/b.rs"]);
   expect(indexOfPage("newTask")).toBe(-1);
+});
+
+// Reference: `togglePin` flips the flag and keeps the tab where it is; the
+// close variants below keep the pinned ones (`model/tabs.ts`).
+test("pinning flips the flag in place, and unpinning flips it back", () => {
+  seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"));
+  expect(togglePinAt(0)?.pinned).toBe(true);
+  expect(openDocuments().map((d) => d.pinned)).toEqual([true, undefined]);
+  // The tab keeps its place, unlike the reference's pinned group at the front.
+  expect(openDocuments()[0]?.path).toBe("/p/a.rs");
+  expect(togglePinAt(0)?.pinned).toBe(false);
+  expect(togglePinAt(5)).toBe(null);
+});
+
+test("the unpinned indices are what Close All / Close Others may close", () => {
+  seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"), doc(3, "/p/c.rs"));
+  togglePinAt(0);
+  expect(unpinnedIndices()).toEqual([1, 2]);
+  // `exceptId` names a tab's id, so the b tab (id 2) is what stays with a.
+  expect(unpinnedIndices(2)).toEqual([2]);
+  togglePinAt(2);
+  expect(unpinnedIndices()).toEqual([1]);
 });

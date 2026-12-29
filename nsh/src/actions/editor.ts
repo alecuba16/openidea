@@ -9,8 +9,8 @@
  * fake.
  *
  * Left unregistered, because nothing real can run them here:
- * `editor.pinTab` (no pin state in this port's tab list),
- * `editor.closeUnmodifiedTabs` / `closeAllButPinned` /
+ * `editor.closeUnmodifiedTabs` /
+ * `closeAllButPinned` /
  * `closeTabsToLeft` / `closeTabsToRight` / `closeReadOnlyTabs` (the same
  * variants with no surface the strip's menu has), `editor.goToTab1`…
  * `goToTab10` / `goToLastTab` (the strip has no numbers and no picker for
@@ -36,7 +36,7 @@
  */
 import { effect, windowSize, Clipboard } from "nsh";
 import type { EditorCommand } from "nsh/base";
-import { registerActions, type Action } from "../platform/actions";
+import { registerAction, registerActions, type Action } from "../platform/actions";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
@@ -222,6 +222,23 @@ async function resolveReference(): Promise<string | null> {
 /** The layout `hideAll` hid, as the reference's restorable state, for its second press. */
 let hiddenLayout: Record<Anchor, boolean> | null = null;
 
+/** Whether Zen Mode is on: the flag behind its entry's mode-following title. */
+let zenOn = false;
+/** The re-registered Zen Mode entry's disposer, so the next flip replaces only it. */
+let zenReregistered: (() => void) | null = null;
+
+/** Runs the Zen Mode toggle, retitling its entry as the mode flips, as the reference's `action(active)` does. */
+function runZen() {
+  hideAll();
+  zenOn = !zenOn;
+  zenReregistered?.();
+  zenReregistered = registerAction({
+    id: "view.toggleZenMode",
+    title: zenOn ? "Exit Zen Mode" : "Enter Zen Mode",
+    run: runZen,
+  });
+}
+
 /** Hides every panel, or restores the layout the previous press hid, as the reference's Hide All does. */
 function hideAll() {
   const current = shown();
@@ -326,17 +343,18 @@ const actions: Action[] = [
   {
     id: "editor.closeTab",
     title: "Close Tab",
-    // The focused tab, guarded against unsaved edits, then released on the
-    // backend with `doc_close`, as the desktop's close does. The closed path
-    // feeds `closedTabs`, so Reopen Closed Tab has something to reopen.
+    // The focused tab, guarded against unsaved edits and against its pin, then
+    // released on the backend with `doc_close`, as the desktop's close does.
+    // The closed path feeds `closedTabs`, so Reopen Closed Tab has something to
+    // reopen.
     run: async () => {
       const doc = openDocument();
       if (!doc) {
         notify({ kind: "info", text: "No file is open" });
         return;
       }
-      const { closeFocusedTab } = await import("../editor/EditorArea");
-      const closed = await closeFocusedTab();
+      const { closeFocusedTabRefusingPinned } = await import("../editor/EditorArea");
+      const closed = await closeFocusedTabRefusingPinned();
       if (closed) {
         recordClosedTab(closed);
         await call(invoke("doc_close", { doc: closed.id }));
@@ -368,6 +386,14 @@ const actions: Action[] = [
         text: restored ? "Distraction free mode off" : "Distraction free mode; the stripes bring the panels back",
       });
     },
+  },
+  {
+    id: "view.toggleZenMode",
+    title: zenOn ? "Exit Zen Mode" : "Enter Zen Mode",
+    // The reference's Zen Mode: distraction free and full screen together; this
+    // shell has no full-screen surface, so the panels' hide is the whole mode.
+    // The title follows the mode, as the reference's `zenModeTitle` does.
+    run: runZen,
   },
   {
     id: "toolwindow.hideAll",
@@ -550,8 +576,13 @@ const restoreSize = new Map<Anchor, number>();
 
 /**
  * Registers the ids this module owns. The returned disposer removes them, as
- * `registerActions` builds it.
+ * `registerActions` builds it, and the Zen Mode entry a run re-registered too.
  */
 export function registerEditorActions2(): () => void {
-  return registerActions(actions);
+  const dispose = registerActions(actions);
+  return () => {
+    zenReregistered?.();
+    zenReregistered = null;
+    dispose();
+  };
 }

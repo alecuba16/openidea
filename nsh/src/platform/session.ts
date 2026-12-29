@@ -10,7 +10,7 @@ import { computed, signal } from "nsh";
 import { call, invoke } from "./ipc";
 import { notify } from "./notifications";
 import { projectRoot } from "../panels/project";
-import { closeAllTabsGuarded, release } from "../editor/EditorArea";
+import { closeAllTabsForce, release } from "../editor/EditorArea";
 import { openDocuments } from "../editor/tabs";
 
 type ProjectInfo = { root: string };
@@ -44,9 +44,9 @@ export async function openProject(path: string, notifySwitch = true): Promise<vo
     if (notifySwitch) notify({ kind: "info", text: "Project is already open" });
     return;
   }
-  // closeAllTabsGuarded + release drop both halves: the tab state and the
-  // backend buffers.
-  const closed = await closeAllTabsGuarded();
+  // The switch must leave nothing behind, so this close takes pinned tabs
+  // too, unlike the menu's Close All Tabs.
+  const closed = await closeAllTabsForce();
   await release(closed);
   // A Cancel leaves the remaining tabs open: no switch, backend untouched.
   if (openDocuments().length > 0) return;

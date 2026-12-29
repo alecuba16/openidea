@@ -43,6 +43,8 @@ export type DocumentInfo = {
   lineEnding?: string;
   /** The file's effective indentation from its editorconfig, when one applies. */
   indent?: IndentInfo | null;
+  /** Pinned: the tab survives Close Others / Close All and its button unpins, as the reference's `pinned`. */
+  pinned?: boolean;
 };
 
 /** Whether `doc` is a page tab: no backend buffer, so no save and no release. */
@@ -140,4 +142,23 @@ export function cycledIndex(dir: 1 | -1): number | null {
   const count = openDocuments().length;
   if (count < 2) return null;
   return (focusedIndex() + dir + count) % count;
+}
+
+/**
+ * Flips tab `index`'s pin, as the reference's `togglePin` moves its tab to the
+ * end of the pinned group: this strip keeps its order, so the tab stays where
+ * it is and only the flag flips. Returns the updated document, or null when no
+ * tab sat at the index.
+ */
+export function togglePinAt(index: number): DocumentInfo | null {
+  const doc = openDocuments()[index];
+  if (!doc) return null;
+  const updated = { ...doc, pinned: !doc.pinned };
+  openDocuments.update((all) => all.map((d) => (d.id === doc.id ? updated : d)));
+  return updated;
+}
+
+/** Closes the unpinned tabs, as the reference's `closeOthers` / `closeAll` do: a pinned tab stays. */
+export function unpinnedIndices(exceptId?: number): number[] {
+  return openDocuments().flatMap((d, i) => (d.pinned || d.id === exceptId ? [] : [i]));
 }

@@ -45,7 +45,8 @@ import { ImageViewer } from "../ui/imageViewer";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
-import { getAction, runAction } from "../platform/actions";
+import { runAction } from "../platform/actions";
+import { notify } from "../platform/notifications";
 import { editorMenuItems } from "./editorMenu";
 import { surfaceDecorations } from "./gutterMarks";
 import { breakpoints as breakpointStore, toggleAt, writeBreakpoints } from "../panels/breakpoints";
@@ -60,6 +61,8 @@ import {
   isViewerDocument,
   openDocuments,
   pageTab,
+  togglePinAt,
+  unpinnedIndices,
   viewerTab,
   type DocumentInfo,
   type IndentInfo,
@@ -70,6 +73,11 @@ import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 import { extractTypeInfo } from "./typeInfo";
 
 export { focusTab };
+
+/** Pins or unpins the focused tab, as the reference's `togglePin` does; null with no tab open. */
+export function toggleFocusedPin(): DocumentInfo | null {
+  return togglePinAt(focusedIndex());
+}
 
 /** The focused document, or null when none is open; the callers' name for it. */
 export const openDocument = computed<DocumentInfo | null>(() => openDocuments()[focusedIndex()] ?? null);
@@ -528,54 +536,89 @@ export async function closeTabGuarded(index: number): Promise<DocumentInfo | nul
   return closeTabAt(index);
 }
 
-/** The focused tab, guarded against unsaved edits; for the menu's Close Tab. */
-export async function closeFocusedTab(): Promise<DocumentInfo | null> {
-  return closeTabGuarded(focusedIndex());
+/** The message a refused close reports: the pin is the surface this shell has for the reason. */
+export const PINNED_REFUSAL = "Tab is pinned";
+
+/** The refusal every close control shows, naming the tab, so all of them say the same thing. */
+function pinnedRefusalText(doc: DocumentInfo): string {
+  return `${PINNED_REFUSAL}: ${tabTitle(doc.path || pageTabTitle(doc.page ?? "newTask"))}`;
+}
+
+/** Closes tab `index` behind the guard, or reports the pin's refusal where the user sees it. */
+function closeTabOrRefuse(index: number) {
+  const doc = openDocuments()[index];
+  if (doc?.pinned) {
+    notify({ kind: "info", text: pinnedRefusalText(doc) });
+    return;
+  }
+  void closeTabGuarded(index).then((closed) => closed && void release([closed]));
 }
 
 /**
- * Closes every tab but `index`, asking about each dirty one as `closeTabGuarded`
- * does; a Cancel stops with the rest untouched, as the reference's close keeps
- * what an earlier refusal left. Resolves with what it closed.
+ * Closes the focused tab, refusing a pinned one with the notification the user
+ * sees: the menu's Close Tab, whose only surface for a refusal is a notification.
+ */
+export async function closeFocusedTabRefusingPinned(): Promise<DocumentInfo | null> {
+  const index = focusedIndex();
+  const doc = openDocuments()[index];
+  if (doc?.pinned) {
+    notify({ kind: "info", text: pinnedRefusalText(doc) });
+    return null;
+  }
+  return closeTabGuarded(index);
+}
+
+/**
+ * Closes every unpinned tab, asking about each dirty one as `closeTabGuarded`
+ * does, as the reference's `closeAll` keeps the pinned ones. Resolves with
+ * what it closed, and with whether a pinned tab stayed behind.
+ */
+export async function closeUnpinnedTabsGuarded(): Promise<{ closed: DocumentInfo[]; pinnedStayed: boolean }> {
+  const pinned = openDocuments().some((d) => d.pinned);
+  const closed = await closeIndicesGuarded(unpinnedIndices());
+  return { closed, pinnedStayed: pinned };
+}
+
+/**
+ * Closes every tab but `index`, keeping the pinned ones, as the reference's
+ * `closeOthers` does: a pinned tab is a keep, not a close, so it stays without
+ * a refusal. The kept tab is focused at the end, as the close of the last
+ * other would have left it.
  */
 export async function closeOtherTabsGuarded(index: number): Promise<DocumentInfo[]> {
   const keep = openDocuments()[index];
   if (!keep) return [];
-  return closeOthersUpTo(keep, []);
+  const closed = await closeIndicesGuarded(unpinnedIndices(keep.id));
+  focusTab(
+    Math.max(
+      openDocuments().findIndex((d) => d.id === keep.id),
+      0,
+    ),
+  );
+  return closed;
 }
 
-/** Closes the rest one at a time, because a Cancel stops the ones after it. */
-async function closeOthersUpTo(keep: DocumentInfo, closed: DocumentInfo[]): Promise<DocumentInfo[]> {
-  const doc = openDocuments().find((d) => d.id !== keep.id);
-  if (!doc) {
-    focusTab(
-      Math.max(
-        openDocuments().findIndex((d) => d.id === keep.id),
-        0,
-      ),
-    );
-    return closed;
+/** Closes the given indices one at a time, because a Cancel stops the ones after it. */
+async function closeIndicesGuarded(indices: number[]): Promise<DocumentInfo[]> {
+  const closed: DocumentInfo[] = [];
+  // Highest first: each close keeps the later indices valid without recomputing them.
+  for (const index of [...indices].sort((a, b) => b - a)) {
+    // oxlint-disable-next-line no-await-in-loop -- a Cancel must stop the ones after it
+    const gone = await closeTabGuarded(index);
+    if (!gone) return closed;
+    closed.unshift(gone);
   }
-  const gone = await closeTabGuarded(openDocuments().findIndex((d) => d.id === doc.id));
-  if (!gone) return closed;
-  return closeOthersUpTo(keep, [...closed, gone]);
+  return closed;
 }
 
 /**
- * Closes every tab, asking about each dirty one as `closeTabGuarded` does;
- * a Cancel stops the close with the rest untouched. Resolves with what it
- * closed, for the caller that releases the backend buffers.
+ * Closes every tab, pinned ones included: the project switch's close, which
+ * must leave nothing behind because `open_project` re-roots the backend. A
+ * Cancel stops it with the rest untouched, which is what keeps the switch
+ * itself from running.
  */
-export async function closeAllTabsGuarded(): Promise<DocumentInfo[]> {
-  return closeAllUpTo([]);
-}
-
-/** Closes the first tab again and again, because a Cancel stops the ones after it. */
-async function closeAllUpTo(closed: DocumentInfo[]): Promise<DocumentInfo[]> {
-  if (!openDocuments()[0]) return closed;
-  const gone = await closeTabGuarded(0);
-  if (!gone) return closed;
-  return closeAllUpTo([...closed, gone]);
+export async function closeAllTabsForce(): Promise<DocumentInfo[]> {
+  return closeIndicesGuarded(openDocuments().map((_, i) => i));
 }
 
 /** Releases the backend buffers of the documents a close took, as the desktop's close does. */
@@ -601,13 +644,15 @@ export function pageTabTitle(page: PageTabKind): string {
 /**
  * One tab: file icon, file name, the modified dot while the buffer holds
  * unsaved edits, a close button and middle-click close, as the reference's
- * `Tabs.tsx` draws them. The close button is a sibling, not a child: a press
- * has no `stopPropagation` here, so the button must not sit inside the view
- * that focuses the tab.
+ * `Tabs.tsx` draws them. A pinned tab swaps its close button for an unpin
+ * one, as the reference's does, and its middle click unpins. The close button
+ * is a sibling, not a child: a press has no `stopPropagation` here, so the
+ * button must not sit inside the view that focuses the tab.
  */
 function Tab(props: { index: number }) {
   const doc = () => openDocuments()[props.index];
   const focused = () => focusedIndex() === props.index;
+  const pinned = () => !!doc()?.pinned;
   const name = () => {
     const d = doc();
     return d?.page ? pageTabTitle(d.page) : tabTitle(d?.path ?? "");
@@ -622,7 +667,7 @@ function Tab(props: { index: number }) {
         accessibilityState={{ selected: focused() }}
         onPress={() => selectTab(props.index)}
         onAuxClick={(e) => {
-          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+          if (e.button === "middle") closeTabOrRefuse(props.index);
         }}
         onContextMenu={(e) => void tabMenu(props.index, e.pagePosition)}
       >
@@ -635,14 +680,21 @@ function Tab(props: { index: number }) {
       <View
         class="items-center justify-center rounded-sm hover:bg-bg-hover"
         role="button"
-        accessibilityLabel={`Close ${name()}`}
+        accessibilityLabel={pinned() ? `Unpin ${name()}` : `Close ${name()}`}
         style={{ width: 16, height: 16 }}
-        onPress={() => void closeTabGuarded(props.index).then((doc) => doc && void release([doc]))}
+        onPress={() =>
+          pinned()
+            ? void togglePinAt(props.index)
+            : void closeTabGuarded(props.index).then((d) => d && void release([d]))
+        }
         onAuxClick={(e) => {
-          if (e.button === "middle") void closeTabGuarded(props.index).then((doc) => doc && void release([doc]));
+          if (e.button === "middle" && !pinned()) void closeTabGuarded(props.index).then((d) => d && void release([d]));
         }}
       >
-        <Image src={iconFor("close")} style={{ width: 11, height: 11, tintColor: token("fg-icon") }} />
+        <Image
+          src={iconFor(pinned() ? "pin" : "close")}
+          style={{ width: 11, height: 11, tintColor: token("fg-icon") }}
+        />
       </View>
     </View>
   );
@@ -650,19 +702,34 @@ function Tab(props: { index: number }) {
 
 /** The tab's context menu, as the reference's `contextMenus.ts` builds from the tab. */
 function tabMenu(index: number, at: { x: number; y: number }) {
-  const ids = ["editor.closeTab", "editor.closeOtherTabs", "editor.closeAllTabs"] as const;
+  const pinned = !!openDocuments()[index]?.pinned;
   return showContextMenu({
     x: at.x,
     y: at.y,
-    items: ids.map((id) => ({ value: id, label: getAction(id)?.title ?? id })),
+    items: [
+      { value: "editor.closeTab", label: "Close Tab", disabled: pinned },
+      { value: "editor.closeOtherTabs", label: "Close Other Tabs" },
+      { value: "editor.closeAllTabs", label: "Close All Tabs" },
+      { kind: "separator" },
+      { value: "editor.pinTab", label: pinned ? "Unpin Tab" : "Pin Tab" },
+    ],
   }).then(async (picked) => {
     if (!picked) return;
+    if (picked === "editor.pinTab") {
+      togglePinAt(index);
+      return;
+    }
     const closed =
       picked === "editor.closeTab"
         ? [await closeTabGuarded(index)].filter((doc): doc is DocumentInfo => !!doc)
         : picked === "editor.closeOtherTabs"
           ? await closeOtherTabsGuarded(index)
-          : await closeAllTabsGuarded();
+          : (await closeUnpinnedTabsGuarded()).closed;
+    if (!closed.length && picked !== "editor.closeTab") {
+      // A pinned tab refused the close: say so, rather than leaving a no-op.
+      notify({ kind: "info", text: PINNED_REFUSAL });
+      return;
+    }
     await release(closed);
   });
 }
