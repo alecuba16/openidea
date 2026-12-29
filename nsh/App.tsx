@@ -35,6 +35,7 @@ import { registerShellMenuActions } from "./src/actions/shell";
 import { registerTaskActions } from "./src/actions/tasks";
 import { registerEditorActions2 } from "./src/actions/editor";
 import { registerEditorTabActions } from "./src/actions/editorTabs";
+import { registerEditorSplitActions } from "./src/actions/editorSplits";
 import { registerDebugActions } from "./src/actions/debug";
 import { registerCodeActions } from "./src/actions/code";
 import { registerShowBytecode } from "./src/actions/bytecode";
@@ -132,6 +133,7 @@ async function boot() {
     registerDiffActions();
     registerEditorActions2();
     registerEditorTabActions();
+    registerEditorSplitActions();
     registerDebugActions();
     registerCodeActions();
     registerShowBytecode();
