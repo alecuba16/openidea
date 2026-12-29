@@ -85,6 +85,26 @@ test("Maximize collapses the other group, a second press restores it", async () 
   expect(Math.round(restored.width)).toBe(Math.round(before.width));
 });
 
+test("a nested split keeps its parent's halves: Split Right then Split Down stays half and half", async () => {
+  const app = await open("../../splitEditorHarness.tsx", { width: WIDTH, height: HEIGHT });
+  await app.waitFor("text:main.rs");
+
+  await app.press("label:editor.splitRight");
+  const two = state(app);
+  const left = app.layout(`id:editor-group-${two.paneIds[0]!}`)!;
+  const right = app.layout(`id:editor-group-${two.paneIds[1]!}`)!;
+  // Split the pane on the right downwards: it becomes a column of two.
+  await app.press("label:editor.splitDown");
+  const three = state(app);
+  expect(three.paneIds.length).toBe(3);
+  const after = three.paneIds.map((id) => app.layout(`id:editor-group-${id}`)!);
+  const solos = after.filter((r) => r.clipped === false);
+  // The row split's halves survive: the pane left alone keeps its width, and
+  // the column's two share the right half rather than collapsing to a sliver.
+  expect(Math.round(solos[0]!.width)).toBe(Math.round(left.width));
+  for (const r of solos.slice(1)) expect(Math.round(r.width)).toBe(Math.round(right.width));
+});
+
 test("Move to Opposite Group moves the tab and the focus follows", async () => {
   const app = await open("../../splitEditorHarness.tsx", { width: WIDTH, height: HEIGHT });
   await app.waitFor("text:main.rs");

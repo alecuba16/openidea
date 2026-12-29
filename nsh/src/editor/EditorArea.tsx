@@ -1049,17 +1049,19 @@ const askedFor = signal<number | null>(null);
 function PaneTree(props: { node: () => LayoutNode; share: () => number }) {
   const pane = () => props.node() as Extract<LayoutNode, { kind: "pane" }>;
   return (
-    <If when={props.node().kind === "pane"} else={<SplitBody node={props.node} />}>
+    <If when={props.node().kind === "pane"} else={<SplitBody node={props.node} share={props.share} />}>
       <PaneSlot paneId={pane().paneId} share={props.share} />
     </If>
   );
 }
 
 /** A split node's body: one `PaneTree` per child, keyed by the child itself so reordering re-keys. */
-function SplitBody(props: { node: () => LayoutNode }) {
+function SplitBody(props: { node: () => LayoutNode; share: () => number }) {
   const node = () => props.node() as Extract<LayoutNode, { kind: "split" }>;
   return (
-    <View class={node().dir === "row" ? "flex-row" : undefined} style={{ flex: 1 }}>
+    // The nested split takes its own share of its parent, as a pane does: a
+    // fixed `flex: 1` would overtake a sibling pane's percentage share.
+    <View class={node().dir === "row" ? "flex-row" : undefined} style={{ flex: props.share() }}>
       <Each of={node().children} key={(c) => JSON.stringify(c)}>
         {(child: () => LayoutNode, i: () => number) => (
           <PaneTree node={child} share={() => node().sizes[i()] ?? 100 / node().children.length} />
