@@ -37,13 +37,17 @@ import { clearCodeLens, lensBlocks, LensBlockView, refreshCodeLens } from "./cod
 import { clearInlayHints, inlayDecorations, refreshInlayHints } from "./inlayHints";
 import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLinks } from "./documentLinks";
 import { recordClosedTab } from "./closedTabs";
-import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
-import { fileIconFor, iconFor } from "../workbench/icons";
-import { showContextMenu } from "../ui/contextMenu";
+import { softWrap } from "./softWrap";
 import { NewTaskPage } from "../ui/newTaskPage";
 import { HexViewer } from "../ui/hexViewer";
 import { ImageViewer } from "../ui/imageViewer";
-import { getAction } from "../platform/actions";
+import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
+import { fileIconFor, iconFor } from "../workbench/icons";
+import { showContextMenu } from "../ui/contextMenu";
+import { getAction, runAction } from "../platform/actions";
+import { editorMenuItems } from "./editorMenu";
+import { surfaceDecorations } from "./gutterMarks";
+import { breakpoints as breakpointStore, toggleAt, writeBreakpoints } from "../panels/breakpoints";
 import {
   appendAndFocus,
   closeAt,
@@ -686,6 +690,11 @@ const askedFor = signal<number | null>(null);
 export function EditorArea() {
   const doc = () => openDocument();
   const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
+  const gutterAndRuler = surfaceDecorations({
+    breakpoints: breakpointStore,
+    path: () => doc()?.path ?? "",
+    diagnostics,
+  });
   effect(() => {
     cleanup(watchDiagnostics());
   });
@@ -789,7 +798,7 @@ export function EditorArea() {
                 language={doc()?.language}
                 readOnly={doc()?.readOnly}
                 lineNumbers
-                softWrap={false}
+                softWrap={softWrap()}
                 // Zoom is the editor's alone: nsh cannot scale a native surface.
                 fontSize={editorFontSize()}
                 search={editorSearch()}
@@ -805,7 +814,28 @@ export function EditorArea() {
                 diagnostics={diagnostics()}
                 // The hints are the decorations; the diagnostics above are the
                 // editor's own prop, so neither list replaces the other.
-                decorations={inlayDecorations()}
+                decorations={[...inlayDecorations(), ...gutterAndRuler()]}
+                gutterDecorationsWidth={12}
+                onLineNumberPress={(e) => {
+                  const path = doc()?.path;
+                  if (path) void writeBreakpoints(toggleAt(breakpointStore(), path, e.line), path);
+                }}
+                onContextMenu={(e) => {
+                  void (async () => {
+                    // The reference asks whether the caret has a selection for its Cut,
+                    // Copy and Find in Files rows, so the menu reads the editor's own.
+                    const selections = (await editor()?.selections()) ?? [];
+                    const hasSelection = selections.some(
+                      (s) => s.anchor.line !== s.head.line || s.anchor.column !== s.head.column,
+                    );
+                    const picked = await showContextMenu({
+                      x: e.x,
+                      y: e.y,
+                      items: editorMenuItems(hasSelection),
+                    });
+                    if (picked) void runAction(picked);
+                  })();
+                }}
                 blocks={lensBlocks()}
                 renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
                 completion

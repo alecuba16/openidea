@@ -30,6 +30,7 @@ import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { refreshTheme } from "../workbench/theme";
 import { notify } from "../platform/notifications";
+import { emptyArrayNote, hasRows, isEnrichedPage, loadPages, PageRows } from "./settingsPages";
 
 export type SettingsScope = "global" | "project";
 
@@ -192,6 +193,8 @@ async function load(which: SettingsScope) {
     );
     settings.set(tree);
     if (!page() || !tree[page()]) page.set(Object.keys(tree)[0] ?? "");
+    // The enriched pages read their own commands; a refusal falls back to the tree.
+    void loadPages();
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -337,6 +340,13 @@ function SettingsBody(props: { width?: number; height?: number }) {
         </If>
         <Scroll class="flex-1">
           <View class="gap-1">
+            <If when={isEnrichedPage(current().name) && hasRows(current().name)}>
+              <PageRows
+                page={current().name}
+                valueAt={(path: string) => at(settings() ?? {}, path)}
+                write={(path: string, value: string) => write(path, value)}
+              />
+            </If>
             <Each of={current().sections} key={(section: Section) => section.name}>
               {(section: () => Section) => (
                 <View class="gap-0.5">
@@ -356,7 +366,10 @@ function SettingsBody(props: { width?: number; height?: number }) {
                 </View>
               )}
             </Each>
-            <If when={current().sections.length === 0}>
+            <If when={emptyArrayNote(current().name, at(settings() ?? {}, current().name))}>
+              {(note: () => string) => <Text class="py-2 text-[11px] text-fg-secondary">{note()}</Text>}
+            </If>
+            <If when={current().sections.length === 0 && !(isEnrichedPage(current().name) && hasRows(current().name))}>
               <Text class="py-2 text-[11px] text-fg-secondary">
                 {emptyPageText(current().name, filter().trim().length > 0)}
               </Text>

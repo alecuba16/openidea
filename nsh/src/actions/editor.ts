@@ -18,14 +18,15 @@
  * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
  * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
  * `openInOppositeGroup` (one editor group, so no split to make, walk or
- * unmake), `editor.resetFontSize` / `resetFontSizeAll` (`view.resetZoom`
- * already resets the only editor the port has; no per-window "all editors"
- * surface to reset), `editor.toggleColumnSelection` (its selection is
+ * unmake), `editor.resetFontSizeAll` (one editor, so no per-window "all
+ * editors" surface to reset; the per-editor `editor.resetFontSize` lives in
+ * `actions/view.ts`), `editor.toggleColumnSelection` (its selection is
  * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` /
  * `toggleLocalIndentGuides` / `toggleLocalLineNumbers` /
- * `toggleLocalWhitespaces` / `toggleSoftWrap` / `toggleRenderedDocs` (line
+ * `toggleLocalWhitespaces` / `toggleRenderedDocs` (line
  * numbers are all it draws, set on its mount, not per view; the API's gutter
- * mark strip is unused by this shell).
+ * mark strip is unused by this shell). `editor.toggleSoftWrap` lives in
+ * `actions/view.ts` too, over `editor/softWrap.ts`.
  *
  * The tab ids themselves live in `editorTabs.ts`: this module's one buffer
  * became the document list, so closing, walking and focusing tabs is a

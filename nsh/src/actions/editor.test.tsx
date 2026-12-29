@@ -51,14 +51,12 @@ test("registers the editor and toolwindow menu actions", () => {
     "editor.prevSplitter",
     "editor.moveToOppositeGroup",
     "editor.openInOppositeGroup",
-    "editor.resetFontSize",
     "editor.resetFontSizeAll",
     "editor.toggleColumnSelection",
     "editor.toggleLocalGutterIcons",
     "editor.toggleLocalIndentGuides",
     "editor.toggleLocalLineNumbers",
     "editor.toggleLocalWhitespaces",
-    "editor.toggleSoftWrap",
     "editor.toggleRenderedDocs",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();

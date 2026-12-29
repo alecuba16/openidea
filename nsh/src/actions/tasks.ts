@@ -14,9 +14,9 @@
  * build at a time through `build_run`; these menu entries run their own kind,
  * which `BuildKind` does not carry),
  * `run.updateApplication` (HotSwap of a running JVM app, which the
- * debug panel does not expose), `analyze.stackTrace` (a dialog), the
+ * debug panel does not expose), `analyze.stackTrace` (a dialog; the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
- * (the native editor folds by line or recursively, not by level),
+ * live in `folding.ts`, which `doc_folding` drives),
  * `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.pasteFromHistory`
  * (clipboard history; `code.pasteAsPlainText` is in `editorSurface.ts`, as are

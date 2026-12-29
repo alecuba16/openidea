@@ -32,6 +32,7 @@ import {
   type CustomizeItem,
 } from "./mainToolbar";
 import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
+import { appearanceFlag } from "./appearance";
 import { projectColorIndex, projectInitials } from "./projectBadge";
 import { RunWidget, BuildWidget } from "./runWidget";
 import {
@@ -743,12 +744,21 @@ export function Workbench(props: { project: string; branch: string; info: string
   setStatusInfo(props.info);
   return (
     <View class="flex-1 bg-background">
-      <TitleBar project={props.project} branch={props.branch} />
+      {/* The reference's `View > Appearance > Toolbar`: the bar's widgets and
+          gear go, the drag strip stays, because macOS has no native bar here. */}
+      <If
+        when={appearanceFlag("showMainToolbar")}
+        else={<View style={{ height: metrics.titlebar }} desktop={{ windowDrag: true }} />}
+      >
+        <TitleBar project={props.project} branch={props.branch} />
+      </If>
       {/* No outer padding: the reference's grid puts the stripes at the window
           edge (x 0 and width - 40). Its gap sits only between islands, so the
           side panel starts right at the stripe's edge, not after a gap. */}
       <View class="flex-1 flex-row">
-        <VerticalStripe side="left" />
+        <If when={appearanceFlag("showToolWindowBars")}>
+          <VerticalStripe side="left" />
+        </If>
         {/* The islands keep a 3px block margin, the reference's `--island-edge`:
             IDEA paints each island inside its bounds, so the editor and the
             panels sit that far below the toolbar and above the status bar while
@@ -776,9 +786,13 @@ export function Workbench(props: { project: string; branch: string; info: string
             </View>
           </If>
         </View>
-        <VerticalStripe side="right" />
+        <If when={appearanceFlag("showToolWindowBars")}>
+          <VerticalStripe side="right" />
+        </If>
       </View>
-      <StatusBar />
+      <If when={appearanceFlag("showStatusBar")}>
+        <StatusBar />
+      </If>
     </View>
   );
 }

@@ -26,12 +26,13 @@ import { caretPosition, openDocument, openFile, revealLine } from "../editor/Edi
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import {
+  breakpointStates,
+  breakpoints,
   breakpointsOf,
   consumeTemporary,
-  toBackend,
   toggleAt,
   toggleTemporaryAt,
-  type BreakpointEntry,
+  writeBreakpoints,
   type BreakpointMap,
 } from "./breakpoints";
 import type { Panel } from "./types";
@@ -81,7 +82,6 @@ type AttachableProcess = {
   host: string | null;
   port: number | null;
 };
-type BreakpointState = { line: number; verified: boolean; message: string | null };
 type SessionStatus = "starting" | "running" | "paused" | "stopping" | "terminated";
 
 type Session = {
@@ -122,9 +122,6 @@ const selectedFrameVars = signal<readonly Variable[]>([]);
 const starting = signal(false);
 const debugConfigs = signal<readonly RunConfig[]>([]);
 const selectedConfigId = signal<string | null>(null);
-/** Breakpoints of the open project: the store's per-file lists and their last verification states. */
-const breakpoints = signal<BreakpointMap>({});
-const breakpointStates = signal<Readonly<Record<string, BreakpointState[]>>>({});
 
 /** The open document's own breakpoints, with the state the server last reported. */
 const openBreakpoints = computed(() => {
@@ -559,39 +556,6 @@ async function resumeAction(kind: "resume" | "over" | "into" | "out") {
   }
 }
 
-/** Per-file syncs in flight, so lists reach the server in the order they were set. */
-const syncChains = new Map<string, Promise<void>>();
-
-/**
- * Pushes one file's list to the backend and records its verification states.
- * `debug_set_breakpoints` replaces the file's list, so the whole file goes each
- * time, as the desktop flushes a window's list.
- */
-async function syncFile(path: string, list: readonly BreakpointEntry[]) {
-  const before = syncChains.get(path) ?? Promise.resolve();
-  const run = before.then(async () => {
-    try {
-      const states = await call(
-        invoke<BreakpointState[]>("debug_set_breakpoints", { path, breakpoints: list.map(toBackend) }),
-      );
-      breakpointStates.update((all) => ({ ...all, [path]: states }));
-    } catch (e) {
-      // The server kept its old list, so the states of this one no longer apply.
-      breakpointStates.update((all) => ({ ...all, [path]: [] }));
-      failure.set(e instanceof Error ? e.message : String(e));
-    }
-  });
-  syncChains.set(path, run);
-  await run;
-  if (syncChains.get(path) === run) syncChains.delete(path);
-}
-
-/** Applies `next` to the store and syncs the file it changed. */
-async function writeBreakpoints(next: BreakpointMap, path: string) {
-  breakpoints.set(next);
-  await syncFile(path, breakpointsOf(next, path));
-}
-
 /** Toggle a plain breakpoint on the caret's line of the open document. */
 async function toggleBreakpoint() {
   await setBreakpointAtCaret((map, path, line) => toggleAt(map, path, line));
@@ -610,7 +574,16 @@ async function setBreakpointAtCaret(toggle: (map: BreakpointMap, path: string, l
     return;
   }
   const line = (await caretPosition()).line;
-  await writeBreakpoints(toggle(breakpoints(), doc.path, line), doc.path);
+  await writeAndReport(toggle(breakpoints(), doc.path, line), doc.path);
+}
+
+/** Reports a store sync failure in the panel, as the other breakpoint paths do. */
+async function writeAndReport(next: BreakpointMap, path: string) {
+  try {
+    await writeBreakpoints(next, path);
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
 }
 
 /** A suspend hit the top frame: a temporary breakpoint there is spent, as IDEA's is. */
@@ -618,7 +591,7 @@ async function consumeTemporaryAtStop(top: Frame | null) {
   if (!top?.path) return;
   const { map, consumed } = consumeTemporary(breakpoints(), top.path, top.line);
   if (!consumed) return;
-  await writeBreakpoints(map, top.path);
+  await writeAndReport(map, top.path);
 }
 
 const fileName = (path: string) => path.split("/").pop() ?? path;

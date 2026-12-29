@@ -829,3 +829,69 @@ Status bar: the reference hides items with nothing to say, which is why a live p
 `editor-lsp.usagesStatus`. Not portable without a feature the port lacks: `vim.mode`,
 `unity.pipeline`, `macros.recording`, `mcp.background`, `remote.*`, `app.lightEdit`,
 `plugin.<key>`.
+
+## Wave 15 re-measure (0f0c67b2e8 plus this round)
+
+Four port lanes on the wave-14 audit lists: the editor gutter marks, the editor text context
+menu, ten settings pages that rendered empty, and the six dead menu ids the wave-14 audit
+ranked highest. The gutter, the menu and the ruler are the three editor rows wave 14 listed
+as absent and the native API already had.
+
+| Axis                         | Wave 14                                    | This head                                         |
+| ---------------------------- | ------------------------------------------ | ------------------------------------------------- |
+| Served distinct menu ids     | 388, 234 resolve, 154 dead                 | 388, 253 resolve, 135 dead                        |
+| Registered actions (runtime) | 258                                        | 284                                               |
+| Editor gutter marks          | absent                                     | breakpoint dot per line, diagnostics on the ruler |
+| Editor text context menu     | absent                                     | the reference's rows over registered ids          |
+| Settings pages               | every list-valued page read-only (0 of 41) | `languageServers` and `tools` rows from commands  |
+
+The served count comes from `menu_model` over the websocket on a packaged server on port
+8997; the registered count from a runtime dump of `registeredActions()` after the same
+`register*` calls `App.tsx` makes at boot, so both sides are the running program and not a
+grep. The dead 135 are the same families the wave-14 audit listed as not portable (splits,
+Subversion, remote hosts, live templates) plus the four it named as wirable and this round
+did not reach: `editor.resetFontSizeAll`, `code.quickTypeDefinition`,
+`analyze.runInspectionByName`, `debug.setNextStatement`.
+
+What landed, by lane:
+
+- **Editor gutter and ruler** (`nsh/src/editor/gutterMarks.ts`): a breakpoint's dot beside
+  its line, faded when disabled and solid when enabled, through the native
+  `EditorDecoration::gutter`; the file's diagnostics as centre-lane ruler stripes through
+  `EditorDecoration::overview_ruler`. A press on a line number toggles the breakpoint there
+  through `debug_set_breakpoints`, which the tests drive at the wire. The breakpoint store
+  moved from the Debug panel to the leaf `nsh/src/panels/breakpoints.ts`, which is the
+  reference's own `store.ts` split and what keeps the editor out of an import cycle with
+  the panel.
+- **Editor text context menu** (`nsh/src/editor/editorMenu.ts`): the reference's
+  `editor/core/contextMenus.ts` order, labels and separators, Cut, Copy and Find in Files
+  under its own selection condition, and every row the registry cannot run dropped,
+  including a whole submenu whose ids are all unregistered. Refactor shows the port's own
+  `extractField` and `extractParameter` beside the reference's extract rows, and Folding
+  shows `code.foldToggle` where the reference has `code.fold` and `code.unfold`, which this
+  port does not register. Live on the packaged server: the menu draws Show Context Actions,
+  Paste, Copy / Paste Special, Find Usages, Go To, Folding, Rename, Refactor, Generate,
+  Local History and Git, with no Cut or Copy while the caret has no selection.
+- **Folding levels** (`nsh/src/editor/foldLevels.ts`, `nsh/src/actions/folding.ts`): the ten
+  `code.expandToLevel1-5` and `code.expandAllToLevel1-5` ids, with the reference's own
+  difference between scoping to the caret's smallest region and to the whole file. The
+  computation is pure and unit-tested; the action layer reads `doc_folding` and applies the
+  result with `setFolds`.
+- **View and editor toggles** (`nsh/src/actions/view.ts`, `nsh/src/workbench/appearance.ts`):
+  Status Bar, Toolbar and Tool Window Bars each flipping one boolean leaf of
+  `AppearanceSettings` through `settings_set` and redrawing the workbench from signals;
+  Soft-Wrap now reaches the native editor's own prop, `file.toggleReadOnly` flips the
+  focused tab's flag, and `editor.resetFontSize` runs the same reset `view.resetZoom` does.
+  Live: toggling Status Bar off removes the bar and writes `showStatusBar = true` or the
+  refusal puts the toggle back; the round trip lands in `settings.toml` under `[appearance]`
+  in camelCase, which is the wire format `settings_set` takes.
+- **Settings pages** (`nsh/src/ui/settingsPages.tsx`): `languageServers` and `tools` render
+  rows from `lsp_servers`, `languages` and `tools_list` where the tree alone gave an empty
+  map, with an enabled checkbox and a tool path input written back through the dialog's own
+  leaf path. The seven bare array groups carry the reference's empty sentence verbatim; the
+  plugins page stays on its honest empty text because `plugin_list` is a stub.
+
+The bands that remain open from this round are the ones the lanes deferred with reasons:
+VCS annotations in the gutter (no blame API for the native decoration), sticky scroll,
+rainbow brackets, the merge editor, and every settings page whose backend keys exist with no
+UI page yet.

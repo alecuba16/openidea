@@ -27,7 +27,9 @@ import { registerDebugActions } from "./src/actions/debug";
 import { registerCodeActions } from "./src/actions/code";
 import { registerDebugExtraActions } from "./src/actions/debugExtra";
 import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
+import { registerFoldingActions } from "./src/actions/folding";
 import { registerViewerActions } from "./src/actions/viewers";
+import { registerViewActions } from "./src/actions/view";
 import { registerFindActions } from "./src/editor/findBar";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
@@ -35,6 +37,7 @@ import { installToolWindowAvailability } from "./src/workbench/availability";
 import { installThemeSync } from "./src/workbench/theme";
 import { installRunCount } from "./src/workbench/runWidget";
 import { installToolbarSync } from "./src/workbench/mainToolbar";
+import { installAppearanceSync } from "./src/workbench/appearance";
 import { installAgentProviders } from "./src/panels/agents";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
@@ -103,7 +106,9 @@ async function boot() {
     registerCodeActions();
     registerDebugExtraActions();
     registerEditorSurfaceActions();
+    registerFoldingActions();
     registerViewerActions();
+    registerViewActions();
     registerFindActions();
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
@@ -116,6 +121,7 @@ async function boot() {
     installRunCount();
     installAgentProviders();
     installToolbarSync();
+    installAppearanceSync();
     onEvent("vcsChanged", () => void refreshBranch());
     // Bounded: a command the backend never answers (macOS holds the project read
     // behind its Documents prompt) must not keep the window on its welcome screen.
