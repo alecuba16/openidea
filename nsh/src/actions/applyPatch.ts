@@ -21,15 +21,16 @@
  * whole and reporting the outcome is what this shell can do honestly.
  *
  * The picker is injected (`registerApplyPatchActions(pick)`), as
- * `openProject.ts` injects the folder picker: lane A's `pickFile` lands in
- * its own module, so the tests script the picker and this suite runs before
- * that file exists.
+ * `openProject.ts` injects the folder picker, with lane A's `pickFile`
+ * (`src/ui/folderPicker.tsx`) as the default: the tests script the picker
+ * through the same parameter.
  */
 import { registerActions, type Action } from "../platform/actions";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { projectRoot } from "../panels/projectRoot";
 import { parentOf } from "../ui/folderBrowse";
+import { pickFile } from "../ui/folderPicker";
 import { openDocument } from "../editor/EditorArea";
 
 /** Picks a file; `start` is where browsing begins, null to cancel. */
@@ -80,7 +81,7 @@ async function pickReadAndApply(pick: PatchPicker): Promise<void> {
 }
 
 /** Registers this module's ids; the returned disposer removes them. */
-export function registerApplyPatchActions(pick: PatchPicker): () => void {
+export function registerApplyPatchActions(pick: PatchPicker = pickFile): () => void {
   const actions: Action[] = [
     {
       id: "vcs.applyPatch",
