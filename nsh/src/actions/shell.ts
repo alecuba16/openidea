@@ -45,9 +45,6 @@
  *   ids), `vcs.createPatch`, `vcs.applyPatchFromClipboard`.
  * - vcs.localHistory: the history commands exist but there is no history view.
  * - vcs.manageRemotes: the remotes table is a dialog in the reference.
- * - welcome.recentProjects: the menu already renders each recent project as
- *   `file.openRecentProject` with its path; a management dialog does not exist
- *   here.
  */
 import { registerActions, runAction, getAction, type Action } from "../platform/actions";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
