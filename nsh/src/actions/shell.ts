@@ -6,10 +6,11 @@
  * unregistered, never a fake.
  *
  * Not registered, and why:
- * - file.newProject / openFile / openInNewWindow: `file.openProject` is
- *   registered in `openProject.ts` (the folder picker that wave 26 adds), but
- *   these still have no honest form: newProject is a wizard, openFile needs a
- *   file picker, openInNewWindow a second window (`file.new` is registered
+ * - file.newProject / openInNewWindow: `file.openProject` is
+ *   registered in `openProject.ts` (the folder picker that wave 26 adds) and
+ *   `file.openFile` in `openFile.ts` (the file picker that wave 28 adds), but
+ *   these still have no honest form: newProject is a wizard, openInNewWindow a
+ *   second window (`file.new` is registered
  *   above, acting at the tree's selection, and `file.openRecentProject` too,
  *   because the menu passes the path as `arg`).
  * - file.projectStructure / exportSettings / importSettings /
