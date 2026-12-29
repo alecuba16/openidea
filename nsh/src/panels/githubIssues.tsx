@@ -13,17 +13,24 @@
  * history, which the reference keeps in localStorage, with no nsh equivalent
  * yet. A row press opens the issue in the browser: nsh's View has no
  * double-click event, and `openUrl` is the open path it does have.
+ *
+ * The header carries the reference's `IssuesHeaderTabs`: one non-closable
+ * repository tab, drawn only while `gh_availability` answers `ready`, beside
+ * the Refresh button. Not ported from that header: the account badge and the
+ * New Issue button, both workbench actions this window has no wire for.
  */
 import { computed, cleanup, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { metrics } from "../ui/metrics";
+import { TabStrip } from "./panelTabs";
+import { issuesHeaderTabs } from "./issuesHeaderTabs";
 import type { Panel } from "./types";
 
-type GhRepo = { nameWithOwner: string; url: string };
+export type GhRepo = { nameWithOwner: string; url: string };
 
-type GhAvailability =
+export type GhAvailability =
   | { kind: "ready"; repo: GhRepo; login: string | null }
   | { kind: "notInstalled" }
   | { kind: "notLoggedIn"; message: string }
@@ -375,16 +382,33 @@ function IssuesPanel() {
   );
 }
 
+/**
+ * The header's repository tab strip, the reference's `IssuesHeaderTabs`:
+ * hidden while there is no connection, as its `if (!connection) return null`.
+ * Gate and items are read inside JSX because a component body runs once.
+ */
+function IssuesHeaderTabs() {
+  const items = () => issuesHeaderTabs(availability());
+  return (
+    <If when={items().length > 0} else={null}>
+      <TabStrip items={items()} activeId="list" onSelect={() => {}} accessibilityLabel="GitHub Issues repository" />
+    </If>
+  );
+}
+
 export const panel: Panel = {
   id: "githubIssues",
   render: () => <IssuesPanel />,
   header: () => (
-    <Button
-      accessibilityLabel="Refresh issues"
-      onPress={() => void run()}
-      class="h-6 rounded-md px-2 hover:bg-bg-hover"
-    >
-      <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-    </Button>
+    <>
+      <IssuesHeaderTabs />
+      <Button
+        accessibilityLabel="Refresh issues"
+        onPress={() => void run()}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+      </Button>
+    </>
   ),
 };
