@@ -16,6 +16,7 @@ import { RunConfigDialog } from "./src/ui/runConfigDialog";
 import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
 import { PairMobileDialog } from "./src/ui/pairMobileDialog";
 import { WorkspaceDialog } from "./src/ui/workspaceDialog";
+import { SvnDialogs } from "./src/ui/svnDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
@@ -191,6 +192,7 @@ function App() {
       <MainToolbarDialog />
       <PairMobileDialog />
       <WorkspaceDialog />
+      <SvnDialogs />
       <ContextMenuHost />
     </View>
   );
