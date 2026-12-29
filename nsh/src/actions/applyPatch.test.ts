@@ -5,8 +5,8 @@
  * (`vcs.applyPatchFromClipboard`, `src/actions/shell.ts:925`).
  *
  * The picker is injected and the wire is a scripted socket, as
- * `openProject.test.ts` drives both: lane A's `pickFile` lands in its own
- * module, so these tests run before that file exists.
+ * `openProject.test.ts` drives both: the default is lane A's `pickFile`, so
+ * these tests script the picker instead of opening its dialog.
  */
 import { expect, test } from "nsh/test";
 import { getAction, runAction } from "../platform/actions";
