@@ -16,11 +16,11 @@
  *   and quick popups) are covered by `tasks.ts`, which owns the Code menu;
  *   `code.parameterInfo` lives in `editorSurface.ts`, with the editor, and
  *   `code.unwrap` runs here on the syntax tree.
- * - `svn.*` besides the ones registered below: switchUrl, merge, browse,
- *   export and properties take a path list or a repository URL the
- *   reference asks for in a dialog (`focusedPaths`, `promptText`); no
- *   surface here asks for one. `svn.compareWithBranch` /
- *   `svn.configureBranches` are diff and settings dialogs.
+ * - `svn.*` besides the ones registered below: merge, browse, export and
+ *   properties take a path list or a repository URL the reference asks
+ *   for in a dialog (`focusedPaths`, `promptText`); no surface here asks
+ *   for one. `svn.compareWithBranch` / `svn.configureBranches` are diff and
+ *   settings dialogs.
  * - `vcs.localHistory`: the history commands exist, but there is no history
  *   view to reveal (Recent Changes restores a snapshot instead of opening one).
  */
@@ -38,7 +38,13 @@ import { recentChangeLabel, recentChanges, type RecentChange } from "../platform
 import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { elementSwap } from "../editor/moveElement";
 import { promptText } from "../editor/promptText";
-import { openSvnLockDialog, openSvnRelocateDialog, openSvnUnlockDialog, openSvnUpdateDialog } from "../ui/svnDialog";
+import {
+  openSvnLockDialog,
+  openSvnRelocateDialog,
+  openSvnSwitchUrlDialog,
+  openSvnUnlockDialog,
+  openSvnUpdateDialog,
+} from "../ui/svnDialog";
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
 import { deletionRange, outlineItemAt, UNDELETABLE, usagesOutside, type CommentSyntax } from "../editor/safeDelete";
 import type { OutlineItem } from "../panels/structureView";
@@ -596,6 +602,11 @@ const actions: Action[] = [
     id: "svn.relocate",
     title: "Relocate…",
     run: () => void openSvnRelocateDialog(),
+  },
+  {
+    id: "svn.switchUrl",
+    title: "Switch to URL…",
+    run: () => void openSvnSwitchUrlDialog(),
   },
   {
     id: "svn.updateOptions",

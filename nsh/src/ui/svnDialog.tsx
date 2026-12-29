@@ -3,7 +3,8 @@
  * `svn.tsx` (`svnLock`, `svnRelocate`) and `svnWcOps.tsx` (unlock and
  * update-options dialogs), reduced to the wire commands this shell has:
  * `svn_lock`, `svn_unlock`, `svn_repository_info`, `svn_relocate` and
- * `svn_update_options`.
+ * `svn_update_options`, plus the Switch-to-URL dialog of
+ * `svnPanels.tsx:480-622` over `svn_switch_url` and `svn_branch_layout`.
  *
  * The reference takes its paths from the selection the desktop app tracks
  * (`focusedPaths`); this shell has only the open document, so the dialogs
@@ -11,6 +12,8 @@
  * `promptText` is an AlertDialog with no checkbox, so the Lock and Unlock
  * dialogs are their own forms here, keeping the reference's own checkbox
  * rows ("Steal existing locks", the force flag) instead of dropping them.
+ * The switch dialog differs from its reference only in the revision rule,
+ * which here is the update dialog's (HEAD or a number, no `{date}` form).
  *
  * Mount next to the other dialogs (App.tsx); the `svn.*` actions in
  * `actions/code.ts` call `openSvnLockDialog` and the other openers.
@@ -45,6 +48,24 @@ export type SvnUpdateResult = {
   output: string[];
 };
 
+/** One branch or tag entry of what `svn_branch_layout` answers. */
+export type SvnBranchEntry = {
+  name: string;
+  url: string;
+  kind: string;
+  revision: number | null;
+  timeMs: number;
+};
+
+/** What `svn_branch_layout` answers: the trunk and branch/tag layout. */
+export type SvnBranchLayout = {
+  currentUrl: string;
+  repositoryRoot: string;
+  trunkUrl: string | null;
+  branchLocations: string[];
+  branches: SvnBranchEntry[];
+};
+
 /** The depth Select's rows, the reference's `DEPTH_OPTIONS` labels. */
 export const DEPTH_OPTIONS: { value: SvnDepth; title: string }[] = [
   { value: "infinity", title: "Fully recursive (infinity)" },
@@ -52,6 +73,26 @@ export const DEPTH_OPTIONS: { value: SvnDepth; title: string }[] = [
   { value: "files", title: "File children only (files)" },
   { value: "empty", title: "Only this item (empty)" },
 ];
+
+/** The switch dialog's depth rows: the reference's `SWITCH_DEPTH_OPTIONS`. */
+export const SWITCH_DEPTH_OPTIONS: { value: string; title: string }[] = [
+  { value: "working", title: "Working copy depth (keep current)" },
+  ...DEPTH_OPTIONS,
+];
+
+/** The reference's `branchChoiceOptions`: trunk first, then branch/tag rows. */
+export function branchChoiceOptions(layout: SvnBranchLayout | null): { value: string; title: string }[] {
+  if (!layout) return [];
+  const opts: { value: string; title: string }[] = [];
+  if (layout.trunkUrl) {
+    opts.push({ value: layout.trunkUrl, title: `trunk (${layout.trunkUrl})` });
+  }
+  for (const b of layout.branches) {
+    const prefix = b.kind === "tag" ? "tag" : "branch";
+    opts.push({ value: b.url, title: `${prefix}: ${b.name}` });
+  }
+  return opts;
+}
 
 /** A file path when one is open and inside the project, else null. */
 export function svnTargetPath(): string | null {
@@ -69,6 +110,14 @@ export function revisionError(revision: string): string | null {
   const rev = revision.trim();
   if (!rev || rev.toUpperCase() === "HEAD" || /^\d+$/.test(rev)) return null;
   return "Enter HEAD or a numeric revision";
+}
+
+/** The reference's switch URL rule: a `://` scheme, then something. */
+export function switchUrlError(url: string): string | null {
+  const target = url.trim();
+  return target.includes("://") && target.length > target.indexOf("://") + 3
+    ? null
+    : "Enter a valid Subversion repository URL";
 }
 
 /** The reference's unlock notice: one file, or a count. */
@@ -97,9 +146,10 @@ type UpdateForm = {
   setDepth: boolean;
   ignoreExternals: boolean;
 };
+type SwitchForm = { url: string; revision: string; depth: string; ignoreAncestry: boolean };
 
 /** Which dialog is up; null means none. One at a time, as `pickOne` is. */
-const page = signal<"lock" | "unlock" | "relocate" | "update" | null>(null);
+const page = signal<"lock" | "unlock" | "relocate" | "update" | "switch" | null>(null);
 const lockForm = signal<LockForm>({ path: "", comment: "", steal: false });
 const unlockForm = signal<UnlockForm>({ path: "", force: false });
 const relocateForm = signal<RelocateForm>({ url: "" });
@@ -110,6 +160,10 @@ const updateForm = signal<UpdateForm>({
   setDepth: false,
   ignoreExternals: false,
 });
+const switchForm = signal<SwitchForm>({ url: "", revision: "", depth: "working", ignoreAncestry: false });
+// The layout the switch select draws; null while it loads or after a refusal,
+// where the reference draws no select either.
+const branchLayout = signal<SvnBranchLayout | null>(null);
 const updateLog = signal<string[]>([]);
 const busy = signal(false);
 const failure = signal("");
@@ -179,6 +233,37 @@ export async function openSvnRelocateDialog(): Promise<boolean> {
   return true;
 }
 
+/**
+ * VCS › Subversion › Switch to URL: the branch layout prefetched from the
+ * wire, so the picker carries the trunk and branches the reference's does
+ * and the URL starts from the layout's own current URL. A refused read
+ * still opens the dialog without the picker, as the reference's `catch`
+ * keeps its layout null; only a busy dialog stays closed.
+ */
+export async function openSvnSwitchUrlDialog(): Promise<boolean> {
+  if (busy()) return false;
+  failure.set("");
+  branchLayout.set(null);
+  let layout: SvnBranchLayout | null = null;
+  try {
+    layout = await call(
+      invoke<SvnBranchLayout>("svn_branch_layout", { request: nextRequestId(), repo: projectRoot() }),
+    );
+  } catch {
+    // No layout means no picker; the URL field still opens, typed by hand.
+  }
+  busy.set(false);
+  switchForm.set({
+    url: layout?.currentUrl ?? "",
+    revision: "",
+    depth: "working",
+    ignoreAncestry: false,
+  });
+  branchLayout.set(layout);
+  page.set("switch");
+  return true;
+}
+
 function close(): void {
   if (busy()) return;
   page.set(null);
@@ -232,6 +317,44 @@ async function submitRelocate(): Promise<void> {
   try {
     await call(invoke("svn_relocate", { repo: projectRoot(), url: form.url.trim() }));
     notify({ kind: "info", text: `Relocated to ${form.url.trim()}` });
+    page.set(null);
+  } catch (e) {
+    failure.set(errorText(e));
+  } finally {
+    busy.set(false);
+  }
+}
+
+/** Switch: `svn_switch_url` with the URL, revision, depth and ancestry flag. */
+async function submitSwitch(): Promise<void> {
+  const form = switchForm();
+  if (busy()) return;
+  const urlError = switchUrlError(form.url);
+  if (urlError) {
+    failure.set(urlError);
+    return;
+  }
+  const revError = revisionError(form.revision);
+  if (revError) {
+    failure.set(revError);
+    return;
+  }
+  busy.set(true);
+  failure.set("");
+  const rev = form.revision.trim() || null;
+  const depth = form.depth === "working" ? null : (form.depth as SvnDepth);
+  try {
+    await call(
+      invoke("svn_switch_url", {
+        request: nextRequestId(),
+        repo: projectRoot(),
+        url: form.url.trim(),
+        revision: rev,
+        depth,
+        ignoreAncestry: form.ignoreAncestry,
+      }),
+    );
+    notify({ kind: "info", text: `Switched to ${form.url.trim()}` });
     page.set(null);
   } catch (e) {
     failure.set(errorText(e));
@@ -458,10 +581,79 @@ const body = () => {
       </View>
     );
   }
+  if (current === "switch") {
+    const form = switchForm();
+    const choices = branchChoiceOptions(branchLayout());
+    return (
+      <View class="gap-2 p-3" style={{ width: 540 }}>
+        <Text class="text-[13px] font-semibold text-fg">Switch Working Copy URL</Text>
+        <If when={choices.length > 0}>
+          <Row label="Known Branches">
+            <Select
+              value={choices.some((c) => c.value === form.url) ? form.url : null}
+              accessibilityLabel="Known Branches"
+              items={choices}
+              onChange={(e: { value: string | null }) => {
+                if (!busy() && e.value) switchForm.set({ ...form, url: e.value });
+              }}
+              class="w-full bg-bg-field border border-border rounded-md px-2 py-1"
+            />
+          </Row>
+        </If>
+        <Row label="To URL">
+          <Input
+            value={form.url}
+            accessibilityLabel="To URL"
+            disabled={busy()}
+            onSubmit={(e: { text: string }) => switchForm.set({ ...form, url: e.text })}
+          />
+        </Row>
+        <View class="flex-row gap-2">
+          <View class="flex-1">
+            <Row label="Revision">
+              <Input
+                value={form.revision}
+                placeholder="HEAD"
+                accessibilityLabel="Revision"
+                disabled={busy()}
+                onSubmit={(e: { text: string }) => switchForm.set({ ...form, revision: e.text })}
+              />
+            </Row>
+          </View>
+          <View class="flex-1">
+            <Row label="Depth">
+              <Select
+                value={form.depth}
+                accessibilityLabel="Depth"
+                items={SWITCH_DEPTH_OPTIONS}
+                onChange={(e: { value: string | null }) => switchForm.set({ ...form, depth: e.value ?? "working" })}
+                class="w-full bg-bg-field border border-border rounded-md px-2 py-1"
+              />
+            </Row>
+          </View>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <Checkbox
+            checked={form.ignoreAncestry}
+            class="h-4 w-4"
+            accessibilityLabel="Ignore ancestry"
+            onChange={(e: { checked: boolean }) => {
+              if (!busy()) switchForm.set({ ...form, ignoreAncestry: e.checked });
+            }}
+          />
+          <Text class="text-[11px] text-fg">Ignore ancestry</Text>
+        </View>
+        <If when={!!failure()}>
+          <Text class="text-[11px] text-destructive">{failure()}</Text>
+        </If>
+        <Buttons ok={busy() ? "Switching…" : "Switch"} okLabel="Switch" onSubmit={() => void submitSwitch()} />
+      </View>
+    );
+  }
   return null;
 };
 
-/** All four svn dialogs; mounted once, reading the `page` signal inside JSX. */
+/** All the svn dialogs; mounted once, reading the `page` signal inside JSX. */
 export function SvnDialogs() {
   return (
     <Dialog

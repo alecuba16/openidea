@@ -19,6 +19,7 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "svn.unlock",
     "svn.relocate",
     "svn.updateOptions",
+    "svn.switchUrl",
     "localHistory.putLabel",
     "localHistory.recentChanges",
   ];
@@ -38,7 +39,6 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "refactor.pullMembersUp",
     "refactor.pushMembersDown",
     "refactor.thisMenu",
-    "svn.switchUrl",
     "svn.merge",
     "svn.browseRepository",
     "svn.export",

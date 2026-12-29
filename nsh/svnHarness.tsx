@@ -22,6 +22,18 @@ const answers: Record<string, { data?: unknown; error?: { kind: string; message:
   svn_lock: {},
   svn_unlock: {},
   svn_relocate: {},
+  svn_switch_url: { data: 7 },
+  svn_branch_layout: {
+    data: {
+      currentUrl: "https://svn.example.org/repo/trunk",
+      repositoryRoot: "https://svn.example.org/repo",
+      trunkUrl: "https://svn.example.org/repo/trunk",
+      branchLocations: ["https://svn.example.org/repo/branches"],
+      branches: [
+        { name: "feat", url: "https://svn.example.org/repo/branches/feat", kind: "branch", revision: 5, timeMs: 0 },
+      ],
+    },
+  },
   // The panels that mount with the dialogs ask these at boot; the fake
   // answers what they need, so no unhandled rejection kills the engine.
   lsp_servers: { data: [] },
@@ -201,6 +213,16 @@ function Harness() {
         class="px-2 py-1 rounded-md bg-bg-control"
       >
         <Text class="text-[12px] text-fg">update</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Run svn.switchUrl"
+        onPress={() => {
+          projectRoot.set("/work/repo");
+          void runAction("svn.switchUrl");
+        }}
+        class="px-2 py-1 rounded-md bg-bg-control"
+      >
+        <Text class="text-[12px] text-fg">switch</Text>
       </Button>
       <Each of={rows()} key={(row: { id: number; text: string }) => row.id}>
         {(row: () => { id: number; text: string }) => <Text testID={`sent-${row().id}`}>{row().text}</Text>}
