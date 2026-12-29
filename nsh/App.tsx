@@ -23,6 +23,8 @@ import { registerDocumentActions, registerEditorActions } from "./src/platform/a
 import { registerNavigateActions } from "./src/actions/navigate";
 import { registerProjectActions } from "./src/actions/project";
 import { registerWorkspaceActions } from "./src/actions/workspace";
+import { registerOpenProjectActions } from "./src/actions/openProject";
+import { pickFolder } from "./src/ui/folderPicker";
 import { registerProfilerActions } from "./src/actions/profiler";
 import { registerStructuralActions } from "./src/actions/structural";
 import { registerDiffActions } from "./src/actions/diff";
@@ -117,6 +119,7 @@ async function boot() {
     registerNavigateActions();
     registerProjectActions();
     registerWorkspaceActions();
+    registerOpenProjectActions(pickFolder);
     registerShellMenuActions();
     registerTaskActions();
     registerProfilerActions();
