@@ -12,8 +12,8 @@
  * and the live rescans on file events. The panel scans on demand, with the
  * reference's default patterns and settings.
  */
-import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openDocument, openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
@@ -159,8 +159,16 @@ async function switchScope(next: "project" | "file") {
   await scan();
 }
 
-/** The files whose rows the user collapsed; the list starts fully expanded. */
+/** The files whose rows the user collapsed; the tree starts fully expanded. */
 const collapsed = signal<ReadonlySet<string>>(new Set());
+const expanded = computed(() =>
+  files()
+    .filter((f) => !collapsed().has(f.path))
+    .map((f) => f.path),
+);
+
+/** The tree's selected row, owned here as the keyboard moves. */
+const selected = signal<string | null>(null);
 
 /** Collapses or expands every file group, as the reference's toolbar does. */
 export function setAllCollapsed(value: boolean) {
@@ -189,61 +197,75 @@ function StatusLine() {
 
 type Row = { kind: "file"; file: FileTodos } | { kind: "item"; file: FileTodos; item: TodoItem; index: number };
 
-/** Rows in display order: each expanded file header followed by its items, then the collapsed count. */
-const rows = computed(() => {
-  const out: Row[] = [];
-  for (const file of files()) {
-    if (collapsed().has(file.path)) {
-      out.push({ kind: "file", file });
-      continue;
-    }
-    out.push({ kind: "file", file });
-    file.items.forEach((item, index) => out.push({ kind: "item", file, item, index }));
-  }
-  return out;
-});
+/** The tree's items: a file root per scanned file, its TODO items under it. */
+const items = computed((): TreeItem[] =>
+  files().map((file) => ({
+    id: file.path,
+    label: file.relPath,
+    children: file.items.map((item, index) => ({
+      id: `i:${file.path}:${item.line}:${index}`,
+      label: item.text,
+    })),
+  })),
+);
 
-function RowView(props: { row: Row }) {
-  const { row } = props;
-  if (row.kind === "file") {
-    const isCollapsed = () => collapsed().has(row.file.path);
-    return (
-      <View
-        class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-        style={{ height: metrics.row }}
-        onPress={() => {
-          if (isCollapsed()) collapsed.update((s) => new Set([...s].filter((p) => p !== row.file.path)));
-          else collapsed.update((s) => new Set([...s, row.file.path]));
-          void openFile(row.file.path);
-        }}
-      >
-        <Text class="text-[10px] text-fg-secondary" style={{ width: 10 }}>
-          {isCollapsed() ? "›" : "⌄"}
-        </Text>
-        <Text class="text-[12px] font-medium text-fg truncate">{row.file.relPath}</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(row.file.items.length)}</Text>
-      </View>
+/** Every row's data by tree id: the file groups and the items under them. */
+const byId = computed(() => {
+  const rows = new Map<string, Row>();
+  for (const file of files()) {
+    rows.set(file.path, { kind: "file", file });
+    file.items.forEach((item, index) =>
+      rows.set(`i:${file.path}:${item.line}:${index}`, { kind: "item", file, item, index }),
     );
   }
-  const { item } = row;
+  return rows;
+});
+
+/** Chevron for a file row: the Tree draws none on macOS, so the row draws its own. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function RowView(props: { row: TreeEntry }) {
+  const row = () => byId().get(props.row.id);
   return (
-    <View
-      class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 20 }}
-      onPress={() => void openFile(item.path)}
-    >
-      <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
-        {String(item.line + 1)}
-      </Text>
-      <Text
-        class={`text-[12px] font-medium ${KEYWORD_COLOR[item.keyword] ?? "text-info"}`}
-        style={{ fontFamily: "var(--font-mono)" }}
-      >
-        {item.text.slice(0, item.keyword.length)}
-      </Text>
-      <Text class="flex-1 text-[12px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
-        {item.text.slice(item.keyword.length)}
-      </Text>
+    <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}>
+      <If when={props.row.folder}>
+        <Chevron open={expanded().includes(props.row.id)} />
+      </If>
+      <If when={row()?.kind === "file"}>
+        {() => {
+          const r = row() as Extract<Row, { kind: "file" }>;
+          return (
+            <>
+              <Text class="text-[12px] font-medium text-fg truncate">{props.row.label}</Text>
+              <Text class="text-[11px] text-fg-secondary">{String(r.file.items.length)}</Text>
+            </>
+          );
+        }}
+      </If>
+      <If when={row()?.kind === "item"}>
+        {() => {
+          const r = row() as Extract<Row, { kind: "item" }>;
+          const item = r.item;
+          return (
+            <>
+              <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
+                {String(item.line + 1)}
+              </Text>
+              <Text
+                class={`text-[12px] font-medium ${KEYWORD_COLOR[item.keyword] ?? "text-info"}`}
+                style={{ fontFamily: "var(--font-mono)" }}
+              >
+                {item.text.slice(0, item.keyword.length)}
+              </Text>
+              <Text class="flex-1 text-[12px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
+                {item.text.slice(item.keyword.length)}
+              </Text>
+            </>
+          );
+        }}
+      </If>
     </View>
   );
 }
@@ -319,22 +341,36 @@ function TodoPanel() {
         </View>
       </If>
       {/*
-       * The list is keyed by scope: a new one on tab switch builds fresh cells,
+       * The tree is keyed by scope: a new one on tab switch builds fresh cells,
        * so the other tab's rows can never linger under this one's results.
        */}
       <Each of={[scope()]} key={(s) => s}>
         {() => (
-          <List
+          <Tree
             class="flex-1"
-            each={rows()}
-            keyExtractor={(row) =>
-              row.kind === "file" ? `f:${row.file.path}` : `i:${row.item.path}:${row.item.line}:${row.index}`
+            items={items()}
+            expanded={expanded()}
+            selected={selected()}
+            onSelectedChange={(e) => selected.set(e.selected)}
+            onExpandedChange={(e) =>
+              collapsed.set(
+                new Set(
+                  files()
+                    .map((f) => f.path)
+                    .filter((p) => !e.expanded.includes(p)),
+                ),
+              )
             }
-            empty={<EmptyTodo />}
+            onItemPress={(e) => {
+              if (e.clicks > 1) return;
+              const r = byId().get(e.id);
+              if (r) void openFile(r.kind === "file" ? r.file.path : r.item.path);
+            }}
             accessibilityLabel="TODOs"
-          >
-            {(row) => <RowView row={row()} />}
-          </List>
+            itemClass="rounded-sm hover:bg-bg-tree-hover"
+            renderItem={(row) => <RowView row={row} />}
+            empty={<EmptyTodo />}
+          />
         )}
       </Each>
     </View>
