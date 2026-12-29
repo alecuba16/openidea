@@ -8,11 +8,13 @@
  * `Copy / Paste Special`'s path copies (`editor.copyPathReference` and the
  * absolute-with-line variants), `Send to Agent` (no agent surface beyond
  * agents.newTask, which is the toolbar's own), `Column Selection Mode`
- * (editor.toggleColumnSelection: one caret, no column mode), `Split Right`
- * (one editor group), `Open In` (only navigate.selectIn, which is the Project
- * tree's own reveal, plus the platform's Finder rows this port has no actions
- * for), and `Compare With…` (`diff.compareWith` needs a picker this shell has
- * not built). `Compare with Clipboard` shows now that the id answers it.
+ * (editor.toggleColumnSelection: one caret, no column mode), `Open In` (only
+ * navigate.selectIn, which is the Project tree's own reveal, plus the
+ * platform's Finder rows this port has no actions for), and `Compare With…`
+ * (`diff.compareWith` needs a picker this shell has not built). `Compare with
+ * Clipboard` shows now that the id answers it. `Split Right` shows now that
+ * editor.splitRight answers it, in the reference's place after the Generate
+ * row.
  * `Source Definition` shows now that navigate.sourceDefinition answers it, in
  * the TypeScript files the reference's own condition keeps it to.
  *
@@ -126,6 +128,7 @@ const ENTRIES: readonly MenuEntry[] = [
   },
   { kind: "action", id: "code.generate", label: "Generate…" },
   { kind: "separator" },
+  { kind: "action", id: "editor.splitRight", label: "Split Right" },
   {
     kind: "submenu",
     label: "Local History",

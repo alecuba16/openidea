@@ -61,6 +61,7 @@ const ALL_IDS = [
   "refactor.inline",
   "refactor.safeDelete",
   "code.generate",
+  "editor.splitRight",
   "localHistory.recentChanges",
   "localHistory.putLabel",
   "vcs.commit",
@@ -131,6 +132,7 @@ test("with a selection, the menu follows the reference's order, labels and separ
         "Refactor",
         "Generate…",
         "|",
+        "Split Right",
         "Local History",
         "Git",
         "|",
@@ -214,8 +216,10 @@ test("without a selection, Cut, Copy and Find in Files are not offered", () => {
 });
 
 test("an unregistered id is dropped, its submenu row too, its whole group when empty", () => {
-  // Everything but refactor.rename and the whole Git group.
-  const ids = ALL_IDS.filter((id) => id !== "refactor.rename" && !id.startsWith("vcs."));
+  // Everything but refactor.rename and the whole Git group; Split Right sits
+  // right before Local History now, so it goes too, keeping the assertion
+  // about the separator that survives a dropped group.
+  const ids = ALL_IDS.filter((id) => id !== "refactor.rename" && id !== "editor.splitRight" && !id.startsWith("vcs."));
   withActions(ids, () => {
     const items = editorMenuItems(true);
     const labels = rowLabels(items);
