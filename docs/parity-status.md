@@ -1141,3 +1141,52 @@ has no GitHub connection: the gate is the reference's. Gates: `nsh check` clean,
 573/573 (565 at the wave-18 tip, 8 new), oxlint 0 warnings 0 errors on 292 files, oxfmt clean on
 296 files, no em dashes. Still open: the 111 served menu ids that resolve to no action, recorded
 with the wave-15 method in the table above.
+
+## Wave 20: the dead served menu ids
+
+Wave 19 left one band open: 111 of the 376 served menu ids resolved to no action. This wave
+classified all 111 against the reference handlers, the port's surfaces and the wire
+(`commands.snap`, placement column included) and ported every one that had both a surface and a
+command: **5 portable, 8 partial, 98 refused**. The recomputed numbers on this tip: 296 registered
+actions before, **301 after**, of the 111 dead ids **5 now resolve and 106 stay dead**.
+
+What landed:
+
+- **`deployment.uploadToDefault` / `downloadFromDefault`** ("Upload to Default Server" /
+  "Download from Default Server", reference `features/deployment/actions.tsx:749`/`:785`):
+  `settings.deployment.defaultServer` via a pure `resolveDefaultServer` (the reference's
+  `resolveServer`), sharing the existing `deploy_coverage` gating and the streaming
+  `deploy_upload` / `deploy_download` path. A default naming a configured server transfers without
+  the picker; an unset or unknown default falls back to the picker, as the reference does. The
+  reference's default-server _group_ path stays out: this port's settings carry no groups surface.
+- **`navigate.sourceDefinition`** ("Go to Source Definition"): the wire's `lsp_source_definition`
+  (`crates/ide-host/src/ops/lsp.rs:1502`, unused before), jump on one hit, picker on several, the
+  jump recorded in `navigation`. The editor's text context menu now carries the row where the
+  reference has it, gated on a TypeScript/JavaScript language.
+- **`layout.save` / `layout.saveCurrent`** over a new named tool window layout store
+  (`nsh/src/workbench/toolWindowLayouts.ts`): snapshots of `active`, `shown` and `sizes` shared by
+  every project and persisted through nsh `Storage` (`openidea.toolWindowLayouts.v1`), malformed
+  entries dropped as the reference's read drops them. `Save Current Layout as…` asks the name
+  (empty rejected) and makes the saved layout active; `Save Changes in Current Layout` overwrites
+  the active layout and is refused with a notice when none is active; `layout.restoreCurrent`
+  restores the active saved layout now and falls back to the default as before. `Workbench.tsx`
+  needed no edit because the store reads the same signals the default reset touches.
+- **What stays out, with the reason recorded:** the 8 partial ids need a view this port does not
+  have (remote-side diff for `deployment.compareWith`/`syncWith`, a structural pattern dialog for
+  `find.structural`, snapshot tabs for `profiler.openSnapshot`, a Compare tab model over the
+  clipboard for `diff.compareWithClipboard`, a workspace surface for `workspace.create`), and the 98
+  refused ids are the families already refused in `actions/shell.ts`, `actions/editor.ts` and
+  `actions/localAppearance.ts` (splits, Subversion, refactor dialects, macros, live templates,
+  remote/SSH, GitHub dialogs, window groups, file and folder pickers, zoom, bytecode, zen mode),
+  plus four ids checked this round and refused on the merits: `editor.toggleLocalGutterIcons`
+  (nsh's `Editor` exposes `lineNumbers`, `showWhitespaces` and `indentGuides`, no gutter-icons
+  prop), `view.toggleCompactMode` and `view.togglePresentationAssistant` (no density leaf, no
+  assistant overlay), `coverage.hide` (no editor coverage highlight to hide).
+
+Verified live headless against a private `openidea-server` on the rust-app fixture: the runtime
+registry lists `Save Current Layout as…` (`Action layout.save`), `Upload to Default Server`,
+`Download from Default Server` and `Go to Source Definition` as palette rows. The `layout.save`
+name dialog answers without drawing its field headless, so the save itself is proven by the store
+tests and the harness tests through `app.onDialog`. Gates: `nsh check` clean, `nsh test` 594/594
+(573 at the wave-19 tip), oxlint 0 warnings 0 errors on 297 files, oxfmt clean on 301 files, no em
+dashes.
