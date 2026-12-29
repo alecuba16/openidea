@@ -1015,6 +1015,13 @@ Also fixed this round, found while measuring:
 - **The bottom island opens 280 tall**, the reference's `DEFAULT_SIZES.bottom`, not 260: at
   260 the Git window's branch tree sat below the fold under its branch bar, filters and
   commit box.
+- **The Git branches pane sits beside the changes and the log.** The 280 default alone was
+  not enough: stacking both trees in one column left each a 19 point viewport (measured: two
+  858x19 scroll frames at y 598 and 625). The reference splits it horizontally (`BranchesPanel`
+  at 18%, 120 points minimum, then the commits pane), so the port does now: measured after the
+  change, two 46 point viewports side by side (160 and 690 wide) and the branch rows `main`
+  and `release-thin-lto` drawn instead of clipped. The Git window still carries its own commit
+  box, which the reference keeps only in the Commit window.
 
 Verified live on the merged tip against the staged v0.1.61 server: pressing `src` in the
 Project tree reveals `lib.rs`, `main.rs`, `parser.rs` between `src` and `tests`; pressing
