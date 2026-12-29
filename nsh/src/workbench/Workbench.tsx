@@ -75,7 +75,9 @@ export const DEFAULT_SHOWN: Readonly<Record<Anchor, boolean>> = {
 export const DEFAULT_SIZES: Readonly<Record<Anchor, number>> = {
   left: 240,
   right: 300,
-  bottom: 260,
+  // The reference's `DEFAULT_SIZES.bottom` is 280; at 260 the Git window's
+  // branch tree fell below the fold under its branch bar, filters and box.
+  bottom: 280,
 };
 
 /** The reference's `--island-gap`: between islands, and never outside them. */
