@@ -4,12 +4,24 @@
  *
  * The documents come from the backend (`doc_open` / `doc_save`), so buffers
  * stay authoritative there and this view is a client of them, as the desktop
- * app's CodeMirror editor is. Only the visible text is held here. One native
- * `Editor` renders the focused document; a tab per document sits above it,
- * with the reference's `Tabs.tsx` gestures this shell's primitives cover
- * (press to focus, close button, middle-click close, wheel-scrolling strip).
- * No primitive here can list the tabs that overflow the strip, so the
- * reference's overflow dropdown is not ported; the strip scrolls instead.
+ * app's CodeMirror editor is. Only the visible text is held here. The active
+ * group's native `Editor` renders its focused document; a tab per document
+ * sits above it, with the reference's `Tabs.tsx` gestures this shell's
+ * primitives cover (press to focus, close button, middle-click close,
+ * wheel-scrolling strip). The split ids' groups render around it from the
+ * group model's layout tree (`editorGroups.ts`): each group draws its own
+ * strip and its own native `Editor`, and a click activates it, which moves
+ * its tabs into `tabs.ts`'s signals so every existing reader follows.
+ *
+ * Left out: no pointer-drag primitive exists here, so a splitter cannot be
+ * dragged and sizes stay equal except maximize; a background group's editor
+ * carries no completion, hover, signature, definition or gutter wiring (the
+ * first click makes it active and the full editor takes over); one buffer
+ * shown in two groups holds its text per group until save, and closing a
+ * group with dirty tabs does not ask (the reference's guard is not ported),
+ * the released files stay reachable through Reopen Closed Tab. No primitive
+ * here can list the tabs that overflow the strip, so the reference's
+ * overflow dropdown is not ported; the strip scrolls instead.
  */
 import { AlertDialog, Editor, type EditorRef } from "nsh/base";
 import { cleanup, computed, effect, Overlay, Scroll, signal, Text, View, type Bounds, type ViewRef } from "nsh";
@@ -72,8 +84,12 @@ import {
 } from "./tabs";
 import { EditHistory, NavigationHistory, type Place } from "./navHistory";
 import { extractTypeInfo } from "./typeInfo";
+import { ids, type GroupState, type LayoutNode, type PaneId } from "./editorGroups";
 
 export { focusTab };
+
+/** The one pane the shell opens with, as the reference's workbench editor area does. */
+const MAIN_PANE: PaneId = "main";
 
 /** Pins or unpins the focused tab, as the reference's `togglePin` does; null with no tab open. */
 export function toggleFocusedPin(): DocumentInfo | null {
@@ -113,6 +129,139 @@ function selectionFor(anchor: { line: number; column: number }, head: { line: nu
 let backendText = "";
 /** The loading or error line under an empty editor area. */
 const status = signal("");
+
+/**
+ * The editor groups, as the reference's group model keeps them: the active
+ * pane's tabs live in `tabs.ts`'s signals (every existing reader follows them),
+ * and the split state here holds the rest plus the layout. The actions run
+ * over `groupView()`, which merges the two halves, and `commitGroups` writes a
+ * changed state back. Sizes stay equal except maximize: this shell has no
+ * pointer-drag primitive, so a splitter cannot be dragged.
+ */
+const splitState = signal<GroupState>({
+  panes: { [MAIN_PANE]: { tabs: [], active: 0 } },
+  layout: { kind: "pane", paneId: MAIN_PANE },
+  activePane: MAIN_PANE,
+});
+
+/** The model view the split actions run over: the active pane's tabs are `tabs.ts`'s, not the copy taken when it last committed. */
+function groupView(): GroupState {
+  return {
+    panes: { ...splitState().panes, [splitState().activePane]: { tabs: openDocuments(), active: focusedIndex() } },
+    layout: splitState().layout,
+    activePane: splitState().activePane,
+  };
+}
+
+/**
+ * The copy id a split mints is per tab, not per buffer: the backend holds one
+ * buffer per open document, so a copy lands on the real buffer id when one
+ * exists. Page and viewer tabs keep the minted id, whose range sits below the
+ * buffer ids'.
+ */
+function rebindCopies(next: GroupState): GroupState {
+  const real = new Map<string, number>();
+  for (const pane of Object.values(next.panes))
+    for (const t of pane.tabs) if (t.path && t.id >= 0 && !real.has(t.path)) real.set(t.path, t.id);
+  const panes = Object.fromEntries(
+    Object.entries(next.panes).map(([id, pane]) => [
+      id,
+      {
+        tabs: pane.tabs.map((t) =>
+          t.path && t.id < 0 && t.id <= -1_000_000 && real.has(t.path) ? { ...t, id: real.get(t.path)! } : t,
+        ),
+        active: pane.active,
+      },
+    ]),
+  );
+  return { ...next, panes };
+}
+
+/**
+ * Releases the buffers of a pane a commit drops, when no remaining pane shows
+ * the file. The reference asks about unsaved edits before closing a group;
+ * this shell has no guard for a background group, so it closes without
+ * asking, and the file keeps its place in Reopen Closed Tab's list.
+ */
+function releaseRemoved(before: GroupState, after: GroupState) {
+  const remaining = new Set<string>();
+  for (const pane of Object.values(after.panes)) for (const t of pane.tabs) if (t.path) remaining.add(t.path);
+  const gone: DocumentInfo[] = [];
+  for (const [id, pane] of Object.entries(before.panes)) {
+    if (after.panes[id]) continue;
+    for (const t of pane.tabs) {
+      if (!t.path || isPageTab(t) || isViewerDocument(t) || remaining.has(t.path)) continue;
+      if (gone.some((g) => g.path === t.path)) continue;
+      gone.push(t);
+    }
+  }
+  void release(gone);
+}
+
+/** Writes a changed group state back: `tabs.ts` keeps the active pane, `splitState` the rest and the layout. */
+function commitGroups(next: GroupState) {
+  const before = groupView();
+  const merged = rebindCopies(next);
+  releaseRemoved(before, merged);
+  openDocuments.set(merged.panes[merged.activePane]!.tabs);
+  focusedIndex.set(merged.panes[merged.activePane]!.active);
+  splitState.set({
+    panes: { ...merged.panes, [merged.activePane]: { tabs: openDocuments(), active: focusedIndex() } },
+    layout: merged.layout,
+    activePane: merged.activePane,
+  });
+  backendText = openDocument()?.text ?? "";
+}
+
+/**
+ * Makes `paneId` the active pane: its tabs become `tabs.ts`'s, so every reader
+ * of the open documents follows the switch. A commit first moves this pane's
+ * own list away, so no tab is lost on the way.
+ */
+export function activateEditorPane(paneId: PaneId) {
+  if (splitState().activePane === paneId || !splitState().panes[paneId]) return;
+  splitState.update((s) => ({
+    ...s,
+    panes: { ...s.panes, [s.activePane]: { tabs: openDocuments(), active: focusedIndex() } },
+  }));
+  const pane = splitState().panes[paneId]!;
+  openDocuments.set(pane.tabs);
+  focusedIndex.set(pane.active);
+  splitState.update((s) => ({ ...s, activePane: paneId }));
+  backendText = openDocument()?.text ?? "";
+}
+
+/** The active pane's active tab, for the ids that move or copy a tab between groups. */
+export function activePaneTab(): { paneId: PaneId; tabId: number } | null {
+  const s = groupView();
+  const group = s.panes[s.activePane];
+  const tab = group?.tabs[group.active];
+  return tab ? { paneId: s.activePane, tabId: tab.id } : null;
+}
+
+/** The group model's view for tests: the panes in visual order, the layout and the active pane. */
+export function editorSplitView(): { paneIds: PaneId[]; layout: LayoutNode; activePane: PaneId } {
+  const s = groupView();
+  return { paneIds: ids(s), layout: s.layout, activePane: s.activePane };
+}
+
+/** The actions' seam over the group model, split off to `actions/editorSplits.ts` so the ids read one surface. */
+export function forSplitActions(): {
+  view: () => GroupState;
+  commit: (next: GroupState) => void;
+} {
+  return { view: groupView, commit: commitGroups };
+}
+
+/** The one-group state again, for the tests that seed the tab list directly: the split state is this module's, so only it can reset it. */
+export function resetEditorGroupsForTests() {
+  splitState.set({
+    panes: { [MAIN_PANE]: { tabs: openDocuments(), active: focusedIndex() } },
+    layout: { kind: "pane", paneId: MAIN_PANE },
+    activePane: MAIN_PANE,
+  });
+  backendText = openDocument()?.text ?? "";
+}
 
 /** The editor's ref, used to reveal a position when a panel opens a file. */
 const editor = signal<EditorRef | null>(null);
@@ -385,6 +534,159 @@ export async function showQuickDefinitionAtCaret(
 /** The focused tab's index, for the actions that walk the strip. */
 export function focusedTabIndex(): number {
   return focusedIndex();
+}
+
+/**
+ * The layout node for `paneId`'s share of the split, as a sized view: the
+ * model's sizes are percentages, which map to `flex` on the view, so the
+ * pane grows by its share along whatever direction its parent split lays
+ * out, and the active pane of a maximized split takes the whole split while
+ * the others collapse, as the reference's maximize does. `flex` beats a
+ * `width` / `height` percentage: a `flex-1` child would grow over it.
+ * Components run once and signals re-render, so the share arrives as an
+ * accessor: a prop read once would freeze the first layout the tree drew.
+ */
+function PaneSlot(props: { paneId: PaneId; share: () => number }) {
+  const s = () => splitState();
+  const active = () => s().activePane === props.paneId;
+  const diag = fileDiagnostics(() => s().panes[props.paneId]?.tabs[s().panes[props.paneId]!.active]?.path ?? "");
+  const paneDoc = () => {
+    const pane = s().panes[props.paneId];
+    return pane?.tabs[pane.active] ?? null;
+  };
+  const paneView = (
+    <View
+      class="bg-card rounded-lg"
+      testID={`editor-group-${props.paneId}`}
+      style={{ flex: props.share() }}
+      onPress={() => activateEditorPane(props.paneId)}
+    >
+      <If when={active()}>
+        <ActivePaneBody />
+      </If>
+      <If when={!active()}>
+        <View class="flex-1">
+          <View testID={`tab-strip-${props.paneId}`} class="bg-background" style={{ height: metrics.tabStrip }}>
+            <Scroll class="flex-1" horizontal bounces={false} style={{ height: metrics.tabStrip }}>
+              <View class="flex-row items-center gap-1 px-1 py-1">
+                <Each of={s().panes[props.paneId]?.tabs ?? []} key={(t) => t.id}>
+                  {(_, i) => <BackgroundTab paneId={props.paneId} index={i()} />}
+                </Each>
+              </View>
+            </Scroll>
+          </View>
+          <If when={!!paneDoc()?.page && paneDoc()?.page === "newTask"}>
+            <NewTaskPage />
+          </If>
+          <If when={paneDoc()?.viewer === "image"}>
+            <ImageViewer path={paneDoc()?.path ?? ""} />
+          </If>
+          <If when={paneDoc()?.viewer === "hex"}>
+            <HexViewer path={paneDoc()?.path ?? ""} />
+          </If>
+          <If when={!paneDoc()?.page && !paneDoc()?.viewer}>
+            <Editor
+              value={paneDoc()?.text ?? ""}
+              language={paneDoc()?.language}
+              readOnly={paneDoc()?.readOnly}
+              lineNumbers={lineNumbers()}
+              showWhitespaces={whitespaceMarks()}
+              indentGuides={indentGuides()}
+              softWrap={softWrap()}
+              fontSize={editorFontSize()}
+              style={{ flex: 1 }}
+              diagnostics={diag()}
+              onFocus={() => activateEditorPane(props.paneId)}
+              onChange={(e) => {
+                const pane = s().panes[props.paneId];
+                const current = pane?.tabs[pane.active];
+                if (!current) return;
+                // An inactive group's edit stays local to its copy: the shared
+                // buffer's owner is the backend, and focus decides whose edit
+                // the wire sees. Focus moves here first, so the edit belongs to
+                // the group the user is working in.
+                activateEditorPane(props.paneId);
+                const doc = openDocuments()[focusedIndex()];
+                if (doc) setOpenDocument({ ...doc, text: e.value, dirty: true });
+                backendText = e.value;
+              }}
+            />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+  return paneView;
+}
+
+/**
+ * One tab of an inactive group: the same visuals as the active strip's, but a
+ * press first activates the group so every existing handler then works on
+ * it, and a clean close removes the tab from that group's own list.
+ */
+function BackgroundTab(props: { paneId: PaneId; index: number }) {
+  const s = () => splitState();
+  const doc = () => s().panes[props.paneId]?.tabs[props.index];
+  const name = () => (doc()?.page ? pageTabTitle(doc()!.page!) : tabTitle(doc()?.path ?? ""));
+  const close = () => {
+    const current = doc();
+    if (!current) return;
+    if (current.dirty) {
+      // A dirty background tab needs the guarded close, which asks; focus
+      // moves there first, as the reference's tab close on a background group.
+      activateEditorPane(props.paneId);
+      const at = openDocuments().findIndex((d) => d.id === current.id);
+      if (at >= 0) void closeTabGuarded(at).then((d) => d && void release([d]));
+      return;
+    }
+    // A clean tab goes without a dialog, as `closeAt` does on the active pane.
+    const next = groupView();
+    const pane = next.panes[props.paneId];
+    if (!pane) return;
+    const remaining = pane.tabs.filter((t) => t.id !== current.id);
+    const active = Math.min(pane.active, Math.max(remaining.length - 1, 0));
+    commitGroups({ ...next, panes: { ...next.panes, [props.paneId]: { tabs: remaining, active } } });
+    recordClosedTab(current);
+    const shownElsewhere = Object.values(groupView().panes).some((p) =>
+      p.tabs.some((t) => t.path === current.path && t.path !== ""),
+    );
+    if (!shownElsewhere) {
+      // No other group shows the file: the buffer goes back to the backend.
+      void release([current]);
+    }
+  };
+  return (
+    <View class="flex-row items-center gap-1 shrink-0">
+      <View
+        class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
+        style={{ height: metrics.tabStrip - 6 }}
+        role="tab"
+        accessibilityLabel={doc()?.page ? name() : doc()?.path}
+        onPress={() => activateEditorPane(props.paneId)}
+        onAuxClick={(e) => {
+          if (e.button === "middle") close();
+        }}
+      >
+        <Image src={doc()?.page ? iconFor("agents") : fileIconFor(name())} style={{ width: 14, height: 14 }} />
+        <Text class="text-[12px] text-fg-secondary">{name()}</Text>
+        <If when={doc()?.dirty}>
+          <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
+        </If>
+      </View>
+      <View
+        class="items-center justify-center rounded-sm hover:bg-bg-hover"
+        role="button"
+        accessibilityLabel={`Close ${name()}`}
+        style={{ width: 16, height: 16 }}
+        onPress={close}
+        onAuxClick={(e) => {
+          if (e.button === "middle") close();
+        }}
+      >
+        <Image src={iconFor("close")} style={{ width: 11, height: 11, tintColor: token("fg-icon") }} />
+      </View>
+    </View>
+  );
 }
 
 /**
@@ -734,7 +1036,45 @@ function TabStrip() {
 
 /** The document whose hints and lenses were last asked for, so an edit does not ask again: the save and the diagnostics effects do. */
 const askedFor = signal<number | null>(null);
-export function EditorArea() {
+
+/**
+ * The layout tree as views: a split lays its children out along its direction,
+ * each taking its share of it, and a pane renders its group's surface. A
+ * single-pane layout skips the split machinery and renders the active pane's
+ * body alone, exactly as the one-group editor always did. The recursion goes
+ * through `If` and `Each`, the reactive branch and list primitives, not
+ * through a component reading a prop once: a component runs once, so a
+ * prop-read tree would draw its first layout and never re-draw.
+ */
+function PaneTree(props: { node: () => LayoutNode; share: () => number }) {
+  const pane = () => props.node() as Extract<LayoutNode, { kind: "pane" }>;
+  return (
+    <If when={props.node().kind === "pane"} else={<SplitBody node={props.node} />}>
+      <PaneSlot paneId={pane().paneId} share={props.share} />
+    </If>
+  );
+}
+
+/** A split node's body: one `PaneTree` per child, keyed by the child itself so reordering re-keys. */
+function SplitBody(props: { node: () => LayoutNode }) {
+  const node = () => props.node() as Extract<LayoutNode, { kind: "split" }>;
+  return (
+    <View class={node().dir === "row" ? "flex-row" : undefined} style={{ flex: 1 }}>
+      <Each of={node().children} key={(c) => JSON.stringify(c)}>
+        {(child: () => LayoutNode, i: () => number) => (
+          <PaneTree node={child} share={() => node().sizes[i()] ?? 100 / node().children.length} />
+        )}
+      </Each>
+    </View>
+  );
+}
+
+/**
+ * The active pane's body: the strip, the editor or viewer, exactly as the
+ * one-group editor drew them, so `editorRef()` keeps its meaning and every
+ * popup keeps its anchor while the layout around it changes.
+ */
+function ActivePaneBody() {
   const doc = () => openDocument();
   const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
   const gutterAndRuler = surfaceDecorations({
@@ -742,6 +1082,229 @@ export function EditorArea() {
     path: () => doc()?.path ?? "",
     diagnostics,
   });
+  return (
+    <If when={!!doc()} else={<EmptyEditor status={status()} />}>
+      <View class="flex-1">
+        <TabStrip />
+        {/* A page tab draws its page instead of a text editor: no buffer, no
+            caret, no diagnostics. */}
+        <If when={!!doc()?.page}>
+          <If when={doc()?.page === "newTask"}>
+            <NewTaskPage />
+          </If>
+        </If>
+        <If when={doc()?.viewer === "image"}>
+          <ImageViewer path={doc()?.path ?? ""} />
+        </If>
+        <If when={doc()?.viewer === "hex"}>
+          <HexViewer path={doc()?.path ?? ""} />
+        </If>
+        <If when={!doc()?.page && !doc()?.viewer}>
+          <View
+            class="flex-1"
+            ref={(node) => {
+              editorArea.set(node);
+            }}
+          >
+            {/* Floats over the buffer's top-right, as the reference's does, so
+                opening it does not move the text the user is reading. */}
+            <View class="absolute top-1 right-1 z-10">
+              <FindBar />
+            </View>
+            <Editor
+              ref={(node) => {
+                editor.set(node);
+                setFindTarget(node);
+              }}
+              value={doc()?.text ?? ""}
+              language={doc()?.language}
+              readOnly={doc()?.readOnly}
+              lineNumbers={lineNumbers()}
+              showWhitespaces={whitespaceMarks()}
+              indentGuides={indentGuides()}
+              softWrap={softWrap()}
+              // Zoom is the editor's alone: nsh cannot scale a native surface.
+              fontSize={editorFontSize()}
+              search={editorSearch()}
+              onSearchChange={(e) => reportSearchResult(e.result)}
+              style={{ flex: 1 }}
+              autoFocus
+              onFocus={() => {
+                editorFocused = true;
+              }}
+              onBlur={() => {
+                editorFocused = false;
+              }}
+              diagnostics={diagnostics()}
+              // The hints are the decorations; the diagnostics above are the
+              // editor's own prop, so neither list replaces the other.
+              decorations={[...inlayDecorations(), ...gutterAndRuler()]}
+              gutterDecorationsWidth={12}
+              onLineNumberPress={(e) => {
+                const path = doc()?.path;
+                if (path) void writeBreakpoints(toggleAt(breakpointStore(), path, e.line), path);
+              }}
+              onContextMenu={(e) => {
+                void (async () => {
+                  // The reference asks whether the caret has a selection for its Cut,
+                  // Copy and Find in Files rows, so the menu reads the editor's own.
+                  const selections = (await editor()?.selections()) ?? [];
+                  const hasSelection = selections.some(
+                    (s) => s.anchor.line !== s.head.line || s.anchor.column !== s.head.column,
+                  );
+                  const picked = await showContextMenu({
+                    x: e.x,
+                    y: e.y,
+                    // The reference's Source Definition row needs the file's language.
+                    items: editorMenuItems(hasSelection, doc()?.language ?? null),
+                  });
+                  if (picked) void runAction(picked);
+                })();
+              }}
+              blocks={lensBlocks()}
+              renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
+              completion
+              onChange={(e) => {
+                const current = doc();
+                if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
+                // A user edit is a Last Edit Location candidate, as the reference's
+                // `onUserEdit` records: where the caret was when the text changed.
+                if (current) edits.record({ path: current.path, ...lastCaret });
+              }}
+              onSelectionChange={(e) => {
+                // The status bar's position widget reads this; the editor is the
+                // only thing that knows where the caret is.
+                const primary = e.selections[e.selections.length - 1];
+                if (!primary) return setCaret(null);
+                const { anchor, head } = primary;
+                setCaret({
+                  line: head.line,
+                  col: head.column,
+                  ...selectionFor(anchor, head),
+                });
+                lastCaret = { line: head.line, col: head.column };
+                // A caret move keeps the current history entry up to date without
+                // adding one: only jumps record entries, so typing fills nothing.
+                const open = doc();
+                if (open) navigation.update({ path: open.path, ...lastCaret });
+                // While the popup is up it follows the caret inside the call;
+                // outside any call the empty answer closes it.
+                if (signature()) void presentSignatureHelp();
+              }}
+              onHover={(e) => {
+                const current = doc();
+                if (!current) return;
+                const seq = ++hoverSeq;
+                cancelHover();
+                const request = nextRequestId();
+                hoverRequest = request;
+                const messages = e.diagnostics.map((d) => d.message);
+                // The diagnostics in the event answer at once; the server's text follows.
+                if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
+                void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then((text) => {
+                  if (seq !== hoverSeq) return;
+                  hoverRequest = null;
+                  if (!text && !messages.length) {
+                    hover.set(null);
+                    return;
+                  }
+                  hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
+                });
+              }}
+              onHoverEnd={() => {
+                hoverSeq += 1;
+                cancelHover();
+                hover.set(null);
+              }}
+              onCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                cancelCompletion();
+                const request = nextRequestId();
+                completionRequest = request;
+                // The snapshot command sees the editor's own text, so typing is
+                // never answered against the last saved version. The smart
+                // lookup runs its own request, over the raw items the resolve
+                // needs (`data` / `server`), which the mapped items drop.
+                const smart = takeSmartType();
+                const answer = smart
+                  ? smartCompletions(
+                      current.id,
+                      current.path,
+                      current.text,
+                      { line: e.position.line, col: e.position.column },
+                      request,
+                      e.query,
+                      current.text[e.queryStart - 1] === ".",
+                    )
+                  : completions(
+                      current.path,
+                      current.text,
+                      {
+                        line: e.position.line,
+                        col: e.position.column,
+                      },
+                      request,
+                    );
+                void answer.then((items) => {
+                  completionRequest = null;
+                  if (editor() !== ref) return;
+                  ref.presentCompletions(e.id, items);
+                });
+              }}
+              onInlineCompletionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                // The editor asks after its own pause in typing, so one request
+                // per ask and the stale answer dropped by request id.
+                const request = nextRequestId();
+                inlineRequest = request;
+                const pos = { line: e.position.line, col: e.position.column };
+                void inlineCompletion(current.id, pos, request, true).then((text) => {
+                  if (inlineRequest !== request || editor() !== ref) return;
+                  inlineRequest = null;
+                  if (text) ref.presentInlineCompletion(e.id, text);
+                  else ref.hideInlineCompletion();
+                });
+              }}
+              onDefinitionRequest={(e) => {
+                const current = doc();
+                const ref = editor();
+                if (!current || !ref) return;
+                const pos = { line: e.position.line, col: e.position.column };
+                if (e.trigger === "hover") {
+                  // Mod held over a word: underline it when a definition exists.
+                  void definitionTarget(current.id, pos).then((target) => {
+                    if (!target || editor() !== ref) return;
+                    ref.presentDefinitionLink(e.id, e.range);
+                  });
+                  return;
+                }
+                void definitionTarget(current.id, pos).then((target) => {
+                  if (target) {
+                    void openFile(target.path);
+                    revealLine(target.range.start.line);
+                    return;
+                  }
+                  // No definition: a document link the server reported may
+                  // still cover the word, as the reference's editor falls back
+                  // to its links for the same press.
+                  const link = linkAt(documentLinks(), pos);
+                  if (link) void openLink(link, openFile, revealLine);
+                });
+              }}
+            />
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+export function EditorArea() {
+  const doc = () => openDocument();
+  const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
   effect(() => {
     cleanup(watchDiagnostics());
   });
@@ -808,225 +1371,7 @@ export function EditorArea() {
   });
   return (
     <View class="flex-1 bg-card rounded-lg">
-      <If when={!!doc()} else={<EmptyEditor status={status()} />}>
-        <View class="flex-1">
-          <TabStrip />
-          {/* A page tab draws its page instead of a text editor: no buffer, no
-              caret, no diagnostics. */}
-          <If when={!!doc()?.page}>
-            <If when={doc()?.page === "newTask"}>
-              <NewTaskPage />
-            </If>
-          </If>
-          <If when={doc()?.viewer === "image"}>
-            <ImageViewer path={doc()?.path ?? ""} />
-          </If>
-          <If when={doc()?.viewer === "hex"}>
-            <HexViewer path={doc()?.path ?? ""} />
-          </If>
-          <If when={!doc()?.page && !doc()?.viewer}>
-            <View
-              class="flex-1"
-              ref={(node) => {
-                editorArea.set(node);
-              }}
-            >
-              {/* Floats over the buffer's top-right, as the reference's does, so
-                opening it does not move the text the user is reading. */}
-              <View class="absolute top-1 right-1 z-10">
-                <FindBar />
-              </View>
-              <Editor
-                ref={(node) => {
-                  editor.set(node);
-                  setFindTarget(node);
-                }}
-                value={doc()?.text ?? ""}
-                language={doc()?.language}
-                readOnly={doc()?.readOnly}
-                lineNumbers={lineNumbers()}
-                showWhitespaces={whitespaceMarks()}
-                indentGuides={indentGuides()}
-                softWrap={softWrap()}
-                // Zoom is the editor's alone: nsh cannot scale a native surface.
-                fontSize={editorFontSize()}
-                search={editorSearch()}
-                onSearchChange={(e) => reportSearchResult(e.result)}
-                style={{ flex: 1 }}
-                autoFocus
-                onFocus={() => {
-                  editorFocused = true;
-                }}
-                onBlur={() => {
-                  editorFocused = false;
-                }}
-                diagnostics={diagnostics()}
-                // The hints are the decorations; the diagnostics above are the
-                // editor's own prop, so neither list replaces the other.
-                decorations={[...inlayDecorations(), ...gutterAndRuler()]}
-                gutterDecorationsWidth={12}
-                onLineNumberPress={(e) => {
-                  const path = doc()?.path;
-                  if (path) void writeBreakpoints(toggleAt(breakpointStore(), path, e.line), path);
-                }}
-                onContextMenu={(e) => {
-                  void (async () => {
-                    // The reference asks whether the caret has a selection for its Cut,
-                    // Copy and Find in Files rows, so the menu reads the editor's own.
-                    const selections = (await editor()?.selections()) ?? [];
-                    const hasSelection = selections.some(
-                      (s) => s.anchor.line !== s.head.line || s.anchor.column !== s.head.column,
-                    );
-                    const picked = await showContextMenu({
-                      x: e.x,
-                      y: e.y,
-                      // The reference's Source Definition row needs the file's language.
-                      items: editorMenuItems(hasSelection, doc()?.language ?? null),
-                    });
-                    if (picked) void runAction(picked);
-                  })();
-                }}
-                blocks={lensBlocks()}
-                renderBlock={(block) => <LensBlockView doc={doc()?.id ?? null} value={block} />}
-                completion
-                onChange={(e) => {
-                  const current = doc();
-                  if (current) setOpenDocument({ ...current, text: e.value, dirty: true });
-                  // A user edit is a Last Edit Location candidate, as the reference's
-                  // `onUserEdit` records: where the caret was when the text changed.
-                  if (current) edits.record({ path: current.path, ...lastCaret });
-                }}
-                onSelectionChange={(e) => {
-                  // The status bar's position widget reads this; the editor is the
-                  // only thing that knows where the caret is.
-                  const primary = e.selections[e.selections.length - 1];
-                  if (!primary) return setCaret(null);
-                  const { anchor, head } = primary;
-                  setCaret({
-                    line: head.line,
-                    col: head.column,
-                    ...selectionFor(anchor, head),
-                  });
-                  lastCaret = { line: head.line, col: head.column };
-                  // A caret move keeps the current history entry up to date without
-                  // adding one: only jumps record entries, so typing fills nothing.
-                  const open = doc();
-                  if (open) navigation.update({ path: open.path, ...lastCaret });
-                  // While the popup is up it follows the caret inside the call;
-                  // outside any call the empty answer closes it.
-                  if (signature()) void presentSignatureHelp();
-                }}
-                onHover={(e) => {
-                  const current = doc();
-                  if (!current) return;
-                  const seq = ++hoverSeq;
-                  cancelHover();
-                  const request = nextRequestId();
-                  hoverRequest = request;
-                  const messages = e.diagnostics.map((d) => d.message);
-                  // The diagnostics in the event answer at once; the server's text follows.
-                  if (messages.length) hover.set({ text: null, diagnostics: messages, bounds: e.pageBounds });
-                  void hoverText(current.id, { line: e.position.line, col: e.position.column }, request).then(
-                    (text) => {
-                      if (seq !== hoverSeq) return;
-                      hoverRequest = null;
-                      if (!text && !messages.length) {
-                        hover.set(null);
-                        return;
-                      }
-                      hover.set({ text, diagnostics: messages, bounds: e.pageBounds });
-                    },
-                  );
-                }}
-                onHoverEnd={() => {
-                  hoverSeq += 1;
-                  cancelHover();
-                  hover.set(null);
-                }}
-                onCompletionRequest={(e) => {
-                  const current = doc();
-                  const ref = editor();
-                  if (!current || !ref) return;
-                  cancelCompletion();
-                  const request = nextRequestId();
-                  completionRequest = request;
-                  // The snapshot command sees the editor's own text, so typing is
-                  // never answered against the last saved version. The smart
-                  // lookup runs its own request, over the raw items the resolve
-                  // needs (`data` / `server`), which the mapped items drop.
-                  const smart = takeSmartType();
-                  const answer = smart
-                    ? smartCompletions(
-                        current.id,
-                        current.path,
-                        current.text,
-                        { line: e.position.line, col: e.position.column },
-                        request,
-                        e.query,
-                        current.text[e.queryStart - 1] === ".",
-                      )
-                    : completions(
-                        current.path,
-                        current.text,
-                        {
-                          line: e.position.line,
-                          col: e.position.column,
-                        },
-                        request,
-                      );
-                  void answer.then((items) => {
-                    completionRequest = null;
-                    if (editor() !== ref) return;
-                    ref.presentCompletions(e.id, items);
-                  });
-                }}
-                onInlineCompletionRequest={(e) => {
-                  const current = doc();
-                  const ref = editor();
-                  if (!current || !ref) return;
-                  // The editor asks after its own pause in typing, so one request
-                  // per ask and the stale answer dropped by request id.
-                  const request = nextRequestId();
-                  inlineRequest = request;
-                  const pos = { line: e.position.line, col: e.position.column };
-                  void inlineCompletion(current.id, pos, request, true).then((text) => {
-                    if (inlineRequest !== request || editor() !== ref) return;
-                    inlineRequest = null;
-                    if (text) ref.presentInlineCompletion(e.id, text);
-                    else ref.hideInlineCompletion();
-                  });
-                }}
-                onDefinitionRequest={(e) => {
-                  const current = doc();
-                  const ref = editor();
-                  if (!current || !ref) return;
-                  const pos = { line: e.position.line, col: e.position.column };
-                  if (e.trigger === "hover") {
-                    // Mod held over a word: underline it when a definition exists.
-                    void definitionTarget(current.id, pos).then((target) => {
-                      if (!target || editor() !== ref) return;
-                      ref.presentDefinitionLink(e.id, e.range);
-                    });
-                    return;
-                  }
-                  void definitionTarget(current.id, pos).then((target) => {
-                    if (target) {
-                      void openFile(target.path);
-                      revealLine(target.range.start.line);
-                      return;
-                    }
-                    // No definition: a document link the server reported may
-                    // still cover the word, as the reference's editor falls back
-                    // to its links for the same press.
-                    const link = linkAt(documentLinks(), pos);
-                    if (link) void openLink(link, openFile, revealLine);
-                  });
-                }}
-              />
-            </View>
-          </If>
-        </View>
-      </If>
+      <PaneTree node={() => splitState().layout} share={() => 100} />
       <HoverPopup />
       <SignatureHelpPopup />
       <PresentationAssistantPopup />

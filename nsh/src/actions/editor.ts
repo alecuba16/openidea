@@ -14,11 +14,7 @@
  * `closeTabsToLeft` / `closeTabsToRight` / `closeReadOnlyTabs` (the same
  * variants with no surface the strip's menu has), `editor.goToTab1`…
  * `goToTab10` / `goToLastTab` (the strip has no numbers and no picker for
- * them), `editor.splitRight` / `splitDown` / `unsplit` /
- * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
- * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
- * `openInOppositeGroup` (one editor group, so no split to make, walk or
- * unmake), `editor.resetFontSizeAll` (one editor, so no per-window "all
+ * them), `editor.resetFontSizeAll` (one editor, so no per-window "all
  * editors" surface to reset; the per-editor `editor.resetFontSize` lives in
  * `actions/view.ts`), `editor.toggleColumnSelection` (its selection is
  * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` (the native
@@ -29,6 +25,13 @@
  * `editor/localAppearance.ts`, the flags EditorArea reads into the `Editor`'s
  * `lineNumbers`, `showWhitespaces` and `indentGuides` props. `editor.toggleSoftWrap` lives in
  * `actions/view.ts` too, over `editor/softWrap.ts`.
+ *
+ * The ten split ids (`editor.splitRight` / `splitDown` / `unsplit` /
+ * `unsplitAll` / `changeSplitOrientation` / `maximizeInSplit` /
+ * `nextSplitter` / `prevSplitter` / `moveToOppositeGroup` /
+ * `openInOppositeGroup`) now live in `actions/editorSplits.ts`, over the
+ * group model `editor/editorGroups.ts`, now that the editor area keeps more
+ * than one group.
  *
  * The tab ids themselves live in `editorTabs.ts`: this module's one buffer
  * became the document list, so closing, walking and focusing tabs is a
