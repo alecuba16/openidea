@@ -97,3 +97,12 @@ test("the Terminal strip keeps its New Session button beside the tabs", async ()
   await openWindow(a, "Terminal", true);
   expect(a.shows("label:New Session")).toBe(true);
 });
+
+test("a strip with onClose draws a close button per tab", async () => {
+  const a = await app();
+  const strip = a.layout("id:panel-tabs-close");
+  expect(strip).not.toBeNull();
+  expect(a.shows("label:Close one")).toBe(true);
+  await a.press("label:Close one");
+  expect(a.texts()).toContain("closed one");
+});

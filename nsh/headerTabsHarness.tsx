@@ -5,7 +5,8 @@
  * and no backend: each strip draws on the state its panel module already
  * holds, which the harness seeds where the wire would fill it.
  */
-import { effect, mount, Text, View } from "nsh";
+import { effect, mount, signal, Text, View } from "nsh";
+import { TabStrip } from "./src/panels/panelTabs";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
@@ -33,12 +34,27 @@ effect(() => {
   ]);
 });
 
+const closed = signal<string | null>(null);
+
 function Harness() {
   return (
     <View class="flex-1 bg-background">
       <Workbench project="fixture" branch="main" info="connected" />
       <NotificationStack />
       <ContextMenuHost />
+      {/*
+       * A closable strip of its own, so the shared `TabStrip`'s `onClose` is
+       * measured without a window whose tabs close to drive it. `closed` is
+       * the row below the strip, so a press that fires the handler shows.
+       */}
+      <TabStrip
+        testID="panel-tabs-close"
+        items={[{ id: "one", label: "one" }]}
+        activeId="one"
+        onSelect={() => {}}
+        onClose={(id) => closed.set(`closed ${id}`)}
+      />
+      <Text testID="panel-tabs-closed">{closed() || "none"}</Text>
       <Text testID="header-tabs-harness-ready">ready</Text>
     </View>
   );
