@@ -29,6 +29,7 @@ import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { HeaderTabs } from "../ui/headerTabs";
 import { metrics } from "../ui/metrics";
 import {
   DEFAULT_OPTIONS,
@@ -41,22 +42,38 @@ import {
   type SearchOptions,
 } from "./usagesView";
 import { SUMMARY_ID, groupByFile, usageId, usageItems } from "./usagesTree";
+import { createUsagesTabs, usageTabLabel, type UsagesTabSearch } from "./usagesTabs";
 import type { Panel } from "./types";
 
-const locations = signal<readonly Location[]>([]);
-const incomplete = signal<string | null>(null);
-/** The panel starts with the focused document's own search. */
-const searched = signal(false);
+/*
+ * The window's per-search tabs, one per search as the reference's UsagesTabs
+ * draws from its store: a new search replaces the selected tab unless it is
+ * pinned, and each tab keeps the results it found.
+ */
+const tabs = createUsagesTabs();
+
+/** Monotonic tab ids, as the reference's `searchSeq`. */
+let nextTabId = 1;
+
+/** The active tab's search, the only one the body reads. */
+const current = tabs.active;
+const locations = computed(() => current()?.locations ?? []);
+const incomplete = computed(() => current()?.incomplete ?? null);
+/** A search has finished for the tab shown, so an empty list means "none found". */
+const searched = computed(() => {
+  const t = current();
+  return !!t && !t.loading;
+});
 /** A list an action computed for one document, shown until that document changes. */
 let handed: string | null = null;
-const loading = signal(false);
-const failure = signal("");
-const options = signal<SearchOptions>({ ...DEFAULT_OPTIONS });
+const loading = computed(() => current()?.loading ?? false);
+const failure = computed(() => current()?.failure ?? "");
+const options = computed<SearchOptions>(() => current()?.options ?? { ...DEFAULT_OPTIONS });
 
 /** Monotonic request ids: the backend keys cancellation and replies by them. */
 let request: number | null = null;
 
-/** Shows `usages` for the open document, as the reference's `find.showUsageResults` reveals its own list. */
+/** Shows `usages` for the open document in its own tab, as the reference's `find.showUsageResults` reveals its own list. */
 export function showUsages(results: readonly Location[], why: string | null) {
   // A search the panel started for the caret would answer over this list.
   if (request !== null) {
@@ -64,23 +81,20 @@ export function showUsages(results: readonly Location[], why: string | null) {
     request = null;
     void call(invoke<null>("cancel_request", { id: stale })).catch(() => {});
   }
-  locations.set(results);
-  incomplete.set(why);
-  searched.set(true);
-  loading.set(false);
-  failure.set("");
+  tabs.openTab(nextTabId++, {
+    locations: results,
+    incomplete: why,
+    loading: false,
+    failure: "",
+    options: { ...DEFAULT_OPTIONS },
+  });
   handed = openDocument()?.path ?? null;
 }
 
-async function load() {
+async function load(replace = false) {
   handed = null;
   const doc = openDocument();
-  if (!doc) {
-    locations.set([]);
-    incomplete.set(null);
-    searched.set(false);
-    return;
-  }
+  if (!doc) return;
   if (request !== null) {
     const stale = request;
     request = null;
@@ -90,41 +104,53 @@ async function load() {
   request = id;
   // The previous result stays on screen while the new one is in flight, as
   // the reference's rerun does, rather than blanking the list.
-  loading.set(true);
-  failure.set("");
+  const searchOptions = options();
+  const start = { locations: [], incomplete: null, loading: true, failure: "", options: searchOptions };
+  const tabId = replace ? (current()?.id ?? 0) : 0;
+  if (replace && tabId && tabs.replaceTab(tabId, start)) {
+    // A rerun keeps its tab, as the reference's `replaceUsageTab` does.
+  } else {
+    tabs.openTab(nextTabId++, start);
+  }
   try {
     const pos = await caretPosition();
     const result = await invokeStream<References>(
       "lsp_references",
-      { request: id, doc: doc.id, pos, ...referenceArgs(options()) },
+      { request: id, doc: doc.id, pos, ...referenceArgs(searchOptions) },
       "onPartial",
       (frame) => {
         if (request !== id) return;
         const refs = frame as References;
-        locations.set(refs.locations);
+        patchActive({ locations: refs.locations });
       },
     );
     if (request !== id) return;
     if (result.status === "error") {
-      failure.set(result.error.message);
-      locations.set([]);
-      searched.set(true);
+      patchActive({ loading: false, failure: result.error.message, locations: [] });
     } else {
-      locations.set(result.data.locations);
-      incomplete.set(result.data.incomplete);
-      searched.set(true);
+      patchActive({ loading: false, locations: result.data.locations, incomplete: result.data.incomplete });
     }
   } catch (e) {
     if (request !== id) return;
-    failure.set(e instanceof Error ? e.message : String(e));
-    locations.set([]);
-    searched.set(true);
+    patchActive({ loading: false, failure: e instanceof Error ? e.message : String(e), locations: [] });
   } finally {
-    if (request === id) {
-      request = null;
-      loading.set(false);
-    }
+    if (request === id) request = null;
   }
+}
+
+/** Writes `patch` into the tab the running search owns, if it is still shown. */
+function patchActive(patch: Partial<UsagesTabSearch>) {
+  const t = current();
+  if (!t) return;
+  tabs.replaceTab(t.id, { ...t, ...patch });
+}
+
+/** Sets an option for the tab shown and reruns its search, as the reference's options menu does. */
+function setOption(key: keyof SearchOptions, value: boolean) {
+  const t = current();
+  if (!t) return;
+  patchActive({ options: { ...t.options, [key]: value } });
+  void load(true);
 }
 
 /** The files the current locations group into, the tree's middle level. */
@@ -137,7 +163,7 @@ async function openUsage(location: Location) {
   const { uri, path } = location;
   if (uri && !uri.startsWith("file:")) {
     // A library class or a virtual document: no file to open in this client.
-    failure.set(`This usage lives outside the project (${uri})`);
+    notify({ kind: "error", text: `This usage lives outside the project (${uri})` });
     return;
   }
   if (openDocument()?.path !== path) await openFile(path);
@@ -328,7 +354,7 @@ function OptionToggle(props: { label: string; hint: string; on: boolean; onChang
 function UsagesHeader() {
   return (
     <>
-      <HeaderButton label="Rerun" title="Rerun Find Usages" disabled={!openDocument()} onPress={() => void load()} />
+      <HeaderButton label="Rerun" title="Rerun Find Usages" disabled={!current()} onPress={() => void load(true)} />
       <HeaderButton
         label="Export"
         title="Export to Text File…"
@@ -336,6 +362,25 @@ function UsagesHeader() {
         onPress={() => void exportToFile()}
       />
     </>
+  );
+}
+
+/** The strip row, hidden while no tab is open, as the reference's `UsagesTabs` returns null. */
+function UsagesTabs() {
+  const list = tabs.state().tabs;
+  const active = tabs.state().active;
+  return (
+    <HeaderTabs
+      accessibilityLabel="Usage searches"
+      tabs={list.map((t) => ({ id: String(t.id), label: usageTabLabel(t), pinned: t.pinned }))}
+      activeId={active === null ? null : String(active)}
+      onSelect={(id) => tabs.selectTab(Number(id))}
+      onClose={(id) => tabs.closeTab(Number(id))}
+      onTogglePin={(id) => {
+        const t = list.find((x) => x.id === Number(id));
+        if (t) tabs.pinTab(t.id, !t.pinned);
+      }}
+    />
   );
 }
 
@@ -350,6 +395,7 @@ function UsagesPanel() {
   });
   return (
     <View class="flex-1">
+      <UsagesTabs />
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
         <Summary />
       </View>
@@ -358,28 +404,19 @@ function UsagesPanel() {
           label="Include Declaration"
           hint="The declaration itself counts as a usage"
           on={options().includeDeclaration}
-          onChange={(next) => {
-            options.update((o) => ({ ...o, includeDeclaration: next }));
-            void load();
-          }}
+          onChange={(next) => setOption("includeDeclaration", next)}
         />
         <OptionToggle
           label="Whole Project"
           hint="Also search project files outside the language server's analysis scope"
           on={options().projectWide}
-          onChange={(next) => {
-            options.update((o) => ({ ...o, projectWide: next }));
-            void load();
-          }}
+          onChange={(next) => setOption("projectWide", next)}
         />
         <OptionToggle
           label="Search in Libraries"
           hint="Also search the dependencies and the JDK"
           on={options().libraries}
-          onChange={(next) => {
-            options.update((o) => ({ ...o, libraries: next }));
-            void load();
-          }}
+          onChange={(next) => setOption("libraries", next)}
         />
       </View>
       <If when={!!failure()}>

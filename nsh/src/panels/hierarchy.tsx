@@ -25,9 +25,11 @@ import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import type { DocumentInfo } from "../editor/tabs";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { HeaderTabs } from "../ui/headerTabs";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 import { typeDefinesMethod } from "../editor/structureNav";
+import { createHierarchyTabs, hierarchyTitle, rootLabel, type SavedHierarchy } from "./hierarchyTabs";
 import {
   CALLABLE_KINDS,
   TYPE_KINDS,
@@ -103,6 +105,101 @@ const ROOT = "root";
 let generation = 0;
 /** Backend request ids in flight, cancelled when the tree they belong to is replaced. */
 const inflight = new Set<number>();
+
+/*
+ * The window's content tabs, as the reference's `hierarchy.ts` store owns
+ * them: a new hierarchy takes the selected tab's place unless it is pinned,
+ * and each tab saves its tree while another one is selected. The live tree
+ * signals below are the selected tab's; the two functions swap them.
+ */
+const tabState = createHierarchyTabs();
+
+/** The live tree's saved shape, for a switch to snapshot into the tab left. */
+const savedShape = computed<SavedHierarchy>(() => {
+  const t = tree();
+  return {
+    mode: mode(),
+    direction: direction(),
+    root: t
+      ? {
+          name: t.root.name,
+          method: rootMethod(),
+          path: t.root.path,
+          line: t.root.selectionRange.start.line,
+          col: t.root.selectionRange.start.col,
+        }
+      : null,
+    children: t?.children ?? new Map(),
+    failed: t?.failed ?? new Set(),
+    loading: loading(),
+    expanded: [...expandedIds()],
+  };
+});
+
+/** Restores a tab's saved tree into the live signals, as the reference's `selectHierarchyTab` does. */
+function restore(saved: SavedHierarchy) {
+  mode.set(saved.mode);
+  direction.set(saved.direction);
+  rootMethod.set(saved.root?.method ?? null);
+  presence.set(new Map());
+  loading.set(saved.loading);
+  failure.set("");
+  incompleteNote.set("");
+  if (!saved.root) {
+    tree.set(null);
+    return;
+  }
+  const at = saved.root;
+  const range = {
+    start: { line: at.line, col: at.col },
+    end: { line: at.line, col: at.col },
+  };
+  tree.set({
+    root: {
+      name: at.name,
+      kind: "class",
+      detail: null,
+      path: at.path,
+      range,
+      selectionRange: range,
+      fromRanges: [],
+    },
+    children: new Map(saved.children as ReadonlyMap<string, readonly HierarchyItem[]>),
+    failed: saved.failed,
+  });
+  // The rows the tab left open stay open: only the ones it never had collapse.
+  const t = tree()!;
+  const rowsNow = hierarchyRows(
+    { id: ROOT, item: t.root, ancestors: [rootKeyOf(t.root)] },
+    t.children,
+    new Set(saved.expanded),
+    mode(),
+    direction(),
+  );
+  collapsed.set(
+    new Set(
+      rowsNow
+        .filter((row) => row.kind === "node")
+        .map((row) => row.id)
+        .filter((id) => !saved.expanded.includes(id)),
+    ),
+  );
+  selected.set(null);
+}
+
+/** Selects a tab, saving the live tree into the one left and restoring the target's. */
+function selectTab(id: number) {
+  if (tabState.state().active === id) return;
+  const s = savedShape();
+  tabState.live(s);
+  tabState.selectTab(id);
+  const saved = tabState.state().live;
+  if (saved) restore(saved);
+  if (saved?.loading) {
+    const t = tree();
+    if (t) void expand(ROOT, t.root, [rootKeyOf(t.root)]);
+  }
+}
 
 function cancelInflight() {
   for (const id of inflight) void call(invoke<null>("cancel_request", { id })).catch(() => {});
@@ -208,6 +305,22 @@ async function showFor(caret: Pos) {
   } finally {
     running -= 1;
   }
+}
+
+/** Opens the content tab a new hierarchy takes, as the reference's `openTab` before a query. */
+function openTab() {
+  const before = tabState.state().active;
+  const snap = savedShape();
+  tabState.live(snap);
+  const took = tabState.openTab();
+  if (took === before) return false;
+  // A tab of its own: its tree starts empty, not the one the last tab showed.
+  tree.set(null);
+  presence.set(new Map());
+  loading.set(false);
+  failure.set("");
+  incompleteNote.set("");
+  return true;
 }
 
 async function showAt(caret: Pos) {
@@ -590,6 +703,7 @@ export async function showHierarchy(at: Pos, next?: HierarchyMode) {
       methodAt.set(null);
     }
   }
+  openTab();
   await showFor(at);
 }
 
@@ -633,6 +747,48 @@ async function seed() {
   if (running === 0 && !tree()) await showFor(at);
 }
 
+/** The reference's `HierarchyTabs`: one closable, pinnable tab per hierarchy. */
+function HierarchyTabsStrip() {
+  const { tabs, active, live } = tabState.state();
+  const shown = tabs.flatMap((tab) => {
+    const shownTree = tab.saved ?? (tab.id === active ? live : null);
+    if (!shownTree?.root) return [];
+    return [{ tab, label: hierarchyTitle(shownTree.mode, shownTree.direction, rootLabel(shownTree.root)) }];
+  });
+  if (!shown.length || active === null) return null;
+  return (
+    <HeaderTabs
+      accessibilityLabel="Hierarchies"
+      tabs={shown.map(({ tab, label }) => ({ id: String(tab.id), label, pinned: tab.pinned }))}
+      activeId={String(active)}
+      onSelect={(id) => selectTab(Number(id))}
+      onClose={(id) => closeTab(Number(id))}
+      onTogglePin={(id) => {
+        const tab = tabs.find((t) => t.id === Number(id));
+        if (tab) tabState.pinTab(tab.id, !tab.pinned);
+      }}
+    />
+  );
+}
+
+/** Closes a tab, restoring the neighbour the reference's `closeHierarchyTab` selects. */
+function closeTab(id: number) {
+  const s = tabState.state();
+  const at = s.tabs.findIndex((t) => t.id === id);
+  if (at < 0) return;
+  if (id === s.active) tabState.live(savedShape());
+  tabState.closeTab(id);
+  const after = tabState.state();
+  if (id !== s.active) return;
+  const saved = after.live;
+  if (saved) restore(saved);
+  // A swapped-in tree that was still loading asks again, as the reference re-runs `loadRoot`.
+  if (saved?.loading) {
+    const t = tree();
+    if (t) void expand(ROOT, t.root, [rootKeyOf(t.root)]);
+  }
+}
+
 function HierarchyPanel() {
   // Seeds the window when it opens with no tree; a running query is not a
   // missing one, so the guard is re-checked after the caret is read.
@@ -654,6 +810,7 @@ function HierarchyPanel() {
   });
   return (
     <View class="flex-1">
+      <HierarchyTabsStrip />
       <Header />
       <If when={!!incompleteNote()}>
         <View class="px-2">
