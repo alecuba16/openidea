@@ -1104,3 +1104,40 @@ arrives): it failed with the old `return null` and passes now. Gates: `nsh check
 `nsh test` 565/565, oxlint 0/0, oxfmt clean. Also fixed the same commit: the port had no pin
 icon, so a pinned tab's unpin button drew nothing; `assets/icons/pin.svg` is the reference's
 `src/ui/expui/general/pin.svg`, registered as `pin` with a test that fails without it.
+
+## Wave 19: the last three tool window header strips
+
+Wave 18 covered the windows with a `headerContent` strip that were already ported; three were
+left, and the reference's source shows all three do have one.
+
+- **Git.** The reference registers the `git` window with `headerContent: GitTabs`
+  (`src/features/vcs/vcsToolWindow.ts`, drawn in `GitLog.tsx:110`), and the order comes from
+  `gitTabs.ts`: `changes` Local Changes, the stash tabs in the modal commit interface,
+  `log` Log, `console` Console, `worktrees` Worktrees, then `svnInfo` and one closable tab per
+  extra log tab. The port now draws `Local Changes | Log | Worktrees` in the header
+  (`gitTabs.ts`, tested for the order, the fallback to `log` for an unlisted id and the log tab
+  labels). Local Changes keeps the wave-17 layout with the commit box, Log is the commits tree,
+  and Worktrees is a real tree over `vcs_worktrees` with the reference's actions this wire runs:
+  New, Remove (with the forced retry), Move, Lock/Unlock and Prune, plus Copy Name, Branch and
+  Path on the row menu. Left out, with the reason in the module header: Console, because the
+  wire has no `vcs_console` or console-line command and an empty fake console was not drawn;
+  Incoming, `svnInfo` and Subversion Update Info, because this shell has no Subversion; the
+  stash tabs, because the Commit window owns them; and per-target log tabs, because there is no
+  editor log tab store to open them from.
+- **Pull Requests and GitHub Issues.** The reference gives both windows a repository tab
+  (`PullRequestsTabs`, `IssuesHeaderTabs`): the repository's display name, `owner/name` as the
+  tooltip, not closable, hidden while there is no connection (`if (!connection) return null`).
+  Both ported: `pullRequestsTabs.ts` and `issuesHeaderTabs.ts` gate on `gh_availability` being
+  `ready`, label the tab with the bare repository name (the reference's
+  `repositoryDisplayName` with one remote) and keep the existing Refresh and Checkout/Refresh
+  buttons beside the strip. The reference's per-PR `#<number>` tabs and its create tab stay out:
+  the wire has no `gh_pr_open` and no PR detail or create view to fill them.
+
+Verified live headless against a private `openidea-server` with the rust-app fixture, attached
+with `nsh test --attach`: the Git window drew `Local Changes | Log | Worktrees` in a 207x22
+frame (`id:git-tabs`), and pressing Worktrees listed this repository's real worktrees from
+`vcs_worktrees` with their branches. The two GitHub windows drew no strip on that fixture, which
+has no GitHub connection: the gate is the reference's. Gates: `nsh check` clean, `nsh test`
+573/573 (565 at the wave-18 tip, 8 new), oxlint 0 warnings 0 errors on 292 files, oxfmt clean on
+296 files, no em dashes. Still open: the 111 served menu ids that resolve to no action, recorded
+with the wave-15 method in the table above.
