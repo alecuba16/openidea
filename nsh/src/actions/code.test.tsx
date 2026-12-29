@@ -15,6 +15,10 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "vcs.revert.abort",
     "svn.cleanup",
     "svn.copyUrl",
+    "svn.lock",
+    "svn.unlock",
+    "svn.relocate",
+    "svn.updateOptions",
     "localHistory.putLabel",
     "localHistory.recentChanges",
   ];
@@ -34,9 +38,6 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "refactor.pullMembersUp",
     "refactor.pushMembersDown",
     "refactor.thisMenu",
-    "svn.lock",
-    "svn.unlock",
-    "svn.relocate",
     "svn.switchUrl",
     "svn.merge",
     "svn.browseRepository",
@@ -44,7 +45,6 @@ test("registers the refactor, vcs, svn and local-history actions it can run", ()
     "svn.properties",
     "svn.compareWithBranch",
     "svn.configureBranches",
-    "svn.updateOptions",
     "vcs.localHistory",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
