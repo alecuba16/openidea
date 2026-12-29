@@ -1403,3 +1403,51 @@ and `welcome.recentProjects` stay for wave 25 (offered to the lanes, not reached
 
 Gates on the merged branch: `nsh check` clean, `nsh test` **701/701**, oxlint 0 warnings 0 errors on
 329 files, oxfmt clean on 333 files, no em dashes.
+
+### Wave 25: the four portable ids wave 24 left, and the still-dead list at 76
+
+The wave-23 portable set is fully ported: **332 action ids** are registered (328 before) and **all four**
+ids that were still portable now resolve, leaving **76 dead** of the 96 that wave 23 classified
+(`~/.jcode/scratch/parity-wave25/registered-after.txt` is the dump). Four lanes, one id each, disjoint
+files:
+
+- **`run.updateApplication`** (`2d562d97a6`, `nsh/src/actions/applicationUpdate.ts`): the Spring Boot
+  update path over `java_resolve_launch`, `run_application_build` and `run_application_publish`, with the
+  reference's `updateAllowed` modes and its own "Resources updated" wording (and the classes-mode body).
+  The classes mode hands compiled classes to `debug_redefine_classes` when a debug session exists and
+  says so when there is none; restart stops the console's session and starts the configuration again.
+  The Tomcat branch needs the reference's deployment model (`run_tomcat_artifacts` plus per-deployment
+  sync and build around `run_tomcat_update`), which this shell has no surface for, so a Tomcat
+  configuration is refused with a notice naming the command rather than half-run.
+- **`svn.switchUrl`** (`781fcaa86b`, in `nsh/src/ui/svnDialog.tsx`): the reference's Switch-to-URL dialog
+  (`Switch Working Copy URL`, `To URL`, `Revision`, `Depth`, `Ignore ancestry`, `Cancel`, `Switch`) with
+  the branch picker fed by `svn_branch_layout` (trunk first, then tag and branch rows). When the layout
+  read is refused the dialog still opens with the URL typed by hand, which is what a fixture that is not
+  a working copy measures.
+- **`view.showBytecode`** (`7b57b26544`, `nsh/src/actions/bytecode.ts`): `java_class_file` locates the
+  class for the caret's enclosing types (the reference's `enclosingTypes`, outermost first, and
+  `binaryName` from the package plus the `$` chain), then `doc_open_virtual` opens the `javap:` document
+  read-only. The document directory heuristic is the reference's: the part before `src/{main,test}/…`,
+  else the closest Maven or Gradle configuration's working directory. Missing and stale class files
+  offer Build Module, as the reference does; a caret outside a type says so.
+- **`welcome.recentProjects`** (`34445eb4e8`, `nsh/src/actions/welcome.ts`): `Manage Projects…`, the
+  reference's own title for the id, as a chooser over `recent_projects` that opens the picked project;
+  the empty case says `No recent projects` rather than drawing an empty list.
+
+Left out, and why: the Tomcat update branch and the frame-deactivation update policy (no deployment
+model, no window focus events in this shell); the bytecode document cache invalidation and caret-sync
+wait (this shell opens a fresh virtual document and holds one buffer); the reference's recent-projects
+overlay component (the chooser is a picker, as the port's other choosers are, and `pickOne` cannot be
+driven headless so its behaviour is pinned by a mounted test).
+
+Gates on the merged branch: `nsh check` clean, `nsh test` **730/730**, oxlint 0 warnings 0 errors on
+336 files, oxfmt clean on 340 files, no em dashes.
+
+Live on the rust-app and java-app fixtures: Search Everywhere finds `Show Bytecode`,
+`Manage Projects…` and `Switch to URL…`; with `Cargo.toml` open the switch dialog draws its own form;
+with `Order.java` open and the caret on the record, Show Bytecode runs the whole chain and opens a
+read-only `Order.javap` with javap output (`Compiled from "Order.java"`, the class declaration and the
+field descriptors). With the caret on the `package` line instead it says `No class at the caret to show
+the bytecode of`, the reference's own notice. The next wave is the 50 ids that need a new surface, of
+which the 6-id folder picker and the 10-id split editor groups are the two clusters named in
+`~/.jcode/scratch/parity-wave25/WAVE26-GROUPS.md`.
