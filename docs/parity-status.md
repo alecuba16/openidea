@@ -1541,4 +1541,6 @@ nested split used a fixed `flex: 1` and overtook its sibling's percentage share 
 1098px, the two right groups crushed to 22px); `SplitBody` now carries its own share.
 
 Remaining after this wave: 60 dead ids of the reference's served menu (26 refused for good, 34
-needing a surface this shell does not have yet). Registered: 348.
+needing a surface this shell does not have yet). Registered: 348. Bound shortcuts: 9 of 166 answer
+nothing with the app's full registration set (measured at this tip; the keymap test's own list still
+names 12 ids because it registers fewer actions than the app does).

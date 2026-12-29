@@ -40,7 +40,11 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 12 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 12 ids listed, 9 of them dead in the app (of 166 bindings);
+  // `code.smartTypeCompletion`, `file.openProject` and `run.updateApplication`
+  // answer from the app's own registration set but not from this test's list,
+  // so they stay until the test registers the actions that answer them.
+  // `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
