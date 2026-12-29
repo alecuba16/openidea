@@ -11,6 +11,8 @@
  * the `github.checkoutPullRequest` action's `gh_pr_checkout`. Not ported yet:
  * the PR's own diff view, which needs `gh_pr_prepare_diff` and a two-revision
  * surface; the Compare window's diff works on the working copy, not on a PR.
+ * The header's repository tab is `pullRequestsTabs.ts`, which also lists the
+ * per-PR tabs this wire cannot fill.
  */
 import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -18,12 +20,15 @@ import { call, invoke } from "../platform/ipc";
 import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
+import { repositoryTab, type GhAvailability } from "./pullRequestsTabs";
+import { TabStrip } from "./panelTabs";
+
+export type { GhAvailability } from "./pullRequestsTabs";
 
 type PrState = "open" | "closed" | "merged";
 type PrStateFilter = "open" | "closed" | "merged" | "all";
 
 type PrLabel = { name: string; color: string };
-
 type PullRequestSummary = {
   number: number;
   title: string;
@@ -41,13 +46,6 @@ type PullRequestSummary = {
   additions: number;
   deletions: number;
 };
-
-type GhAvailability =
-  | { kind: "ready"; repo: { owner: string; name: string }; login: string | null }
-  | { kind: "notInstalled" }
-  | { kind: "notLoggedIn"; message: string }
-  | { kind: "notGitHub"; message: string }
-  | { kind: "error"; message: string };
 
 const FILTERS: PrStateFilter[] = ["open", "closed", "merged", "all"];
 
@@ -240,8 +238,21 @@ function PullRequestsPanel() {
 }
 
 function PrHeader() {
+  // The gate is read inside JSX: a component body runs once, so an early
+  // return before the first `gh_availability` answer would hide the strip for
+  // good. As the reference, there is no strip without a connection.
+  const tab = () => repositoryTab(availability());
   return (
     <>
+      <If when={!!tab()} else={null}>
+        <TabStrip
+          testID="pull-requests-tabs"
+          accessibilityLabel="Pull request tabs"
+          items={[tab()!]}
+          activeId="repo"
+          onSelect={() => {}}
+        />
+      </If>
       <Button
         accessibilityLabel="Refresh pull requests"
         onPress={() => void refresh()}
