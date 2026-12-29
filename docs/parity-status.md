@@ -1313,3 +1313,44 @@ compares the selected path) and the reference's `syncWithDefault` id, which the 
 A mounted test covers the Compare window's deployed tab (`nsh/src/panels/deployedTab.test.tsx` over
 `deployedTabHarness.tsx`): labels and title draw, and it fails when the pane's gate is switched off.
 Gates: `nsh check` clean, `nsh test` 647/647, oxlint 0 warnings 0 errors, oxfmt clean, no em dashes.
+
+### Wave 23 pinned editor tabs and zen mode, and the remaining dead ids classified
+
+Two more served ids are ported: `editor.pinTab` ("Pin / Unpin Tab") and `view.toggleZenMode` ("Enter
+Zen Mode" / "Exit Zen Mode", the title following the mode). Registered ids move from 310 to 312, and
+96 of the 111 served ids that were dead after wave 20 stay dead.
+
+The pin follows the reference exactly, which took a correction measured in the reference source: in
+`src/ui/Tabs.tsx:206` `protectPinned` is `variant !== "editor"`, so a pinned _editor_ tab is not
+close-protected. `editor.pinTab` moves the tab to the end of the pinned group
+(`model/tabs.ts:266`, the focus following the tab), Close Others keeps pinned tabs
+(`closeOthers`), and Close Tab, Close All and the middle click close a pinned editor tab like any
+other (`closeAll` defaults to `keepPinned: false`). The tool window header strips keep their own
+protection, which is what the reference does for the non-editor variant. The strip draws the
+reference's swap too: a pinned tab's close button becomes an unpin one, and the tab menu carries
+"Pin Tab" / "Unpin Tab".
+
+Left out, and why: the tool-window half of the reference's `editor.pinTab` (it pins the selected
+content tab of a focused Find or Usages window). Each panel creates its tab state inside its own
+module and this shell has no focused-tool-window concept, so the action covers the editor strip
+only. `view.toggleZenMode` hides the panels and leaves the stripes, which is the whole mode here:
+this shell has no full screen surface.
+
+Live headless against a private `openidea-server` on the rust-app fixture, Search Everywhere lists
+`Pin / Unpin Tab` (`Action editor.pinTab`) and `Enter Zen Mode` (`Action view.toggleZenMode`).
+
+The 96 still-dead served ids were re-classified against the current port and wire, in three lanes
+(`~/.jcode/scratch/parity-wave23/classification.tsv`, one row per id): **15 portable-now**, **49
+needs-new-surface**, **32 refused-for-good**. The portable ones are `code.quickTypeDefinition`,
+`code.rearrange`, `code.smartTypeCompletion`, `debug.toggleFieldWatchpoint`, `deployment.configure`,
+`editor.resetFontSizeAll`, `file.new`, `file.newProjectsSettings`, `github.openInBrowser`,
+`svn.lock`, `svn.relocate`, `svn.unlock`, `svn.updateOptions`, `vcs.operations` and
+`view.togglePresentationAssistant`. The 49 need a surface this shell lacks (10 split editor groups,
+4 a template store, 3 a folder picker, 2 the clone wizard, and one each a workspace dialog, a
+virtual read-only tab, a Vim engine, a three-way merge and a share dialog). The 32 refused for good
+are the seven `window.*` ids (one window here, and `window_new`, `window_cycle` and
+`window_group_*` are desktop-placed), the editor split cluster and column selection, the template
+ids, `app.installCli`/`app.uninstallCli` and `file.renameProject` (their wire commands are
+desktop-placed), and the svn ids that need dialogs the shell does not have.
+
+Gates: `nsh check` clean, `nsh test` 656/656, oxlint 0 warnings 0 errors, oxfmt clean, no em dashes.
