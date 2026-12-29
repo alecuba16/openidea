@@ -1,5 +1,12 @@
 /**
- * The Build tool window: Build Project, its streamed console and the outcome.
+ * The Build tool window: Build Project, its streamed console and the outcome,
+ * with the header tabs the reference's Build window draws: Build Output and,
+ * once a Gradle sync ran, Sync showing that run's builds, steps and failures.
+ * The Gradle tool window's Reload runs its own syncs; the wire streams a sync
+ * only to the caller, so a sync the Build window shows is one this module
+ * starts, as the reference's Build header offers its Sync tab after any
+ * sync its Gradle reload ran filled the store. Panels never import each
+ * other, so the sync run lives here, fed by `build_sync` the same way.
  *
  * Ported from `src/features/build`, reduced to the core loop. `build_run`
  * streams `BuildEvent`s (started / step / output / message / progress) through
@@ -12,12 +19,15 @@
  * and the status-bar title item. The message tree is ported: `build_run`
  * streams full `BuildMessage`s (path and range included) and the finished
  * `BuildResult` carries them, so the panel draws the reference's root > file >
- * message tree beside the console.
+ * message tree beside the console. The Sync body's split preview of a step's
+ * file is left out: this shell has no editor preview primitive the reference's
+ * `SourcePreview` is.
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry } from "nsh/base";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { TabStrip, type HeaderTab } from "./panelTabs";
 import { ROOT_ID, buildItems, fileGroups, messageId, type BuildMessage } from "./buildTree";
 import type { Panel } from "./types";
 
@@ -38,6 +48,33 @@ type BuildResult = {
 
 type Line = { key: number; kind: "out" | "err" | "system"; text: string };
 
+/** One Gradle build of a sync, as `build_sync`'s progress events report it. */
+type SyncBuild = {
+  /** As the published model names the build; `name` is its root project. */
+  dir: string;
+  name: string;
+  status: "running" | "success" | "failed" | "cancelled";
+  durationMs: number | null;
+  steps: { title: string; done: boolean }[];
+  failures: SyncFailure[];
+  lines: string[];
+};
+
+type SyncFailure = { cause: string; detail: string; hint: string | null };
+
+/** One Gradle sync, the Sync tab's content, as the reference's `SyncRun`. */
+export type SyncRun = {
+  id: number;
+  title: string;
+  status: "running" | "success" | "failed" | "cancelled";
+  durationMs: number | null;
+  builds: SyncBuild[];
+  /** Every line of the sync, all builds together. */
+  lines: string[];
+  /** Why the sync could not run at all (no build linked any more). */
+  error: string | null;
+};
+
 const running = signal(false);
 const failure = signal("");
 const summary = signal<{ text: string; success: boolean } | null>(null);
@@ -45,6 +82,171 @@ const lines = signal<readonly Line[]>([]);
 /** The tree's root title and the messages it shows, as the build reports them. */
 const buildTitle = signal("");
 const messages = signal<readonly BuildMessage[]>([]);
+
+/** The last Gradle sync, as the Sync tab shows it; null until one ran. */
+const syncRun = signal<SyncRun | null>(null);
+/** The tab the window shows: Sync once a sync ran, Build Output until then. */
+const buildTab = signal<"build" | "sync">("build");
+
+/** The Build strip's tabs, in the reference's order. */
+const BUILD_TABS: readonly HeaderTab[] = [
+  { id: "build", label: "Build Output" },
+  { id: "sync", label: "Sync" },
+];
+
+/** The tab the window shows, as the reference's `useShownTab`: with a sync and no build, Sync. */
+function shownTab(): "build" | "sync" {
+  const tab = buildTab();
+  const hasSync = syncRun() !== null;
+  const hasBuild = running() || summary() !== null || messages().length > 0;
+  return hasSync && (tab === "sync" || !hasBuild) ? "sync" : "build";
+}
+
+let nextSyncId = 1;
+let syncRequest: number | null = null;
+const MAX_SYNC_LINES = 10_000;
+
+const capped = (lines: readonly string[], more: readonly string[]) => {
+  const next = [...lines, ...more];
+  return next.length > MAX_SYNC_LINES ? next.slice(next.length - MAX_SYNC_LINES) : next;
+};
+
+function updateRun(id: number, change: (run: SyncRun) => SyncRun) {
+  const run = syncRun();
+  if (run?.id === id) syncRun.set(change(run));
+}
+
+function updateBuild(run: SyncRun, dir: string, change: (build: SyncBuild) => SyncBuild): SyncRun {
+  return { ...run, builds: run.builds.map((b) => (b.dir === dir ? change(b) : b)) };
+}
+
+/** Lines not yet in the run: the whole sync's, then each build's. */
+let syncPending: { all: string[]; byBuild: Map<string, string[]> } = { all: [], byBuild: new Map() };
+
+function flushSyncLines(id: number) {
+  const { all, byBuild } = syncPending;
+  syncPending = { all: [], byBuild: new Map() };
+  if (!all.length) return;
+  updateRun(id, (run) => ({
+    ...run,
+    lines: capped(run.lines, all),
+    builds: run.builds.map((b) => {
+      const more = byBuild.get(b.dir);
+      return more ? { ...b, lines: capped(b.lines, more) } : b;
+    }),
+  }));
+}
+
+/** One message of the sync's `onProgress` channel, as the wire sends it. */
+function applySyncProgress(id: number, p: SyncProgress) {
+  if (syncRun()?.id !== id) return;
+  const event = p.event ?? null;
+  if (event?.kind === "started" && p.build != null) {
+    flushSyncLines(id);
+    const build: SyncBuild = {
+      dir: p.build,
+      name: event.name || p.build,
+      status: "running",
+      durationMs: null,
+      steps: [],
+      failures: [],
+      lines: [],
+    };
+    // A build synced again in the same run starts over.
+    updateRun(id, (run) => ({ ...run, builds: [...run.builds.filter((b) => b.dir !== build.dir), build] }));
+  }
+  if (p.line != null) {
+    syncPending.all.push(p.line);
+    if (p.build != null) {
+      const lines = syncPending.byBuild.get(p.build) ?? [];
+      lines.push(p.line);
+      syncPending.byBuild.set(p.build, lines);
+    }
+    flushSyncLines(id);
+    return;
+  }
+  if (event?.kind === "step" && p.build != null) {
+    updateRun(id, (run) =>
+      updateBuild(run, p.build!, (b) => ({
+        ...b,
+        steps: [...b.steps.map((s) => ({ ...s, done: true })), { title: event.title, done: false }],
+      })),
+    );
+  }
+  if (event?.kind === "finished" && p.build != null) {
+    flushSyncLines(id);
+    updateRun(id, (run) =>
+      updateBuild(run, p.build!, (b) => ({
+        ...b,
+        status: event.outcome.status === "succeeded" ? "success" : event.outcome.status,
+        durationMs: event.durationMs,
+        steps: b.steps.map((s) => ({ ...s, done: true })),
+        failures: event.outcome.status === "failed" ? event.outcome.failures : [],
+      })),
+    );
+  }
+}
+
+/** Ends the run: every running build is told why, as the reference's `finishSyncRun`. */
+function finishSyncRun(id: number, status: SyncRun["status"], error: string | null = null) {
+  flushSyncLines(id);
+  updateRun(id, (run) => ({
+    ...run,
+    status,
+    error,
+    builds: run.builds.map((b) => (b.status === "running" ? { ...b, status: "cancelled" } : b)),
+  }));
+}
+
+/** A sync's progress, as `build_sync`'s `onProgress` channel reports it. */
+type SyncProgress = {
+  message: string;
+  fraction: number | null;
+  line: string | null;
+  build: string | null;
+  event:
+    | { kind: "started"; name: string; startedAtMs: number }
+    | { kind: "step"; title: string }
+    | {
+        kind: "finished";
+        durationMs: number;
+        outcome: { status: "succeeded" } | { status: "cancelled" } | { status: "failed"; failures: SyncFailure[] };
+      }
+    | null;
+};
+
+/** Starts a sync the Build window shows, as the reference's `startSyncRun`. */
+export function startSyncRun(title: string): number {
+  const id = nextSyncId++;
+  syncPending = { all: [], byBuild: new Map() };
+  syncRun.set({ id, title, status: "running", durationMs: null, builds: [], lines: [], error: null });
+  return id;
+}
+
+/** For the driven tests: seeds the strip's gate without a backend. */
+export function testStartSyncRun(title: string): number {
+  return startSyncRun(title);
+}
+
+/**
+ * For the driven tests: a finished build with one message, as `build`'s result
+ * would have left the panel, so the Build Output tab is a real alternative
+ * to Sync (the reference shows Sync when no build ran).
+ */
+export function testSeedBuildResult(): void {
+  running.set(false);
+  buildTitle.set("Build fixture");
+  summary.set({ text: "Build completed successfully in 450 ms", success: true });
+  messages.set([
+    {
+      severity: "warning",
+      text: "unused variable: `x`",
+      path: "/tmp/rust-app/src/main.rs",
+      range: { start: { line: 2, col: 8 }, end: { line: 2, col: 9 } },
+      code: null,
+    },
+  ]);
+}
 
 let nextKey = 1;
 let request: number | null = null;
@@ -130,6 +332,50 @@ function stop() {
 /** The menu's Build / Rebuild / Artifacts entry points, feeding this console. */
 export function buildProject(kind: "build" | "rebuild" | "artifacts", file: string | null): void {
   void build(kind, file);
+}
+
+/**
+ * A Gradle sync the Sync tab shows, through the same `build_sync` the Gradle
+ * tool window's Reload runs. The run's id drives the progress events below;
+ * a cancel or a wire refusal ends the run with its reason, as the reference's
+ * reload does.
+ */
+export async function runGradleSync(): Promise<void> {
+  if (syncRequest !== null) return;
+  const id = startSyncRun("Gradle sync");
+  const request = nextRequestId();
+  syncRequest = request;
+  try {
+    const result = await invokeStream<unknown>(
+      "build_sync",
+      { tool: "gradle", request, offline: false, profiles: [], buildDir: null },
+      "onProgress",
+      (value) => {
+        if (syncRequest === request) applySyncProgress(id, value as SyncProgress);
+      },
+    );
+    if (syncRequest !== request) return;
+    if (result.status === "error") {
+      finishSyncRun(id, result.error.kind === "cancelled" ? "cancelled" : "failed", result.error.message);
+    } else {
+      // A build that never reported (a sync refused before Gradle ran) is done for.
+      finishSyncRun(id, syncRun()?.builds.some((b) => b.status === "failed") ? "failed" : "success");
+    }
+  } catch (e) {
+    if (syncRequest === request) finishSyncRun(id, "failed", e instanceof Error ? e.message : String(e));
+  } finally {
+    if (syncRequest === request) syncRequest = null;
+  }
+}
+
+/** Stops the sync in flight, as the Sync header's Stop does. */
+function stopSync() {
+  if (syncRequest === null) return;
+  const id = syncRequest;
+  syncRequest = null;
+  const run = syncRun();
+  if (run) finishSyncRun(run.id, "cancelled");
+  void call(invoke<null>("cancel_request", { id })).catch(() => {});
 }
 
 /** The menu's Recompile entry point: one Java file with javac. */
@@ -269,11 +515,175 @@ function EmptyConsole() {
   );
 }
 
+/**
+ * The header's tab strip, as the reference's `BuildTabs`: Build Output and
+ * Sync, drawn only once a sync ran (until then the window is only its build
+ * output, as IDEA's Build window is before any Gradle sync). The existing
+ * Build / Stop buttons stay beside it in the panel's own toolbar row.
+ */
+export function BuildTabs() {
+  const tab = () => shownTab();
+  return (
+    <TabStrip
+      items={BUILD_TABS}
+      activeId={tab()}
+      onSelect={(id) => buildTab.set(id === "sync" ? "sync" : "build")}
+      testID="build-tabs"
+      accessibilityLabel="Build views"
+    />
+  );
+}
+
+/** `450 ms`, `3 s 120 ms`: the sync tree reuses the build console's duration format. */
+const SYNC_ROOT = "sync";
+const syncBuildKey = (dir: string) => `build\u0000${dir}`;
+const syncStepKey = (dir: string, index: number) => `step\u0000${dir}\u0000${index}`;
+const syncFailureKey = (dir: string | null, index: number) => `failure\u0000${dir ?? ""}\u0000${index}`;
+
+/** The Sync tab's tree: the run, each build under it, its steps and failures under that. */
+const syncItems = computed((): TreeItem[] => {
+  const run = syncRun();
+  if (!run) return [];
+  const rootFailure = run.error ? [{ id: syncFailureKey(null, 0), label: run.error.split("\n")[0] ?? run.error }] : [];
+  return [
+    {
+      id: SYNC_ROOT,
+      label: `${run.title}: ${syncStatusText(run.status)}`,
+      children: [
+        ...run.builds.map((b) => ({
+          id: syncBuildKey(b.dir),
+          label: `${b.name}: ${syncStatusText(b.status)}`,
+          children: [
+            ...b.steps.map((s, i) => ({ id: syncStepKey(b.dir, i), label: s.title })),
+            ...b.failures.map((f, i) => ({ id: syncFailureKey(b.dir, i), label: f.cause })),
+          ],
+        })),
+        ...rootFailure,
+      ],
+    },
+  ];
+});
+
+function syncStatusText(status: SyncBuild["status"]): string {
+  return status === "running"
+    ? "syncing…"
+    : status === "success"
+      ? "finished"
+      : status === "failed"
+        ? "failed"
+        : "cancelled";
+}
+
+/** The selected row of the Sync tree, owned here as the keyboard moves. */
+const syncSelected = signal<string | null>(null);
+
+/** One row's detail: a build's or the run's lines, a failure's full text, a step's title. */
+const syncDetail = computed((): string | null => {
+  const run = syncRun();
+  const key = syncSelected();
+  if (!run || !key) return null;
+  if (key === SYNC_ROOT) return run.lines.join("\n") || null;
+  const dir = key.split("\u0000")[1] ?? null;
+  const build = dir === null ? undefined : run.builds.find((b) => b.dir === dir);
+  if (key.startsWith("failure\u0000")) {
+    if (!dir) return run.error;
+    const failure = build?.failures.find((f) => f.cause === key.split("\u0000")[2]);
+    return failure ? [failure.cause, failure.detail, failure.hint ?? ""].filter(Boolean).join("\n") : null;
+  }
+  if (build) return build.lines.join("\n") || null;
+  return null;
+});
+
+/** The Sync body, as the reference's `SyncView` reduced to one pane: the tree on the left, the selected node's output on the right. */
+function SyncView() {
+  const run = () => syncRun();
+  return (
+    <View class="flex-1">
+      <If when={!!run() && run()!.status === "running"}>
+        <View
+          class="flex-row items-center gap-2 px-2 border-b border-border"
+          style={{ height: metrics.toolwindowHeader }}
+        >
+          <Text class="text-[11px] text-fg-secondary">Gradle sync</Text>
+          <Text class="flex-1 text-[11px] text-fg-muted truncate">
+            {run()
+              ?.builds.map((b) => b.name)
+              .join(", ")}
+          </Text>
+          <Button accessibilityLabel="Stop" onPress={() => stopSync()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </View>
+      </If>
+      <If
+        when={!!run()}
+        else={
+          <View class="flex-1 items-center justify-center">
+            <Text class="text-[12px] text-fg-secondary">No Gradle sync ran</Text>
+          </View>
+        }
+      >
+        <Tree
+          class="flex-1"
+          items={syncItems()}
+          expanded={[
+            SYNC_ROOT,
+            ...run()!
+              .builds.filter((b) => b.status !== "success")
+              .map((b) => syncBuildKey(b.dir)),
+          ]}
+          selected={syncSelected()}
+          onSelectedChange={(e) => syncSelected.set(e.selected)}
+          accessibilityLabel="Gradle sync"
+          itemClass="rounded-sm hover:bg-bg-tree-hover"
+          empty={
+            <View class="flex-1 items-center justify-center">
+              <Text class="text-[12px] text-fg-secondary">No Gradle sync ran</Text>
+            </View>
+          }
+        />
+      </If>
+      <If when={!!syncDetail()}>
+        <View class="border-t border-border" style={{ height: 160 }}>
+          <List
+            each={syncDetail()!.split("\n")}
+            keyExtractor={(_, index) => String(index)}
+            estimatedItemSize={metrics.row}
+            class="flex-1 bg-bg-editor"
+            contentClass="p-1"
+            accessibilityLabel="Sync output"
+            empty={null}
+          >
+            {(line) => (
+              <View class="px-1" style={{ minHeight: metrics.row }}>
+                <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+                  {line() || " "}
+                </Text>
+              </View>
+            )}
+          </List>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 function BuildPanel() {
   // A build must not outlive the panel: the backend keeps running until it is told otherwise.
   effect(() => {
     cleanup(stop);
   });
+  return (
+    <View class="flex-1">
+      <If when={shownTab() === "sync"} else={<BuildRunView />}>
+        <SyncView />
+      </If>
+    </View>
+  );
+}
+
+/** The Build Output tab's body, as the panel drew before the tabs. */
+function BuildRunView() {
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -328,4 +738,5 @@ function BuildPanel() {
 export const panel: Panel = {
   id: "build",
   render: () => <BuildPanel />,
+  header: () => (syncRun() ? <BuildTabs /> : null),
 };

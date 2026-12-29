@@ -1,6 +1,9 @@
 /**
- * The Commit tool window: staged and unstaged changes, the commit message,
- * and the diff of the selected file.
+ * The Commit tool window: the Commit tab plus the stash tabs the reference
+ * keeps in its header (`CommitTabs` over `gitTabs.ts`'s `stashTabs`), switching
+ * the body between them. Commit holds staged and unstaged changes, the commit
+ * message and the diff of the selected file; Stash lists `vcs_stashes` with
+ * Apply/Pop/Drop; Shelf lists `vcs_shelves` with Unshelve.
  *
  * Ported from the desktop app's Commit window (`src/features/vcs/CommitView.tsx`
  * with the staging area on): changed files with a stage/unstage control per
@@ -8,14 +11,27 @@
  * unified diff of the selected file (`vcs_diff_text` with the file's side).
  * The backend's `vcsChanged` event refreshes the status; no polling.
  *
+ * The stash tabs' bodies are the reference's `StashesPanel` and `ShelfPanel`
+ * reduced to what the backend answers: the stash list with its per-row actions
+ * (`vcs_stash_apply` / `vcs_stash_drop`), the shelf list with Unshelve
+ * (`vcs_unshelve`). A stash's file tree and preview, the shelf's file picker
+ * and patch dialog have no command this shell exposes a list for yet
+ * (`vcs_shelf_diff` needs a diff surface), so each body lists its entries only.
+ *
  * Not ported: AI commit message generation, hooks UI, partial-line staging,
- * shelving, change lists, commit checks, author/date override, multi-root
- * grouping, and the diff editor surface (the diff is plain text).
+ * change lists, commit checks, author/date override, multi-root grouping,
+ * and the diff editor surface (the diff is plain text). The reference's
+ * "Combine stashes and shelves" workflow setting has no settings surface in
+ * this shell, so Shelf and Stash stay separate tabs.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
+import { AlertDialog, Button, Checkbox, Input, Tab, Tabs } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+import { promptText } from "../editor/promptText";
+import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { stashLabel, stashTabs, type CommitTab } from "./commitTabs";
 import type { Panel } from "./types";
 
 type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
@@ -61,6 +77,39 @@ const message = signal("");
 const amend = signal(false);
 const error = signal("");
 const busy = signal(false);
+
+/** The selected content tab, as the reference's `useCommit` store keeps it. */
+const tab = signal<CommitTab>("changes");
+
+export function setCommitTab(next: CommitTab) {
+  tab.set(next);
+}
+
+/** The selected content tab, for the header and the tests to read. */
+export function currentCommitTab(): CommitTab {
+  return tab();
+}
+
+/** The git stashes, the Stash tab's list (`vcs_stashes`). */
+const stashes = signal<readonly Stash[]>([]);
+/** The shelved change lists, the Shelf tab's list (`vcs_shelves`). */
+const shelves = signal<readonly ShelfEntry[]>([]);
+
+async function refreshStashes() {
+  try {
+    stashes.set(await call(invoke<Stash[]>("vcs_stashes", { repo: null })));
+  } catch {
+    // A project without git has no stashes; the tab's own refresh reports errors.
+  }
+}
+
+async function refreshShelves() {
+  try {
+    shelves.set(await call(invoke<ShelfEntry[]>("vcs_shelves", {})));
+  } catch {
+    // Same as the stashes: an unavailable backend leaves the list empty.
+  }
+}
 
 async function refresh() {
   try {
@@ -261,23 +310,67 @@ function EmptyChanges() {
   );
 }
 
+/** The stash tabs' counts, as the reference's `useStashTabCounts` reads them. */
+const stashCount = computed(() => stashes().length);
+const shelfCount = computed(() => shelves().length);
+
+/** The tabs the header draws: Commit, then Shelf and Stash (`stashTabs`). */
+function contentTabs(): { id: CommitTab; label: string; count?: number }[] {
+  return [
+    { id: "changes", label: "Commit" },
+    ...stashTabs({ combine: false, shelfCount: shelfCount(), stashCount: stashCount(), tab: tab() }),
+  ];
+}
+
+/** One header tab: the label and its trailing count, as the reference's compact header tabs read. */
+function HeaderTab(props: { id: CommitTab; label: string; count?: number }) {
+  return (
+    <Tab
+      selected={tab() === props.id}
+      accessibilityLabel={props.label}
+      onPress={() => setCommitTab(props.id)}
+      class="h-6 rounded-md px-2 hover:bg-bg-hover selected:bg-bg-selected"
+    >
+      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      <If when={!!props.count}>
+        <Text class="text-[11px] text-fg-muted">{props.count}</Text>
+      </If>
+    </Tab>
+  );
+}
+
+/** The header's tab strip, the reference's `CommitTabs`. */
+function CommitTabs() {
+  return (
+    <Tabs orientation="horizontal" accessibilityLabel="Commit" class="flex-row items-center">
+      <Each of={contentTabs()} key={(t) => t.id}>
+        {(t) => <HeaderTab id={t().id} label={t().label} count={t().count} />}
+      </Each>
+    </Tabs>
+  );
+}
+
 function CommitPanel() {
   void refresh();
+  void refreshStashes();
+  void refreshShelves();
   effect(() => onEvent("vcsChanged", () => void refresh()));
   return (
     <View class="flex-1 gap-2 bg-card p-2">
-      <List
-        each={rows()}
-        keyExtractor={(row) => row.key}
-        estimatedItemSize={metrics.row}
-        class="flex-1"
-        empty={<EmptyChanges />}
-        accessibilityLabel="Changed files"
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
-      <CommitBox />
-      <DiffView />
+      <If when={tab() === "changes"} else={<StashContent />}>
+        <List
+          each={rows()}
+          keyExtractor={(row) => row.key}
+          estimatedItemSize={metrics.row}
+          class="flex-1"
+          empty={<EmptyChanges />}
+          accessibilityLabel="Changed files"
+        >
+          {(row) => <RowView row={row()} />}
+        </List>
+        <CommitBox />
+        <DiffView />
+      </If>
     </View>
   );
 }
@@ -285,4 +378,323 @@ function CommitPanel() {
 export const panel: Panel = {
   id: "commit",
   render: () => <CommitPanel />,
+  header: () => <CommitTabs />,
 };
+
+/** One git stash, `vcs_stashes`' `Stash`. */
+type Stash = {
+  index: number;
+  message: string;
+  timeMs: number;
+  id: string;
+};
+
+/** One shelved change list, `vcs_shelves`' `ShelvedChangeList`. */
+type ShelfEntry = {
+  id: string;
+  name: string;
+  timeMs: number;
+  branch: string | null;
+  files: { path: string }[];
+};
+
+/** The tab shown for `tab`, as the reference's `StashContent` switches. */
+function StashContent() {
+  return (
+    <If when={tab() === "shelf"} else={<StashesBody />}>
+      <ShelfBody />
+    </If>
+  );
+}
+
+/** Asks for one line of text, as `shell.ts`'s dialogs do. */
+async function askText(title: string, description: string, placeholder: string): Promise<string | null> {
+  const result = await promptText({
+    title,
+    description,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder, required: true, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  return result.value?.trim() || null;
+}
+
+/** The stash list with its actions, the reference's `StashesPanel` reduced. */
+function StashesBody() {
+  return (
+    <View class="flex-1 gap-2">
+      <View class="flex-row items-center gap-1">
+        <Button
+          accessibilityLabel="Refresh"
+          onPress={() => void refreshStashes()}
+          class="h-6 rounded-md px-2 hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Stash Changes"
+          onPress={() => void stashChanges()}
+          class="h-6 rounded-md px-2 hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Stash Changes…</Text>
+        </Button>
+      </View>
+      <List
+        class="flex-1"
+        each={stashes()}
+        keyExtractor={(s) => `${s.index}:${s.id}`}
+        empty={<EmptyTab text="No stashes" />}
+        accessibilityLabel="Stashes"
+      >
+        {(stash) => <StashRow stash={stash()} />}
+      </List>
+    </View>
+  );
+}
+
+/** One stash row: the message as the reference's `stashLabel` splits it, with Apply, Pop and Drop. */
+function StashRow(props: { stash: Stash }) {
+  const stash = () => props.stash;
+  const label = () => stashLabel(stash().message);
+  return (
+    <View
+      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
+      style={{ height: metrics.row }}
+      onContextMenu={(e) => void stashMenu(stash(), e.pagePosition)}
+    >
+      <Text class="w-8 text-[11px] text-fg-secondary">{`stash@{${stash().index}}`}</Text>
+      <Text class="flex-1 text-[12px] text-fg truncate">{label().text}</Text>
+      <If when={!!label().branch}>
+        <Text class="text-[11px] text-fg-secondary truncate">{label().branch ?? ""}</Text>
+      </If>
+      <Button
+        accessibilityLabel={`Apply stash@{${stash().index}}`}
+        onPress={() => void applyStash(stash(), false)}
+        class="h-5 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Apply</Text>
+      </Button>
+      <Button
+        accessibilityLabel={`Pop stash@{${stash().index}}`}
+        onPress={() => void applyStash(stash(), true)}
+        class="h-5 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Pop</Text>
+      </Button>
+      <Button
+        accessibilityLabel={`Drop stash@{${stash().index}}`}
+        onPress={() => void dropStash(stash())}
+        class="h-5 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Drop</Text>
+      </Button>
+    </View>
+  );
+}
+
+/** The stash row's context menu, as the reference's tree serves its actions. */
+async function stashMenu(stash: Stash, at: { x: number; y: number }) {
+  const picked = await showContextMenu<string>({
+    x: at.x,
+    y: at.y,
+    items: [
+      { value: "apply", label: "Apply Stash" },
+      { value: "pop", label: "Pop Stash" },
+      { kind: "separator" },
+      { value: "drop", label: "Drop Stash" },
+    ],
+  });
+  if (picked === "apply") void applyStash(stash, false);
+  else if (picked === "pop") void applyStash(stash, true);
+  else if (picked === "drop") void dropStash(stash);
+}
+
+async function stashChanges() {
+  const paths = files()
+    .filter((f) => f.staged || f.unstaged)
+    .map((f) => f.path);
+  if (!paths.length) {
+    notify({ kind: "info", text: "No changes to stash" });
+    return;
+  }
+  const message = await askText("Stash Changes", "Stash the local changes", "stash message");
+  if (message === null) return;
+  try {
+    await call(
+      invoke("vcs_stash_push", {
+        repo: null,
+        message: message || null,
+        includeUntracked: false,
+        keepIndex: false,
+        paths: null,
+      }),
+    );
+    notify({ kind: "info", text: "Changes stashed" });
+    await Promise.all([refresh(), refreshStashes()]);
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+async function applyStash(stash: Stash, pop: boolean) {
+  try {
+    // The backend re-finds the entry by its commit id, message and time, so
+    // the whole entry goes back, not a rebuilt one.
+    await call(invoke("vcs_stash_apply", { repo: null, stash, pop, reinstateIndex: false, branch: null }));
+    notify({ kind: "info", text: pop ? `Stash #${stash.index} popped` : `Stash #${stash.index} applied` });
+    await Promise.all([refresh(), refreshStashes()]);
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+async function dropStash(stash: Stash) {
+  const result = await AlertDialog.show({
+    title: "Drop Stash",
+    description: `Drop stash@{${stash.index}}? This cannot be undone.`,
+    actions: [
+      { id: "drop", label: "Drop", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "drop") return;
+  try {
+    await call(invoke("vcs_stash_drop", { repo: null, stash }));
+    await refreshStashes();
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/** The shelf list with Unshelve, the reference's `ShelfPanel` reduced. */
+function ShelfBody() {
+  return (
+    <View class="flex-1 gap-2">
+      <View class="flex-row items-center gap-1">
+        <Button
+          accessibilityLabel="Refresh"
+          onPress={() => void refreshShelves()}
+          class="h-6 rounded-md px-2 hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Shelve Changes"
+          onPress={() => void shelveChanges()}
+          class="h-6 rounded-md px-2 hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Shelve Changes…</Text>
+        </Button>
+      </View>
+      <List
+        class="flex-1"
+        each={shelves()}
+        keyExtractor={(s) => s.id}
+        empty={<EmptyTab text="Nothing is shelved" />}
+        accessibilityLabel="Shelved changes"
+      >
+        {(entry) => <ShelfRow entry={entry()} />}
+      </List>
+    </View>
+  );
+}
+
+/** One shelved change list row, with its file count and Unshelve. */
+function ShelfRow(props: { entry: ShelfEntry }) {
+  const entry = () => props.entry;
+  return (
+    <View
+      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
+      style={{ height: metrics.row }}
+      onContextMenu={(e) => void shelfMenu(entry(), e.pagePosition)}
+    >
+      <Text class="flex-1 text-[12px] text-fg truncate">{entry().name}</Text>
+      <Text class="text-[11px] text-fg-secondary">{`${entry().files.length} file(s)`}</Text>
+      <Button
+        accessibilityLabel={`Unshelve ${entry().name}`}
+        onPress={() => void unshelve(entry())}
+        class="h-5 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Unshelve</Text>
+      </Button>
+    </View>
+  );
+}
+
+/** The shelf row's context menu, as the reference's shelf tree serves its own. */
+async function shelfMenu(entry: ShelfEntry, at: { x: number; y: number }) {
+  const picked = await showContextMenu<string>({
+    x: at.x,
+    y: at.y,
+    items: [{ value: "unshelve", label: "Unshelve…" }, { kind: "separator" }, { value: "delete", label: "Delete…" }],
+  });
+  if (picked === "unshelve") void unshelve(entry);
+  else if (picked === "delete") void deleteShelfEntry(entry);
+}
+
+/** Deletes a shelved change list, as the reference's delete confirms first. */
+async function deleteShelfEntry(entry: ShelfEntry) {
+  const result = await AlertDialog.show({
+    title: "Delete Shelved Changes",
+    description: `Delete "${entry.name}" from the shelf? This cannot be undone.`,
+    actions: [
+      { id: "delete", label: "Delete", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "delete") return;
+  try {
+    await call(invoke("vcs_shelf_delete", { id: entry.id, path: null }));
+    await refreshShelves();
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+async function shelveChanges() {
+  const paths = files()
+    .filter((f) => f.staged || f.unstaged)
+    .map((f) => f.path);
+  if (!paths.length) {
+    notify({ kind: "info", text: "No changes to shelve" });
+    return;
+  }
+  const name = await askText("Shelve Changes", "Shelve the local changes", "shelf name");
+  if (!name) return;
+  try {
+    await call(invoke("vcs_shelve", { name, paths }));
+    notify({ kind: "info", text: `Shelved ${paths.length} file(s) as ${name}` });
+    await Promise.all([refresh(), refreshShelves()]);
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+async function unshelve(entry: ShelfEntry) {
+  try {
+    const outcome = await call(
+      invoke<{ applied: string[]; conflicts: string[] }>("vcs_unshelve", {
+        id: entry.id,
+        remove: false,
+        path: null,
+      }),
+    );
+    if (outcome.conflicts.length)
+      notify({ kind: "warn", text: `Unshelved with ${outcome.conflicts.length} conflict(s)` });
+    else notify({ kind: "info", text: `Unshelved "${entry.name}"` });
+    await Promise.all([refresh(), refreshShelves()]);
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+function EmptyTab(props: { text: string }) {
+  return (
+    <View class="flex-1 items-center justify-center px-4">
+      <Text class="text-[12px] text-fg-secondary text-center">{props.text}</Text>
+    </View>
+  );
+}

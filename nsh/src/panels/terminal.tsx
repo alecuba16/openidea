@@ -1,6 +1,7 @@
 /**
- * The Terminal tool window: a tab strip of PTY sessions, as the reference's
- * Terminal keeps one tab per session. Each session is its own PTY
+ * The Terminal tool window: a header tab strip of PTY sessions, as the
+ * reference's Terminal keeps one closable tab per session in its own header
+ * (`TerminalTabs`). Each session is its own PTY
  * (`term_spawn`) with its own emulator instance, hidden (`display: none`)
  * when not selected, so its screen and scrollback survive tab switches the
  * way the reference's xterm.js hosts do; keystrokes go back through
@@ -22,7 +23,7 @@
  * socket, so the panel adds no handshake and no second window on the server.
  */
 import { cleanup, effect, signal, type JSX, Text, View } from "nsh";
-import { Button, Terminal, type TerminalRef } from "nsh/base";
+import { Button, Tabs, Tab, Terminal, type TerminalRef } from "nsh/base";
 import { font, metrics } from "../ui/metrics";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -48,6 +49,17 @@ type TerminalOptions = {
   rows: number;
 };
 type ProjectInfo = { root: string } | null;
+
+/** For the driven tests: seeds the strip without a backend, as `reconcile` would from `term_list`. */
+export const forTests = {
+  seedSessions: (list: { title: string; cwd: string }[]) => {
+    // addSession numbers the titles ("Local", "Local (2)") as the strip reads them.
+    const seeded: TerminalSession[] = [];
+    for (const s of list) seeded.push(addSession(seeded, { id: null, title: s.title, cwd: s.cwd }));
+    sessions.set(seeded);
+    selectedKey.set(seeded[0]?.key ?? null);
+  },
+};
 
 /**
  * Where the next session spawns: the project root, or a folder another panel
@@ -297,19 +309,6 @@ function TerminalPanel() {
 
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-1 px-2" style={{ height: metrics.tabStrip }}>
-        <Each of={sessions()} key={(s: TerminalSession) => s.key}>
-          {(s) => <SessionTab session={s()} />}
-        </Each>
-        <Button
-          accessibilityLabel="New Session"
-          onPress={() => void startSession()}
-          class="items-center justify-center rounded-md hover:bg-bg-hover"
-          style={{ width: metrics.tabStrip - 10, height: metrics.tabStrip - 10 }}
-        >
-          <Text class="text-[13px] text-fg-secondary">+</Text>
-        </Button>
-      </View>
       <If when={selectedKey() !== null} else={<NoSessions onOpen={() => void startSession()} />}>
         <Each of={sessions()} key={(s: TerminalSession) => s.key}>
           {(s) => (
@@ -323,34 +322,66 @@ function TerminalPanel() {
   );
 }
 
+/**
+ * The header's session tab strip, as the reference's `TerminalTabs`: one
+ * closable tab per session plus the strip's own New Session button, drawn in
+ * the tool window header where the reference keeps it. Each tab is a `Tab`
+ * inside the strip's `Tabs`, so the arrows walk the sessions and screen
+ * readers hear them as one list.
+ */
+export function TerminalTabs() {
+  return (
+    <Tabs orientation="horizontal" testID="terminal-tabs" accessibilityLabel="Terminal sessions">
+      <View class="flex-row items-center gap-1">
+        <Each of={sessions()} key={(s: TerminalSession) => s.key}>
+          {(s) => <SessionTab session={s()} />}
+        </Each>
+        <Button
+          accessibilityLabel="New Session"
+          onPress={() => void startSession()}
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: metrics.toolwindowHeader - 10, height: metrics.toolwindowHeader - 10 }}
+        >
+          <Text class="text-[13px] text-fg-secondary">+</Text>
+        </Button>
+      </View>
+    </Tabs>
+  );
+}
+
 /** One strip entry: the session's name, press to select, its close button. */
 function SessionTab(props: { session: TerminalSession }) {
   const session = () => props.session;
   const focused = () => selectedKey() === session().key;
   return (
-    <View class="flex-row items-center gap-1 shrink-0">
-      <View
-        class="flex-row items-center px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
-        style={{ height: metrics.tabStrip - 6 }}
-        role="tab"
-        accessibilityLabel={session().title}
-        accessibilityState={{ selected: focused() }}
-        onPress={() => {
-          selectedKey.set(session().key);
-          panes.get(session().key)?.focus();
-        }}
-      >
-        <Text class="text-[12px] text-fg-secondary selected:text-fg">{session().title}</Text>
+    <Tab
+      selected={focused()}
+      onPress={() => {
+        selectedKey.set(session().key);
+        panes.get(session().key)?.focus();
+      }}
+      accessibilityLabel={session().title}
+    >
+      {/* The close button is a sibling of the name, not inside the press that
+          selects: a press has no stopPropagation here. */}
+      <View class="flex-row items-center gap-1 shrink-0">
+        <Text
+          class={`px-2 py-1 rounded-md text-[11px] ${
+            focused() ? "bg-bg-selected text-fg" : "text-fg-secondary hover:bg-bg-hover"
+          }`}
+        >
+          {session().title}
+        </Text>
+        <Button
+          accessibilityLabel={`Close ${session().title}`}
+          onPress={() => closeSession(session())}
+          class="items-center justify-center rounded-sm hover:bg-bg-hover"
+          style={{ width: 16, height: 16 }}
+        >
+          <Text class="text-[11px] text-fg-secondary">✕</Text>
+        </Button>
       </View>
-      <Button
-        accessibilityLabel={`Close ${session().title}`}
-        onPress={() => closeSession(session())}
-        class="items-center justify-center rounded-sm hover:bg-bg-hover"
-        style={{ width: 16, height: 16 }}
-      >
-        <Text class="text-[11px] text-fg-secondary">✕</Text>
-      </Button>
-    </View>
+    </Tab>
   );
 }
 
@@ -378,4 +409,5 @@ function NoSessions(props: { onOpen: () => void }) {
 export const panel: Panel = {
   id: "terminal",
   render: () => <TerminalPanel />,
+  header: () => <TerminalTabs />,
 };
