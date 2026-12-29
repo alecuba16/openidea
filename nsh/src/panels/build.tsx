@@ -8,24 +8,33 @@
  * `cancel_request(request)` stops it mid-run.
  *
  * Not ported yet, deliberately rather than faked: Build Module (the module of
- * the active file), the CMake and .NET variants, the message tree (compiler
- * messages still reach the Problems view as `build` diagnostics published by
- * the backend), clickable file links, rerun and the status-bar title item.
+ * the active file), the CMake and .NET variants, clickable file links, rerun
+ * and the status-bar title item. The message tree is ported: `build_run`
+ * streams full `BuildMessage`s (path and range included) and the finished
+ * `BuildResult` carries them, so the panel draws the reference's root > file >
+ * message tree beside the console.
  */
-import { cleanup, effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { ROOT_ID, buildItems, fileGroups, messageId, type BuildMessage } from "./buildTree";
 import type { Panel } from "./types";
 
 type BuildEvent =
   | { kind: "started"; system: string; title: string }
   | { kind: "step"; command: string; cwd: unknown }
   | { kind: "output"; text: string; stderr: boolean }
-  | { kind: "message"; message: { severity: string; text: string } }
+  | { kind: "message"; message: BuildMessage }
   | { kind: "progress"; message: string; fraction: number | null };
 
-type BuildResult = { success: boolean; errors: number; warnings: number; durationMs: number | null };
+type BuildResult = {
+  success: boolean;
+  errors: number;
+  warnings: number;
+  durationMs: number | null;
+  messages: BuildMessage[];
+};
 
 type Line = { key: number; kind: "out" | "err" | "system"; text: string };
 
@@ -33,6 +42,9 @@ const running = signal(false);
 const failure = signal("");
 const summary = signal<{ text: string; success: boolean } | null>(null);
 const lines = signal<readonly Line[]>([]);
+/** The tree's root title and the messages it shows, as the build reports them. */
+const buildTitle = signal("");
+const messages = signal<readonly BuildMessage[]>([]);
 
 let nextKey = 1;
 let request: number | null = null;
@@ -62,6 +74,7 @@ function appendEvent(event: BuildEvent) {
   switch (event.kind) {
     case "started":
       append("system", `${event.title}\n`);
+      buildTitle.set(event.title);
       break;
     case "step":
       append("system", `$ ${event.command}\n`);
@@ -71,6 +84,7 @@ function appendEvent(event: BuildEvent) {
       break;
     case "message":
       append(event.message.severity === "error" ? "err" : "system", `${event.message.text}\n`);
+      messages.update((all) => [...all, event.message]);
       break;
     case "progress":
       if (event.message) append("system", `${event.message}\n`);
@@ -133,6 +147,8 @@ async function build(
   failure.set("");
   summary.set(null);
   lines.set([]);
+  buildTitle.set("");
+  messages.set([]);
   pending.clear();
   running.set(true);
   const id = nextRequestId();
@@ -162,6 +178,7 @@ async function build(
       failure.set(result.error.kind === "cancelled" ? "" : result.error.message);
     } else {
       summary.set({ text: finishSummary(result.data), success: result.data.success });
+      messages.set(result.data.messages);
     }
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
@@ -169,6 +186,55 @@ async function build(
     if (request === id) request = null;
     running.set(false);
   }
+}
+
+/** The tree: root > file > message, with the finished summary as the root's title. */
+const treeItems = computed(() =>
+  messages().length ? buildItems(summary()?.text ?? buildTitle() ?? "Build", messages()) : [],
+);
+
+/** Every message by id, as `buildItems` numbered them, so a row can colour itself. */
+const messageById = computed(() => {
+  const rows = new Map<string, BuildMessage>();
+  for (const group of fileGroups(messages())) {
+    group.messages.forEach((m, at) => rows.set(messageId(group.path, at), m));
+  }
+  let generalAt = 0;
+  for (const m of messages()) {
+    if (!m.path) rows.set(messageId(null, generalAt++), m);
+  }
+  return rows;
+});
+
+/** The ids the user collapsed; the root starts open, as the reference's tree. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => {
+  const base = [ROOT_ID, ...(treeItems()[0]?.children?.map((c) => c.id) ?? [])];
+  return base.filter((id) => !collapsed().has(id));
+});
+
+/** The selected row of the tree, owned here and set as the keyboard moves. */
+const selectedRow = signal<string | null>(null);
+
+function TreeRowView(props: { row: TreeEntry }) {
+  const message = messageById().get(props.row.id);
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  const error = message?.severity === "error";
+  return (
+    <View class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row, ...pad }}>
+      <If when={!!message}>
+        <View
+          class={`w-2 h-2 rounded-full ${error ? "bg-danger" : message!.severity === "warning" ? "bg-warning" : "bg-fg-muted"}`}
+        />
+      </If>
+      <Text class={`flex-1 text-[12px] truncate ${error ? "text-danger" : "text-fg"}`}>{props.row.label}</Text>
+      <If when={!!message?.range}>
+        <Text class="text-[11px] text-fg-secondary" style={{ width: 60 }}>
+          {`${message!.range!.start.line + 1}:${message!.range!.start.col + 1}`}
+        </Text>
+      </If>
+    </View>
+  );
 }
 
 function LineView(props: { line: Line }) {
@@ -230,6 +296,19 @@ function BuildPanel() {
         </View>
       </If>
       <SummaryView />
+      <If when={!!treeItems().length}>
+        <Tree
+          class="flex-1"
+          items={treeItems()}
+          expanded={expandedIds()}
+          selected={selectedRow()}
+          onSelectedChange={(e) => selectedRow.set(e.selected)}
+          onExpandedChange={(e) => collapsed.set(new Set([...expandedIds()].filter((id) => !e.expanded.includes(id))))}
+          accessibilityLabel="Build messages"
+          itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+          renderItem={(row) => <TreeRowView row={row} />}
+        />
+      </If>
       <List
         each={lines()}
         keyExtractor={(line) => String(line.key)}

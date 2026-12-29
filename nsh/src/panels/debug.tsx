@@ -20,11 +20,12 @@
  * the session, not in localStorage, so a restart starts with none.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
-import { Button, Select } from "nsh/base";
+import { Button, Select, Tree } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
+import { pathOf, variableItems, type DebugVariable } from "./debugTree";
 import {
   breakpointStates,
   breakpoints,
@@ -119,6 +120,12 @@ const failure = signal("");
 const attachable = signal<readonly AttachableProcess[]>([]);
 const consoleLines = signal<readonly ConsoleLine[]>([]);
 const selectedFrameVars = signal<readonly Variable[]>([]);
+/** Children of an expanded variable, by its path; fetched lazily on expand. */
+const loadedChildren = signal<ReadonlyMap<string, readonly DebugVariable[]>>(new Map());
+/** The variable rows the user expanded, by path. */
+const expandedPaths = signal<ReadonlySet<string>>(new Set());
+/** The selected row of the Variables tree, owned here and set as the keyboard moves. */
+const selectedVarRow = signal<string | null>(null);
 const starting = signal(false);
 const debugConfigs = signal<readonly RunConfig[]>([]);
 const selectedConfigId = signal<string | null>(null);
@@ -473,6 +480,8 @@ async function selectFrame(id: number, frameId: number) {
   const frame = s?.frames.find((f) => f.id === frameId);
   if (!s || !frame) return;
   selectedFrameVars.set([]);
+  loadedChildren.set(new Map());
+  expandedPaths.set(new Set());
   try {
     const scopes = await call(invoke<Scope[]>("debug_scopes", { session: id, frameId }));
     const scope = scopes.find((sc) => !sc.expensive);
@@ -759,35 +768,92 @@ function ThreadsAndFrames() {
   );
 }
 
+/** Fetches an expandable variable's children once, as the reference's pane does on expand. */
+async function loadChildren(rowId: string) {
+  const path = pathOf(rowId);
+  if (!path || loadedChildren().has(path)) return;
+  const ref = variableReferenceOf(path);
+  if (ref === null) return;
+  loadedChildren.update((map) => new Map(map).set(path, []));
+  try {
+    const s = activeSession();
+    if (!s) return;
+    const vars = await call(invoke<Variable[]>("debug_variables", { session: s.id, reference: ref }));
+    loadedChildren.update((map) => new Map(map).set(path, vars));
+  } catch {
+    // An unreadable variable keeps its expandable mark without rows, as before.
+  }
+}
+
+/** The variable a row's path names, or undefined when it is gone. */
+function variableAtPath(path: string): DebugVariable | undefined {
+  let vars = selectedFrameVars();
+  let v: DebugVariable | undefined;
+  let walked = "";
+  for (const step of path.split("/")) {
+    walked = walked ? `${walked}/${step}` : step;
+    v = vars[Number(step)];
+    if (!v) return undefined;
+    vars = loadedChildren().get(walked) ?? [];
+  }
+  return v;
+}
+
+/** The `variablesReference` of the variable a row's path names, or null when unknown. */
+function variableReferenceOf(path: string): number | null {
+  return variableAtPath(path)?.variablesReference ?? null;
+}
+
 function Variables() {
+  const items = computed(() => variableItems(selectedFrameVars(), (p) => loadedChildren().get(p)));
   return (
     <View class="flex-1">
       <View class="px-2" style={{ height: metrics.row }}>
         <Text class="text-[11px] font-medium text-fg">Variables</Text>
       </View>
-      <List
-        each={selectedFrameVars()}
-        keyExtractor={(v, i) => `v:${i}:${v.name}`}
-        estimatedItemSize={metrics.row}
+      <Tree
+        items={items()}
+        expanded={[...expandedPaths()]}
+        selected={selectedVarRow()}
+        onSelectedChange={(e) => selectedVarRow.set(e.selected)}
+        onExpand={(e) => {
+          const path = pathOf(e.id);
+          expandedPaths.update((all) => new Set(all).add(path));
+          void loadChildren(e.id);
+        }}
+        onCollapse={(e) =>
+          expandedPaths.update((all) => {
+            const next = new Set(all);
+            next.delete(pathOf(e.id));
+            return next;
+          })
+        }
         class="flex-1"
         accessibilityLabel="Variables"
+        itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        renderItem={(row) => {
+          const v = variableAtPath(pathOf(row.id));
+          const pad = { paddingLeft: 4 + 12 * row.depth };
+          return (
+            <View
+              class="flex-row items-baseline gap-2 rounded-sm hover:bg-bg-tree-hover"
+              style={{ minHeight: metrics.row, ...pad }}
+            >
+              <Text class="text-[12px] text-fg" style={{ width: 120 }}>
+                {v?.name ?? row.label}
+              </Text>
+              <Text class="flex-1 text-[12px] text-fg-secondary truncate" style={{ fontFamily: "var(--font-mono)" }}>
+                {v?.value ?? ""}
+              </Text>
+            </View>
+          );
+        }}
         empty={
           <Text class="px-2 text-[11px] text-fg-secondary">
             {paused() ? "No variables in the selected frame" : "Pause the session to see variables"}
           </Text>
         }
-      >
-        {(v) => (
-          <View class="flex-row items-baseline gap-2 px-2" style={{ minHeight: metrics.row }}>
-            <Text class="text-[12px] text-fg" style={{ width: 120 }}>
-              {v().name}
-            </Text>
-            <Text class="flex-1 text-[12px] text-fg-secondary truncate" style={{ fontFamily: "var(--font-mono)" }}>
-              {v().value}
-            </Text>
-          </View>
-        )}
-      </List>
+      />
     </View>
   );
 }

@@ -13,26 +13,21 @@
  * file at the top rather than at the fragment's line, because `openFile` takes
  * no line yet.
  */
-import { effect, signal, computed, cleanup, Text, View, List } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
+import { effect, signal, computed, cleanup, Text, View } from "nsh";
+import { Button, Checkbox, Input, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+import {
+  duplicatesItems,
+  fragmentId,
+  groupId,
+  summaryText,
+  type DuplicateGroup,
+  type DuplicatesReport,
+  type Fragment,
+} from "./duplicatesTree";
 import type { Panel } from "./types";
-
-type Pos = { line: number; col: number };
-type Range = { start: Pos; end: Pos };
-
-type Fragment = { path: string; relPath: string; range: Range; text: string };
-type DuplicateGroup = { tokens: number; lines: number; language: string; fragments: Fragment[] };
-type DuplicatesReport = {
-  groups: DuplicateGroup[];
-  files: number;
-  tokens: number;
-  truncated: boolean;
-  cancelled: boolean;
-  elapsedMs: number;
-};
 
 const DEFAULT_MIN_TOKENS = 60;
 
@@ -102,9 +97,7 @@ function Summary() {
     if (running()) return "Looking for duplicates…";
     const r = report();
     if (!r) return "Not run yet";
-    const groups = `${r.groups.length}${r.truncated ? "+" : ""} duplicate group${r.groups.length === 1 ? "" : "s"} in ${r.files} files (${r.tokens} tokens)`;
-    const extra = `${r.cancelled ? " (stopped)" : ""}${r.truncated && !r.cancelled ? " (truncated)" : ""}`;
-    return groups + extra;
+    return summaryText(r);
   };
   return <Text class="text-[11px] text-fg-secondary">{text()}</Text>;
 }
@@ -113,36 +106,57 @@ function basename(path: string) {
   return path.split("/").pop() ?? path;
 }
 
-/** A group header followed by its fragments, in display order. */
-const rows = computed(() => {
-  const out: { group: DuplicateGroup; fragment: Fragment | null; at: number }[] = [];
-  let at = 0;
-  for (const group of report()?.groups ?? []) {
-    out.push({ group, fragment: null, at: at++ });
-    for (const fragment of group.fragments) out.push({ group, fragment, at: at++ });
-  }
-  return out;
+/** The tree: group > fragment, as the reference's `DuplicatesView` nests. */
+const items = computed(() => duplicatesItems(report()?.groups ?? []));
+
+/** Every fragment by id, so a row can open its own file. */
+const fragmentsById = computed(() => {
+  const rows = new Map<string, Fragment>();
+  report()?.groups.forEach((group, index) => {
+    group.fragments.forEach((fragment, at) => rows.set(fragmentId(index, at), fragment));
+  });
+  return rows;
 });
 
-function GroupHeader(props: { group: DuplicateGroup }) {
-  const g = props.group;
-  return (
-    <View class="flex-row items-center gap-2 px-2 rounded-sm bg-bg-tree-hover" style={{ height: metrics.row }}>
-      <Text class="text-[12px] font-medium text-fg">{`${g.fragments.length} occurrences`}</Text>
-      <Text class="text-[11px] text-fg-secondary">{`${g.lines} lines`}</Text>
-      <Text class="text-[11px] text-fg-secondary">{`${g.tokens} tokens`}</Text>
-      <Text class="text-[11px] text-fg-secondary">{g.language}</Text>
-    </View>
-  );
-}
+/** Every group by id, so the renderer can read its numbers. */
+const groupsById = computed(() => {
+  const rows = new Map<string, DuplicateGroup>();
+  report()?.groups.forEach((group, index) => rows.set(groupId(index), group));
+  return rows;
+});
 
-function FragmentRow(props: { fragment: Fragment }) {
-  const f = props.fragment;
-  const name = () => basename(f.path);
+/** The ids the user expanded; groups start open, as the reference's tree. */
+const expanded = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() =>
+  items()
+    .map((item) => item.id)
+    .concat([...expanded()]),
+);
+
+/** The selected row, owned here and set as the keyboard moves. */
+const selected = signal<string | null>(null);
+
+function RowView(props: { row: TreeEntry }) {
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  const group = groupsById().get(props.row.id);
+  if (group) {
+    return (
+      <View
+        class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+        style={{ height: metrics.row, ...pad }}
+      >
+        <Text class="text-[12px] font-medium text-fg">{`${group.fragments.length} occurrences · ${group.lines} lines`}</Text>
+        <Text class="text-[11px] text-fg-secondary">{`${group.tokens} tokens`}</Text>
+        <Text class="text-[11px] text-fg-secondary">{group.language}</Text>
+      </View>
+    );
+  }
+  const f = fragmentsById().get(props.row.id);
+  if (!f) return null;
   return (
-    <View class="rounded-sm hover:bg-bg-tree-hover" style={{ paddingLeft: 20 }} onPress={() => void openFile(f.path)}>
+    <View class="rounded-sm hover:bg-bg-tree-hover" style={pad} onPress={() => void openFile(f.path)}>
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-        <Text class="text-[12px] font-medium text-fg truncate">{name()}</Text>
+        <Text class="text-[12px] font-medium text-fg truncate">{basename(f.path)}</Text>
         <Text class="text-[11px] text-fg-secondary">{`:${f.range.start.line + 1}`}</Text>
         <Text class="text-[11px] text-fg-secondary truncate">{f.relPath}</Text>
       </View>
@@ -223,18 +237,23 @@ function DuplicatesPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(row) => `${row.at}`}
-        empty={<EmptyDuplicates />}
-        accessibilityLabel="Duplicate groups"
-      >
-        {(row) => {
-          const f = row().fragment;
-          return f ? <FragmentRow fragment={f} /> : <GroupHeader group={row().group} />;
+        items={items()}
+        expanded={expandedIds()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) => expanded.set(new Set(e.expanded.filter((id) => !id.startsWith("g:"))))}
+        // A fragment's row opens its file; groups expand instead.
+        onAction={(e) => {
+          const f = fragmentsById().get(e.id);
+          if (f) void openFile(f.path);
         }}
-      </List>
+        accessibilityLabel="Duplicate groups"
+        itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        renderItem={(row) => <RowView row={row} />}
+        empty={<EmptyDuplicates />}
+      />
     </View>
   );
 }

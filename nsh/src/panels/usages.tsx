@@ -7,8 +7,10 @@
  * wins. The panel allocates the `RequestId` itself, so a re-run cancels the
  * previous search through `cancel_request`, as the protocol intends.
  *
- * Results are grouped by file with a count, and a row opens its file at the
- * line. The reference's search options are ported where they map onto the
+ * Results are grouped by file with a count, drawn as the reference's tree
+ * (a "Found usages" summary root whose children are the files, whose children
+ * are the usages), and a row opens its file at the line. The reference's
+ * search options are ported where they map onto the
  * command's real flags: Include Declaration (`includeDeclaration`), Whole
  * Project (`projectWide`) and Search in Libraries (`libraries`, Java). A
  * re-run keeps the previous result on screen while the new one is in flight.
@@ -21,8 +23,8 @@
  * the reference's `Usages of 'x'`. Not ported, deliberately rather than
  * faked: occurrence highlighting in the editor and a preview pane.
  */
-import { effect, signal, Clipboard, List, Text, View } from "nsh";
-import { Button, Checkbox, Tooltip } from "nsh/base";
+import { effect, signal, computed, Clipboard, Text, View } from "nsh";
+import { Button, Checkbox, Tooltip, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
@@ -38,10 +40,8 @@ import {
   type References,
   type SearchOptions,
 } from "./usagesView";
+import { SUMMARY_ID, groupByFile, usageId, usageItems } from "./usagesTree";
 import type { Panel } from "./types";
-
-/** One result row: a file header, or one usage inside it. */
-type Row = { kind: "file"; path: string; count: number } | { kind: "usage"; path: string; location: Location };
 
 const locations = signal<readonly Location[]>([]);
 const incomplete = signal<string | null>(null);
@@ -127,33 +127,21 @@ async function load() {
   }
 }
 
-/** Rows in display order: each file header followed by its usages. */
-function rows(): Row[] {
-  const out: Row[] = [];
-  const byFile = new Map<string, Location[]>();
-  for (const location of locations()) {
-    const list = byFile.get(location.path);
-    if (list) list.push(location);
-    else byFile.set(location.path, [location]);
-  }
-  for (const [path, list] of byFile) {
-    out.push({ kind: "file", path, count: list.length });
-    for (const location of list) out.push({ kind: "usage", path, location });
-  }
-  return out;
-}
+/** The files the current locations group into, the tree's middle level. */
+const groups = computed(() => groupByFile(locations()));
+const items = computed(() => usageItems(groups(), locations().length));
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
 
-async function openUsage(row: Extract<Row, { kind: "usage" }>) {
-  const { uri, path } = row.location;
+async function openUsage(location: Location) {
+  const { uri, path } = location;
   if (uri && !uri.startsWith("file:")) {
     // A library class or a virtual document: no file to open in this client.
     failure.set(`This usage lives outside the project (${uri})`);
     return;
   }
   if (openDocument()?.path !== path) await openFile(path);
-  revealLine(row.location.range.start.line);
+  revealLine(location.range.start.line);
 }
 
 function Summary() {
@@ -170,12 +158,24 @@ function Summary() {
   return <Text class="text-[11px] text-fg-secondary truncate">{text()}</Text>;
 }
 
+/** The rows the user collapsed: every file group starts open, as the reference's expanded set does. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => [SUMMARY_ID, ...groups().map((g) => g.path)].filter((id) => !collapsed().has(id)));
+
+/** The selected row of the tree, owned here and set as the keyboard moves. */
+const selected = signal<string | null>(null);
+
 /*
- * The row's menu, as the reference's usages view has. Exclude is left out:
- * this port keeps no excluded-usage marks to toggle.
+ * A row's menu, as the reference's usages view has. Exclude is left out:
+ * this port keeps no excluded-usage marks to toggle. The summary row copies
+ * nothing: it has no source of its own.
  */
-function showUsageMenu(row: Row, at: { x: number; y: number }) {
-  const jump = row.kind === "file" ? () => void openFile(row.path) : () => void openUsage(row);
+function showUsageMenu(id: string, at: { x: number; y: number }) {
+  const group = groups().find((g) => g.path === id);
+  const entry = usageEntries().find((e) => usageId(e.path, e.u) === id);
+  const path = group ? group.path : entry?.path;
+  if (!path) return;
+  const jump = entry ? () => void openUsage(entry.u) : () => void openFile(path);
   const items: Array<ContextMenuItem<"jump" | "copy-path">> = [
     { value: "jump", label: "Jump to Source" },
     { kind: "separator" },
@@ -184,36 +184,51 @@ function showUsageMenu(row: Row, at: { x: number; y: number }) {
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     if (picked === "jump") jump();
-    else void Clipboard.writeText(row.path);
+    else void Clipboard.writeText(path);
   });
 }
 
-function RowView(props: { row: Row }) {
-  if (props.row.kind === "file") {
+/** Every usage with its file, flattened for id lookups. */
+const usageEntries = computed(() => groups().flatMap((g) => g.usages.map((u) => ({ path: g.path, u }))));
+
+function RowView(props: { row: TreeEntry }) {
+  const id = () => props.row.id;
+  const group = () => groups().find((g) => g.path === id());
+  const entry = () => usageEntries().find((e) => usageId(e.path, e.u) === id());
+  if (id() === SUMMARY_ID) {
     return (
-      <View
-        class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-        style={{ height: metrics.row }}
-        onPress={() => void openFile(props.row.path)}
-        onContextMenu={(e) => showUsageMenu(props.row, e.pagePosition)}
-      >
-        <Text class="text-[12px] font-medium text-fg truncate">{fileName(props.row.path)}</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(props.row.count)}</Text>
+      <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth }}>
+        <Text class="text-[12px] font-medium text-fg">Found usages</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(locations().length)}</Text>
       </View>
     );
   }
-  const at = props.row.location.range.start;
+  const g = group();
+  if (g) {
+    return (
+      <View
+        class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+        style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
+        onContextMenu={(e) => showUsageMenu(g.path, e.pagePosition)}
+      >
+        <Text class="text-[12px] font-medium text-fg truncate">{fileName(g.path)}</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(g.usages.length)}</Text>
+      </View>
+    );
+  }
+  const e = entry();
+  const at = () => e!.u.range.start;
   return (
     <View
       class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 20 }}
-      onPress={() => props.row.kind === "usage" && void openUsage(props.row)}
-      onContextMenu={(e) => showUsageMenu(props.row, e.pagePosition)}
+      style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
+      onPress={() => e && void openUsage(e.u)}
+      onContextMenu={(ev) => e && showUsageMenu(id(), ev.pagePosition)}
     >
       <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
-        {`${at.line + 1}:${at.col + 1}`}
+        {`${at().line + 1}:${at().col + 1}`}
       </Text>
-      <Text class="flex-1 text-[12px] text-fg truncate">{props.row.path}</Text>
+      <Text class="flex-1 text-[12px] text-fg truncate">{e ? fileName(e.path) : ""}</Text>
     </View>
   );
 }
@@ -372,19 +387,33 @@ function UsagesPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(row) =>
-          row.kind === "file"
-            ? `f:${row.path}`
-            : `u:${row.location.path}:${row.location.range.start.line}:${row.location.range.start.col}`
+        items={items()}
+        expanded={expandedIds()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) =>
+          collapsed.set(new Set([SUMMARY_ID, ...groups().map((g) => g.path)].filter((id) => !e.expanded.includes(id))))
         }
-        empty={<EmptyUsages />}
+        // A file opens its first usage, as the reference's onActivate does; the
+        // summary has no source of its own.
+        onAction={(e) => {
+          if (e.id === SUMMARY_ID) return;
+          const group = groups().find((g) => g.path === e.id);
+          if (group) {
+            if (group.usages[0]) void openUsage(group.usages[0]);
+            else void openFile(group.path);
+            return;
+          }
+          const entry = usageEntries().find((x) => usageId(x.path, x.u) === e.id);
+          if (entry) void openUsage(entry.u);
+        }}
         accessibilityLabel="Usages"
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
+        itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+        renderItem={(row) => <RowView row={row} />}
+        empty={<EmptyUsages />}
+      />
     </View>
   );
 }
