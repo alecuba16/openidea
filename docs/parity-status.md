@@ -1499,3 +1499,46 @@ Live: Search Everywhere finds all six titles; `Open…` draws the picker and cho
 the project (`fixtures` measured: the header and tree followed); `Export from Subversion…` and
 `Get from Version Control…` draw their own forms and the export dialog's `Browse…` opens the shared
 picker over it; `Attach Project…` opens the same picker.
+
+## Wave 27: split editor groups (10 ids)
+
+The editor grew a group model. `nsh/src/editor/editorGroups.ts` (pure, from the reference's
+`model/tabs.ts` split section, `3a6642df70`) keeps the layout tree: panes, row/column splits with
+their children's percentages, one document list per group, and the rules the split ids drive:
+split, remove, unsplit all, orientation flip, maximize / equalize, the opposite-group and splitter
+walks, and a tab moving between groups. Left out of the model: drag-and-drop of a tab between
+groups, the preview / one-tab-per-group policy, pane swap / rotate, and the `editor.splitAndMove*`
+ids.
+
+Ten ids, all with the reference's titles: `editor.splitRight` ("Split Right"), `editor.splitDown`
+("Split Down"), `editor.unsplit` ("Unsplit"), `editor.unsplitAll` ("Unsplit All"),
+`editor.changeSplitOrientation` ("Change Splitter Orientation"), `editor.maximizeInSplit`
+("Maximize Editor / Normalize Splits"), `editor.nextSplitter` ("Go to Next Splitter"),
+`editor.prevSplitter` ("Go to Previous Splitter"), `editor.moveToOppositeGroup` ("Move to Opposite
+Group"), `editor.openInOppositeGroup` ("Open in Opposite Group").
+
+Three of them gained live shortcuts without a keymap change: the port already bound
+`editor.splitRight` to mod+\, `editor.nextSplitter` to alt+tab and `editor.prevSplitter` to
+alt+shift+tab, so registering the ids turned those chords from dead keys into working ones. The
+reference's macOS keymap carries exactly those three and no other of the ten.
+
+`EditorArea` keeps the active pane in `tabs.ts`'s `openDocuments` / `focusedIndex` (so the 28
+`editorRef()` callers and every panel keep working untouched) and the other groups plus the layout in
+its own state; each group draws its own native `Editor` and its own tab strip. The editor context
+menu's `Split Right` row answers now that the id does.
+
+Gates on the merged branch: `nsh check` clean, `nsh test` **814/814**, oxlint 0 warnings 0 errors on
+358 files, oxfmt clean on 362 files, no em dashes.
+
+Live (`fixtures/rust-app`, probe server + headless app): `Split Right` draws two groups side by side
+(main x=286 w=437, pane1 x=723 w=437, same y) with both buffers rendered; `Split Down` on the right
+pane keeps the outer halves and stacks two 437x361 groups; `Maximize Editor / Normalize Splits`
+takes the active pane to 874x722 and a second press restores the exact sizes; `Change Splitter
+Orientation` turns the inner column into a row while the outer halves hold (437 / 218.5 / 218.5);
+`Go to Next Splitter` moves the active strip to the next pane in visual order; `Unsplit All` returns
+to one 874px group with one buffer. One bug found live and fixed with a fail-first render test: a
+nested split used a fixed `flex: 1` and overtook its sibling's percentage share (`main` grew to
+1098px, the two right groups crushed to 22px); `SplitBody` now carries its own share.
+
+Remaining after this wave: 60 dead ids of the reference's served menu (26 refused for good, 34
+needing a surface this shell does not have yet). Registered: 348.
