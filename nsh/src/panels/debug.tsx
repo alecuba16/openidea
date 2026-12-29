@@ -666,24 +666,27 @@ async function closeDebugTab(owner: number) {
 
 /** Tool window header: one tab per root debug session, as the reference's `DebugTabs`. */
 function DebugTabs() {
-  const groups = tabs.state();
-  if (!groups.length) return null;
-  const shownOwner = tabs.ownerOf(active() ?? -1);
+  // The gate, the items and the shown owner are read inside JSX: a component
+  // body runs once, so an early return while no session exists would keep the
+  // strip out for good.
+  const shown = () => tabs.ownerOf(active() ?? -1);
   return (
-    <TabStrip
-      testID="debug-tabs"
-      accessibilityLabel="Debug sessions"
-      items={groups.map((g) => ({
-        id: String(g.owner),
-        label: g.session.name,
-        pinned: g.pinned,
-        tooltip: sessionLabel(g.session),
-      }))}
-      activeId={shownOwner == null ? null : String(shownOwner)}
-      onSelect={(id) => active.set(Number(id))}
-      onClose={(id) => void closeDebugTab(Number(id))}
-      onTogglePin={(id) => tabs.pinTab(Number(id), !groups.find((g) => g.owner === Number(id))?.pinned)}
-    />
+    <If when={tabs.state().length > 0} else={null}>
+      <TabStrip
+        testID="debug-tabs"
+        accessibilityLabel="Debug sessions"
+        items={tabs.state().map((g) => ({
+          id: String(g.owner),
+          label: g.session.name,
+          pinned: g.pinned,
+          tooltip: sessionLabel(g.session),
+        }))}
+        activeId={shown() == null ? null : String(shown())}
+        onSelect={(id) => active.set(Number(id))}
+        onClose={(id) => void closeDebugTab(Number(id))}
+        onTogglePin={(id) => tabs.pinTab(Number(id), !tabs.state().find((g) => g.owner === Number(id))?.pinned)}
+      />
+    </If>
   );
 }
 

@@ -6,11 +6,13 @@
  * holds, which the harness seeds where the wire would fill it.
  */
 import { effect, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { TabStrip } from "./src/panels/panelTabs";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
 import { testSeedBuildResult, testStartSyncRun } from "./src/panels/build";
+import { forTests as findForTests } from "./src/panels/find";
 import { forTests as todoForTests } from "./src/panels/todo";
 import { forTests as terminalForTests } from "./src/panels/terminal";
 import "./src/panels";
@@ -55,6 +57,14 @@ function Harness() {
         onClose={(id) => closed.set(`closed ${id}`)}
       />
       <Text testID="panel-tabs-closed">{closed() || "none"}</Text>
+      {/*
+       * A search seeded after mount, as the live window gets one when the user
+       * searches: a strip that bailed out while its list was empty must still
+       * appear once the first search lands.
+       */}
+      <Button accessibilityLabel="Seed find search" onPress={() => findForTests.seedSearch("parse")}>
+        <Text>seed</Text>
+      </Button>
       <Text testID="header-tabs-harness-ready">ready</Text>
     </View>
   );

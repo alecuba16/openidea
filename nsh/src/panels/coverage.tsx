@@ -286,17 +286,18 @@ function EmptyCoverage() {
 
 /** The reference's `CoverageTabs`: one closable tab per suite, the merged results first while shown. */
 function CoverageTabs() {
-  const s = suites.state();
-  if (s.tabs.length === 0) return null;
-  const items = suiteTabs(s);
+  // The gate and the items are read inside JSX: a component body runs once, so
+  // an early return while no suite exists would keep the strip out for good.
   return (
-    <TabStrip
-      accessibilityLabel="Coverage suites"
-      items={items}
-      activeId={s.active?.id ?? null}
-      onSelect={(id) => suites.select(id)}
-      onClose={(id) => suites.close(id)}
-    />
+    <If when={suites.state().tabs.length > 0} else={null}>
+      <TabStrip
+        accessibilityLabel="Coverage suites"
+        items={suiteTabs(suites.state())}
+        activeId={suites.state().active?.id ?? null}
+        onSelect={(id) => suites.select(id)}
+        onClose={(id) => suites.close(id)}
+      />
+    </If>
   );
 }
 

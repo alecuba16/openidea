@@ -316,26 +316,28 @@ export const canLoadConfigs = (connection: string): boolean => connection === "c
 
 /** The header's session strip, as the reference's `runTabs`: one closable tab per run. */
 function RunTabs() {
-  const state = tabs.state();
-  if (!state.tabs.length) return null;
+  // The gate and the items are read inside JSX: a component body runs once, so
+  // an early return while no run exists would keep the strip out for good.
   return (
-    <TabStrip
-      testID="run-tabs"
-      accessibilityLabel="Run sessions"
-      items={state.tabs.map((t) => ({
-        id: String(t.id),
-        label: t.name,
-        pinned: t.pinned,
-        tooltip: t.running ? "Running" : "Finished",
-      }))}
-      activeId={state.active === null ? null : String(state.active)}
-      onSelect={(id) => tabs.selectTab(Number(id))}
-      onClose={(id) => void closeRunTab(Number(id))}
-      onTogglePin={(id) => {
-        const t = state.tabs.find((x) => x.id === Number(id));
-        if (t) tabs.pinTab(t.id, !t.pinned);
-      }}
-    />
+    <If when={tabs.state().tabs.length > 0} else={null}>
+      <TabStrip
+        testID="run-tabs"
+        accessibilityLabel="Run sessions"
+        items={tabs.state().tabs.map((t) => ({
+          id: String(t.id),
+          label: t.name,
+          pinned: t.pinned,
+          tooltip: t.running ? "Running" : "Finished",
+        }))}
+        activeId={tabs.state().active === null ? null : String(tabs.state().active)}
+        onSelect={(id) => tabs.selectTab(Number(id))}
+        onClose={(id) => void closeRunTab(Number(id))}
+        onTogglePin={(id) => {
+          const t = tabs.state().tabs.find((x) => x.id === Number(id));
+          if (t) tabs.pinTab(t.id, !t.pinned);
+        }}
+      />
+    </If>
   );
 }
 

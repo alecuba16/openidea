@@ -360,21 +360,23 @@ function EmptyFind() {
 
 /** The header's search strip, as the reference's Find tabs: one per search. */
 function FindTabs() {
-  const state = tabs.state();
-  if (!state.tabs.length) return null;
+  // The gate and the items are read inside JSX: a component body runs once, so
+  // an early return while no search exists would keep the strip out for good.
   return (
-    <TabStrip
-      testID="find-tabs"
-      accessibilityLabel="Find searches"
-      items={state.tabs.map((t) => ({ id: String(t.id), label: t.title, pinned: t.pinned }))}
-      activeId={state.active === null ? null : String(state.active)}
-      onSelect={(id) => tabs.selectTab(Number(id))}
-      onClose={(id) => tabs.closeTab(Number(id))}
-      onTogglePin={(id) => {
-        const t = state.tabs.find((x) => x.id === Number(id));
-        if (t) tabs.pinTab(t.id, !t.pinned);
-      }}
-    />
+    <If when={tabs.state().tabs.length > 0} else={null}>
+      <TabStrip
+        testID="find-tabs"
+        accessibilityLabel="Find searches"
+        items={tabs.state().tabs.map((t) => ({ id: String(t.id), label: t.title, pinned: t.pinned }))}
+        activeId={tabs.state().active === null ? null : String(tabs.state().active)}
+        onSelect={(id) => tabs.selectTab(Number(id))}
+        onClose={(id) => tabs.closeTab(Number(id))}
+        onTogglePin={(id) => {
+          const t = tabs.state().tabs.find((x) => x.id === Number(id));
+          if (t) tabs.pinTab(t.id, !t.pinned);
+        }}
+      />
+    </If>
   );
 }
 
@@ -512,3 +514,21 @@ export function setPattern(query: string) {
 export function enterReplaceMode() {
   replaceMode.set(true);
 }
+
+/** Seeds one search tab without a backend, for the header strip's own tests. */
+export const forTests = {
+  seedSearch: (text: string) => {
+    const query: FindQuery = {
+      pattern: text,
+      isRegex: false,
+      caseSensitive: false,
+      wholeWord: false,
+      scope: { kind: "project" },
+    };
+    tabs.openTab(
+      nextTabId++,
+      { files: [], summary: null, running: false, failure: "", collapsed: new Set(), selected: null },
+      query,
+    );
+  },
+};

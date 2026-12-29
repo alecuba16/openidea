@@ -367,17 +367,17 @@ function UsagesHeader() {
 
 /** The strip row, hidden while no tab is open, as the reference's `UsagesTabs` returns null. */
 function UsagesTabs() {
-  const list = tabs.state().tabs;
-  const active = tabs.state().active;
+  // The items are read inside JSX: a component body runs once, so a list taken
+  // in the body would freeze at whatever searches existed when it rendered.
   return (
     <TabStrip
       accessibilityLabel="Usage searches"
-      items={list.map((t) => ({ id: String(t.id), label: usageTabLabel(t), pinned: t.pinned }))}
-      activeId={active === null ? null : String(active)}
+      items={tabs.state().tabs.map((t) => ({ id: String(t.id), label: usageTabLabel(t), pinned: t.pinned }))}
+      activeId={tabs.state().active === null ? null : String(tabs.state().active)}
       onSelect={(id) => tabs.selectTab(Number(id))}
       onClose={(id) => tabs.closeTab(Number(id))}
       onTogglePin={(id) => {
-        const t = list.find((x) => x.id === Number(id));
+        const t = tabs.state().tabs.find((x) => x.id === Number(id));
         if (t) tabs.pinTab(t.id, !t.pinned);
       }}
     />

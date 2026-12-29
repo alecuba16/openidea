@@ -749,25 +749,31 @@ async function seed() {
 
 /** The reference's `HierarchyTabs`: one closable, pinnable tab per hierarchy. */
 function HierarchyTabsStrip() {
-  const { tabs, active, live } = tabState.state();
-  const shown = tabs.flatMap((tab) => {
-    const shownTree = tab.saved ?? (tab.id === active ? live : null);
-    if (!shownTree?.root) return [];
-    return [{ tab, label: hierarchyTitle(shownTree.mode, shownTree.direction, rootLabel(shownTree.root)) }];
-  });
-  if (!shown.length || active === null) return null;
+  // The gate and the items are computed inside JSX: a component body runs once,
+  // so an early return while no hierarchy is shown would keep the strip out.
+  const shown = () => {
+    const { tabs, active, live } = tabState.state();
+    return tabs.flatMap((tab) => {
+      const shownTree = tab.saved ?? (tab.id === active ? live : null);
+      if (!shownTree?.root) return [];
+      return [{ tab, label: hierarchyTitle(shownTree.mode, shownTree.direction, rootLabel(shownTree.root)) }];
+    });
+  };
+  const activeId = () => tabState.state().active;
   return (
-    <TabStrip
-      accessibilityLabel="Hierarchies"
-      items={shown.map(({ tab, label }) => ({ id: String(tab.id), label, pinned: tab.pinned }))}
-      activeId={String(active)}
-      onSelect={(id) => selectTab(Number(id))}
-      onClose={(id) => closeTab(Number(id))}
-      onTogglePin={(id) => {
-        const tab = tabs.find((t) => t.id === Number(id));
-        if (tab) tabState.pinTab(tab.id, !tab.pinned);
-      }}
-    />
+    <If when={shown().length > 0 && activeId() !== null} else={null}>
+      <TabStrip
+        accessibilityLabel="Hierarchies"
+        items={shown().map(({ tab, label }) => ({ id: String(tab.id), label, pinned: tab.pinned }))}
+        activeId={String(activeId())}
+        onSelect={(id) => selectTab(Number(id))}
+        onClose={(id) => closeTab(Number(id))}
+        onTogglePin={(id) => {
+          const tab = tabState.state().tabs.find((t) => t.id === Number(id));
+          if (tab) tabState.pinTab(tab.id, !tab.pinned);
+        }}
+      />
+    </If>
   );
 }
 

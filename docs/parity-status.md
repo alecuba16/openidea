@@ -1034,3 +1034,73 @@ tool window header for 15 windows (`headerContent`: build, commit, compare, cove
 find, githubIssues, hierarchy, problems, profiler, run, services, terminal, todo, usages) and
 the port renders one in only `problems.tsx`. `git.tsx` shows "Changes" and "Commits" as
 section rows inside one tree instead of as tabs.
+
+## Wave 18: the tool window header tab strip
+
+Measured against the reference first: 15 windows carry a `headerContent` `Tabs` strip in
+their tool window header, and the port drew one in only `problems.tsx`. The reference's
+`src/ui/Tabs.tsx` takes `items`/`activeId`/`onSelect`/`onClose`/`variant="compact"`; nsh's
+`Tabs` is a list of `Tab` children, so one shared module owns the shape.
+
+**One shared strip, `src/panels/panelTabs.tsx`** (`TabStrip`, `HeaderTab`). A `Tabs` row of
+`Tab` children, one Tab stop with arrow keys, an optional close button per tab
+(`accessibilityLabel="Close <label>"`), and, from the usages lane, the reference's pin state
+(`onTogglePin`, `pinned` swaps the close button for the pin icon), a `tooltip`, middle-click
+close, and IDEA's content-tab context menu (Close Tab, Close Other Tabs, Close All Tabs, Pin
+Tab / Unpin Tab). Every panel with header tabs uses this module rather than its own copy.
+
+Windows with a strip now, all driven by the reference's own rules for when it shows:
+
+- **Commit**: `Commit | Stash` with the shelf and stash counts, and the shelf/stash bodies
+  (Apply, Pop, Drop, Unshelve, Delete, create through the same prompt the reference uses).
+- **Compare**: one closable tab per comparison, `comparisonTitle`, closing moves selection to
+  the neighbour the reference picks.
+- **Build**: `Build Output | Sync`, shown only once a sync ran, as the reference's `BuildTabs`
+  returns null before that; the Sync body is the reference's sync tree (`build_sync`).
+- **TODO**: `Project | Scope Based | Changes`, with the Scope Based body over `search_start`.
+- **Terminal**: one closable tab per session plus the strip's own New Session button.
+- **Find Usages**: one closable tab per search, labelled from the search scope (the port's
+  `lsp_references` answers no symbol name), capped at 8 as the reference, replace the selected
+  tab unless it is pinned, and closing selects the neighbour.
+- **Hierarchy**: one tab per hierarchy, saved trees swapped on selection, labels from
+  `hierarchyTitle` and the root's `Class.method`.
+- **Coverage**: one tab per suite with the merged pseudo-suite first when active, suite labels
+  from the runner and time.
+- **Find, Run, Debug**: the fourth lane's work (per-search find log tabs, one tab per run plus
+  Console, one per debug session).
+
+Windows with no strip, and why:
+
+- **Services**: the reference registers three service views (Services, Database, HTTP Client)
+  in one window and hides the strip below two. In the port `database` and `endpoints` are
+  standalone tool windows with their own stripe buttons, so this window hosts Docker only and
+  the reference's own rule hides the strip. A strip whose tabs jumped to other tool windows
+  was rejected: the reference has no such control.
+- **Cancelled or empty lists draw nothing**, as the reference does: `UsagesTabs` returns null
+  with no active search, `CoverageTabs` with no suites, so a fresh window has no strip.
+
+Verified live headless against a private `openidea-server` on port 8942 with the rust-app
+fixture, attached with `nsh test --attach`: TODO drew `Project | Scope Based | Changes` in a
+210x22 frame (`id:todo-tabs`), and switching to Scope Based listed real TODOs in
+`src/parser.rs` while Changes reported zero in changed files; Terminal drew `Local` with a
+close button and `+` (99x31), and New Session added `Local (2)` (the strip 186 wide); Commit
+drew `Commit | Stash` with the stash count; Build, Find Usages, Coverage and Services drew no
+strip for the reasons above. Gates: `nsh check` clean, `nsh test` 543/543, oxlint 0 warnings
+0 errors on 280 files, oxfmt clean on 284 files, no em dashes. The port's Git window still
+carries its own commit box, which the reference keeps only in the Commit window, and
+`githubIssues` header tabs, which need a GitHub session to draw, are still open.
+
+**A strip that mounted empty never appeared.** Measured live after the fourth lane merged:
+the Find window ran a real search, listed `25 matches in 4 files`, and the header still had
+no strip. `id:find-tabs` answered null before the search and null after it. The cause is
+nsh's own rule, "a component runs once": `FindTabs` read `tabs.state()` in its body and
+returned null while the list was empty, so that empty branch was the only thing it ever
+drew. Coverage, Run, Debug, Hierarchy and Usages had the same shape. All six now read their
+gate and items inside JSX (`<If when={…}>`, `items={…}`, accessors for handlers), which nsh
+re-evaluates. Verified live after the fix: `find-tabs` null before the search, then drawn at
+`x 732 y 495 w 123 h 22` with the tab `'parse' in Project`. A failing-first mounted test
+covers it (`headerTabs.test.tsx`, seeded through the harness after mount, as a live search
+arrives): it failed with the old `return null` and passes now. Gates: `nsh check` clean,
+`nsh test` 565/565, oxlint 0/0, oxfmt clean. Also fixed the same commit: the port had no pin
+icon, so a pinned tab's unpin button drew nothing; `assets/icons/pin.svg` is the reference's
+`src/ui/expui/general/pin.svg`, registered as `pin` with a test that fails without it.

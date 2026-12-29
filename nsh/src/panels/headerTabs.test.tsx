@@ -106,3 +106,15 @@ test("a strip with onClose draws a close button per tab", async () => {
   await a.press("label:Close one");
   expect(a.texts()).toContain("closed one");
 });
+
+test("the Find strip appears on the first search, not only when it mounts with one", async () => {
+  const a = await app();
+  // The harness opens Find with no searches, as a fresh window has none.
+  await openWindow(a, "Find");
+  expect(a.layout("id:find-tabs")).toBeNull();
+  await a.press("label:Seed find search");
+  // A component body runs once: a strip that returned null while its list was
+  // empty never draws, so the search's own tab has to bring it in.
+  await a.waitUntil(() => a.layout("id:find-tabs") !== null);
+  expect(a.shows("text:'parse' in Project")).toBe(true);
+});
