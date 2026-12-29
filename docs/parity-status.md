@@ -1263,3 +1263,53 @@ form needs uppercase. And an identity replacement template is not a byte no-op: 
 `fn $NAME($$$A) { $$$B }` with itself re-indents each matched body (4 fixture files, 45 insertions and
 67 deletions), because ast-grep rebuilds the node from the template. The confirmation dialog's
 "Replace N matches" is therefore always a real edit; the fixture was restored after the probe.
+
+### Wave 22 deployment compare and sync, verified against a real server
+
+The three remaining deployment ids are ported: `deployment.compareWithDefault` ("Compare with
+Deployed Version"), `deployment.compareWith` ("Compare with Deployed Version on…") and
+`deployment.syncWith` ("Sync with Deployed to…"). The id tally moves from 307 to 310 registered in
+the shell, and of the 111 served ids that were dead after wave 20, 13 now resolve (the ten wave 21
+answered plus these three). 98 stay dead.
+
+The comparison is the reference's `compareWithServer` + `openPreview` over the real wire:
+`deploy_compare(path, server, request)` answers `SyncEntry[]`, the entry for the file is matched on
+its project-relative path with a local side, the remote copy is read with `remote_read_bytes`
+(base64, capped at 16 MiB, no edit-cache write and no save race, where the reference downloads
+through `remote_open` + `fs_read_text`), and the two texts go through `vcs_diff_hunks` into the
+Compare window's third tab kind, titled with the entry's path. Refusals keep the reference's own
+notices: no coverage, "Binary files cannot be shown as text", "This file is too large to compare."
+(the reference's 8 MiB `PREVIEW_LIMIT` from `comparison.ts`), and the local side's own binary and
+size probes. A server whose settings carry no usable connection refuses rather than comparing
+against invented text.
+
+Measured live against an `openidea-server` on the rust-app fixture with a **Local** deployment server
+(the fixture's own `settings_get` had no servers, and a `Local` server needs no SSH):
+
+| step                                                                                                                | live answer                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings_set` `deployment.servers` + `deployment.defaultServer` (project scope)                                    | one server, `kind: "local"`, default set                                                                                                                |
+| `deploy_coverage` on the absolute path                                                                              | covered, no skips                                                                                                                                       |
+| `deploy_compare` on `src/lib.rs`                                                                                    | one entry, `status: "remoteNewer"`, sizes 4461 local / 4481 remote                                                                                      |
+| the port's `deploymentConnection`                                                                                   | `{ kind: "local" }`                                                                                                                                     |
+| the port's `compareWithServer`                                                                                      | text: title `src/lib.rs`, sides `Local: src/lib.rs` and `Local Deployed: <remote path>`, 165 vs 166 lines                                               |
+| `vcs_diff_hunks` over those texts                                                                                   | 1 hunk                                                                                                                                                  |
+| a remote copy with a NUL head                                                                                       | `binary`                                                                                                                                                |
+| a 9 MB remote copy                                                                                                  | `tooLarge`                                                                                                                                              |
+| a file that exists only locally                                                                                     | text, right side `(does not exist)` and empty text                                                                                                      |
+| the sync chain (`deploy_coverage` → `deploy_compare` per path → `initialSyncChoices` → `syncSteps` → `deploy_sync`) | 2 entries (`remoteNewer`, `localOnly`), steps `download` + `upload`, report `{files: 2, skipped: 0, errors: []}`, and both sides really changed on disk |
+
+Through the app UI, attached headless: Search Everywhere lists "Compare with Deployed Version"
+(`Action deployment.compareWithDefault`), "Compare with Deployed Version on…"
+(`Action deployment.compareWith`) and "Sync with Deployed to…" (`Action deployment.syncWith`); running
+the first with no file open posts the reference's "Select a file to compare its contents".
+
+Left out, and why: the reference's sync window lets the user edit each row's choice and has a
+`hideSame` toggle. This shell's only chooser is single-choice `pickOne`, so the sync run uses the
+reference's own `defaultSyncAction` per status, shows the counts in a confirm gate, and only then
+sends `deploy_sync`. Also not ported: `openComparison`'s whole-project comparison window (this port
+compares the selected path) and the reference's `syncWithDefault` id, which the wire does not serve.
+
+A mounted test covers the Compare window's deployed tab (`nsh/src/panels/deployedTab.test.tsx` over
+`deployedTabHarness.tsx`): labels and title draw, and it fails when the pane's gate is switched off.
+Gates: `nsh check` clean, `nsh test` 647/647, oxlint 0 warnings 0 errors, oxfmt clean, no em dashes.
