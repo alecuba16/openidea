@@ -23,6 +23,7 @@ import { pickOne } from "../ui/pickOne";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretLine, caretPosition, editorRef, openDocument } from "../editor/EditorArea";
+import { fieldAt } from "../editor/javaField";
 import { expressionAt } from "../editor/expressionAt";
 import { promptText } from "../editor/promptText";
 import { currentSession, evaluate, showExecutionPoint } from "../panels/debug";
@@ -148,6 +149,65 @@ async function toggleMethodBreakpoint() {
 
 /** The method breakpoints this module has set; the server's copy has no getter on the wire. */
 let methodBreakpoints: string[] = [];
+
+/**
+ * Toggle a field watchpoint, as the reference's `toggleFieldAt` does: the
+ * field declared on the caret's line, watched for writes (`accessType
+ * "write"`), by the caret line so a second press on the same line removes it.
+ * The wire stores the list on the server but has no getter command for it,
+ * so the toggle keeps the ids it has set itself.
+ */
+async function toggleFieldWatchpoint() {
+  const doc = openDocument();
+  if (!doc) return void notify({ kind: "info", text: "No file is open, so there is no field to watch" });
+  const ref = editorRef();
+  if (!ref) return void notify({ kind: "info", text: "No file is open, so there is no field to watch" });
+  const line = await caretLine();
+  const text = await ref.value();
+  const existing = fieldWatchpoints.find((f) => f.path === doc.path && f.line === line);
+  const field = existing ? { dataId: existing.dataId, label: existing.label } : fieldAt(doc.language, text, line);
+  if (!existing && !field) {
+    return void notify({
+      kind: "info",
+      text: "No field declaration on this line; Field watchpoints can be set on Java field declarations",
+    });
+  }
+  if (existing) {
+    fieldWatchpoints = fieldWatchpoints.filter((f) => f !== existing);
+    await call(
+      invoke("debug_set_data_breakpoints", {
+        window: "main",
+        breakpoints: fieldWatchpoints.map((f) => ({
+          dataId: f.dataId,
+          accessType: "write",
+          condition: null,
+          hitCondition: null,
+          enabled: true,
+        })),
+      }),
+    );
+    notify({ kind: "info", text: `Field watchpoint removed: ${existing.label}` });
+    return;
+  }
+  const watch = { path: doc.path, line, dataId: field!.dataId, label: field!.label };
+  fieldWatchpoints = [...fieldWatchpoints, watch];
+  await call(
+    invoke("debug_set_data_breakpoints", {
+      window: "main",
+      breakpoints: fieldWatchpoints.map((f) => ({
+        dataId: f.dataId,
+        accessType: "write",
+        condition: null,
+        hitCondition: null,
+        enabled: true,
+      })),
+    }),
+  );
+  notify({ kind: "info", text: `Field watchpoint set: ${field!.label} (write)` });
+}
+
+/** The field watchpoints this module has set, keyed by file and line; the server's copy has no getter on the wire. */
+let fieldWatchpoints: { path: string; line: number; dataId: string; label: string }[] = [];
 
 /**
  * Attach to Process: the attachable processes the server lists, picked in the
@@ -343,6 +403,11 @@ const actions: Action[] = [
     id: "debug.toggleMethodBreakpoint",
     title: "Toggle Method Breakpoint",
     run: () => toggleMethodBreakpoint(),
+  },
+  {
+    id: "debug.toggleFieldWatchpoint",
+    title: "Toggle Field Watchpoint",
+    run: () => toggleFieldWatchpoint(),
   },
   {
     id: "debug.reloadChangedClasses",

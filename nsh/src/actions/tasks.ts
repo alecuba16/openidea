@@ -43,6 +43,7 @@ import { caretPosition, openDocument, openFile, setOpenDocument } from "../edito
 import type { SyncEntry, SyncStep } from "../panels/deployedDiff";
 import { openDocuments } from "../editor/tabs";
 import { diagnosticsOf, problemsAt } from "../editor/lsp";
+import { SMART_TYPE_LANGUAGES, armSmartType } from "../editor/smartType";
 import { expandAt, type ExpandSession } from "../editor/wordCompletion";
 import { applySurrounder, surroundersFor, type Surrounder } from "../editor/surround";
 import { active, shown } from "../workbench/Workbench";
@@ -316,6 +317,74 @@ async function reformat(): Promise<void> {
         doc: doc.id,
         baseVersion: doc.version,
         changes: { changes: [{ from: 0, to: before.length, insert: after }] },
+      }),
+    );
+    const saved = openDocument();
+    if (saved) setOpenDocument({ ...saved, text: after, dirty: true });
+    backendTextUpdated(after);
+  }
+}
+
+/** Languages Rearrange Code arranges, the reference's `REARRANGE_LANGUAGES` list. */
+const REARRANGE_LANGUAGES: readonly string[] = [
+  "python",
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+];
+
+/**
+ * Rearrange Code, as the reference's `rearrange` does: class members in
+ * arrangement order, as one undo step. The server answers the backend buffer,
+ * so the editor's unsaved text reaches it first, and its edits come back the
+ * same way the formatter's do.
+ */
+async function rearrange(): Promise<void> {
+  const { editorRef, backendTextUpdated } = await import("../editor/EditorArea");
+  const editor = editorRef();
+  const doc = openDocument();
+  if (!editor || !doc) return void notify({ kind: "info", text: "No file is open" });
+  if (doc.readOnly) return void notify({ kind: "info", text: "The file is read-only" });
+  if (!REARRANGE_LANGUAGES.includes(doc.language))
+    return void notify({ kind: "info", text: `Rearrange Code does not support ${doc.language} files` });
+  // The server answers the backend's buffer, so the editor's unsaved text
+  // must reach it first, or the apply below discards the typing.
+  const text = await editor.value();
+  const snap = await call(invoke<{ text: string; version: number }>("doc_snapshot", { doc: doc.id }));
+  if (snap.text !== text) {
+    await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: snap.version,
+        changes: { changes: [{ from: 0, to: snap.text.length, insert: text }] },
+      }),
+    );
+  }
+  const edits = await call(invoke<{ range: Range; new_text: string }[]>("doc_rearrange", { doc: doc.id }));
+  if (!edits.length)
+    return void notify({
+      kind: "info",
+      text: "Nothing to rearrange: members are in order, or moving them could change the class",
+    });
+  // The backend's range is already the editor's line/column shape, which is
+  // what `edit` takes; only the field name differs.
+  editor.edit(
+    edits.map((e) => ({
+      range: {
+        start: { line: e.range.start.line, column: e.range.start.col },
+        end: { line: e.range.end.line, column: e.range.end.col },
+      },
+      text: e.new_text,
+    })),
+  );
+  const after = await editor.value();
+  if (after !== text) {
+    await call(
+      invoke<number>("doc_edit", {
+        doc: doc.id,
+        baseVersion: snap.version,
+        changes: { changes: [{ from: 0, to: text.length, insert: after }] },
       }),
     );
     const saved = openDocument();
@@ -859,6 +928,13 @@ export function registerTaskActions(): () => void {
       run: () => reformat(),
     },
     {
+      // Rearrange Code, as the reference's `rearrange` does: the server's
+      // member reordering on the backend buffer, applied as one undo step.
+      id: "code.rearrange",
+      title: "Rearrange Code",
+      run: () => rearrange(),
+    },
+    {
       id: "code.optimizeImports",
       title: "Optimize Imports",
       run: async () => {
@@ -1063,6 +1139,30 @@ export function registerTaskActions(): () => void {
             notify({ kind: "info", text: "No file is open" });
             return;
           }
+          editor.showCompletions();
+        })();
+      },
+    },
+    {
+      // The reference's Smart Type (Ctrl+Shift+Space): one press arms the
+      // lookup, and the completion request it triggers is answered from the
+      // expected type at the caret, as `smartCompletion.ts` filters it.
+      id: "code.smartTypeCompletion",
+      title: "Smart Type",
+      run: () => {
+        void (async () => {
+          const { editorRef } = await import("../editor/EditorArea");
+          const editor = editorRef();
+          if (!editor) {
+            notify({ kind: "info", text: "No file is open" });
+            return;
+          }
+          const doc = openDocument();
+          if (!doc || !SMART_TYPE_LANGUAGES.has(doc.language)) {
+            notify({ kind: "info", text: "Smart Type Completion needs a Python file" });
+            return;
+          }
+          armSmartType();
           editor.showCompletions();
         })();
       },

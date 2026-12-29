@@ -11,12 +11,18 @@
  * `settings_get_global` / `settings_set` path the app walks.
  */
 import { expect, open, test } from "nsh/test";
-import { getAction, runAction } from "../platform/actions";
+import { getAction, runAction, onActionExecuted } from "../platform/actions";
 import { clearNotifications, notifications } from "../platform/notifications";
 import { appendAndFocus, openDocuments, type DocumentInfo } from "../editor/tabs";
 import { editorFontSize } from "../editor/zoom";
 import { softWrap } from "../editor/softWrap";
 import { appearanceFlag, refreshAppearance, setAppearanceFlag } from "../workbench/appearance";
+import {
+  assistantEnabled,
+  installPresentationAssistant,
+  presented,
+  refreshAssistant,
+} from "../platform/presentationAssistant";
 import { registerViewActions } from "./view";
 
 const doc = (readOnly: boolean): DocumentInfo => ({
@@ -38,6 +44,7 @@ test("registers the six ids with the reference's titles", () => {
     "editor.toggleSoftWrap": "Soft-Wrap",
     "file.toggleReadOnly": "Toggle Read-only Attribute",
     "editor.resetFontSize": "Reset Font Size",
+    "view.togglePresentationAssistant": "Presentation Assistant",
   };
   for (const [id, title] of Object.entries(titles)) {
     expect(getAction(id)?.id).toBe(id);
@@ -115,11 +122,14 @@ function fakeSettingsSocket() {
       const ok = !(frame.cmd === "settings_set" && refuseWrites);
       if (ok && frame.cmd === "settings_set") {
         writes.push({ key: String(frame.args?.key), value: String(frame.args?.value) });
-        const [group, leaf] = String(frame.args?.key).split(".");
-        tree = {
-          ...tree,
-          [group]: { ...((tree[group] as object) ?? {}), [leaf]: JSON.parse(String(frame.args?.value)) },
-        };
+        const parts = String(frame.args?.key).split(".");
+        const leaf = parts.pop()!;
+        let branch: Record<string, unknown> = tree;
+        for (const part of parts) {
+          branch[part] = { ...((branch[part] as object) ?? {}) };
+          branch = branch[part] as Record<string, unknown>;
+        }
+        branch[leaf] = JSON.parse(String(frame.args?.value));
       }
       const data = ok && (frame.cmd === "settings_get_global" || frame.cmd === "settings_set") ? { ...tree } : null;
       socket.onmessage?.({
@@ -187,6 +197,67 @@ test("a refused settings write rolls the flag back and does not throw", async ()
   expect(appearanceFlag("showStatusBar")).toBe(before);
   expect(notifications().some((n) => n.text === "the store refused the write")).toBe(true);
   refuseWrites = false;
+});
+
+test("the Presentation Assistant toggle writes its leaf and the flag follows the tree", async () => {
+  await ensureWire();
+  writes.length = 0;
+  tree = {};
+  await refreshAssistant();
+  expect(assistantEnabled()).toBe(false);
+  const undo = registerViewActions();
+  await runAction("view.togglePresentationAssistant");
+  expect(writes).toEqual([{ key: "appearance.presentationAssistant.enabled", value: "true" }]);
+  expect(assistantEnabled()).toBe(true);
+  await runAction("view.togglePresentationAssistant");
+  expect(writes[1]).toEqual({ key: "appearance.presentationAssistant.enabled", value: "false" });
+  expect(assistantEnabled()).toBe(false);
+  undo();
+});
+
+test("the assistant shows a run only while it is enabled, then dismisses it", async () => {
+  await ensureWire();
+  writes.length = 0;
+  tree = {};
+  await refreshAssistant();
+  installPresentationAssistant();
+  clearNotifications();
+  openDocuments.set([]);
+  appendAndFocus(doc(false));
+  const undo = registerViewActions();
+  // Off: the run happens, the popup shows nothing.
+  await runAction("file.toggleReadOnly");
+  expect(presented()).toBe(null);
+  // On: the run's title shows; no default binding, so no shortcut either.
+  await runAction("view.togglePresentationAssistant");
+  await runAction("file.toggleReadOnly");
+  expect(presented()).toEqual({ title: "Toggle Read-only Attribute", shortcut: null });
+  // Off again: what was on screen goes.
+  await runAction("view.togglePresentationAssistant");
+  expect(presented()).toBe(null);
+  undo();
+  openDocuments.set([]);
+});
+
+test("a run with no title shows nothing", async () => {
+  await ensureWire();
+  writes.length = 0;
+  tree = {};
+  await refreshAssistant();
+  installPresentationAssistant();
+  const seen: (string | null)[] = [];
+  const off = onActionExecuted(() => {
+    seen.push(presented()?.title ?? null);
+  });
+  assistantEnabled.set(true);
+  const { registerActions } = await import("../platform/actions");
+  const undoTitled = registerActions([{ id: "test.untitled", run: () => {} } as never]);
+  await runAction("test.untitled");
+  expect(seen).toEqual([null]);
+  expect(presented()).toBe(null);
+  undoTitled();
+  assistantEnabled.set(false);
+  off();
 });
 
 test("the workbench draws the status bar, toolbar and stripes per their settings", async () => {

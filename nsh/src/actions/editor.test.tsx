@@ -35,6 +35,7 @@ test("registers the editor and toolwindow menu actions", () => {
     "layout.restoreCurrent",
     "layout.restoreDefault",
     "editor.reopenClosedTab",
+    "editor.resetFontSizeAll",
   ];
   for (const id of registered) expect(getAction(id)?.id === id);
   // The ids with no real surface stay unregistered rather than stubbed.
@@ -53,7 +54,6 @@ test("registers the editor and toolwindow menu actions", () => {
     "editor.prevSplitter",
     "editor.moveToOppositeGroup",
     "editor.openInOppositeGroup",
-    "editor.resetFontSizeAll",
     "editor.toggleColumnSelection",
     "editor.toggleLocalGutterIcons",
     "editor.toggleLocalIndentGuides",

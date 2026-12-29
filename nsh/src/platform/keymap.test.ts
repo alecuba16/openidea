@@ -129,6 +129,11 @@ test("every default binding either has an action or is a known gap", () => {
     "code.moveElementRight",
     "refactor.safeDelete",
     "code.surroundWith",
+    "code.quickTypeDefinition",
+    "code.smartTypeCompletion",
+    "code.rearrange",
+    "debug.toggleFieldWatchpoint",
+    "editor.resetFontSizeAll",
   ]) {
     expect(getAction(id)?.id === id).toBe(true);
   }

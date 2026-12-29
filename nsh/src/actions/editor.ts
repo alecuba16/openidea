@@ -40,6 +40,7 @@ import { registerAction, registerActions, type Action } from "../platform/action
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
+import { resetZoom } from "../editor/zoom";
 import { recordClosedTab, takeLastClosed } from "../editor/closedTabs";
 import { active, shown, sizes } from "../workbench/Workbench";
 import {
@@ -567,6 +568,14 @@ const actions: Action[] = [
       restoreSize.clear();
       await restoreDefaultLayout();
     },
+  },
+  {
+    // The reference's Reset Font Size in All Editors: every editor's zoom
+    // reset. One editor, so the same body the per-editor reset runs; the
+    // per-editor `editor.resetFontSize` lives in `actions/view.ts`.
+    id: "editor.resetFontSizeAll",
+    title: "Reset Font Size in All Editors",
+    run: () => resetZoom(),
   },
 ];
 
