@@ -10,11 +10,12 @@
  * switch `platform/session` already owns, as `workspaceDialog.tsx` uses it. A
  * workspace xml the server refuses is reported by that switch, not swallowed.
  *
- * The folder picker is lane 0's `pickFolder` (`src/ui/folderPicker.tsx`), which
- * is why it arrives as an argument: `registerOpenProjectActions(pick)` is what
- * App.tsx calls with `pickFolder`, and the tests script it.
+ * The folder picker is lane 0's `pickFolder` (`src/ui/folderPicker.tsx`),
+ * the default here: App.tsx registers with no argument, and the tests script
+ * the picker through the same parameter.
  */
 import { registerActions, type Action } from "../platform/actions";
+import { pickFolder } from "../ui/folderPicker";
 import { openProject } from "../platform/session";
 import { projectRoot } from "../panels/projectRoot";
 
@@ -30,7 +31,7 @@ async function pickAndOpen(title: string, pick: FolderPicker): Promise<void> {
 }
 
 /** Registers this module's ids; the returned disposer removes them. */
-export function registerOpenProjectActions(pick: FolderPicker): () => void {
+export function registerOpenProjectActions(pick: FolderPicker = pickFolder): () => void {
   const actions: Action[] = [
     {
       id: "file.openProject",
