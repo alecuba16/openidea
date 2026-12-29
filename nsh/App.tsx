@@ -15,10 +15,12 @@ import { SettingsDialog } from "./src/ui/settingsDialog";
 import { RunConfigDialog } from "./src/ui/runConfigDialog";
 import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
 import { PairMobileDialog } from "./src/ui/pairMobileDialog";
+import { WorkspaceDialog } from "./src/ui/workspaceDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
 import { registerProjectActions } from "./src/actions/project";
+import { registerWorkspaceActions } from "./src/actions/workspace";
 import { registerShellMenuActions } from "./src/actions/shell";
 import { registerTaskActions } from "./src/actions/tasks";
 import { registerEditorActions2 } from "./src/actions/editor";
@@ -105,6 +107,7 @@ async function boot() {
     registerEditorActions();
     registerNavigateActions();
     registerProjectActions();
+    registerWorkspaceActions();
     registerShellMenuActions();
     registerTaskActions();
     registerEditorActions2();
@@ -181,6 +184,7 @@ function App() {
       <RunConfigDialog />
       <MainToolbarDialog />
       <PairMobileDialog />
+      <WorkspaceDialog />
       <ContextMenuHost />
     </View>
   );
