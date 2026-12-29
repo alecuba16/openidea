@@ -6,17 +6,17 @@
  * unregistered, never a fake.
  *
  * Not registered, and why:
- * - file.new / newProject / openFile / openInNewWindow / openProject: the
- *   platform exposes no file or folder picker, so "New File…" and "Open…"
- *   have no honest form here (`file.openRecentProject` is registered above,
- *   because the menu passes the path as `arg`).
+ * - file.newProject / openFile / openInNewWindow / openProject: the
+ *   platform exposes no file or folder picker, so "Open…" has no honest form
+ *   here (`file.new` is registered above, acting at the tree's selection, and
+ *   `file.openRecentProject` too, because the menu passes the path as `arg`).
  * - file.renameProject: `project_rename` renames the open project, but this
  *   shell has no project-name UI to offer before that.
- * - file.projectStructure / newProjectsSettings / exportSettings /
- *   importSettings / importJetBrains* / syncSettings: the
- *   settings dialog edits scalar leaves; these need structured editors (a root
- *   table, an import wizard) that it does not generate. `file.settings` itself
- *   is registered above.
+ * - file.projectStructure / exportSettings / importSettings /
+ *   importJetBrains* / syncSettings: the settings dialog edits scalar
+ *   leaves; these need structured editors (a root table, an import wizard)
+ *   that it does not generate. `file.settings`, `file.newProjectsSettings`
+ *   and `deployment.configure` are registered above.
  * - file.invalidateCaches: the backend scans lazily and exposes no
  *   cache-invalidation command.
  * - file.toggleReadOnly: the reference flips a model flag; on web it would
@@ -36,20 +36,22 @@
  * - remote.connect / disconnect / reopenInContainer / stopBackend and
  *   ssh.startSession / browseHost: desktop-only, a web window has no
  *   connection to drop.
- * - github.createGist / createPullRequest / shareProject / openInBrowser:
- *   heavy dialogs or a browser handoff this port keeps out of scope.
- * - vcs.operations / resolveConflicts / applyPatch / clone / cloneProject: their
- *   dialogs are more than a list pick (a three-way merge view, a remote editor,
- *   a clone wizard). The commit- and patch-picking ids are registered above:
- *   `vcs.log.cherryPick` / `vcs.log.revert` (the Git Log's ids, not menu ids),
- *   `vcs.createPatch`, `vcs.applyPatchFromClipboard`.
+ * - github.createGist / createPullRequest / shareProject: heavy dialogs
+ *   this port keeps out of scope. `github.openInBrowser` is registered above
+ *   (the selected PR's or the repository's page, via `openUrl`).
+ * - vcs.resolveConflicts / applyPatch / clone / cloneProject: their dialogs
+ *   are more than a list pick (a three-way merge view, a remote editor, a
+ *   clone wizard). `vcs.operations` is registered above, a picker over the
+ *   registered Git entries, and the commit- and patch-picking ids too:
+ *   `vcs.log.cherryPick` / `vcs.log.revert` (the Git Log's ids, not menu
+ *   ids), `vcs.createPatch`, `vcs.applyPatchFromClipboard`.
  * - vcs.localHistory: the history commands exist but there is no history view.
  * - vcs.manageRemotes: the remotes table is a dialog in the reference.
  * - welcome.recentProjects: the menu already renders each recent project as
  *   `file.openRecentProject` with its path; a management dialog does not exist
  *   here.
  */
-import { registerActions, type Action } from "../platform/actions";
+import { registerActions, runAction, getAction, type Action } from "../platform/actions";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { pickOne } from "../ui/pickOne";
@@ -65,6 +67,9 @@ import { appendAndFocus, type DocumentInfo } from "../editor/tabs";
 import { openRecentProject } from "../platform/session";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
+import { createFileAt, folderForNew, revealInTree, selectedPath } from "../panels/project";
+import { selectedPullRequest } from "../panels/pullRequests";
+import { openUrl } from "nsh";
 
 type FileStatus = { path: string; staged: string | null; unstaged: string | null };
 type Commit = { id: string; shortId: string; summary: string };
@@ -142,6 +147,27 @@ const actions: Action[] = [
     id: "file.openRecentProject",
     title: "Open Recent Project",
     run: ({ arg }) => openRecentProject(arg),
+  },
+  {
+    id: "file.new",
+    title: "New…",
+    // The reference's hidden New menu entry: beginNew(file, folder) at the
+    // selection, which its folderFrom(arg)/leadNode() read. A project-less
+    // window has no honest target and the platform has no folder picker, so
+    // the root-less case says so instead of guessing.
+    run: async ({ arg }) => {
+      const dir = folderForNew(typeof arg === "string" ? arg : selectedPath());
+      if (!dir) {
+        notify({ kind: "info", text: "No project open" });
+        return;
+      }
+      const name = await askText("New File", "file name");
+      if (!name) return;
+      const path = await createFileAt(dir, name);
+      if (!path) return;
+      if (await revealInTree(path)) showWindow("project");
+      await openFile(path);
+    },
   },
   {
     id: "file.newScratchFile",
@@ -364,6 +390,62 @@ const actions: Action[] = [
         const refs = (report as { refs?: { reference: string; status: string }[] } | null)?.refs ?? [];
         return refs.length ? `Pushed ${refs.map((r) => r.reference).join(", ")}` : "Push finished";
       }),
+  },
+  {
+    id: "vcs.operations",
+    title: "VCS Operations…",
+    // The reference's popup quick list, its Git entries in its own order,
+    // reduced to the ids this shell registers: a picker offers the same one
+    // choice. Not registered here: vcs.copyBranchName / resolveConflicts /
+    // revertResolved / localHistory (no surface) and vcs.createRepository
+    // (the port has no repository-creation command), so the without-VCS
+    // fallback list would be empty and its case says so below.
+    run: async () => {
+      let repoAvailable = true;
+      try {
+        await status();
+      } catch {
+        repoAvailable = false;
+      }
+      if (!repoAvailable) {
+        notify({
+          kind: "info",
+          text: "Not a git repository, and Create Repository is not available here",
+        });
+        return;
+      }
+      const ordered = [
+        "vcs.commit",
+        "vcs.rollback",
+        "vcs.showHistory",
+        "vcs.annotate",
+        "vcs.showDiff",
+        "vcs.compareWithBranch",
+        "vcs.branches",
+        "vcs.push",
+        "vcs.stash",
+        "vcs.unstash",
+        "vcs.worktrees",
+        "vcs.addToVcs",
+      ];
+      const items = ordered.flatMap((id) => {
+        const action = getAction(id);
+        return action ? [{ id, action }] : [];
+      });
+      if (!items.length) {
+        notify({ kind: "info", text: "No VCS operations available" });
+        return;
+      }
+      const picked = await pickOne({
+        title: "VCS Operations",
+        items: items.map(({ id, action }) => ({
+          key: id,
+          label: action.title ?? id,
+          value: id,
+        })),
+      });
+      if (picked) await runAction(picked);
+    },
   },
   {
     id: "vcs.newBranch",
@@ -678,6 +760,34 @@ const actions: Action[] = [
     },
   },
   {
+    id: "github.openInBrowser",
+    title: "Open on GitHub",
+    // The reference opens the selected PR's page, or the repository's when no
+    // PR is selected. The panel's selection carries the url the list already
+    // answered (`prUrl(n)` there is a detail reload; the summary's url is the
+    // same page), and `gh_availability`'s ready answer names the repository.
+    run: async () => {
+      const availability = await call(
+        invoke<{ kind: string; repo?: { url: string } }>("gh_availability", { repo: null }),
+      );
+      if (availability.kind !== "ready") {
+        notify({ kind: "warn", text: `GitHub is not available: ${availability.kind}` });
+        return;
+      }
+      const pr = selectedPullRequest();
+      const url = pr?.url ?? availability.repo?.url;
+      if (!url) {
+        notify({ kind: "warn", text: "No GitHub page to open" });
+        return;
+      }
+      try {
+        await openUrl(url);
+      } catch (e) {
+        notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+      }
+    },
+  },
+  {
     id: "ssh.configurations",
     title: "SSH Configurations",
     run: () => showWindow("remoteHost"),
@@ -688,6 +798,23 @@ const actions: Action[] = [
     // ⌘,. The dialog reads the settings tree and writes leaves back by dotted
     // key; the reference's hand-written pages are what it replaces.
     run: () => openSettings(),
+  },
+  {
+    id: "deployment.configure",
+    title: "Deployment Configuration…",
+    // The reference executes file.settings at its build.deployment page; the
+    // tree's own group key is `deployment` (DeploymentSettings), the page
+    // this dialog draws from that group's sections.
+    run: () => openSettings("deployment"),
+  },
+  {
+    id: "file.newProjectsSettings",
+    title: "Settings for New Projects…",
+    // The reference opens its languages.java page with newProjects=true; the
+    // global `languages` group is the tree's own key for that page (its
+    // sections include java), and `newProjects` reads the global layer the
+    // reference edits.
+    run: ({ arg }) => openSettings(typeof arg === "string" ? arg : "languages", { newProjects: true }),
   },
   {
     id: "plugins.settings",

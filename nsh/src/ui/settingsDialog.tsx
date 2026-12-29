@@ -418,17 +418,22 @@ export function SettingsDialog() {
   );
 }
 
-/** Opens Settings (⌘,) at `initial` when given. */
-export async function openSettings(initial?: string) {
+/**
+ * Opens Settings (⌘,) at `initial` when given. `newProjects` reads the
+ * global layer instead of the current scope, which is what the reference's
+ * `file.newProjectsSettings` (newProjects=true) edits.
+ */
+export async function openSettings(initial?: string, options?: { newProjects?: boolean }) {
   if (initial) page.set(initial);
+  const which = options?.newProjects ? "global" : scope();
   // The tree is read either way: the window shows what the dialog shows.
   if (windowed && openSettingsWindow()) {
     open.set(false);
-    await load(scope());
+    await load(which);
     return;
   }
   open.set(true);
-  await load(scope());
+  await load(which);
 }
 
 /** Dropped when the platform cannot open a window (the web build). */
