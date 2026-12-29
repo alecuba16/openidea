@@ -33,6 +33,7 @@ import { registerDebugActions } from "./src/actions/debug";
 import { registerCodeActions } from "./src/actions/code";
 import { registerShowBytecode } from "./src/actions/bytecode";
 import { registerWelcomeActions } from "./src/actions/welcome";
+import { registerRunUpdateActions } from "./src/actions/applicationUpdate";
 import { registerDebugExtraActions } from "./src/actions/debugExtra";
 import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
 import { registerFoldingActions } from "./src/actions/folding";
@@ -126,6 +127,7 @@ async function boot() {
     registerCodeActions();
     registerShowBytecode();
     registerWelcomeActions();
+    registerRunUpdateActions();
     registerDebugExtraActions();
     registerEditorSurfaceActions();
     registerFoldingActions();
