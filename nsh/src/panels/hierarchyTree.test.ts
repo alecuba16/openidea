@@ -3,7 +3,9 @@ import { expect, test } from "nsh/test";
 import {
   CALLABLE_KINDS,
   enclosingDeclaration,
+  expandable,
   methodRoot,
+  hierarchyItems,
   hierarchyRows,
   idOf,
   itemKey,
@@ -168,4 +170,77 @@ test("methodRoot is the type declaring the method at the caret", () => {
   // position, which the server resolves the declaring type from.
   const impl = [outline("impl Item", "variable", 60, 110, [outline("total_value", "method", 100, 103)])];
   expect(methodRoot(impl, at(101, 8))).toMatchObject({ name: "total_value", inMethod: at(100, 4) });
+});
+
+// The Tree's items: the same levels `hierarchyRows` flattens, nested.
+test("hierarchyItems nests the loaded levels under the root", () => {
+  const root = item("take", "/a/lib.rs", 60);
+  const caller = item("total_value", "/a/lib.rs", 20);
+  const grand = item("main", "/a/main.rs", 3);
+  const callerId = `root/${itemKey(caller)}`;
+  const children = new Map([
+    ["root", [caller]],
+    [callerId, [grand]],
+  ]);
+  expect(
+    hierarchyItems({ id: "root", item: root, ancestors: [itemKey(root)] }, children, new Set(), new Set()),
+  ).toEqual([
+    {
+      id: "root",
+      label: "take",
+      children: [
+        {
+          id: callerId,
+          label: "total_value",
+          children: [{ id: `${callerId}/${itemKey(grand)}`, label: "main", expandable: true }],
+        },
+      ],
+    },
+  ]);
+});
+
+// A level the backend has not answered yet must still offer its arrow.
+test("hierarchyItems marks an unloaded level expandable and a loaded empty one a leaf", () => {
+  const root = item("take", "/a/lib.rs", 60);
+  const loaded = new Map([["root", []]]);
+  expect(
+    hierarchyItems({ id: "root", item: root, ancestors: [itemKey(root)] }, new Map(), new Set(), new Set()),
+  ).toEqual([{ id: "root", label: "take", expandable: true }]);
+  expect(hierarchyItems({ id: "root", item: root, ancestors: [itemKey(root)] }, loaded, new Set(), new Set())).toEqual([
+    { id: "root", label: "take" },
+  ]);
+});
+
+// A failed level shows no arrow, as the reference's failed rows do.
+test("expandable stays false for a failed level and true for an unloaded one", () => {
+  expect(expandable(new Map(), new Set(), "root")).toBe(true);
+  expect(expandable(new Map(), new Set(["root"]), "root")).toBe(false);
+  expect(expandable(new Map([["root", []]]), new Set(), "root")).toBe(false);
+  expect(expandable(new Map([["root", [item("x", "/a/a.rs", 1)]]]), new Set(), "root")).toBe(true);
+});
+
+// A collapsed node keeps its loaded level out of the items, as the Tree shows it.
+test("hierarchyItems keeps a collapsed node's level out and its arrow on", () => {
+  const root = item("take", "/a/lib.rs", 60);
+  const caller = item("total_value", "/a/lib.rs", 20);
+  const children = new Map([["root", [caller]]]);
+  expect(
+    hierarchyItems({ id: "root", item: root, ancestors: [itemKey(root)] }, children, new Set(), new Set(["root"])),
+  ).toEqual([{ id: "root", label: "take", expandable: true }]);
+});
+
+// A recursion repeat keeps its place but never expands, as the reference marks it.
+test("hierarchyItems nests a recursion repeat as a plain leaf", () => {
+  const root = item("main", "/a/main.rs", 3);
+  const mid = item("run", "/a/main.rs", 10);
+  const midId = `root/${itemKey(mid)}`;
+  const children = new Map([
+    ["root", [mid]],
+    [midId, [root]],
+  ]);
+  const items = hierarchyItems({ id: "root", item: root, ancestors: [itemKey(root)] }, children, new Set(), new Set());
+  const repeat = items[0]!.children![0]!.children![0]!;
+  expect(repeat.id).toBe(`${midId}/${itemKey(root)}`);
+  expect("expandable" in repeat).toBe(false);
+  expect(repeat.children).toBeUndefined();
 });

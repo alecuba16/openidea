@@ -3,20 +3,24 @@
  * desktop app's `project-tree` feature.
  *
  * `fs_read_dir` is the only backend command it needs: a directory's children
- * load the first time it expands and stay cached by path, so a row's children
- * simply are not there until they have loaded, with no spinner. The rows are a
- * virtualized `List` of the visible ones (the tree flattened), because the
- * shell's interactions differ from `Tree`'s: a single press on a file opens it,
- * and only a double press on a directory expands it.
+ * load the first time it expands (the Tree's `onExpand` asks) and stay cached
+ * by path, so a row's children are simply not there until they have loaded,
+ * with no spinner. The rows are the shell's `Tree` primitive, the reference's
+ * own shape: `items` carries each expanded folder's children, a single press
+ * selects and expands, and the file opens from `onItemPress` (a single press)
+ * and `onAction` (Return or a double press), as the desktop tree's
+ * `activateExpandable` keeps a file's chevron expanding its class while the
+ * row itself opens it.
  */
-import { effect, signal, Text, View, List, Image, token, Clipboard, type ImageAsset } from "nsh";
-import { AlertDialog, Tooltip } from "nsh/base";
+import { computed, effect, signal, Text, View, Image, token, Clipboard, type ImageAsset } from "nsh";
+import { AlertDialog, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { promptText } from "../editor/promptText";
 import type { Panel } from "./types";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { openFile, openDocument } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { buildTreeItems } from "./buildToolTreeItems";
 import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import { fileIconFor, folderIcon } from "../workbench/icons";
@@ -47,20 +51,16 @@ type FileEntry = {
   targetKind?: EntryKind | null;
 };
 
-/** A visible row: an entry and how deep it sits in the expanded tree. */
-type Row = { entry: FileEntry; depth: number };
-
 /** Children per directory path (`null`: asked, still loading; absent: never asked). */
 const children = signal<Record<string, FileEntry[] | null>>({});
-const expanded = signal<Record<string, boolean>>({});
+/** The expanded directory paths, as the Tree owns them through `onExpandedChange`. */
+const expandedIds = signal<ReadonlySet<string>>(new Set());
 const selected = signal<string | null>(null);
 /** Set by a reveal, so the tree scrolls the row it just selected into view. */
 const revealTarget = signal<string | null>(null);
-let listRef: {
-  scrollToIndex: (options: { index: number; viewPosition?: number; animated?: boolean }) => void;
-} | null = null;
-/** Whether the list is mounted; a reveal waiting on the panel renders once this flips. */
-const listReady = signal(false);
+let treeRef: { revealItem: (id: string) => void } | null = null;
+/** Whether the tree is mounted; a reveal waiting on the panel renders once this flips. */
+const treeReady = signal(false);
 const error = signal("");
 
 /** The view options the port's backend can answer, as the reference's header menu keeps them. */
@@ -92,10 +92,9 @@ function shownChildren(path: string): FileEntry[] {
 function selectedDir(): string | null {
   const current = selected();
   if (!current) return null;
-  for (const row of visible()) {
-    if (row.entry.path === current && isDir(row.entry)) return current;
-  }
-  return null;
+  if (!visiblePaths().includes(current)) return null;
+  const entry = entryOf(current);
+  return entry && isDir(entry) ? current : null;
 }
 
 /** Select Opened File, as the reference's action does when its always-select switch is off. */
@@ -108,13 +107,22 @@ async function selectOpenedFile() {
 function expandSelected() {
   const dir = selectedDir();
   if (!dir) return;
-  expanded.update((e) => ({ ...e, [dir]: true }));
-  void load(dir);
+  expandPaths([dir]);
+}
+
+/** Opens each path's folder level: expanded flags on, children read once. */
+function expandPaths(paths: readonly string[]) {
+  expandedIds.update((set) => {
+    const next = new Set(set);
+    for (const path of paths) next.add(path);
+    return next;
+  });
+  for (const path of paths) void load(path);
 }
 
 /** Collapse All, as the reference's action does: every expansion goes at once. */
 function collapseAll() {
-  expanded.set({});
+  expandedIds.set(new Set());
 }
 
 function isDir(entry: FileEntry): boolean {
@@ -150,34 +158,20 @@ async function load(path: string) {
   }
 }
 
-/** The rows a user sees: the root's children, and each expanded directory's under it. */
-function visible(): Row[] {
+/** The paths a user sees as rows: the root's children, and each expanded directory's under it. */
+function visiblePaths(): string[] {
   const root = projectRoot();
   const rootChildren = root ? shownChildren(root) : [];
   if (!rootChildren.length) return [];
-  const rows: Row[] = [];
-  const walk = (entries: FileEntry[], depth: number) => {
+  const paths: string[] = [];
+  const walk = (entries: FileEntry[]) => {
     for (const entry of entries) {
-      rows.push({ entry, depth });
-      if (isDir(entry) && expanded()[entry.path]) walk(shownChildren(entry.path), depth + 1);
+      paths.push(entry.path);
+      if (isDir(entry) && expandedIds().has(entry.path)) walk(shownChildren(entry.path));
     }
   };
-  walk(rootChildren, 0);
-  return rows;
-}
-
-/** The next visible row's path in `rows`, or `null` at the ends. */
-function neighbour(rows: Row[], path: string, step: number): string | null {
-  const index = rows.findIndex((row) => row.entry.path === path);
-  if (index === -1) return null;
-  const next = rows[index + step];
-  return next ? next.entry.path : null;
-}
-
-function toggle(path: string) {
-  const open = !expanded()[path];
-  expanded.update((e) => ({ ...e, [path]: open }));
-  if (open) void load(path);
+  walk(rootChildren);
+  return paths;
 }
 
 /** Where a new entry is created and where Rename starts: the row's own folder. */
@@ -253,10 +247,10 @@ export async function revealInTree(path: string): Promise<boolean> {
   // The root's own children may not be read yet when the panel never rendered.
   await load(root);
   for (const dir of dirs) {
-    expanded.update((e) => ({ ...e, [dir]: true }));
     // oxlint-disable-next-line no-await-in-loop -- each folder's children must load before the next folder is drawn
     await load(dir);
   }
+  expandPaths(dirs);
   selected.set(path);
   revealTarget.set(path);
   return true;
@@ -282,7 +276,7 @@ async function createDir(dir: string) {
     const made = childPath(dir, name);
     await call(invoke("fs_create_dir", { path: made }));
     reload(dir);
-    expanded.update((e) => ({ ...e, [made]: true }));
+    expandedIds.update((set) => new Set(set).add(made));
     void load(made);
   } catch (e) {
     notify({ kind: "error", text: message(e) });
@@ -463,45 +457,48 @@ function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
-function RowView(props: { row: () => Row; isSelected: () => boolean }) {
-  // The list recycles its cells, so the row is read where it is used, not
-  // destructured once: a project switch reuses these cells for other files.
-  const entry = () => props.row().entry;
-  const depth = () => props.row().depth;
-  const dir = () => isDir(entry());
-  const open = () => !!expanded()[entry().path];
-  const loading = () => dir() && open() && children()[entry().path] === null;
+/** The entry a row's id names, read live so a project switch re-draws it. */
+function entryOf(path: string): FileEntry | null {
+  const parent = path.split("/").slice(0, -1).join("/") || "/";
+  const own = path.split("/").pop() ?? path;
+  return (children()[parent] ?? []).find((e) => e.name === own) ?? null;
+}
+
+/** One row of the tree: the reference's own (chevron, icon, name), drawn from `TreeEntry`. */
+function RowView(props: { row: TreeEntry }) {
+  // The tree only makes rows in view, so the entry is read where it is used,
+  // not destructured once: a project switch reuses these rows for other files.
+  const entry = () => entryOf(props.row.id);
+  const dir = () => {
+    const e = entry();
+    return !!e && isDir(e);
+  };
+  const open = () => dir() && expandedIds().has(props.row.id);
+  const loading = () => dir() && open() && children()[props.row.id] === null;
   // IDEA's "excluded" look: ignored / excluded entries are dimmed.
-  const dim = () => entry().ignored || entry().excluded || entry().hidden;
+  const dim = () => {
+    const e = entry();
+    return !!e && (e.ignored || e.excluded || e.hidden);
+  };
   const nameClass = () => "text-[12px] truncate " + (dim() ? "text-fg-muted" : "text-fg");
   // A file-type icon keeps its own palette; the folder's is the theme's icon ink.
-  const iconSrc = () => (dir() ? folderIcon() : fileIconFor(entry().name));
+  const iconSrc = () => (dir() ? folderIcon() : fileIconFor(entry()?.name ?? ""));
   const iconTint = () => (dir() ? "fg-icon" : undefined);
   return (
     <View
-      class={
-        "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
-        (props.isSelected() ? "bg-bg-tree-selected" : "")
-      }
-      style={{ height: metrics.row, paddingLeft: 8 + depth() * 12 }}
-      onPress={(e) => {
+      class="flex-row items-center gap-1"
+      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      onContextMenu={(e) => {
         const current = entry();
-        selected.set(current.path);
-        if (e.clickCount === 2) {
-          if (dir()) toggle(current.path);
-          else void openFile(current.path);
-        } else if (!dir()) {
-          void openFile(current.path);
-        }
+        if (current) showRowMenu(current, e.pagePosition);
       }}
-      onContextMenu={(e) => showRowMenu(entry(), e.pagePosition)}
     >
       {dir() ? <Chevron open={open()} /> : <View class="w-[10px]" />}
       <Image
         src={iconSrc()}
         style={{ width: 16, height: 16, ...(iconTint() ? { tintColor: token(iconTint()!) } : {}) }}
       />
-      <Text class={nameClass()}>{entry().name}</Text>
+      <Text class={nameClass()}>{props.row.label}</Text>
       <If when={loading()}>
         <Text class="text-[11px] text-fg-muted">…</Text>
       </If>
@@ -571,44 +568,66 @@ function HeaderIconButton(props: { title: string; icon: ImageAsset; onPress: (at
   );
 }
 
+/** The children of a directory whose level the Tree shows: cached, filtered, sorted. */
+function childrenOf(entry: FileEntry, expandedSet: ReadonlySet<string>): FileEntry[] | null {
+  return isDir(entry) && expandedSet.has(entry.path) ? shownChildren(entry.path) : null;
+}
+
+/** The tree's items: the root's visible children, nested per expanded folder. */
+const items = computed((): TreeItem[] =>
+  buildTreeItems(
+    projectRoot() ? shownChildren(projectRoot()!) : [],
+    (entry) => childrenOf(entry, expandedIds()),
+    (entry) => entry.path,
+    (entry) => entry.name,
+    isDir,
+  ),
+);
+
 function ProjectTree() {
   const root = () => projectRoot();
-  const rows = () => visible();
   return (
-    <View
-      class="flex-1"
-      focusable
-      onKeyDown={(e) => {
-        const current = selected();
-        if (!current) return;
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          const next = neighbour(rows(), current, e.key === "ArrowDown" ? 1 : -1);
-          if (next) selected.set(next);
-        } else if (e.key === "ArrowRight") {
-          const row = rows().find((r) => r.entry.path === current);
-          if (row && isDir(row.entry) && !expanded()[row.entry.path]) toggle(row.entry.path);
-        } else if (e.key === "ArrowLeft") {
-          const row = rows().find((r) => r.entry.path === current);
-          if (row && isDir(row.entry) && expanded()[row.entry.path]) toggle(row.entry.path);
-        } else if (e.key === "Enter") {
-          const row = rows().find((r) => r.entry.path === current);
-          if (row && isDir(row.entry)) toggle(row.entry.path);
-        }
-      }}
-    >
+    <View class="flex-1">
       <If when={!!root()} else={<Text class="p-2 text-[12px] text-fg-secondary">No project open</Text>}>
-        <List
-          each={rows()}
-          keyExtractor={(row) => row.entry.path}
-          style={{ flex: 1 }}
-          ref={(r) => {
-            listRef = r;
-            listReady.set(!!r);
+        <Tree
+          class="flex-1"
+          items={items()}
+          expanded={[...expandedIds()]}
+          selected={selected()}
+          onSelectedChange={(e) => selected.set(e.selected)}
+          onExpandedChange={(e) =>
+            expandedIds.set(
+              new Set(
+                e.expanded.filter((id) => {
+                  const entry = entryOf(id);
+                  return !!entry && isDir(entry);
+                }),
+              ),
+            )
+          }
+          // The Tree expands a folder on a press; the listing its level needs
+          // is asked here, the one place expansions enter the model.
+          onExpand={(e) => void load(e.id)}
+          // A single press opens a file, as the reference's row click does; a
+          // folder expands and selects only, as its own press already did.
+          onItemPress={(e) => {
+            if (e.clicks >= 2) return;
+            const entry = entryOf(e.id);
+            if (entry && !isDir(entry)) void openFile(entry.path);
           }}
+          onAction={(e) => {
+            const entry = entryOf(e.id);
+            if (entry && !isDir(entry)) void openFile(entry.path);
+          }}
+          accessibilityLabel="Project"
+          itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
+          renderItem={(row) => <RowView row={row} />}
           empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
-        >
-          {(row) => <RowView row={row} isSelected={() => selected() === row().entry.path} />}
-        </List>
+          ref={(r) => {
+            treeRef = r;
+            treeReady.set(!!r);
+          }}
+        />
       </If>
       <If when={!!error()}>
         <Text class="px-2 pb-1 text-[11px] text-fg-muted">{error()}</Text>
@@ -632,18 +651,16 @@ effect(() => {
   if (!root || root === loadedRoot) return;
   loadedRoot = root;
   children.set({});
-  expanded.set({});
+  expandedIds.set(new Set());
   selected.set(null);
   error.set("");
   void load(root);
 });
 
-// A reveal scrolls its row in once the tree has laid the rows out.
+// A reveal scrolls its row in once the tree is mounted to reveal it.
 effect(() => {
   const target = revealTarget();
-  if (!target || !listReady() || !listRef) return;
-  const index = visible().findIndex((row) => row.entry.path === target);
-  if (index === -1) return;
-  listRef.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+  if (!target || !treeReady() || !treeRef) return;
+  treeRef.revealItem(target);
   revealTarget.set(null);
 });
