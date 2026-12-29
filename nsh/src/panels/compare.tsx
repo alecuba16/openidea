@@ -11,9 +11,15 @@
  * revision to compare comes from the Git window's log or this panel's own
  * selector, which stays for a comparison without one.
  *
+ * A second tab kind compares the clipboard against a file (or the editor's
+ * selection of it), as the reference's `diff.compareWithClipboard` opens: the
+ * same `diffRows` layout over `vcs_diff_hunks(oldText, newText)`, which needs
+ * no revision, so `clipboardDiff.ts` carries that tab's own naming and reads.
+ *
  * Ported: the header's closable comparison tabs with the reference's titles,
  * choosing a revision, the list of changed files with their change kind,
- * the counts, and opening a file. Not ported yet: the side-by-side text diff and
+ * the counts, opening a file, and the clipboard comparison. Not ported yet:
+ * the side-by-side text diff beyond the two rows this port already draws, and
  * the swapped/two-revision comparison, both of which need the diff surface this
  * port has not built.
  */
@@ -26,6 +32,7 @@ import { byId } from "../workbench/toolWindows";
 import { iconFor } from "../workbench/icons";
 import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
 import { comparisonTitle, nextActiveAfterClose } from "./compareTabs";
+import { CLIPBOARD_LABEL, clipboardFileText, clipboardRightLabel, gatherClipboardComparison } from "./clipboardDiff";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -62,6 +69,16 @@ type ComparisonTab = {
   files: readonly ChangedFile[];
   error: string;
   loading: boolean;
+  /** The clipboard comparison this tab is, or null for a revision one. */
+  clipboard: ClipboardTab | null;
+};
+
+/** The clipboard tab's own state: the two sides' texts, already gathered. */
+type ClipboardTab = {
+  path: string;
+  selection: string | null;
+  clipboard: string;
+  fileText: string;
 };
 
 /** The open comparisons and which one is active, as the reference's `useCompareTool` keeps them. */
@@ -102,10 +119,38 @@ function showCompareWindow() {
  */
 export function showWorktreeComparison(rev: string, label: string) {
   const id = nextTabId++;
-  tabs.update((list) => [...list, { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true }]);
+  tabs.update((list) => [
+    ...list,
+    { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true, clipboard: null },
+  ]);
   activateComparison(id);
   showCompareWindow();
   void loadComparison(id);
+}
+
+/**
+ * Opens the clipboard comparison as a tab, as the reference's
+ * `diff.compareWithClipboard` does: the file (or its editor selection) against
+ * the clipboard's text, drawn with the same `diffRows` the revision tab's pane
+ * uses. Returns the notice the action reports when it cannot run.
+ */
+export async function showClipboardComparison(arg?: unknown): Promise<"noFile" | "noClipboard" | null> {
+  const gathered = await gatherClipboardComparison(arg);
+  if (gathered.kind !== "ok") return gathered.kind;
+  const { path, selection, clipboard, title } = gathered;
+  let fileText = "";
+  let error = "";
+  try {
+    fileText = await clipboardFileText(path);
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  const id = nextTabId++;
+  const clip: ClipboardTab = { path, selection, clipboard, fileText };
+  tabs.update((list) => [...list, { id, title, rev: "", files: [], error, loading: false, clipboard: clip }]);
+  activateComparison(id);
+  showCompareWindow();
+  return null;
 }
 
 /** Activates a tab, as the reference's `activate`: the selection belongs to the shown list. */
@@ -117,7 +162,9 @@ export function activateComparison(id: number) {
   diffRowsState.set([]);
   diffFailure.set("");
   const tab = tabs().find((t) => t.id === id);
-  if (tab && !tab.loading && !tab.files.length && !tab.error) void loadComparison(id);
+  // A clipboard tab carries its texts already; only a revision tab loads a list.
+  if (tab?.clipboard && !tab.error) void loadClipboardDiff(tab.clipboard);
+  else if (tab && !tab.clipboard && !tab.loading && !tab.files.length && !tab.error) void loadComparison(id);
 }
 
 /** Closes a comparison tab, as the reference's `closeTab` picks the next active one. */
@@ -381,6 +428,71 @@ function EmptyCompare() {
   );
 }
 
+/** The clipboard comparison's diff rows: `vcs_diff_hunks` between the two
+ * texts the tab carries, laid out with the same `diffRows` the revision pane uses. */
+async function loadClipboardDiff(tab: ClipboardTab) {
+  diffLoading.set(true);
+  diffFailure.set("");
+  diffRowsState.set([]);
+  try {
+    const newText = tab.selection ?? tab.fileText;
+    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: tab.clipboard, newText }));
+    diffRowsState.set(diffRows(hunks, newText.split("\n"), tab.clipboard.split("\n")));
+  } catch (e) {
+    diffFailure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    diffLoading.set(false);
+  }
+}
+
+/** The clipboard comparison's pane: the reference's `Clipboard ↔ file` view, this
+ * port's rows over the same `diffRows` the revision pane draws. */
+function ClipboardPane() {
+  const tab = () => activeTab()?.clipboard;
+  const counts = computed(() => diffCounts(diffRowsState()));
+  const rightLabel = () => (tab() ? clipboardRightLabel(tab()!.path, tab()!.selection) : "");
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Text class="text-[11px] text-fg-secondary truncate" style={{ maxWidth: 180 }}>
+          {CLIPBOARD_LABEL}
+        </Text>
+        <Text class="flex-1 text-[12px] text-fg truncate text-right">{rightLabel()}</Text>
+        <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
+        <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
+      </View>
+      <If when={!!activeTab()?.error}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-destructive">{activeTab()?.error ?? ""}</Text>
+        </View>
+      </If>
+      <If when={diffLoading()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-fg-secondary">Diffing…</Text>
+        </View>
+      </If>
+      <If when={!!diffFailure()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-destructive">{diffFailure()}</Text>
+        </View>
+      </If>
+      <List
+        class="flex-1"
+        each={diffRowsState()}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        empty={
+          <View class="px-2 py-1">
+            <Text class="text-[11px] text-fg-secondary">No text to compare</Text>
+          </View>
+        }
+        accessibilityLabel="Clipboard comparison"
+      >
+        {(row) => <DiffRowView row={row()} />}
+      </List>
+    </View>
+  );
+}
+
 function ComparePanel() {
   effect(() => {
     void loadRecent();
@@ -404,39 +516,46 @@ function ComparePanel() {
         </Button>
       </View>
       <If when={!!activeTab()}>
-        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-          <Each of={recent().slice(0, 4)} key={(commit) => commit.id}>
-            {(commit) => (
-              <Button
-                accessibilityLabel={`Compare with ${commit().shortId}`}
-                onPress={() => {
-                  revision.set(commit().id);
-                  void compare();
-                }}
-                class="px-2 rounded-md hover:bg-bg-hover"
+        <If when={!activeTab()?.clipboard}>
+          <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+            <Each of={recent().slice(0, 4)} key={(commit) => commit.id}>
+              {(commit) => (
+                <Button
+                  accessibilityLabel={`Compare with ${commit().shortId}`}
+                  onPress={() => {
+                    revision.set(commit().id);
+                    void compare();
+                  }}
+                  class="px-2 rounded-md hover:bg-bg-hover"
+                >
+                  <Text class="text-[11px] text-fg-secondary">{commit().shortId}</Text>
+                </Button>
+              )}
+            </Each>
+            <View class="flex-1" />
+            <Text class="text-[11px] text-fg-secondary">{`${activeTab()?.files.length ?? 0} files`}</Text>
+          </View>
+        </If>
+        <If when={!!activeTab()?.clipboard}>
+          <ClipboardPane />
+        </If>
+        <If when={!activeTab()?.clipboard}>
+          <If
+            when={!!openPath()}
+            else={
+              <List
+                class="flex-1"
+                each={activeSorted()}
+                keyExtractor={(file) => `${file.kind}:${file.path}`}
+                empty={<EmptyCompare />}
+                accessibilityLabel="Compared files"
               >
-                <Text class="text-[11px] text-fg-secondary">{commit().shortId}</Text>
-              </Button>
-            )}
-          </Each>
-          <View class="flex-1" />
-          <Text class="text-[11px] text-fg-secondary">{`${activeTab()?.files.length ?? 0} files`}</Text>
-        </View>
-        <If
-          when={!!openPath()}
-          else={
-            <List
-              class="flex-1"
-              each={activeSorted()}
-              keyExtractor={(file) => `${file.kind}:${file.path}`}
-              empty={<EmptyCompare />}
-              accessibilityLabel="Compared files"
-            >
-              {(file) => <RowView file={file()} />}
-            </List>
-          }
-        >
-          <DiffPane />
+                {(file) => <RowView file={file()} />}
+              </List>
+            }
+          >
+            <DiffPane />
+          </If>
         </If>
       </If>
       <If when={!activeTab()}>
@@ -456,8 +575,12 @@ export const panel: Panel = {
       <CompareHeaderTabs />
       <Button
         accessibilityLabel="Refresh comparison"
-        disabled={!activeTab() || activeTab()!.loading}
-        onPress={() => activeTab() && void loadComparison(activeTab()!.id)}
+        disabled={!activeTab() || !!activeTab()!.loading}
+        onPress={() => {
+          const tab = activeTab();
+          if (tab?.clipboard) void loadClipboardDiff(tab.clipboard);
+          else if (tab) void loadComparison(tab.id);
+        }}
         class="h-6 rounded-md px-2 hover:bg-bg-hover"
       >
         <Text class="text-[11px] text-fg-secondary">Refresh</Text>
