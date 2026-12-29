@@ -16,7 +16,7 @@ import { RunConfigDialog } from "./src/ui/runConfigDialog";
 import { MainToolbarDialog } from "./src/ui/mainToolbarDialog";
 import { PairMobileDialog } from "./src/ui/pairMobileDialog";
 import { WorkspaceDialog } from "./src/ui/workspaceDialog";
-import { FolderPickerDialog } from "./src/ui/folderPicker";
+import { FolderPickerDialog, FilePickerDialog, pickFile, pickFiles } from "./src/ui/folderPicker";
 import { CloneDialogs } from "./src/ui/cloneDialog";
 import { SvnDialogs } from "./src/ui/svnDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
@@ -25,6 +25,8 @@ import { registerNavigateActions } from "./src/actions/navigate";
 import { registerProjectActions } from "./src/actions/project";
 import { registerWorkspaceActions } from "./src/actions/workspace";
 import { registerOpenProjectActions } from "./src/actions/openProject";
+import { registerOpenFileActions } from "./src/actions/openFile";
+import { registerApplyPatchActions } from "./src/actions/applyPatch";
 import { registerCloneActions } from "./src/actions/clone";
 import { registerAttachProjectActions } from "./src/actions/attachProject";
 import { pickFolder } from "./src/ui/folderPicker";
@@ -124,6 +126,8 @@ async function boot() {
     registerProjectActions();
     registerWorkspaceActions();
     registerOpenProjectActions();
+    registerOpenFileActions(pickFiles);
+    registerApplyPatchActions(pickFile);
     registerAttachProjectActions(pickFolder);
     registerCloneActions();
     registerShellMenuActions();
@@ -212,6 +216,7 @@ function App() {
       <PairMobileDialog />
       <WorkspaceDialog />
       <FolderPickerDialog />
+      <FilePickerDialog />
       <CloneDialogs />
       <SvnDialogs />
       <ContextMenuHost />
