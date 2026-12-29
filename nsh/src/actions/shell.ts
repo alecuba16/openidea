@@ -39,12 +39,14 @@
  * - github.createGist / createPullRequest / shareProject: heavy dialogs
  *   this port keeps out of scope. `github.openInBrowser` is registered above
  *   (the selected PR's or the repository's page, via `openUrl`).
- * - vcs.resolveConflicts / applyPatch / clone / cloneProject: their dialogs
+ * - vcs.resolveConflicts / clone / cloneProject: their dialogs
  *   are more than a list pick (a three-way merge view, a remote editor, a
  *   clone wizard). `vcs.operations` is registered above, a picker over the
  *   registered Git entries, and the commit- and patch-picking ids too:
  *   `vcs.log.cherryPick` / `vcs.log.revert` (the Git Log's ids, not menu
- *   ids), `vcs.createPatch`, `vcs.applyPatchFromClipboard`.
+ *   ids), `vcs.createPatch`, `vcs.applyPatchFromClipboard`, and
+ *   `vcs.applyPatch` in `applyPatch.ts` (the file picker that wave 28
+ *   adds).
  * - vcs.localHistory: the history commands exist but there is no history view.
  * - vcs.manageRemotes: the remotes table is a dialog in the reference.
  */
