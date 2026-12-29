@@ -10,8 +10,11 @@
  *   platform exposes no file or folder picker, so "Open…" has no honest form
  *   here (`file.new` is registered above, acting at the tree's selection, and
  *   `file.openRecentProject` too, because the menu passes the path as `arg`).
- * - file.renameProject: `project_rename` renames the open project, but this
- *   shell has no project-name UI to offer before that.
+ * - file.renameProject: `project_rename` works over the wire (it writes
+ *   `general.projectName` and answers `ProjectInfo`), but this shell's header
+ *   name (`session.ts`'s `projectName`) derives from the root path, so a
+ *   rename would leave the header naming the project by its folder with no
+ *   refresh path; `session.ts` is outside this lane's files.
  * - file.projectStructure / exportSettings / importSettings /
  *   importJetBrains* / syncSettings: the settings dialog edits scalar
  *   leaves; these need structured editors (a root table, an import wizard)
