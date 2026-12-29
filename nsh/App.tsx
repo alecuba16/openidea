@@ -21,6 +21,7 @@ import { registerDocumentActions, registerEditorActions } from "./src/platform/a
 import { registerNavigateActions } from "./src/actions/navigate";
 import { registerProjectActions } from "./src/actions/project";
 import { registerWorkspaceActions } from "./src/actions/workspace";
+import { registerProfilerActions } from "./src/actions/profiler";
 import { registerShellMenuActions } from "./src/actions/shell";
 import { registerTaskActions } from "./src/actions/tasks";
 import { registerEditorActions2 } from "./src/actions/editor";
@@ -110,6 +111,7 @@ async function boot() {
     registerWorkspaceActions();
     registerShellMenuActions();
     registerTaskActions();
+    registerProfilerActions();
     registerEditorActions2();
     registerEditorTabActions();
     registerDebugActions();
