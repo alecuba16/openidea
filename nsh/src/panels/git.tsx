@@ -32,6 +32,15 @@
  * (fetch + fast-forward), favorites (no `vcs_favorite_branches` command),
  * Rename Branch (`vcs_rename_branch` exists, no dialog surface wired for it
  * here) and its filter-to-log behaviour are left out.
+ *
+ * The window's header carries the reference's content tabs (`GitTabs` over
+ * `gitTabs.ts`, here in `gitTabs.ts`): Local Changes, Log, Worktrees, in
+ * IntelliJ's order. What the model leaves out and why is written there; the
+ * Worktrees body is the reference's `WorktreesPanel` reduced to this wire's
+ * `vcs_worktrees` / `vcs_add_worktree` / `vcs_remove_worktree` /
+ * `vcs_move_worktree` / `vcs_set_worktree_locked` / `vcs_prune_worktrees`.
+ * Open in New Window (one window is all this shell has) and the worktree
+ * review column (no GitHub review surface) are left out.
  */
 import { computed, effect, signal, Clipboard, Image, List, Text, token, View } from "nsh";
 import { Button, Input, Tooltip, Tree, AlertDialog, type TreeEntry, type TreeItem } from "nsh/base";
@@ -45,6 +54,9 @@ import { pickOne } from "../ui/pickOne";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "../workbench/icons";
 import { deletePath } from "./project";
+import { projectRoot } from "./projectRoot";
+import { TabStrip } from "./panelTabs";
+import { gitTabs, shownTab, worktreeName, type GitTab } from "./gitTabs";
 import {
   branchPickItems,
   commitDetails,
@@ -113,6 +125,36 @@ const detailsLoading = signal(false);
 /** The branch tree's data, loaded once the panel opens and on every refresh. */
 const branches = signal<readonly Branch[]>([]);
 const tags = signal<readonly string[]>([]);
+
+/** A worktree of the repository, `vcs_worktrees`' `Worktree`. */
+type Worktree = {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  main: boolean;
+  locked: boolean;
+  prunable: boolean;
+  submodule?: boolean;
+};
+
+/** The Worktrees tab's list, loaded when the panel opens and on every refresh. */
+const worktrees = signal<readonly Worktree[]>([]);
+
+/** The Worktrees tab's selected row, owned here as the keyboard moves. */
+const worktreeSelected = signal<string | null>(null);
+
+/** The content tab the window shows, as the reference's `useGitLog` store keeps it. */
+const gitTab = signal<GitTab>("log");
+
+/** Switches the window's content tab, as the reference's `selectGitTab` does. */
+export function setGitTab(tab: GitTab) {
+  gitTab.set(tab);
+}
+
+/** The content tab shown, for the header and the tests to read. */
+export function currentGitTab(): GitTab {
+  return shownTab(gitTab(), gitTabs()) as GitTab;
+}
 
 /**
  * The log filters, as the reference's FilterBar keeps them. Only the ones the
@@ -194,6 +236,11 @@ async function refresh() {
     tags.set(await call(invoke<string[]>("vcs_tags", { repo: null })));
   } catch {
     // Tags are optional decoration of the branch tree.
+  }
+  try {
+    worktrees.set(await call(invoke<Worktree[]>("vcs_worktrees", { repo: null })));
+  } catch {
+    // A project without git has no worktrees; the tab's own refresh reports errors.
   }
 }
 
@@ -612,6 +659,15 @@ const changeItems = computed((): TreeItem[] => {
   return [...toItems(changeRoots()), ...(commits().length ? log : [])];
 });
 
+/** The Log tab's items: the Commits group alone, the log pane the reference's Log tab is. */
+const logItems = computed((): TreeItem[] => [
+  {
+    id: "group:commits",
+    label: "Commits",
+    children: commits().map((c) => ({ id: `commit:${c.id}`, label: c.summary })),
+  },
+]);
+
 /** Every expandable key of the change tree plus the Commits group. */
 function changeFolderKeys(): string[] {
   const keys: string[] = [];
@@ -785,6 +841,267 @@ function showBranchMenu(node: BranchTreeNode, at: { x: number; y: number }) {
     else if (picked === "delete") void deleteBranchRow(node);
     else if (picked === "copy-name" && node.ref) void Clipboard.writeText(node.ref);
   });
+}
+
+// --- the Worktrees tab ----------------------------------------------------------------
+
+/** The worktrees by their path, the row renderer's lookup. */
+const worktreeByPath = computed(() => new Map(worktrees().map((w) => [w.path, w])));
+
+/** The Worktrees tree's items: one row per worktree, the reference's flat single-repository list. */
+const worktreeItems = computed((): TreeItem[] => worktrees().map((w) => ({ id: w.path, label: worktreeName(w.path) })));
+
+/** The project's root as a comparison key, path separators and case aside. */
+function worktreePathKey(p: string): string {
+  const s = p.replace(/\\/g, "/").replace(/(.)\/+$/, "$1");
+  return s.toLowerCase();
+}
+
+/** Whether a worktree is the repository the window works in, as the reference's `isCurrentWorktree` reads it. */
+function isCurrentWorktree(path: string): boolean {
+  const root = projectRoot();
+  return !!root && worktreePathKey(path) === worktreePathKey(root);
+}
+
+/** Whether deleting the worktree would also delete the window's project folder, as the reference guards it. */
+function worktreeContainsProject(path: string): boolean {
+  const root = projectRoot();
+  if (!root) return false;
+  const key = worktreePathKey(path);
+  const rootKey = worktreePathKey(root);
+  return key === rootKey || rootKey.startsWith(key.endsWith("/") ? key : `${key}/`);
+}
+
+/** Removes a worktree, the reference's confirmation and forced retry behind it. */
+async function removeWorktree(w: Worktree) {
+  const confirmed = await AlertDialog.show({
+    title: "Remove Worktree",
+    description: `Remove the worktree at ${w.path}? Its folder is deleted.`,
+    actions: [
+      { id: "remove", label: "Remove", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "remove") return;
+  try {
+    await call(invoke("vcs_remove_worktree", { repo: null, path: w.path, force: false }));
+    notify({ kind: "info", text: `Removed ${worktreeName(w.path)}` });
+    await refresh();
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    // A dirty worktree goes only on the forced removal, as the reference's second confirmation does.
+    const forced = await AlertDialog.show({
+      title: "Remove Worktree",
+      description: `${reason}\n\nRemove it anyway, discarding its changes?`,
+      actions: [
+        { id: "force", label: "Force Remove", role: "destructive" },
+        { id: "cancel", label: "Cancel", role: "cancel" },
+      ],
+    });
+    if (forced.action !== "force") return;
+    try {
+      await call(invoke("vcs_remove_worktree", { repo: null, path: w.path, force: true }));
+      notify({ kind: "info", text: `Removed ${worktreeName(w.path)}` });
+      await refresh();
+    } catch (e2) {
+      error.set(e2 instanceof Error ? e2.message : String(e2));
+    }
+  }
+}
+
+/** Moves a linked worktree, the destination asked for as the reference's dialog does. */
+async function moveWorktree(w: Worktree) {
+  const to = await askText("Move Worktree", `Move ${w.path} to`, "absolute path");
+  if (!to) return;
+  const confirmed = await AlertDialog.show({
+    title: "Move Worktree",
+    description: `Move the worktree at ${w.path} to ${to}?`,
+    actions: [
+      { id: "move", label: "Move", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "move") return;
+  try {
+    await call(invoke("vcs_move_worktree", { repo: null, path: w.path, to }));
+    notify({ kind: "info", text: `Moved to ${to}` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Locks or unlocks a worktree, as the reference's same-named menu entry flips it. */
+async function toggleWorktreeLock(w: Worktree) {
+  try {
+    await call(invoke("vcs_set_worktree_locked", { repo: null, path: w.path, locked: !w.locked }));
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Prunes Git's records of missing worktrees, behind the reference's confirmation. */
+async function pruneWorktrees() {
+  const missing = worktrees().filter((w) => w.prunable);
+  if (!missing.length) return;
+  const confirmed = await AlertDialog.show({
+    title: "Prune Worktrees",
+    description: `Remove Git records for these missing worktrees?\n${missing.map((w) => w.path).join("\n")}`,
+    actions: [
+      { id: "prune", label: "Prune", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "prune") return;
+  try {
+    await call(invoke("vcs_prune_worktrees", { repo: null }));
+    notify({ kind: "info", text: "Worktrees pruned" });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** New Worktree, the path and branch asked for as the reference's dialog does. */
+async function newWorktree() {
+  const path = await askText("New Worktree", "New worktree's absolute path", "absolute path");
+  if (!path) return;
+  const branch = await askText("New Worktree", "New branch name, empty for detached", "branch name");
+  if (branch === null) return;
+  try {
+    await call(
+      invoke("vcs_add_worktree", {
+        repo: null,
+        path,
+        commitish: "HEAD",
+        newBranch: branch || null,
+        copyConfig: null,
+        setup: null,
+      }),
+    );
+    notify({ kind: "info", text: `Worktree added at ${path}` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+type WorktreePick = "remove" | "move" | "lock" | "prune" | "copy-name" | "copy-branch" | "copy-path";
+
+/** A worktree row's menu, the reference's reduced to the commands this wire runs. */
+function showWorktreeMenu(w: Worktree, at: { x: number; y: number }) {
+  const mutable = !w.main && !w.prunable && !worktreeContainsProject(w.path);
+  const items: Array<ContextMenuItem<WorktreePick>> = [
+    { value: "remove", label: "Remove Worktree…", disabled: !mutable },
+    { value: "move", label: "Move Worktree…", disabled: !mutable || w.main },
+    { kind: "separator" },
+    { value: "lock", label: w.locked ? "Unlock Worktree" : "Lock Worktree", disabled: !mutable },
+    { value: "prune", label: "Prune Worktrees…", disabled: !worktrees().some((x) => x.prunable) },
+    { kind: "separator" },
+    { value: "copy-name", label: "Copy Name" },
+    { value: "copy-branch", label: "Copy Branch Name", disabled: !w.branch },
+    { value: "copy-path", label: "Copy Path" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "remove") void removeWorktree(w);
+    else if (picked === "move") void moveWorktree(w);
+    else if (picked === "lock") void toggleWorktreeLock(w);
+    else if (picked === "prune") void pruneWorktrees();
+    else if (picked === "copy-name") void Clipboard.writeText(worktreeName(w.path));
+    else if (picked === "copy-branch" && w.branch) void Clipboard.writeText(w.branch);
+    else if (picked === "copy-path") void Clipboard.writeText(w.path);
+  });
+}
+
+function WorktreeRowView(props: { row: TreeEntry }) {
+  const w = () => worktreeByPath().get(props.row.id);
+  const isCurrent = () => {
+    const tree = w();
+    return !!tree && isCurrentWorktree(tree.path);
+  };
+  return (
+    <View
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const tree = w();
+        if (tree) showWorktreeMenu(tree, e.pagePosition);
+      }}
+    >
+      <If when={!!w()}>
+        {() => {
+          const tree = w()!;
+          const label = tree.branch ?? (tree.head ? tree.head.slice(0, 8) : tree.main ? "(bare)" : "");
+          return (
+            <>
+              <Text class="flex-1 text-[12px] text-fg truncate" style={{ maxWidth: "45%" }}>
+                {isCurrent() ? "› " : ""}
+                {tree.main ? `${worktreeName(tree.path)} (main)` : worktreeName(tree.path)}
+              </Text>
+              <Text class="text-[11px] text-fg-secondary truncate">{label}</Text>
+            </>
+          );
+        }}
+      </If>
+    </View>
+  );
+}
+
+/** The Worktrees tab's toolbar, the reference's vertical one as a row of the header buttons. */
+function WorktreesToolbar() {
+  const selected = () => worktreeByPath().get(worktreeSelected() ?? "");
+  const mutable = () => {
+    const w = selected();
+    return !!w && !w.main && !w.prunable && !worktreeContainsProject(w.path);
+  };
+  return (
+    <View class="flex-row items-center gap-1">
+      <HeaderButton label="Refresh" title="Refresh" onPress={() => void refresh()} />
+      <HeaderButton label="New" title="New Worktree…" onPress={() => void newWorktree()} />
+      <If when={mutable()}>
+        <HeaderButton
+          label="Remove"
+          title="Remove Worktree…"
+          onPress={() => selected() && void removeWorktree(selected()!)}
+        />
+        <HeaderButton
+          label="Move"
+          title="Move Worktree…"
+          onPress={() => selected() && void moveWorktree(selected()!)}
+        />
+        <HeaderButton
+          label={selected()?.locked ? "Unlock" : "Lock"}
+          title={selected()?.locked ? "Unlock Worktree" : "Lock Worktree"}
+          onPress={() => selected() && void toggleWorktreeLock(selected()!)}
+        />
+      </If>
+      <HeaderButton label="Prune" title="Prune Worktrees…" onPress={() => void pruneWorktrees()} />
+    </View>
+  );
+}
+
+function WorktreesBody() {
+  return (
+    <View class="flex-1 gap-2">
+      <WorktreesToolbar />
+      <Tree
+        class="flex-1"
+        items={worktreeItems()}
+        selected={worktreeSelected()}
+        onSelectedChange={(e) => worktreeSelected.set(e.selected)}
+        onItemPress={(e) => worktreeSelected.set(e.id)}
+        accessibilityLabel="Worktrees"
+        itemClass="rounded-sm hover:bg-bg-hover"
+        renderItem={(row) => <WorktreeRowView row={row} />}
+        empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No worktrees</Text>}
+      />
+      <If when={!!error()}>
+        <Text class="text-[11px] text-danger">{error()}</Text>
+      </If>
+    </View>
+  );
 }
 
 function BranchRowView(props: { row: TreeEntry }) {
@@ -982,9 +1299,18 @@ function BranchBar() {
   );
 }
 
-function GitHeader() {
+/** The header's content tabs, as the reference's `GitTabs`: the strip and the toolbar buttons beside it. */
+function GitTabsHeader() {
+  const tabs = gitTabs();
   return (
     <>
+      <TabStrip
+        testID="git-tabs"
+        accessibilityLabel="Git tabs"
+        items={tabs}
+        activeId={shownTab(gitTab(), tabs)}
+        onSelect={(id) => gitTab.set(id as GitTab)}
+      />
       <HeaderButton label="Refresh" title="Refresh status and log" onPress={() => void refresh()} />
       <HeaderButton label="Fetch" title="Fetch" onPress={() => void runAction("vcs.fetch")} />
       <HeaderButton label="Pull" title="Pull" onPress={() => void runAction("vcs.pull")} />
@@ -1053,15 +1379,69 @@ function LogFilters() {
 function GitPanel() {
   void refresh();
   effect(() => onEvent("vcsChanged", () => void refresh()));
+  return (
+    <View class="flex-1 gap-2 bg-card p-2">
+      {/* The tab switch is a signal read in JSX, so each change re-renders the body; a component body runs once. */}
+      {currentGitTab() === "changes" ? (
+        <LocalChangesBody />
+      ) : currentGitTab() === "worktrees" ? (
+        <WorktreesBody />
+      ) : (
+        <LogBody />
+      )}
+    </View>
+  );
+}
+
+/** The Log tab's body: the commits tree with the filters, the log pane the reference's Log tab is. */
+function LogBody() {
+  const renderItem = (row: TreeEntry) => {
+    if (commitById().has(row.id)) return <LogRowView row={row} />;
+    return <ChangeRowView row={row} />;
+  };
+  return (
+    <>
+      {detailsFor() ? (
+        <CommitDetailsView />
+      ) : (
+        <Tree
+          class="flex-1"
+          items={logItems()}
+          expanded={changeExpanded()}
+          selected={changeSelected()}
+          onSelectedChange={(e) => changeSelected.set(e.selected)}
+          onExpandedChange={(e) =>
+            changeCollapsed.set(new Set(changeFolderKeys().filter((k) => !e.expanded.includes(k))))
+          }
+          onItemPress={(e) => {
+            if (e.clicks > 1) return;
+            if (commitById().has(e.id)) void openDetails(e.id.slice("commit:".length));
+          }}
+          accessibilityLabel="Log"
+          itemClass="rounded-sm hover:bg-bg-hover"
+          renderItem={renderItem}
+          empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No commits</Text>}
+        />
+      )}
+      {/* The Log tab owns the filters; the commit box stays with the local changes, as the reference's modal layout keeps it. */}
+      <LogFilters />
+    </>
+  );
+}
+
+/**
+ * The Local Changes tab: the layout the window had before the tabs, the staged
+ * and unstaged change tree with the log under it beside the branches, and the
+ * commit box kept here, as the reference's modal commit interface does.
+ */
+function LocalChangesBody() {
   const renderItem = (row: TreeEntry) => {
     if (branchById().has(row.id)) return <BranchRowView row={row} />;
     if (commitById().has(row.id)) return <LogRowView row={row} />;
     return <ChangeRowView row={row} />;
   };
   return (
-    <View class="flex-1 gap-2 bg-card p-2">
-      <BranchBar />
-      <LogFilters />
+    <>
       {detailsFor() ? (
         <CommitDetailsView />
       ) : (
@@ -1119,13 +1499,15 @@ function GitPanel() {
           </View>
         </View>
       )}
+      <BranchBar />
+      <LogFilters />
       <CommitBox />
-    </View>
+    </>
   );
 }
 
 export const panel: Panel = {
   id: "git",
   render: () => <GitPanel />,
-  header: () => <GitHeader />,
+  header: () => <GitTabsHeader />,
 };
