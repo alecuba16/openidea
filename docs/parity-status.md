@@ -1340,17 +1340,27 @@ Live headless against a private `openidea-server` on the rust-app fixture, Searc
 `Pin / Unpin Tab` (`Action editor.pinTab`) and `Enter Zen Mode` (`Action view.toggleZenMode`).
 
 The 96 still-dead served ids were re-classified against the current port and wire, in three lanes
-(`~/.jcode/scratch/parity-wave23/classification.tsv`, one row per id): **15 portable-now**, **49
-needs-new-surface**, **32 refused-for-good**. The portable ones are `code.quickTypeDefinition`,
+(`~/.jcode/scratch/parity-wave23/classification.tsv`, one row per id): **20 portable-now**, **50
+needs-new-surface**, **26 refused-for-good**. The portable ones are `code.quickTypeDefinition`,
 `code.rearrange`, `code.smartTypeCompletion`, `debug.toggleFieldWatchpoint`, `deployment.configure`,
-`editor.resetFontSizeAll`, `file.new`, `file.newProjectsSettings`, `github.openInBrowser`,
-`svn.lock`, `svn.relocate`, `svn.unlock`, `svn.updateOptions`, `vcs.operations` and
-`view.togglePresentationAssistant`. The 49 need a surface this shell lacks (10 split editor groups,
-4 a template store, 3 a folder picker, 2 the clone wizard, and one each a workspace dialog, a
-virtual read-only tab, a Vim engine, a three-way merge and a share dialog). The 32 refused for good
-are the seven `window.*` ids (one window here, and `window_new`, `window_cycle` and
-`window_group_*` are desktop-placed), the editor split cluster and column selection, the template
-ids, `app.installCli`/`app.uninstallCli` and `file.renameProject` (their wire commands are
-desktop-placed), and the svn ids that need dialogs the shell does not have.
+`editor.resetFontSizeAll`, `file.new`, `file.newProjectsSettings`, `file.renameProject`,
+`github.openInBrowser`, `run.updateApplication`, `svn.lock`, `svn.relocate`, `svn.switchUrl`,
+`svn.unlock`, `svn.updateOptions`, `vcs.operations`, `view.showBytecode`,
+`view.togglePresentationAssistant` and `welcome.recentProjects`. The 50 need a surface this shell
+lacks (10 split editor groups, 6 a folder picker, 4 a template store, 2 a hierarchy member table, 2
+a file picker, and one each a workspace dialog, a Vim engine, a three-way merge, a share dialog, a
+revision checkbox list, a repository browser and rendered doc comments). The 26 refused for good are
+the seven `window.*` ids (one window here), the five `macro.*` ids (no macro recorder), the four
+remote-development ids, the `file.*` import/export/sync ids whose commands the web server does not
+dispatch, `app.installCli`, `app.uninstallCli` and `ssh.startSession`.
+
+The placement column in `commands.snap` was measured and is not the whole story: `Placement::Desktop`
+means the desktop backend serves a command for a remote window, and 34 of the 239 "desktop" rows
+are commands the web server dispatches itself (`crates/ide-host/src/web_server/commands.rs`),
+`recent_projects`, `menu_model`, `languages`, `project_rename` among them. A live probe through the
+port's own IPC settled it: `window_new`, `remote_connect`, `settings_export`, `app_cli_install`,
+`ssh_open_terminal` and `mobile_devices` all answer "command ... is not available", while
+`project_rename` reached its argument check, which is why `file.renameProject` is portable and the
+other desktop-placed refusals stand.
 
 Gates: `nsh check` clean, `nsh test` 656/656, oxlint 0 warnings 0 errors, oxfmt clean, no em dashes.
