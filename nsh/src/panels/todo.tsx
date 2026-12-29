@@ -13,16 +13,25 @@
  * reference's default patterns and settings.
  */
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { Button, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openDocument, openFile } from "../editor/EditorArea";
+import { openDocuments } from "../editor/tabs";
 import { metrics } from "../ui/metrics";
+import { TabStrip, type HeaderTab } from "./panelTabs";
 import type { Panel } from "./types";
 
 type LineMatch = { line: number; text: string; ranges: [number, number][]; textOffset: number };
 type FileMatches = { path: string; relPath: string; matches: LineMatch[] };
 type SearchSummary = { files: number; matches: number; limitHit: boolean; cancelled: boolean; elapsedMs: number };
 type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary: SearchSummary };
+
+/** The wire's search scope, the shapes `search_start` takes. */
+type SearchScope =
+  | { kind: "project" }
+  | { kind: "files"; paths: string[] }
+  | { kind: "fileSet"; set: "production" | "test" }
+  | { kind: "pattern"; pattern: string };
 
 interface TodoItem {
   path: string;
@@ -100,16 +109,81 @@ const files = signal<readonly FileTodos[]>([]);
 const scanning = signal(false);
 const failure = signal("");
 const scannedOnce = signal(false);
-/** Which tab is shown; Project is the default, as in the reference. */
-const scope = signal<"project" | "file">("project");
+/** Which scope tab is shown; Project is the default, as in the reference. */
+const scope = signal<TodoTab>("project");
+/** The Scope Based tab's chosen scope, as the reference's `useTodoView` keeps it. */
+const scopeChoice = signal<TodoScopeChoice>("projectFiles");
+/** The Changes tab's file paths, from `vcs_status`; empty until it answers. */
+const changedPaths = signal<readonly string[]>([]);
+
+/** The tabs the reference's TODO header draws, in its order. */
+const TODO_TABS: readonly HeaderTab[] = [
+  { id: "project", label: "Project" },
+  { id: "scope", label: "Scope Based" },
+  { id: "changes", label: "Changes" },
+];
+
+/** The reference's builtin TODO scopes, the ones the wire's search can answer. */
+const TODO_SCOPES: ReadonlyArray<{ value: TodoScopeChoice; title: string }> = [
+  { value: "projectFiles", title: "Project Files" },
+  { value: "productionFiles", title: "Project Production Files" },
+  { value: "testFiles", title: "Project Test Files" },
+  { value: "openFiles", title: "Open Files" },
+];
+
+/** The backend scope each builtin TODO scope scans, as the reference's `todoSearchScope` builds it. */
+function scopeQuery(choice: TodoScopeChoice): SearchScope | null {
+  switch (choice) {
+    case "projectFiles":
+      return { kind: "project" };
+    case "productionFiles":
+      return { kind: "fileSet", set: "production" };
+    case "testFiles":
+      return { kind: "fileSet", set: "test" };
+    case "openFiles": {
+      // The open documents of this shell's editor, as the reference's `openEditorPaths`.
+      const paths = openDocuments()
+        .filter((d: { page?: unknown; viewer?: unknown }) => !d.page && !d.viewer)
+        .map((d: { path: string }) => d.path);
+      return paths.length ? { kind: "files", paths } : null;
+    }
+  }
+}
+
+/** Sets the scope tab, as the reference's `setTab` does. */
+export function setTodoTab(next: TodoTab) {
+  if (scope() === next) return;
+  scope.set(next);
+  if (next !== "file") void scan();
+}
+
+/** For the driven tests: seeds the strip's tab without a backend. */
+export const forTests = {
+  setTodoTab: (next: TodoTab) => scope.set(next),
+};
+
+type TodoTab = "project" | "file" | "scope" | "changes";
+type TodoScopeChoice = "projectFiles" | "productionFiles" | "testFiles" | "openFiles";
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
 async function scan() {
   if (scanning()) return;
   const doc = openDocument();
-  if (scope() === "file" && !doc) {
+  const tab = scope();
+  if (tab === "file" && !doc) {
     // The reference's Current File tab with nothing open: no scope to scan.
+    stop();
+    files.set([]);
+    scannedOnce.set(true);
+    return;
+  }
+  // The Scope Based tab scans its chosen scope; the Changes tab the changed
+  // files of the active changelist.
+  const wireScope: SearchScope | null =
+    tab === "file" ? { kind: "files", paths: [doc!.path] } : tab === "scope" ? scopeQuery(scopeChoice()) : null;
+  const paths = tab === "changes" ? await changedPathsOf() : null;
+  if (tab === "changes" && !paths?.length) {
     stop();
     files.set([]);
     scannedOnce.set(true);
@@ -122,7 +196,7 @@ async function scan() {
   scannedOnce.set(true);
   const query = {
     ...QUERY,
-    scope: scope() === "file" ? { kind: "files", paths: [doc!.path] } : QUERY.scope,
+    scope: paths ? { kind: "files", paths } : (wireScope ?? QUERY.scope),
   };
   const id = nextRequestId();
   request = id;
@@ -150,8 +224,46 @@ async function scan() {
   }
 }
 
+/**
+ * The changed files of the active changelist, as the reference's
+ * `changedPaths` reduces `useLocalChanges`: `vcs_status` lists every change,
+ * `vcs_changelists_load` the IDE's own lists (Git roots leave them to the
+ * IDE). Unversioned and ignored files belong to no list, so they stay out.
+ */
+async function changedPathsOf(): Promise<readonly string[]> {
+  type Status = { path: string; staged: string | null; unstaged: string | null };
+  type Changelists = { lists: { id: string }[]; active: string; files: { [relPath: string]: string } };
+  try {
+    const status = await call(invoke<Status[]>("vcs_status"));
+    let lists: Changelists | null = null;
+    try {
+      lists = await call(invoke<Changelists>("vcs_changelists_load"));
+    } catch {
+      lists = null;
+    }
+    // A root the backend leaves to the IDE: every listed file belongs to the
+    // active list, the only one there is.
+    const assigned = lists?.files ?? {};
+    const activeId = lists?.active ?? null;
+    const paths: string[] = [];
+    for (const file of status) {
+      // A change that is both staged and unstaged counts once, as `vcs_status`
+      // reports it: one entry with both set.
+      const memberOf = assigned[file.path];
+      if (lists && memberOf !== undefined && memberOf !== activeId) continue;
+      paths.push(file.path);
+    }
+    changedPaths.set(paths);
+    return paths;
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+    changedPaths.set([]);
+    return [];
+  }
+}
+
 /** Switches the tab, rescanning at once so the tab never shows the other scope's rows. */
-async function switchScope(next: "project" | "file") {
+async function switchScope(next: TodoTab) {
   if (scope() === next) return;
   scope.set(next);
   // A running scan would make `scan` bail out and leave the old rows under the new tab.
@@ -277,11 +389,56 @@ function EmptyTodo() {
       return openDocument()
         ? `No TODOs in ${openDocument()!.path.split("/").pop() ?? openDocument()!.path}`
         : "No file is open";
+    if (scope() === "changes") return "No TODO items in changed files";
+    if (scope() === "scope") return "No TODO items found in this scope";
     return "No TODOs in the project";
   };
   return (
     <View class="flex-1 items-center justify-center">
       <Text class="text-[12px] text-fg-secondary">{text()}</Text>
+    </View>
+  );
+}
+
+/**
+ * The header's scope tab strip, as the reference's `TodoTabs`: Project, Scope
+ * Based and Changes. (The reference's Current File and its per-commit review
+ * tabs are left out: Current File was this port's own second toolbar button
+ * before the strip, and a review tab needs the commit TODO commands this wire
+ * has none of.)
+ */
+export function TodoTabs() {
+  return (
+    <TabStrip
+      items={TODO_TABS}
+      activeId={scope()}
+      onSelect={(id) => void switchScope(id as TodoTab)}
+      testID="todo-tabs"
+      accessibilityLabel="TODO scope"
+    />
+  );
+}
+
+/**
+ * The Scope Based tab's choice row, as the reference's `ScopeBar`: the
+ * builtin scopes the wire can scan. The reference's custom scopes and its
+ * Edit Scopes… button are left out: they need the custom-scope storage
+ * (`useCustomScopeList`) no command on this wire answers.
+ */
+function ScopeBar() {
+  return (
+    <View class="flex-row items-center gap-2 px-2 py-1 border-b border-border">
+      <Text class="text-[11px] text-fg-secondary">Scope:</Text>
+      <Select
+        items={TODO_SCOPES.map((s) => ({ value: s.value, title: s.title }))}
+        value={scopeChoice()}
+        onChange={(e) => {
+          scopeChoice.set(e.value as TodoScopeChoice);
+          void scan();
+        }}
+        accessibilityLabel="Scope"
+        class="bg-bg-field border border-border rounded-md px-2 py-1"
+      />
     </View>
   );
 }
@@ -293,15 +450,14 @@ function TodoPanel() {
   const active = () => scope();
   return (
     <View class="flex-1">
+      {scope() === "scope" ? <ScopeBar /> : null}
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Button
-          accessibilityLabel="Project"
-          selected={active() === "project"}
-          onPress={() => void switchScope("project")}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
-        >
-          <Text class="text-[11px] text-fg">Project</Text>
-        </Button>
+        {/*
+         * The reference keeps its scope switch in the header strip; its
+         * Current File scope (this port's own second toolbar button before the
+         * strip) stays a body button because the strip carries the reference's
+         * three header tabs only.
+         */}
         <Button
           accessibilityLabel="Current File"
           selected={active() === "file"}
@@ -380,4 +536,5 @@ function TodoPanel() {
 export const panel: Panel = {
   id: "todo",
   render: () => <TodoPanel />,
+  header: () => <TodoTabs />,
 };
