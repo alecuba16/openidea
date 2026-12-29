@@ -145,16 +145,27 @@ export function cycledIndex(dir: 1 | -1): number | null {
 }
 
 /**
- * Flips tab `index`'s pin, as the reference's `togglePin` moves its tab to the
- * end of the pinned group: this strip keeps its order, so the tab stays where
- * it is and only the flag flips. Returns the updated document, or null when no
- * tab sat at the index.
+ * Flips tab `index`'s pin, as the reference's `togglePin` (`model/tabs.ts:266`)
+ * does: the tab moves to the end of the pinned group while pinned, and just
+ * before the first unpinned tab when unpinned. The focus follows the tab, so
+ * the move does not change what is being edited. Returns the updated document,
+ * or null when no tab sat at the index.
  */
 export function togglePinAt(index: number): DocumentInfo | null {
   const doc = openDocuments()[index];
   if (!doc) return null;
   const updated = { ...doc, pinned: !doc.pinned };
-  openDocuments.update((all) => all.map((d) => (d.id === doc.id ? updated : d)));
+  const focused = focusedDocument()?.id ?? null;
+  openDocuments.update((all) => {
+    const rest = all.filter((d) => d.id !== doc.id);
+    const pins = rest.filter((d) => d.pinned).length;
+    rest.splice(pins, 0, updated);
+    return rest;
+  });
+  if (focused !== null) {
+    const at = openDocuments().findIndex((d) => d.id === focused);
+    if (at >= 0) focusedIndex.set(at);
+  }
   return updated;
 }
 

@@ -14,6 +14,7 @@ import {
   appendAndFocus,
   closeAt,
   cycledIndex,
+  focusedDocument,
   focusedIndex,
   indexOfPage,
   indexOfPath,
@@ -128,16 +129,28 @@ test("closing a page tab moves the focus like any other tab", () => {
   expect(indexOfPage("newTask")).toBe(-1);
 });
 
-// Reference: `togglePin` flips the flag and keeps the tab where it is; the
-// close variants below keep the pinned ones (`model/tabs.ts`).
-test("pinning flips the flag in place, and unpinning flips it back", () => {
-  seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"));
-  expect(togglePinAt(0)?.pinned).toBe(true);
-  expect(openDocuments().map((d) => d.pinned)).toEqual([true, undefined]);
-  // The tab keeps its place, unlike the reference's pinned group at the front.
-  expect(openDocuments()[0]?.path).toBe("/p/a.rs");
-  expect(togglePinAt(0)?.pinned).toBe(false);
+// Reference: `togglePin` (`model/tabs.ts:266`) moves the tab to the end of the
+// pinned group, so pinned tabs sit at the front of the strip.
+test("pinning moves the tab into the pinned group, and unpinning puts it right after it", () => {
+  seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"), doc(3, "/p/c.rs"));
+  expect(togglePinAt(2)?.pinned).toBe(true);
+  // c jumps in front of the two unpinned tabs, one place past the pinned group.
+  expect(openDocuments().map((d) => d.path)).toEqual(["/p/c.rs", "/p/a.rs", "/p/b.rs"]);
+  expect(openDocuments().map((d) => d.pinned)).toEqual([true, undefined, undefined]);
+  // a pin lands after c, the one tab already pinned.
+  expect(togglePinAt(1)?.pinned).toBe(true);
+  expect(openDocuments().map((d) => d.path)).toEqual(["/p/c.rs", "/p/a.rs", "/p/b.rs"]);
+  // Unpinning a leaves it just after the pinned group, before b.
+  expect(togglePinAt(1)?.pinned).toBe(false);
+  expect(openDocuments().map((d) => d.path)).toEqual(["/p/c.rs", "/p/a.rs", "/p/b.rs"]);
   expect(togglePinAt(5)).toBe(null);
+});
+
+test("the focused tab stays focused across the pin's move", () => {
+  seed(doc(1, "/p/a.rs"), doc(2, "/p/b.rs"));
+  focusedIndex.set(1);
+  togglePinAt(1);
+  expect(focusedDocument()?.path).toBe("/p/b.rs");
 });
 
 test("the unpinned indices are what Close All / Close Others may close", () => {
@@ -146,6 +159,8 @@ test("the unpinned indices are what Close All / Close Others may close", () => {
   expect(unpinnedIndices()).toEqual([1, 2]);
   // `exceptId` names a tab's id, so the b tab (id 2) is what stays with a.
   expect(unpinnedIndices(2)).toEqual([2]);
+  // Pinning c moves it into the pinned group, so only b stays closable.
   togglePinAt(2);
-  expect(unpinnedIndices()).toEqual([1]);
+  expect(openDocuments().map((d) => d.path)).toEqual(["/p/a.rs", "/p/c.rs", "/p/b.rs"]);
+  expect(unpinnedIndices()).toEqual([2]);
 });
