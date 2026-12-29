@@ -49,7 +49,7 @@ const wireCalls: Array<{ cmd: string; args: Record<string, unknown> }> = [];
 /** What `workspace_attach` refuses the next call with, null to accept it. */
 let attachRefusal: string | null = null;
 /** What `project_current` answers once an attach lands. */
-let currentAnswer: unknown = { root: "/p/app", name: "app", displayName: "app, other" };
+const currentAnswer: unknown = { root: "/p/app", name: "app", displayName: "app, other" };
 let wired = false;
 
 async function ensureWire() {
