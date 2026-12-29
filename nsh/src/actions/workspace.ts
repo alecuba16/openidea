@@ -3,9 +3,10 @@
  * `workspace.create` (New Workspace…) opens this port's dialog, which writes
  * through `workspace_create` and switches to the created root.
  *
- * `workspace.open` and `workspace.manage` stay unregistered (see `shell.ts`):
- * the first needs a platform folder picker this port does not have, the
- * second manages an open workspace, which no surface of this port shows.
+ * `workspace.open` (Open Workspace…) is registered in `openProject.ts`, over
+ * the wave 26 folder picker; `workspace.manage` stays unregistered (see
+ * `shell.ts`): it manages an open workspace, which no surface of this port
+ * shows.
  */
 import { registerActions, type Action } from "../platform/actions";
 import { openWorkspaceDialog } from "../ui/workspaceDialog";
