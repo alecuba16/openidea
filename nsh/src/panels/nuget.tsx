@@ -20,8 +20,8 @@
  * management, sources, per-project framework / configuration selection
  * (MSBuild evaluation), and transitive-package pinning.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, signal, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { projectRoot } from "./project";
@@ -74,15 +74,23 @@ type Project = {
   packages: Package[];
 };
 
-/** A visible row: a project, or a package under it. */
-type Row =
-  | { kind: "project"; key: string; project: Project }
-  | { kind: "package"; key: string; pkg: Package; depth: number };
+/** A project's packages, nested under it, as the reference's project tree shows them. */
+export function buildPackageTree(projects: readonly Project[]): TreeItem[] {
+  return projects.map((project) => ({
+    id: project.path,
+    label: project.name,
+    children: project.packages.map((pkg) => ({
+      id: `${project.path}:${pkg.id}`,
+      label: pkg.id,
+    })),
+  }));
+}
 
 const projects = signal<readonly Project[]>([]);
 const loaded = signal(false);
 const failure = signal("");
-const expanded = signal<Record<string, boolean>>({});
+/** The expanded project paths. */
+const expandedPaths = signal<ReadonlySet<string>>(new Set());
 const selected = signal<string | null>(null);
 const loading = signal(false);
 /** Newest `latestVersion` per package, from the last update check. */
@@ -261,20 +269,11 @@ async function load() {
   }
 }
 
-/** The rows: each project, then its packages when it is expanded. */
-const rows = computed<Row[]>(() => {
-  const out: Row[] = [];
-  for (const project of projects()) {
-    out.push({ kind: "project", key: project.path, project });
-    if (!expanded()[project.path]) continue;
-    for (const pkg of project.packages) out.push({ kind: "package", key: `${project.path}:${pkg.id}`, pkg, depth: 1 });
-  }
-  return out;
-});
+/** The tree: each project, its packages under it. */
+const treeItems = computed(() => buildPackageTree(projects()));
 
-function toggle(project: Project) {
-  expanded.update((e) => ({ ...e, [project.path]: !e[project.path] }));
-}
+/** The package of a row's id, and the project a row or package belongs to. */
+const projectsByPath = computed(() => new Map(projects().map((p) => [p.path, p])));
 
 /** The newest `latestVersion` per package id across all projects. */
 function parseOutdated(json: string): Record<string, string> {
@@ -355,54 +354,52 @@ function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
-function RowView(props: { row: Row }) {
-  const row = props.row;
-  if (row.kind === "package") {
-    const latest = () => outdated()[row.pkg.id.toLowerCase()] ?? null;
-    return (
-      <View
-        class={
-          "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
-          (selected() === row.key ? "bg-bg-tree-selected" : "")
-        }
-        style={{ height: metrics.row, paddingLeft: 8 + row.depth * 12 }}
-        onPress={() => selected.set(row.key)}
-      >
-        <View class="w-[10px]" />
-        <Text class="text-[12px] truncate text-fg">{row.pkg.id}</Text>
-        <View class="flex-1" />
-        <If when={!!row.pkg.version}>
-          <Text class="text-[11px] text-fg-secondary truncate">{row.pkg.version}</Text>
-        </If>
-        <If when={!!latest()}>
-          <Text class="text-[11px] text-warning truncate">{`→ ${latest()}`}</Text>
-        </If>
-        <If when={row.pkg.transitive}>
-          <Text class="text-[11px] text-fg-muted">(transitive)</Text>
-        </If>
-      </View>
-    );
-  }
-  const project = row.project;
-  const open = () => !!expanded()[project.path];
+function RowView(props: { row: TreeEntry }) {
+  const pkg = () => {
+    const project = projects().find((p) => props.row.id.startsWith(`${p.path}:`));
+    if (!project) return null;
+    return project.packages.find((p) => `${project.path}:${p.id}` === props.row.id) ?? null;
+  };
+  const project = () => projectsByPath().get(props.row.id) ?? null;
+  const open = () => expandedPaths().has(props.row.id);
   return (
     <View
       class={
         "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
-        (selected() === project.path ? "bg-bg-tree-selected" : "")
+        (selected() === props.row.id ? "bg-bg-tree-selected" : "")
       }
-      style={{ height: metrics.row, paddingLeft: 8 }}
-      onPress={(e) => {
-        selected.set(project.path);
-        if (e.clickCount === 2 || !open()) toggle(project);
-      }}
+      style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
     >
-      <Chevron open={open()} />
-      <Text class="text-[12px] font-medium truncate text-fg">{project.name}</Text>
-      <View class="flex-1" />
-      <Text class="text-[11px] text-fg-secondary truncate">{`${project.packages.length} package${project.packages.length === 1 ? "" : "s"}`}</Text>
+      <If when={props.row.folder}>
+        <Chevron open={open()} />
+      </If>
+      <If when={!!project()} else={<View class="w-[10px]" />}>
+        <Text class="text-[12px] font-medium truncate text-fg">{project()!.name}</Text>
+        <View class="flex-1" />
+        <Text class="text-[11px] text-fg-secondary truncate">
+          {`${project()!.packages.length} package${project()!.packages.length === 1 ? "" : "s"}`}
+        </Text>
+      </If>
+      <If when={pkg()}>
+        <Text class="text-[12px] truncate text-fg">{pkg()!.id}</Text>
+        <View class="flex-1" />
+        <If when={!!pkg()!.version}>
+          <Text class="text-[11px] text-fg-secondary truncate">{pkg()!.version}</Text>
+        </If>
+        <If when={!!latest()}>
+          <Text class="text-[11px] text-warning truncate">{`→ ${latest()}`}</Text>
+        </If>
+        <If when={pkg()!.transitive}>
+          <Text class="text-[11px] text-fg-muted">(transitive)</Text>
+        </If>
+      </If>
     </View>
   );
+
+  function latest(): string | null {
+    const p = pkg();
+    return p ? (outdated()[p.id.toLowerCase()] ?? null) : null;
+  }
 }
 
 function NugetPanel() {
@@ -417,7 +414,7 @@ function NugetPanel() {
           accessibilityLabel="Refresh"
           disabled={loading()}
           onPress={() => {
-            expanded.set({});
+            expandedPaths.set(new Set());
             void load();
           }}
           class="h-6 rounded-md bg-bg-control px-2"
@@ -432,20 +429,21 @@ function NugetPanel() {
           <Text class="text-[11px] text-danger truncate">{failure()}</Text>
         </If>
       </View>
-      <List
-        each={rows()}
-        keyExtractor={(row) => row.key}
-        estimatedItemSize={metrics.row}
+      <Tree
         class="flex-1"
+        items={treeItems()}
+        expanded={[...expandedPaths()]}
+        onExpandedChange={(e) => expandedPaths.set(new Set(e.expanded))}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        renderItem={(row) => <RowView row={row} />}
         accessibilityLabel="NuGet packages"
         empty={
           <View class="flex-1 items-center justify-center px-4">
             <Text class="text-[12px] text-fg-secondary text-center">{loading() ? "Loading…" : "No .NET project"}</Text>
           </View>
         }
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
+      />
     </View>
   );
 }

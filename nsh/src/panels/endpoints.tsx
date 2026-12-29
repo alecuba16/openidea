@@ -4,33 +4,37 @@
  *
  * The wire (`crates/ide-host/src/ops/http.rs` plus `web_server/commands.rs`,
  * which registers two more) carries requests as text, not files: there is no
- * `http_list_files` or `search_endpoints` on the web protocol, so this panel
- * does not list the project's `.http` files (the framework endpoints the
- * reference's Endpoints window shows live in `searchEndpoints`, a
- * workbench-contribution API this port has not built). Instead the request
- * text is typed here, and `http_requests` parses it into blocks as the
- * reference's gutter does.
+ * `http_list_files` or `search_endpoints` on the web protocol, so the tree's
+ * file level is built the way the GraphQL panel builds its list (the
+ * reference's fallback module is the project name):
+ * `find_files(".http")` finds the files, `fs_read_text` reads each and
+ * `http_requests` parses it into blocks. Framework endpoint rows
+ * (`searchEndpoints`) are a workbench-contribution API this port has not
+ * built, so the request level comes from the `.http` files only. Request
+ * text can also be typed here directly, and `http_requests` parses it into
+ * blocks as the reference's gutter does.
  *
- * Ported: writing request text, parsing it into request blocks, picking one,
+ * Ported: the request tree (module > file > request), writing request text,
+ * parsing it into request blocks, picking one,
  * environments from `http_environments`, sending with `http_execute` and
  * cancelling with `cancel_request`, the response (status, headers, body,
  * timing, size) and its error states, history (`http_history`, replay,
  * `http_history_clear`) and the file's environments. Not ported, deliberately
- * rather than faked: the `.http` file list (no command lists files by
- * extension over this wire), framework endpoint rows (`searchEndpoints` is a
+ * rather than faked: framework endpoint rows (`searchEndpoints` is a
  * desktop-contribution API), per-variable navigation (`http_variable_definitions`
  * needs an editor surface), `run` expansion (`http_run_steps`), cURL
  * conversion (`http_curl`), environment file management
  * (`http_environment_file`), script results and redirects.
  */
-import { effect, signal, Text, View } from "nsh";
-import { Button, Input, Select } from "nsh/base";
+import { computed, effect, signal, Text, View } from "nsh";
+import { Button, Input, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { projectRoot } from "./project";
 import type { Panel } from "./types";
 
 /** One request of the text, as `http_requests` parses it (bindings.ts). */
-type RequestBlock = {
+export type RequestBlock = {
   index: number;
   name: string | null;
   method: string;
@@ -66,6 +70,90 @@ const exchange = signal<HttpExchange | null>(null);
 const history = signal<readonly HistoryItem[]>([]);
 const sending = signal(false);
 const failure = signal("");
+
+/** One project `.http` file with its parsed request blocks, as the tree nests it. */
+export type HttpFile = { path: string; relPath: string; blocks: readonly RequestBlock[] };
+const files = signal<readonly HttpFile[]>([]);
+
+/**
+ * The tree, as the reference's Endpoints window nests it: one module node
+ * (the project name, its fallback when no framework modules report), a file
+ * node per `.http` file, a request node per parsed block. Every node starts
+ * expanded, as the reference's empty collapsed set has it.
+ */
+export function buildEndpointTree(files: readonly HttpFile[], project: string | null): TreeItem[] {
+  if (files.length === 0) return [];
+  const name = project ? (project.split("/").filter(Boolean).pop() ?? project) : "Project";
+  return [
+    {
+      id: "module:project",
+      label: name,
+      children: files.map((f) => ({
+        id: `file:${f.relPath}`,
+        label: f.relPath.split("/").pop() ?? f.relPath,
+        children: f.blocks.map((b) => ({
+          id: `req:${f.relPath}:${String(b.index)}`,
+          label: b.name ?? `${b.method} ${b.url}`,
+        })),
+      })),
+    },
+  ];
+}
+
+const treeItems = computed(() => buildEndpointTree(files(), projectRoot()));
+/** The collapsed nodes; a node not in it is expanded, as the reference's `collapsed` set. */
+const collapsedIds = signal<ReadonlySet<string>>(new Set());
+const expandedIds = computed(() => [...collectIds(treeItems())].filter((id) => !collapsedIds().has(id)));
+
+function collectIds(items: readonly TreeItem[]): Set<string> {
+  const out = new Set<string>();
+  for (const item of items) {
+    out.add(item.id);
+    for (const child of item.children ?? []) out.add(child.id);
+  }
+  return out;
+}
+
+/** Loads the project's `.http` files and their request blocks for the tree. */
+async function discoverFiles() {
+  const root = projectRoot();
+  if (!root) return;
+  try {
+    const hits = await call(invoke<{ path: string; relPath: string }[]>("find_files", { query: ".http", limit: 200 }));
+    const seen = new Set<string>();
+    const out: HttpFile[] = [];
+    for (const hit of hits.sort((a, b) => a.relPath.localeCompare(b.relPath))) {
+      if (seen.has(hit.relPath)) continue;
+      seen.add(hit.relPath);
+      try {
+        const content = await call(invoke<string>("fs_read_text", { path: hit.path }));
+        const parsed = await call(invoke<RequestBlock[]>("http_requests", { text: content }));
+        out.push({ path: hit.path, relPath: hit.relPath, blocks: parsed });
+      } catch {
+        // A file that cannot be read or parsed is skipped, not faked.
+      }
+    }
+    files.set(out);
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Puts a tree request into the editor, as the reference opens its source. */
+async function openTreeRequest(id: string) {
+  const match = /^req:(.+):(\d+)$/.exec(id);
+  if (!match) return;
+  const file = files().find((f) => f.relPath === match[1]);
+  if (!file) return;
+  try {
+    const content = await call(invoke<string>("fs_read_text", { path: file.path }));
+    text.set(content);
+    await parse();
+    selectedIndex.set(Number(match[2]));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
@@ -247,11 +335,33 @@ function HistoryRow(props: { item: HistoryItem }) {
   );
 }
 
+/** The row of the request tree: a module or file node with its count, or a request. */
+function TreeRow(props: { row: TreeEntry }) {
+  const kind = () => props.row.id.split(":")[0];
+  const count = () => {
+    if (kind() === "module") return files().length;
+    if (kind() === "file") return files().find((f) => `file:${f.relPath}` === props.row.id)?.blocks.length ?? 0;
+    return null;
+  };
+  return (
+    <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}>
+      <If when={props.row.folder}>
+        <Text class={"text-[10px] text-fg-icon" + (expandedIds().includes(props.row.id) ? " rotate-90" : "")}>›</Text>
+      </If>
+      <Text class="flex-1 text-[12px] text-fg truncate">{props.row.label}</Text>
+      <If when={count() !== null}>
+        <Text class="text-[11px] text-fg-secondary">{String(count())}</Text>
+      </If>
+    </View>
+  );
+}
+
 function EndpointsPanel() {
   effect(() => {
     void parse();
   });
   effect(() => {
+    void discoverFiles();
     void loadEnvironments();
     void loadHistory();
     return () => {
@@ -317,6 +427,24 @@ function EndpointsPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
+      <View class="flex-1" style={{ minHeight: 96 }}>
+        <Tree
+          class="flex-1"
+          items={treeItems()}
+          expanded={expandedIds()}
+          onExpandedChange={(e) =>
+            collapsedIds.set(new Set([...collectIds(treeItems())].filter((id) => !e.expanded.includes(id))))
+          }
+          onAction={(e) => void openTreeRequest(e.id)}
+          renderItem={(row) => <TreeRow row={row} />}
+          accessibilityLabel="Endpoints"
+          empty={
+            <View class="flex-1 items-center justify-center">
+              <Text class="text-[12px] text-fg-secondary">No .http files found</Text>
+            </View>
+          }
+        />
+      </View>
       <ResponseView />
       <View class="border-t border-border px-2" style={{ maxHeight: 140 }}>
         <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>

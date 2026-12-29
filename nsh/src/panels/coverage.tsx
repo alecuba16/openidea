@@ -4,21 +4,24 @@
  * `coverage_import(path)` reads an existing report (lcov, JaCoCo, Go profiles)
  * and returns the suite the backend parsed: per file, how many lines and
  * branches were covered, plus every executed line. This port is the report
- * viewer: pick a report file, see the files sorted worst-first with their
- * percentages.
+ * viewer: pick a report file, see its files as the reference's directory
+ * tree (`coverageTree.ts`), every directory summing its files, sorted by
+ * name or a percentage.
  *
  * Not ported yet, and not faked: the per-line gutter decoration in the editor.
  */
-import { computed, signal, List, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, signal, Text, View } from "nsh";
+import { Button, Input, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+import { coverageTreeItems, coverageTree as buildCoverageTree, sortTree, type CoverageNode } from "./coverageTree";
+import { projectRoot } from "./project";
 import type { Panel } from "./types";
 
-type LineCoverage = { line: number; hits: number; branchesTotal: number; branchesCovered: number };
+export type LineCoverage = { line: number; hits: number; branchesTotal: number; branchesCovered: number };
 
-type FileCoverage = {
+export type FileCoverage = {
   path: string;
   lines: LineCoverage[];
   linesTotal: number;
@@ -51,17 +54,52 @@ const reportPath = signal("");
 const loading = signal(false);
 const failure = signal("");
 
-const percent = (covered: number, total: number) => (total === 0 ? 0 : Math.round((covered / total) * 100));
+/** The sort the reference's view starts with: by name, directories first, ascending. */
+const sortKey = signal<"name" | "lines" | "branches">("name");
+const sortAscending = signal(true);
 
-/** Worst-covered first, which is what a coverage window is for. */
-const rows = computed((): readonly FileCoverage[] => {
-  const files = suite()?.files ?? [];
-  return [...files].sort((a, b) => {
-    const pa = percent(a.linesCovered, a.linesTotal);
-    const pb = percent(b.linesCovered, b.linesTotal);
-    return pa - pb || a.path.localeCompare(b.path);
-  });
+/**
+ * The suite's files as the reference's tree: directories summing their files,
+ * single-child chains compacted, sorted as the view asks. With no project root
+ * known the files hang under the report's own paths, as the reference's
+ * fallback does with an empty root.
+ */
+const nodes = computed((): CoverageNode[] => {
+  const s = suite();
+  if (!s) return [];
+  const root = projectRoot() ?? "";
+  return sortTree(buildCoverageTree(s, root), sortKey(), sortAscending());
 });
+
+/** The collapsed directories; the reference's `expanded === null` default opens every folder. */
+const collapsedIds = signal<ReadonlySet<string>>(new Set());
+const treeItems = computed(() => coverageTreeItems(nodes()));
+const expandedIds = computed(() => {
+  const out: string[] = [];
+  const walk = (items: TreeItem[]) => {
+    for (const item of items) {
+      if ((item.children ?? []).length === 0) continue;
+      if (!collapsedIds().has(item.id)) {
+        out.push(item.id);
+        walk(item.children ?? []);
+      }
+    }
+  };
+  walk(treeItems());
+  return out;
+});
+
+function collectIds(items: TreeItem[], out: Set<string> = new Set()): Set<string> {
+  for (const item of items) {
+    if ((item.children ?? []).length > 0) {
+      out.add(item.id);
+      collectIds(item.children ?? [], out);
+    }
+  }
+  return out;
+}
+
+const percent = (covered: number, total: number) => (total === 0 ? 0 : Math.round((covered / total) * 100));
 
 const totals = computed(() => {
   const files = suite()?.files ?? [];
@@ -167,30 +205,52 @@ function CoverageBar(props: { value: number }) {
   );
 }
 
-function RowView(props: { file: FileCoverage }) {
-  const name = () => props.file.path.split("/").pop() ?? props.file.path;
-  const dir = () => props.file.path.slice(0, Math.max(0, props.file.path.length - name().length - 1));
-  const value = () => percent(props.file.linesCovered, props.file.linesTotal);
+/** Every tree node by path, so a row reads its counts without walking. */
+const nodesByPath = computed(() => {
+  const out = new Map<string, CoverageNode>();
+  const walk = (list: readonly CoverageNode[]) => {
+    for (const n of list) {
+      out.set(n.path, n);
+      walk(n.children);
+    }
+  };
+  walk(nodes());
+  return out;
+});
+
+/** The row of the coverage tree: a directory with its summed percentage, or a file. */
+function RowView(props: { row: TreeEntry }) {
+  const n = () => nodesByPath().get(props.row.id);
   return (
-    <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row }}
-      onPress={() => void openFile(props.file.path)}
-    >
-      <Text class="text-[12px] text-fg" style={{ width: 160 }}>
-        {name()}
-      </Text>
-      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{dir()}</Text>
-      <CoverageBar value={value()} />
-      <Text class="text-[11px] text-fg-secondary" style={{ width: 92 }}>
-        {`${value()}% (${props.file.linesCovered}/${props.file.linesTotal})`}
-      </Text>
-      <If when={props.file.branchesTotal > 0}>
-        <Text class="text-[10px] text-fg-secondary" style={{ width: 70 }}>
-          {`br ${percent(props.file.branchesCovered, props.file.branchesTotal)}%`}
-        </Text>
-      </If>
-    </View>
+    <If when={n()}>
+      {(node) => (
+        <View
+          class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+          style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
+          onPress={() => {
+            if (!node().dir) void openFile(node().path);
+          }}
+        >
+          <If when={node().dir}>
+            <Text class={"text-[10px] text-fg-icon" + (expandedIds().includes(props.row.id) ? " rotate-90" : "")}>
+              ›
+            </Text>
+          </If>
+          <Text class="text-[12px] text-fg truncate" style={{ maxWidth: 200 }}>
+            {node().name}
+          </Text>
+          <CoverageBar value={percent(node().linesCovered, node().linesTotal)} />
+          <Text class="text-[11px] text-fg-secondary" style={{ width: 92 }}>
+            {`${percent(node().linesCovered, node().linesTotal)}% (${node().linesCovered}/${node().linesTotal})`}
+          </Text>
+          <If when={node().branchesTotal > 0}>
+            <Text class="text-[10px] text-fg-secondary" style={{ width: 70 }}>
+              {`br ${percent(node().branchesCovered, node().branchesTotal)}%`}
+            </Text>
+          </If>
+        </View>
+      )}
+    </If>
   );
 }
 
@@ -240,15 +300,17 @@ function CoveragePanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(file) => file.path}
+        items={treeItems()}
+        expanded={expandedIds()}
+        onExpandedChange={(e) =>
+          collapsedIds.set(new Set([...collectIds(treeItems())].filter((id) => !e.expanded.includes(id))))
+        }
+        renderItem={(row) => <RowView row={row} />}
         empty={<EmptyCoverage />}
         accessibilityLabel="Coverage by file"
-      >
-        {(file) => <RowView file={file()} />}
-      </List>
+      />
     </View>
   );
 }

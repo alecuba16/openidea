@@ -17,8 +17,8 @@
  * from settings the Deployment dialog writes; targets here are SFTP or
  * local).
  */
-import { effect, signal, computed, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { effect, signal, computed, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
@@ -28,7 +28,7 @@ import type { Panel } from "./types";
 
 type FsConnection = { kind: "sftp"; ssh: string } | { kind: "local" };
 
-type RemoteEntry = {
+export type RemoteEntry = {
   name: string;
   /** Absolute remote path. */
   path: string;
@@ -71,7 +71,8 @@ const targets = signal<readonly Target[]>([]);
 const selectedId = signal<string | null>(null);
 const root = signal("");
 const listings = signal<Record<string, readonly RemoteEntry[]>>({});
-const expanded = signal<Record<string, boolean>>({});
+/** The expanded folders' remote paths. */
+const expandedPaths = signal<ReadonlySet<string>>(new Set());
 const failure = signal("");
 const loading = signal(false);
 
@@ -125,7 +126,7 @@ async function openTarget(target: Target, path = "~") {
   failure.set("");
   loading.set(true);
   listings.set({});
-  expanded.set({});
+  expandedPaths.set(new Set());
   try {
     const resolved = await call(invoke<string>("remote_resolve_root", { connection: target.connection, path }));
     root.set(resolved);
@@ -141,7 +142,7 @@ async function openTarget(target: Target, path = "~") {
 async function refresh() {
   const target = selected();
   if (!target) return;
-  const open = [...Object.keys(expanded())].filter((p) => expanded()[p]);
+  const open = [...expandedPaths()];
   listings.set({});
   await openTarget(target, root() || "~");
   await Promise.all(open.map((path) => loadFolder(path)));
@@ -213,22 +214,46 @@ async function syncWithDeployed() {
   }
 }
 
-function toggle(entry: RemoteEntry) {
-  const open = !expanded()[entry.path];
-  expanded.update((e) => ({ ...e, [entry.path]: open }));
-  if (open) void loadFolder(entry.path);
+/** Loads a folder's listing into the tree, as the reference's `onExpand` does. */
+function expandFolder(path: string) {
+  expandedPaths.update((open) => new Set(open).add(path));
+  void loadFolder(path);
 }
 
-/** The rows a user sees: the root listing and each expanded folder's children under it. */
-const rows = computed(() => {
-  const out: { entry: RemoteEntry; depth: number }[] = [];
-  const walk = (dir: string, depth: number) => {
-    for (const entry of listings()[dir] ?? []) {
-      out.push({ entry, depth });
-      if (entry.isDir && expanded()[entry.path]) walk(entry.path, depth + 1);
-    }
-  };
-  if (root()) walk(root(), 0);
+function collapseFolder(path: string) {
+  expandedPaths.update((open) => {
+    const next = new Set(open);
+    next.delete(path);
+    return next;
+  });
+}
+
+/**
+ * Every loaded folder as the Tree primitive nests it: a folder's children
+ * under it while it is expanded, an unloaded one a folder that expands (its
+ * listing loads on expansion, as the reference's lazy tree does).
+ */
+export function buildFileTree(
+  listings: Record<string, readonly RemoteEntry[]>,
+  expanded: ReadonlySet<string>,
+  root: string,
+): TreeItem[] {
+  const itemOf = (entry: RemoteEntry): TreeItem => ({
+    id: entry.path,
+    label: entry.name,
+    expandable: entry.isDir,
+    ...(entry.isDir && expanded.has(entry.path) ? { children: (listings[entry.path] ?? []).map(itemOf) } : {}),
+  });
+  return (listings[root] ?? []).map(itemOf);
+}
+
+/** The tree the window shows: the root listing, the expanded folders nested under it. */
+const treeItems = computed(() => buildFileTree(listings(), expandedPaths(), root()));
+
+/** Every loaded entry by path, for the row that draws one and the press that opens it. */
+const byPath = computed(() => {
+  const out = new Map<string, RemoteEntry>();
+  for (const list of Object.values(listings())) for (const entry of list) out.set(entry.path, entry);
   return out;
 });
 
@@ -236,20 +261,16 @@ function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
-function RowView(props: { entry: RemoteEntry; depth: number }) {
-  const entry = props.entry;
+function RowView(props: { row: TreeEntry }) {
+  const entry = () => byPath().get(props.row.id);
   return (
     <View
       class="flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 8 + props.depth * 12 }}
-      onPress={(e) => {
-        if (entry.isDir) toggle(entry);
-        else if (e.clickCount >= 1) void openFile(entry);
-      }}
+      style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
     >
-      {entry.isDir ? <Chevron open={!!expanded()[entry.path]} /> : <View class="w-[10px]" />}
-      <Text class={"text-[12px] truncate " + (entry.isDir ? "text-fg" : "text-fg")}>{entry.name}</Text>
-      {entry.isSymlink ? <Text class="text-[11px] text-fg-muted">link</Text> : null}
+      {props.row.folder ? <Chevron open={expandedPaths().has(props.row.id)} /> : <View class="w-[10px]" />}
+      <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
+      {entry()?.isSymlink ? <Text class="text-[11px] text-fg-muted">link</Text> : null}
     </View>
   );
 }
@@ -318,17 +339,26 @@ function RemoteHostPanel() {
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
-      <List
-        each={rows()}
-        keyExtractor={(row) => row.entry.path}
-        estimatedItemSize={metrics.row}
+      <Tree
         class="flex-1"
-        contentClass="py-1"
+        items={treeItems()}
+        expanded={[...expandedPaths()]}
+        onExpandedChange={(e) => {
+          const open = new Set(e.expanded);
+          for (const path of [...expandedPaths()].filter((p) => !open.has(p))) collapseFolder(path);
+          for (const path of [...open].filter((p) => !expandedPaths().has(p))) expandFolder(path);
+        }}
+        onItemPress={(e) => {
+          // A file opens on a single press, as before; folders the tree itself expands.
+          if (e.clicks < 2) {
+            const entry = byPath().get(e.id);
+            if (entry && !entry.isDir) void openFile(entry);
+          }
+        }}
+        renderItem={(row) => <RowView row={row} />}
         accessibilityLabel="Remote files"
         empty={<EmptyView />}
-      >
-        {(row) => <RowView entry={row().entry} depth={row().depth} />}
-      </List>
+      />
     </View>
   );
 }
