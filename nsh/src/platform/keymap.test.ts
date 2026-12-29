@@ -6,6 +6,7 @@ import { registerDebugExtraActions } from "../actions/debugExtra";
 import { registerEditorSurfaceActions } from "../actions/editorSurface";
 import { registerFindActions } from "../editor/findBar";
 import { registerEditorActions2 } from "../actions/editor";
+import { registerEditorSplitActions } from "../actions/editorSplits";
 import { registerEditorTabActions } from "../actions/editorTabs";
 import { registerNavigateActions } from "../actions/navigate";
 import { registerProjectActions } from "../actions/project";
@@ -28,6 +29,7 @@ test("every default binding either has an action or is a known gap", () => {
     registerTaskActions(),
     registerEditorActions2(),
     registerEditorTabActions(),
+    registerEditorSplitActions(),
     registerCodeActions(),
     registerDebugActions(),
     registerDebugExtraActions(),
@@ -38,7 +40,7 @@ test("every default binding either has an action or is a known gap", () => {
   // they belong to is not ported (tabs, splits, completion and other popups,
   // refactor dialogs, multi-window). Listed explicitly so a new dead binding
   // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 15 dead of 166 bindings after this wave. `file.settings` left the
+  // Counting: 12 dead of 166 bindings after this wave. `file.settings` left the
   // set when the settings dialog gave it an action; `code.completion`,
   // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
   // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
@@ -90,15 +92,14 @@ test("every default binding either has an action or is a known gap", () => {
   // elements could be read from the text and swapped, `refactor.safeDelete` when
   // the outline could name the declaration at the caret and its references could
   // be searched before the deletion, and `code.surroundWith` when the
-  // reference's surrounder tables could wrap the selection.
+  // reference's surrounder tables could wrap the selection, and
+  // `editor.splitRight` / `editor.nextSplitter` / `editor.prevSplitter` when the
+  // editor area grew splits over the group model.
   const known = new Set([
     "code.insertLiveTemplate",
     "code.pasteFromHistory",
     "code.smartTypeCompletion",
     "code.surroundWithLiveTemplate",
-    "editor.nextSplitter",
-    "editor.prevSplitter",
-    "editor.splitRight",
     "editor.toggleColumnSelection",
     "file.openProject",
     "file.projectStructure",
@@ -134,6 +135,9 @@ test("every default binding either has an action or is a known gap", () => {
     "code.rearrange",
     "debug.toggleFieldWatchpoint",
     "editor.resetFontSizeAll",
+    "editor.splitRight",
+    "editor.nextSplitter",
+    "editor.prevSplitter",
   ]) {
     expect(getAction(id)?.id === id).toBe(true);
   }
