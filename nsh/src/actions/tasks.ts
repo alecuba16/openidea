@@ -340,8 +340,37 @@ async function stopRuns(): Promise<void> {
 type DeployedPath = { server: string; remotePath: string; webUrl: string | null };
 
 type DeploymentServer = { id: string; name: string };
+type DeploymentSettings = { servers: DeploymentServer[]; defaultServer?: string | null };
 type TransferReport = { files: number; skipped: number; errors: unknown[] };
 type Coverage = { server: string; paths: string[]; skipped: unknown[] };
+
+/** The configured server the settings name as default, as the reference's `resolveServer`. */
+export function resolveDefaultServer(
+  servers: DeploymentServer[],
+  defaultServer: string | null,
+): DeploymentServer | null {
+  if (!defaultServer) return null;
+  return servers.find((s) => s.id === defaultServer) ?? null;
+}
+
+/**
+ * The changes to transfer and their coverage on `server`, as `pickTransferTarget`
+ * gathers them; shared by the picker path and the default-server path.
+ */
+async function transferPaths(server: DeploymentServer): Promise<string[] | null> {
+  const changes = await call(invoke<{ path: string }[]>("vcs_status", {}));
+  if (!changes.length) {
+    notify({ kind: "info", text: "No changed files to transfer" });
+    return null;
+  }
+  const coverage = await call(invoke<Coverage[]>("deploy_coverage", { paths: changes.map((c) => c.path) }));
+  const paths = coverage.find((c) => c.server === server.id)?.paths ?? [];
+  if (!paths.length) {
+    notify({ kind: "info", text: `None of the changed files is mapped on ${server.name}` });
+    return null;
+  }
+  return paths;
+}
 
 /**
  * The server to transfer to and the files it covers.
@@ -351,7 +380,7 @@ type Coverage = { server: string; paths: string[]; skipped: unknown[] };
  * for both in that order and refuses rather than sending a file nowhere.
  */
 async function pickTransferTarget(title: string): Promise<{ server: DeploymentServer | null; paths: string[] }> {
-  const settings = await call(invoke<{ deployment: { servers: DeploymentServer[] } }>("settings_get"));
+  const settings = await call(invoke<{ deployment: DeploymentSettings }>("settings_get"));
   const servers = settings.deployment.servers;
   if (!servers.length) {
     notify({ kind: "info", text: "No deployment server is configured" });
@@ -365,18 +394,8 @@ async function pickTransferTarget(title: string): Promise<{ server: DeploymentSe
           items: servers.map((s) => ({ key: s.id, label: s.name, value: s })),
         });
   if (!server) return { server: null, paths: [] };
-  const changes = await call(invoke<{ path: string }[]>("vcs_status", {}));
-  if (!changes.length) {
-    notify({ kind: "info", text: "No changed files to transfer" });
-    return { server: null, paths: [] };
-  }
-  const coverage = await call(invoke<Coverage[]>("deploy_coverage", { paths: changes.map((c) => c.path) }));
-  const paths = coverage.find((c) => c.server === server.id)?.paths ?? [];
-  if (!paths.length) {
-    notify({ kind: "info", text: `None of the changed files is mapped on ${server.name}` });
-    return { server: null, paths: [] };
-  }
-  return { server, paths };
+  const paths = await transferPaths(server);
+  return { server, paths: paths ?? [] };
 }
 
 function reportTransfer(report: TransferReport, done: string) {
@@ -393,6 +412,10 @@ async function transfer(direction: "upload" | "download") {
     direction === "upload" ? "Upload to which server" : "Download from which server",
   );
   if (!server) return;
+  await runTransfer(direction, server, paths);
+}
+
+async function runTransfer(direction: "upload" | "download", server: DeploymentServer, paths: string[]) {
   const report = await call(
     invokeStream<TransferReport>(
       direction === "upload" ? "deploy_upload" : "deploy_download",
@@ -402,6 +425,31 @@ async function transfer(direction: "upload" | "download") {
     ),
   );
   reportTransfer(report, `${direction === "upload" ? "Uploaded" : "Downloaded"} ${server.name}`);
+}
+
+/**
+ * Upload / Download to Default Server: the server `settings.deployment.defaultServer`
+ * names, without asking; a default that is unset or matches no configured server
+ * falls back to the picker, as the reference's `resolveServer` + `pickServer`.
+ */
+async function transferToDefault(direction: "upload" | "download") {
+  const settings = await call(invoke<{ deployment: DeploymentSettings }>("settings_get"));
+  const servers = settings.deployment.servers;
+  if (!servers.length) {
+    notify({ kind: "info", text: "No deployment server is configured" });
+    return;
+  }
+  const title = direction === "upload" ? "Upload to which server" : "Download from which server";
+  const server = resolveDefaultServer(servers, settings.deployment.defaultServer ?? null);
+  if (!server) {
+    // No usable default: the reference asks, so the picker's own path runs.
+    const picked = await pickTransferTarget(title);
+    if (!picked.server) return;
+    return runTransfer(direction, picked.server, picked.paths);
+  }
+  const paths = await transferPaths(server);
+  if (!paths) return;
+  await runTransfer(direction, server, paths);
 }
 
 /**
@@ -965,9 +1013,19 @@ export function registerTaskActions(): () => void {
       run: () => transfer("upload"),
     },
     {
+      id: "deployment.uploadToDefault",
+      title: "Upload to Default Server",
+      run: () => transferToDefault("upload"),
+    },
+    {
       id: "deployment.downloadFrom",
       title: "Download from",
       run: () => transfer("download"),
+    },
+    {
+      id: "deployment.downloadFromDefault",
+      title: "Download from Default Server",
+      run: () => transferToDefault("download"),
     },
     {
       id: "deployment.deleteFromServer",

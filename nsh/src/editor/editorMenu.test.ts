@@ -38,6 +38,7 @@ const ALL_IDS = [
   "navigate.declaration",
   "navigate.implementation",
   "navigate.typeDeclaration",
+  "navigate.sourceDefinition",
   "navigate.superMethod",
   "navigate.relatedSymbol",
   "navigate.gotoTest",
@@ -241,4 +242,14 @@ test("an action registered after the first build shows the next time the menu is
   expect(rowLabels(editorMenuItems(true))).toContain("Show Context Actions");
   undo();
   expect(rowLabels(editorMenuItems(true))).not.toContain("Show Context Actions");
+});
+
+// The reference's Source Definition row: JavaScript / TypeScript files only.
+test("Source Definition shows in a TypeScript file and not in a Rust one", () => {
+  withActions(["navigate.sourceDefinition", "navigate.declaration"], () => {
+    expect(submenuLabels(editorMenuItems(true, "typescript"), "Go To")).toContain("Source Definition");
+    expect(submenuLabels(editorMenuItems(true, "javascriptreact"), "Go To")).toContain("Source Definition");
+    expect(submenuLabels(editorMenuItems(true, "rust"), "Go To")).not.toContain("Source Definition");
+    expect(submenuLabels(editorMenuItems(true, null), "Go To")).not.toContain("Source Definition");
+  });
 });

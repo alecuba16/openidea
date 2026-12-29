@@ -53,3 +53,10 @@ test("isVirtualUri tells a server document URI from a file path", () => {
   expect(isVirtualUri("plugin-diff:/tmp/patch.java")).toBe(true);
   expect(isVirtualUri("main.rs")).toBe(false);
 });
+
+test("registers navigate.sourceDefinition over lsp_source_definition", () => {
+  const undo = registerNavigateActions();
+  expect(getAction("navigate.sourceDefinition")?.title).toBe("Go to Source Definition");
+  undo();
+  expect(getAction("navigate.sourceDefinition")).toBeUndefined();
+});

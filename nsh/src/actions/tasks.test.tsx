@@ -50,7 +50,9 @@ test("registers the task-family menu actions", () => {
     "deployment.openInBrowser",
     "deployment.toggleAutoUpload",
     "deployment.uploadTo",
+    "deployment.uploadToDefault",
     "deployment.downloadFrom",
+    "deployment.downloadFromDefault",
     "deployment.deleteFromServer",
   ];
   for (const id of registered) expect(getAction(id)?.id).toBe(id);

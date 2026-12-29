@@ -8,11 +8,12 @@
  * `Copy / Paste Special`'s path copies (`editor.copyPathReference` and the
  * absolute-with-line variants), `Send to Agent` (no agent surface beyond
  * agents.newTask, which is the toolbar's own), `Column Selection Mode`
- * (editor.toggleColumnSelection: one caret, no column mode), `Source
- * Definition` (navigate.sourceDefinition), `Split Right` (one editor group),
- * `Open In` (only navigate.selectIn, which is the Project tree's own reveal,
- * plus the platform's Finder rows this port has no actions for), and both
- * compare rows (no diff.compareWith or compareWithClipboard).
+ * (editor.toggleColumnSelection: one caret, no column mode), `Split Right`
+ * (one editor group), `Open In` (only navigate.selectIn, which is the Project
+ * tree's own reveal, plus the platform's Finder rows this port has no actions
+ * for), and both compare rows (no diff.compareWith or compareWithClipboard).
+ * `Source Definition` shows now that navigate.sourceDefinition answers it, in
+ * the TypeScript files the reference's own condition keeps it to.
  *
  * Refactor also drops `extractInterface`, `extractTypeAlias`, `pullMembersUp`,
  * `pushMembersDown` and `invertBoolean`, which the port registers no action
@@ -30,11 +31,11 @@ import { type ContextMenuItem } from "../ui/contextMenu";
 import { getAction } from "../platform/actions";
 import { projectRoot } from "../panels/projectRoot";
 
-/** What the menu's conditional rows read: the caret's selection and the project. */
-export type MenuState = { hasSelection: boolean; hasProject: boolean };
+/** What the menu's conditional rows read: the caret's selection, the project, the file's language. */
+export type MenuState = { hasSelection: boolean; hasProject: boolean; language: string | null };
 
 /** One row of a submenu: an action of the registry, or a separator. */
-type Row = { kind: "action"; id: string; label?: string } | { kind: "separator" };
+type Row = { kind: "action"; id: string; label?: string; when?: (state: MenuState) => boolean } | { kind: "separator" };
 
 /** One top-level entry: an action, a submenu, or a separator. */
 type MenuEntry =
@@ -44,6 +45,9 @@ type MenuEntry =
 
 const sep: Row = { kind: "separator" };
 const row = (id: string, label?: string): Row => ({ kind: "action", id, label });
+
+/** The languages the reference's Source Definition row appears for, as its own condition takes them. */
+const SOURCE_DEFINITION_LANGUAGES = /^(java|type)script(react)?$/;
 
 /**
  * The reference's editor popup, in its order. `when` copies the reference's
@@ -71,6 +75,13 @@ const ENTRIES: readonly MenuEntry[] = [
       row("navigate.declaration", "Declaration or Usages"),
       row("navigate.implementation", "Implementation(s)"),
       row("navigate.typeDeclaration", "Type Declaration"),
+      // The reference draws this row in JavaScript / TypeScript files only.
+      {
+        kind: "action",
+        id: "navigate.sourceDefinition",
+        label: "Source Definition",
+        when: (s) => SOURCE_DEFINITION_LANGUAGES.test(s.language ?? ""),
+      },
       row("navigate.superMethod", "Super Method"),
       row("navigate.relatedSymbol", "Related Symbol…"),
       row("navigate.gotoTest", "Test"),
@@ -152,13 +163,14 @@ const ENTRIES: readonly MenuEntry[] = [
 ];
 
 /** The rows of one submenu: registered ids only, separators collapsed. */
-function submenuRows(rows: readonly Row[]): ContextMenuItem<string>[] {
+function submenuRows(rows: readonly Row[], state: MenuState): ContextMenuItem<string>[] {
   const out: ContextMenuItem<string>[] = [];
   for (const r of rows) {
     if (r.kind === "separator") {
       if (out.length && out[out.length - 1]!.kind !== "separator") out.push({ kind: "separator" });
       continue;
     }
+    if (r.when && !r.when(state)) continue;
     const action = getAction(r.id);
     if (action) out.push({ value: r.id, label: r.label ?? action.title ?? r.id });
   }
@@ -175,7 +187,7 @@ function entryItems(entry: MenuEntry, state: MenuState): ContextMenuItem<string>
     if (!action) return [];
     return [{ value: entry.id, label: entry.label ?? action.title ?? entry.id }];
   }
-  const rows = submenuRows(entry.rows);
+  const rows = submenuRows(entry.rows, state);
   return rows.length ? [{ value: entry.label, label: entry.label, submenu: rows }] : [];
 }
 
@@ -184,8 +196,8 @@ function entryItems(entry: MenuEntry, state: MenuState): ContextMenuItem<string>
  * unregistered id dropped rather than drawn dead and a separator collapsed
  * where its neighbours dropped, as the reference's empty groups are.
  */
-export function editorMenuItems(hasSelection = false): ContextMenuItem<string>[] {
-  const state: MenuState = { hasSelection, hasProject: projectRoot() !== null };
+export function editorMenuItems(hasSelection = false, language: string | null = null): ContextMenuItem<string>[] {
+  const state: MenuState = { hasSelection, hasProject: projectRoot() !== null, language };
   const out: ContextMenuItem<string>[] = [];
   for (const entry of ENTRIES) {
     for (const item of entryItems(entry, state)) {

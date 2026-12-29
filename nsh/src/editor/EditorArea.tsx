@@ -834,7 +834,8 @@ export function EditorArea() {
                     const picked = await showContextMenu({
                       x: e.x,
                       y: e.y,
-                      items: editorMenuItems(hasSelection),
+                      // The reference's Source Definition row needs the file's language.
+                      items: editorMenuItems(hasSelection, doc()?.language ?? null),
                     });
                     if (picked) void runAction(picked);
                   })();

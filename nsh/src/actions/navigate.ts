@@ -358,6 +358,41 @@ async function goto(kind: "declaration" | "implementation" | "typeDefinition", t
   navigation.update({ path: target.path, line: target.range.start.line, col: target.range.start.col }, true);
 }
 
+/**
+ * Go to Source Definition: the library's JavaScript behind the symbol at the
+ * caret instead of its `.d.ts`, as the reference's vtsls command does.
+ * `lsp_source_definition` is its own command (`lsp_goto`'s kinds do not carry
+ * it), so this is the goto flow over that request.
+ */
+async function gotoSourceDefinition() {
+  const doc = openDocument();
+  if (!doc) return notifyNoFile();
+  const pos = await caretPosition();
+  const targets = await call(
+    invoke<Location[]>("lsp_source_definition", { request: nextRequestId(), doc: doc.id, pos }),
+  );
+  if (!targets.length) {
+    notify({ kind: "info", text: "Nothing to jump to here" });
+    return;
+  }
+  const target =
+    targets.length === 1
+      ? targets[0]
+      : await pickOne<Location>({
+          title: "Choose Source Definition",
+          items: targets.map((t) => ({
+            key: `${t.path}:${t.range.start.line}:${t.range.start.col}`,
+            label: t.path.split("/").pop() ?? t.path,
+            detail: `line ${t.range.start.line + 1}`,
+            value: t,
+          })),
+        });
+  if (!target) return;
+  await openFile(target.path);
+  revealLine(target.range.start.line);
+  navigation.update({ path: target.path, line: target.range.start.line, col: target.range.start.col }, true);
+}
+
 const actions: Action[] = [
   {
     id: "navigate.fileStructure",
@@ -681,6 +716,13 @@ const actions: Action[] = [
     id: "navigate.typeDeclaration",
     title: "Go to Type Declaration",
     run: () => goto("typeDefinition", "Go to Type Declaration"),
+  },
+  {
+    id: "navigate.sourceDefinition",
+    title: "Go to Source Definition",
+    // The vtsls command behind the reference's TypeScript-only row: the
+    // implementation behind the declaration's `.d.ts`.
+    run: () => gotoSourceDefinition(),
   },
   {
     id: "toolwindow.project",
