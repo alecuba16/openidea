@@ -447,9 +447,8 @@ async function runContext(debug: boolean): Promise<void> {
         });
   if (!config) return;
   if (debug) await startConfigDebug(config);
-  // The console holds one run; the panel's Run button is disabled while it lasts.
-  else if ((await startConfig(config)) === "busy")
-    notify({ kind: "info", text: "Stop the running process before starting another" });
+  // A run opens its own tab, so a start can only fail outright.
+  else await startConfig(config);
 }
 
 /**

@@ -14,10 +14,11 @@
  * marks and their condition/logpoint editing (no editor integration here;
  * the breakpoint list toggles at the caret's line and shows states), watches,
  * expression evaluation input for non-attached adapters,
- * memory/disassembly/streams/exception filter panes, session tab pinning and
- * rerun, child-session re-parenting beyond display, and ANSI styling of
- * console output (plain text only). Breakpoints live in this window's store for
- * the session, not in localStorage, so a restart starts with none.
+ * memory/disassembly/streams/exception filter panes, session rerun,
+ * child-session re-parenting beyond display, a browser launch's own session
+ * hiding behind its page's tab, and ANSI styling of console output (plain
+ * text only). Breakpoints live in this window's store for the session, not
+ * in localStorage, so a restart starts with none.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select, Tree } from "nsh/base";
@@ -37,6 +38,8 @@ import {
   type BreakpointMap,
 } from "./breakpoints";
 import type { Panel } from "./types";
+import { TabStrip } from "./panelTabs";
+import { createDebugTabs } from "./debugTabs";
 
 type RunConfig = {
   id: string;
@@ -116,9 +119,10 @@ type ConsoleLine = { key: number; text: string };
 
 const sessions = signal<readonly Session[]>([]);
 const active = signal<number | null>(null);
+/** The header's tab groups, fed from the session list each time it moves. */
+const tabs = createDebugTabs();
 const failure = signal("");
 const attachable = signal<readonly AttachableProcess[]>([]);
-const consoleLines = signal<readonly ConsoleLine[]>([]);
 const selectedFrameVars = signal<readonly Variable[]>([]);
 /** Children of an expanded variable, by its path; fetched lazily on expand. */
 const loadedChildren = signal<ReadonlyMap<string, readonly DebugVariable[]>>(new Map());
@@ -143,7 +147,6 @@ const openBreakpoints = computed(() => {
 
 let nextKey = 1;
 const MAX_CONSOLE_LINES = 2000;
-let pendingConsole = "";
 /** `debug_start` calls in flight: events of their not-yet-known session adopt it. */
 let pendingStarts = 0;
 
@@ -154,20 +157,33 @@ const paused = computed(() => activeSession()?.status === "paused");
 const selectedConfig = computed(() => debugConfigs().find((c) => c.id === selectedConfigId()) ?? null);
 
 function appendConsole(text: string) {
-  if (!text) return;
-  pendingConsole += text;
-  const pieces = pendingConsole.split("\n");
-  pendingConsole = pieces.pop() ?? "";
+  appendSessionConsole(active(), text);
+}
+
+/** The lines the console of one session holds, the reference's `console` map. */
+const sessionConsoles = signal<ReadonlyMap<number, readonly ConsoleLine[]>>(new Map());
+const pendingBySession = new Map<number, string>();
+
+function appendSessionConsole(sessionId: number | null, text: string) {
+  if (sessionId == null || !text) return;
+  const pending = (pendingBySession.get(sessionId) ?? "") + text;
+  const pieces = pending.split("\n");
+  pendingBySession.set(sessionId, pieces.pop() ?? "");
   const done: ConsoleLine[] = pieces.map((t) => ({ key: nextKey++, text: t }));
   if (!done.length) return;
-  consoleLines.update((all) => {
-    const next = [...all, ...done];
-    return next.length > MAX_CONSOLE_LINES ? next.slice(next.length - MAX_CONSOLE_LINES) : next;
+  sessionConsoles.update((all) => {
+    const held = all.get(sessionId) ?? [];
+    const next = [...held, ...done];
+    const kept = next.length > MAX_CONSOLE_LINES ? next.slice(next.length - MAX_CONSOLE_LINES) : next;
+    const map = new Map(all);
+    map.set(sessionId, kept);
+    return map;
   });
 }
 
 function setSession(id: number, patch: Partial<Session>) {
   sessions.update((all) => all.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  tabs.setSessions(sessions());
 }
 
 function adopt(id: number, p: Partial<Session> = {}) {
@@ -186,6 +202,7 @@ function adopt(id: number, p: Partial<Session> = {}) {
     ...p,
   };
   sessions.update((all) => [...all, s]);
+  tabs.setSessions(sessions());
   if (active() == null || liveSessions().every((x) => x.id !== active())) active.set(id);
 }
 
@@ -414,10 +431,10 @@ async function launchAndAdopt(launch: LaunchConfig): Promise<void> {
   starting.set(true);
   pendingStarts++;
   try {
-    appendConsole(`Starting debugger for ${launch.name}…\n`);
     const id = await call(invoke<number>("debug_start", { config: launch }));
     adopt(id, { name: launch.name, adapter: launch.adapter });
     active.set(id);
+    appendConsole(`Starting debugger for ${launch.name}…\n`);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     failure.set(message);
@@ -605,7 +622,7 @@ async function consumeTemporaryAtStop(top: Frame | null) {
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
 
-function sessionLabel(s: Session) {
+function sessionLabel(s: Pick<Session, "name" | "status">) {
   if (s.status === "paused") return `${s.name} (paused)`;
   if (s.status === "terminated") return `${s.name} (finished)`;
   return s.name;
@@ -616,6 +633,59 @@ const sessionText = computed(() => {
   const s = activeSession();
   return s && s.status !== "terminated" ? sessionLabel(s) : "";
 });
+
+/**
+ * Closes a tab, the reference's `closeSessionTab`: every live session of its
+ * group is stopped, the group is forgotten, and the selection passes to the
+ * neighbour the reference's `removeSession` picks. The reference asks before
+ * stopping a live one; this shell has no confirm dialog, so it stops
+ * unconditionally and the reference's question is not faked here.
+ */
+async function closeDebugTab(owner: number) {
+  const group = tabs.closingGroup(owner);
+  if (!group.length) return;
+  const live = group.filter((s) => s.status !== "terminated");
+  for (const s of live) {
+    try {
+      await call(invoke("debug_stop", { session: s.id }));
+    } catch {
+      // The session may have ended on its own; the tab still drops.
+    }
+  }
+  const gone = new Set(group.map((s) => s.id));
+  const remaining = sessions().filter((s) => !gone.has(s.id));
+  sessions.set(remaining);
+  tabs.setSessions(remaining);
+  sessionConsoles.update((all) => {
+    const map = new Map(all);
+    for (const id of gone) map.delete(id);
+    return map;
+  });
+  active.set(tabs.neighbourAfterClose(owner, remaining));
+}
+
+/** Tool window header: one tab per root debug session, as the reference's `DebugTabs`. */
+function DebugTabs() {
+  const groups = tabs.state();
+  if (!groups.length) return null;
+  const shownOwner = tabs.ownerOf(active() ?? -1);
+  return (
+    <TabStrip
+      testID="debug-tabs"
+      accessibilityLabel="Debug sessions"
+      items={groups.map((g) => ({
+        id: String(g.owner),
+        label: g.session.name,
+        pinned: g.pinned,
+        tooltip: sessionLabel(g.session),
+      }))}
+      activeId={shownOwner == null ? null : String(shownOwner)}
+      onSelect={(id) => active.set(Number(id))}
+      onClose={(id) => void closeDebugTab(Number(id))}
+      onTogglePin={(id) => tabs.pinTab(Number(id), !groups.find((g) => g.owner === Number(id))?.pinned)}
+    />
+  );
+}
 
 function Toolbar() {
   return (
@@ -894,6 +964,10 @@ function BreakpointList() {
 }
 
 function Console() {
+  const lines = () => {
+    const id = active();
+    return id == null ? [] : (sessionConsoles().get(id) ?? []);
+  };
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -901,7 +975,7 @@ function Console() {
         <Text class="text-[11px] text-fg-secondary">{sessionText()}</Text>
       </View>
       <List
-        each={consoleLines()}
+        each={lines()}
         keyExtractor={(l) => String(l.key)}
         estimatedItemSize={metrics.row}
         initialScrollAtEnd
@@ -952,6 +1026,10 @@ function DebugPanel() {
       switch (payload.kind) {
         case "started":
           setSession(e.session, { name: payload.name, adapter: payload.adapter, parent: payload.parent });
+          // The backend reports the debuggee's real name in `started`; the tab
+          // keeps it, but a session the user just started stays the selected one
+          // until that name is known, as the reference keeps its launch selected.
+          if (active() === null) active.set(e.session);
           break;
         case "initialized":
           setSession(e.session, { status: "running" });
@@ -972,13 +1050,13 @@ function DebugPanel() {
           setSession(e.session, { status: "running", frames: [], selectedFrame: null, stoppedThread: null });
           break;
         case "output":
-          appendConsole(payload.output);
+          appendSessionConsole(e.session, payload.output);
           break;
         case "thread":
           if (sessions().find((s) => s.id === e.session)?.status === "paused") void loadThreads(e.session);
           break;
         case "exited":
-          appendConsole(`\nProcess finished with exit code ${payload.code}\n`);
+          appendSessionConsole(e.session, `\nProcess finished with exit code ${payload.code}\n`);
           break;
         case "terminated":
           setSession(e.session, { status: "terminated", frames: [], selectedFrame: null, stoppedThread: null });
@@ -1017,4 +1095,5 @@ function DebugPanel() {
 export const panel: Panel = {
   id: "debug",
   render: () => <DebugPanel />,
+  header: () => <DebugTabs />,
 };

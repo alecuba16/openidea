@@ -9,7 +9,10 @@
  *
  * Not ported yet, deliberately rather than faked: the file mask fields and the
  * search context filter. Each one is a UI this port has not built, and no part
- * of them is simulated here.
+ * of them is simulated here. The results live in the header strip's per-search
+ * tabs, as the reference's Find window keeps them; the composer (pattern,
+ * options, replacement) is the window's own, and a tab holds the query that
+ * ran.
  *
  * Replace All goes through `replace_in_files` with `all_in_scope`, which
  * re-searches the scope on the backend and replaces every match in it, so the
@@ -22,6 +25,8 @@ import { openFile } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { buildFindTree, type Node } from "./findTree";
+import { TabStrip } from "./panelTabs";
+import { createFindTabs, type FindQuery, type SearchSummary } from "./findTabs";
 import {
   applyReplaceEvent,
   noProgress,
@@ -34,12 +39,11 @@ import type { Panel } from "./types";
 
 type LineMatch = { line: number; text: string; ranges: [number, number][]; textOffset: number };
 type FileMatches = { path: string; relPath: string; matches: LineMatch[] };
-type SearchSummary = { files: number; matches: number; limitHit: boolean; cancelled: boolean; elapsedMs: number };
 type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary: SearchSummary };
 /** `replace_in_files` args, minus the channel; the query reuses the search's. */
 type ReplaceArgs = {
   request: number;
-  query: ReturnType<typeof searchQuery>;
+  query: FindQuery & { include: []; exclude: []; maxMatches: number; skipLargeFiles: boolean };
   replacement: string;
   preserveCase: boolean;
   targets: [];
@@ -50,9 +54,6 @@ const pattern = signal("");
 const caseSensitive = signal(false);
 const wholeWord = signal(false);
 const isRegex = signal(false);
-const files = signal<readonly FileMatches[]>([]);
-const summary = signal<SearchSummary | null>(null);
-const running = signal(false);
 const failure = signal("");
 const replaceMode = signal(false);
 const replacement = signal("");
@@ -61,11 +62,17 @@ const replaceRunning = signal(false);
 const replaceProgress = signal<ReplaceProgress | null>(null);
 const replaceResult = signal("");
 
+/** The window's searches, one tab each: the strip reads this, the body the active one. */
+const tabs = createFindTabs();
+
+/** Monotonic tab ids, as the reference's `nextTab`. */
+let nextTabId = 1;
+
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
 
-/** The result tree: file roots with match children, as the reference's `findTree.ts` builds it. */
-const roots = computed(() => buildFindTree(files()));
+/** The result tree of the active tab, as the reference's `findTree.ts` builds it. */
+const roots = computed(() => buildFindTree(tabs.activeTab()?.files ?? []));
 
 /** Every node by key, for the row renderer. */
 const byId = computed(() => {
@@ -77,16 +84,16 @@ const byId = computed(() => {
   return map;
 });
 
-/** The file roots the user collapsed; every file starts open, as the reference's does. */
-const collapsed = signal<ReadonlySet<string>>(new Set());
+/** The file roots the user collapsed in the active tab; every file starts open, as the reference's does. */
+const collapsed = computed(() => tabs.activeTab()?.collapsed ?? new Set<string>());
 const expanded = computed(() =>
   roots()
     .filter((n) => !collapsed().has(n.key))
     .map((n) => n.key),
 );
 
-/** The tree's selected row, owned here as the keyboard moves. */
-const selected = signal<string | null>(null);
+/** The tree's selected row in the active tab, owned here as the keyboard moves. */
+const selected = computed(() => tabs.activeTab()?.selected ?? null);
 
 /** The tree's items, nested as the builder's nodes are. */
 const items = computed((): TreeItem[] =>
@@ -114,15 +121,15 @@ function segments(text: string, ranges: Array<[number, number]>): { text: string
 }
 
 /** The search the panel sends, shared by Find and Replace All. */
-function searchQuery() {
+function searchQuery(): FindQuery & { include: []; exclude: []; maxMatches: number; skipLargeFiles: boolean } {
   return {
     pattern: pattern(),
     isRegex: isRegex(),
     caseSensitive: caseSensitive(),
     wholeWord: wholeWord(),
+    scope: { kind: "project" },
     include: [],
     exclude: [],
-    scope: { kind: "project" },
     maxMatches: 0,
     skipLargeFiles: true,
   };
@@ -133,53 +140,64 @@ function stop() {
   const id = request;
   request = null;
   void call(invoke<null>("cancel_request", { id })).catch(() => {});
-  running.set(false);
+  const active = tabs.activeTab();
+  if (active) tabs.patchTab(active.id, { running: false });
 }
 
 async function search() {
   const query = pattern();
   if (!query.trim()) {
-    files.set([]);
-    summary.set(null);
+    /* An empty pattern searches nothing, as before; the open tabs stay. */
     return;
   }
   stop();
-  files.set([]);
-  summary.set(null);
   failure.set("");
-  running.set(true);
-  const id = nextRequestId();
-  request = id;
+  const id = nextTabId++;
+  const runningTab = {
+    files: [],
+    summary: null,
+    running: true,
+    failure: "",
+    collapsed: new Set<string>(),
+    selected: null,
+  };
+  /* The tab exists before its first event, as the reference's does, so the
+     events of a fast search land on a tab that is there. */
+  tabs.openTab(id, runningTab, searchQuery());
+  const requestId = nextRequestId();
+  request = requestId;
   try {
     const result = await invokeStream<null>(
       "search_start",
       {
-        request: id,
+        request: requestId,
         query: searchQuery(),
       },
       "onEvent",
       (event) => {
-        if (request !== id) return;
+        if (request !== requestId) return;
         const e = event as SearchEvent;
-        if (e.type === "file") files.update((list) => [...list, e.file]);
-        else if (e.type === "done") {
-          summary.set(e.summary);
-          running.set(false);
-          request = null;
+        if (e.type === "file") {
+          const tab = tabs.state().tabs.find((t) => t.id === id);
+          if (tab) tabs.patchTab(id, { files: [...tab.files, e.file] });
+        } else if (e.type === "done") {
+          tabs.patchTab(id, { summary: e.summary, running: false });
+          if (request === requestId) request = null;
         }
       },
     );
     if (result.status === "error") {
       // A superseded run's failure must not land on the live one.
-      if (request !== id) return;
+      if (request !== requestId) return;
       failure.set(result.error.message);
-      running.set(false);
+      tabs.patchTab(id, { running: false, failure: result.error.message });
     }
   } catch (e) {
+    if (request === requestId) request = null;
     failure.set(e instanceof Error ? e.message : String(e));
-    running.set(false);
+    tabs.patchTab(id, { running: false, failure: e instanceof Error ? e.message : String(e) });
   } finally {
-    if (request === id) request = null;
+    if (request === requestId) request = null;
   }
 }
 
@@ -227,14 +245,15 @@ async function replaceAll() {
 }
 
 function StatusLine() {
+  const tab = () => tabs.activeTab();
   const text = () => {
     if (replaceRunning()) {
       const p = replaceProgress();
       return p ? replaceProgressLabel(p) : "Replacing…";
     }
     if (replaceResult()) return replaceResult();
-    if (running()) return "Searching…";
-    const s = summary();
+    if (tab()?.running) return "Searching…";
+    const s = tab()?.summary;
     if (!s) return "";
     if (s.cancelled) return "Cancelled";
     const files = s.files === 1 ? "1 file" : `${s.files} files`;
@@ -339,6 +358,26 @@ function EmptyFind() {
   );
 }
 
+/** The header's search strip, as the reference's Find tabs: one per search. */
+function FindTabs() {
+  const state = tabs.state();
+  if (!state.tabs.length) return null;
+  return (
+    <TabStrip
+      testID="find-tabs"
+      accessibilityLabel="Find searches"
+      items={state.tabs.map((t) => ({ id: String(t.id), label: t.title, pinned: t.pinned }))}
+      activeId={state.active === null ? null : String(state.active)}
+      onSelect={(id) => tabs.selectTab(Number(id))}
+      onClose={(id) => tabs.closeTab(Number(id))}
+      onTogglePin={(id) => {
+        const t = state.tabs.find((x) => x.id === Number(id));
+        if (t) tabs.pinTab(t.id, !t.pinned);
+      }}
+    />
+  );
+}
+
 function FindPanel() {
   // The pattern field is the panel's own; a search never starts on its own, so
   // an empty project costs nothing until the user types.
@@ -403,15 +442,15 @@ function FindPanel() {
         items={items()}
         expanded={expanded()}
         selected={selected()}
-        onSelectedChange={(e) => selected.set(e.selected)}
+        onSelectedChange={(e) => patchActive({ selected: e.selected })}
         onExpandedChange={(e) =>
-          collapsed.set(
-            new Set(
+          patchActive({
+            collapsed: new Set(
               roots()
                 .map((n) => n.key)
                 .filter((k) => !e.expanded.includes(k)),
             ),
-          )
+          })
         }
         onItemPress={(e) => {
           if (e.clicks > 1) return;
@@ -426,6 +465,15 @@ function FindPanel() {
     </View>
   );
 }
+
+/** Patches the active tab's view state, as the keyboard and the tree move it. */
+function patchActive(patch: { collapsed?: ReadonlySet<string>; selected?: string | null }) {
+  const tab = tabs.activeTab();
+  if (tab) tabs.patchTab(tab.id, patch);
+}
+
+/** Whether the active tab's search is running, the Replace All gate. */
+const running = computed(() => !!tabs.activeTab()?.running);
 
 /** A small on/off chip; the reference's search options are the same three. */
 function Toggle(props: { label: string; on: Signal<boolean> }) {
@@ -451,6 +499,7 @@ function Toggle(props: { label: string; on: Signal<boolean> }) {
 export const panel: Panel = {
   id: "find",
   render: () => <FindPanel />,
+  header: () => <FindTabs />,
 };
 
 /** Starts Find in Files with `query`, as Find in Path's menu entry does. */
