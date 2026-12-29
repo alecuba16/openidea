@@ -216,6 +216,23 @@ export function selectedPath(): string | null {
 }
 
 /**
+ * The folder a New entry lands in, as the reference's `folderFrom` reads it
+ * from its model: a directory selection (or `path`) is itself, a file's is its
+ * parent, and no selection is the project root. The tree's cache answers
+ * what kind the path is; a path it does not know is treated as a file's path,
+ * the safe choice (its parent exists either way).
+ */
+export function folderForNew(path: string | null): string | null {
+  const root = projectRoot();
+  if (!root) return null;
+  if (!path) return root;
+  if (path === root) return root;
+  const entry = entryOf(path);
+  if (entry && isDir(entry)) return entry.path;
+  return path.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
+}
+
+/**
  * The directories above `path` inside `root`, outermost first; `null` when
  * `path` is outside the root. The root itself is never in the list.
  */
@@ -260,12 +277,26 @@ export async function revealInTree(path: string): Promise<boolean> {
 async function createFile(dir: string) {
   const name = await askName("New File", "file name");
   if (!name) return;
+  await createFileAt(dir, name);
+}
+
+/**
+ * Creates `name` in `dir`, as the inline New File editor's commit does, and
+ * reloads the folder. Exported because the shell's `file.new` runs the same
+ * chain with its own prompt; returns the created path (null on cancel or
+ * refusal, whose error is reported as a notification).
+ */
+export async function createFileAt(dir: string, name: string): Promise<string | null> {
+  if (!name) return null;
+  const path = childPath(dir, name);
   try {
-    await call(invoke("fs_create_file", { path: childPath(dir, name) }));
-    reload(dir);
+    await call(invoke("fs_create_file", { path }));
   } catch (e) {
     notify({ kind: "error", text: message(e) });
+    return null;
   }
+  reload(dir);
+  return path;
 }
 
 /** Asks for a name and creates the folder, then expands it. */

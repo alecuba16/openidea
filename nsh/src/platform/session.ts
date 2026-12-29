@@ -13,13 +13,22 @@ import { projectRoot } from "../panels/project";
 import { closeAllTabsForce, release } from "../editor/EditorArea";
 import { openDocuments } from "../editor/tabs";
 
-type ProjectInfo = { root: string };
+type ProjectInfo = {
+  root: string;
+  /** The server's own name for the project, as `project_rename` set it. */
+  name?: string;
+  /** The workspace-aware title the reference's window shows. */
+  displayName?: string;
+};
 
 /** The open project's root path; null until a launch or a switch sets it. */
 export const projectPath = signal<string | null>(null);
 
+/** The server's name for the open project, overriding the folder's. */
+export const projectNameOverride = signal<string | null>(null);
+
 /** The project's name, as the shell's header reads it. */
-export const projectName = computed(() => nameForPath(projectPath()));
+export const projectName = computed(() => projectNameOverride() || nameForPath(projectPath()));
 
 /** The last path segment, or "" when there is no project. */
 export function nameForPath(path: string | null): string {
@@ -60,7 +69,19 @@ export async function openProject(path: string, notifySwitch = true): Promise<vo
   if (info.root === projectRoot()) return;
   projectRoot.set(info.root);
   projectPath.set(info.root);
+  applyProjectInfo(info);
   if (notifySwitch) notify({ kind: "info", text: "Project switched" });
+}
+
+/**
+ * Adopts the server's own naming, as `open_project` and `project_rename`
+ * answer it: the display name wins, then the plain name, and a project the
+ * server names by its folder (an empty override) keeps the path-derived
+ * name the header already shows.
+ */
+export function applyProjectInfo(info: ProjectInfo): void {
+  const override = info.displayName || info.name || "";
+  projectNameOverride.set(override === nameForPath(info.root) ? null : override || null);
 }
 
 /** `file.openRecentProject`'s body: the menu passes the path as `arg`. */

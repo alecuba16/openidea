@@ -58,6 +58,16 @@ const failure = signal("");
 /** The selected row, so header actions can act on it; row presses set it. */
 const selectedNumber = signal<number | null>(null);
 
+/**
+ * The selected pull request, as `github.openInBrowser` acts on it: the row
+ * the panel keeps selected, or null when none is. Exported because the shell
+ * reads it without importing the panel's internals.
+ */
+export function selectedPullRequest(): PullRequestSummary | null {
+  const n = selectedNumber();
+  return n === null ? null : (pullRequests().find((p) => p.number === n) ?? null);
+}
+
 /** A reason the list cannot be shown, or `""` when it can. */
 const blocker = computed((): string => {
   const a = availability();

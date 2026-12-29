@@ -60,7 +60,9 @@ test("registers the task-family menu actions", () => {
     "deployment.syncWith",
   ];
   for (const id of registered) expect(getAction(id)?.id).toBe(id);
-  // The ids with no real surface stay unregistered rather than stubbed.
+  // The ids with no real surface stay unregistered rather than stubbed
+  // (`deployment.configure` moved to the shell's registration: it opens the
+  // settings dialog's deployment page).
   const unregistered = [
     "build.cmake",
     "run.updateApplication",
@@ -69,7 +71,6 @@ test("registers the task-family menu actions", () => {
     "code.insertLiveTemplate",
     "code.quickDocumentation",
     "db.newDataSource",
-    "deployment.configure",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();
