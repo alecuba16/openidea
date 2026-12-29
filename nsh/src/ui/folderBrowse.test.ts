@@ -6,7 +6,15 @@
  * one with no engine and no wire.
  */
 import { expect, test } from "nsh/test";
-import { breadcrumb, browserError, joinPath, parentOf, visibleFolders } from "./folderBrowse";
+import {
+  breadcrumb,
+  browserError,
+  hasExtension,
+  joinPath,
+  parentOf,
+  visibleEntries,
+  visibleFolders,
+} from "./folderBrowse";
 
 test("parentOf climbs one directory and stops at the root", () => {
   expect(parentOf("/Users/me/projects")).toBe("/Users/me");
@@ -66,6 +74,47 @@ test("browserError shows the wire's own message", () => {
   // A non-Error throw still says something honest instead of swallowing.
   expect(browserError("refused")).toBe("refused");
   expect(browserError(null)).toBe("The folder could not be read");
+});
+
+test("visibleEntries lists dirs and files together, dirs first, sorted case-insensitively", () => {
+  const entries = [
+    entry("lib.rs", "file"),
+    entry("src", "dir"),
+    entry("Applications", "dir"),
+    entry("main.rs", "file"),
+  ];
+  expect(visibleEntries(entries, false).map((e) => e.name)).toEqual(["Applications", "src", "lib.rs", "main.rs"]);
+});
+
+test("visibleEntries hides dot entries unless the hidden option is on, and never ..", () => {
+  const entries = [entry(".git", "dir"), entry("src", "dir"), entry(".hidden.rs", "file"), entry("..", "dir")];
+  expect(visibleEntries(entries, false).map((e) => e.name)).toEqual(["src"]);
+  expect(visibleEntries(entries, true).map((e) => e.name)).toEqual([".git", "src", ".hidden.rs"]);
+});
+
+test("visibleEntries keeps directories while the extension filter narrows the files", () => {
+  const entries = [
+    entry("src", "dir"),
+    entry("fix.patch", "file"),
+    entry("notes.diff", "file"),
+    entry("readme.md", "file"),
+  ];
+  expect(visibleEntries(entries, false, ["patch"]).map((e) => e.name)).toEqual(["src", "fix.patch"]);
+  expect(visibleEntries(entries, false, ["patch", "diff"]).map((e) => e.name)).toEqual([
+    "src",
+    "fix.patch",
+    "notes.diff",
+  ]);
+  // No filter means every file, as the native panel's unfiltered listing.
+  expect(visibleEntries(entries, false).map((e) => e.name)).toEqual(["src", "fix.patch", "notes.diff", "readme.md"]);
+});
+
+test("hasExtension matches the suffix case-insensitively and allows all when unfiltered", () => {
+  expect(hasExtension("fix.PATCH", ["patch"])).toBe(true);
+  expect(hasExtension("fix.patch.bak", ["patch"])).toBe(false);
+  expect(hasExtension("noext", ["patch"])).toBe(false);
+  expect(hasExtension("anything", undefined)).toBe(true);
+  expect(hasExtension("anything", [])).toBe(true);
 });
 
 function entry(name: string, kind: string) {

@@ -46,6 +46,34 @@ export function visibleFolders(entries: FolderEntry[], showHidden: boolean): Fol
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 }
 
+/**
+ * The rows a file listing offers: directories and files together,
+ * directories first, each side sorted by name case-insensitively, dot entries
+ * hidden unless `showHidden`, never `..`, and the files narrowed to
+ * `extensions` when given (`undefined` or empty filters nothing, as a native
+ * open panel lists every file until told otherwise).
+ */
+export function visibleEntries(entries: FolderEntry[], showHidden: boolean, extensions?: string[]): FolderEntry[] {
+  const dirs: FolderEntry[] = [];
+  const files: FolderEntry[] = [];
+  for (const entry of entries) {
+    if (entry.name === ".." || (!showHidden && entry.name.startsWith("."))) continue;
+    if (entry.kind === "dir") dirs.push(entry);
+    else if (hasExtension(entry.name, extensions)) files.push(entry);
+  }
+  const byName = (a: FolderEntry, b: FolderEntry) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  return [...dirs.sort(byName), ...files.sort(byName)];
+}
+
+/** Whether `name`'s suffix matches one of `extensions`, no filter matching all. */
+export function hasExtension(name: string, extensions?: string[]): boolean {
+  if (!extensions || extensions.length === 0) return true;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const suffix = name.slice(dot + 1).toLowerCase();
+  return extensions.some((extension) => extension.toLowerCase() === suffix);
+}
+
 /** The honest message for a refused read: the wire's own, never swallowed. */
 export function browserError(e: unknown): string {
   if (e instanceof Error && e.message) return e.message;
