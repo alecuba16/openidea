@@ -16,12 +16,19 @@
  * same `diffRows` layout over `vcs_diff_hunks(oldText, newText)`, which needs
  * no revision, so `clipboardDiff.ts` carries that tab's own naming and reads.
  *
+ * A third tab kind compares one local file with its copy on a deployment
+ * server, the reference's `deployment.compareWith[Default]` (its `openPreview`
+ * over `deploy_compare`): `deployedDiff.ts` owns the pure rules and
+ * `deployedCompare.ts` the reads, the tab here draws the same `diffRows`.
+ * The reference opens this in its diff viewer; this port has no editor diff
+ * surface, so the Compare window's tab is where its own diff kinds live.
+ *
  * Ported: the header's closable comparison tabs with the reference's titles,
  * choosing a revision, the list of changed files with their change kind,
- * the counts, opening a file, and the clipboard comparison. Not ported yet:
- * the side-by-side text diff beyond the two rows this port already draws, and
- * the swapped/two-revision comparison, both of which need the diff surface this
- * port has not built.
+ * the counts, opening a file, the clipboard comparison, and the deployed
+ * comparison. Not ported yet: the side-by-side text diff beyond the two rows
+ * this port already draws, and the swapped/two-revision comparison, both of
+ * which need the diff surface this port has not built.
  */
 import { computed, effect, signal, Image, List, Text, token, View } from "nsh";
 import { Button, Input, Tab, Tabs } from "nsh/base";
@@ -71,6 +78,8 @@ type ComparisonTab = {
   loading: boolean;
   /** The clipboard comparison this tab is, or null for a revision one. */
   clipboard: ClipboardTab | null;
+  /** The deployed comparison this tab is, or null for a revision one. */
+  deployed: DeployedTab | null;
 };
 
 /** The clipboard tab's own state: the two sides' texts, already gathered. */
@@ -79,6 +88,14 @@ type ClipboardTab = {
   selection: string | null;
   clipboard: string;
   fileText: string;
+};
+
+/** The deployed tab's own state: the two sides' texts and labels, already read. */
+export type DeployedTab = {
+  local: string;
+  remote: string;
+  localLabel: string;
+  remoteLabel: string;
 };
 
 /** The open comparisons and which one is active, as the reference's `useCompareTool` keeps them. */
@@ -121,7 +138,7 @@ export function showWorktreeComparison(rev: string, label: string) {
   const id = nextTabId++;
   tabs.update((list) => [
     ...list,
-    { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true, clipboard: null },
+    { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true, clipboard: null, deployed: null },
   ]);
   activateComparison(id);
   showCompareWindow();
@@ -147,10 +164,42 @@ export async function showClipboardComparison(arg?: unknown): Promise<"noFile" |
   }
   const id = nextTabId++;
   const clip: ClipboardTab = { path, selection, clipboard, fileText };
-  tabs.update((list) => [...list, { id, title, rev: "", files: [], error, loading: false, clipboard: clip }]);
+  tabs.update((list) => [
+    ...list,
+    { id, title, rev: "", files: [], error, loading: false, clipboard: clip, deployed: null },
+  ]);
   activateComparison(id);
   showCompareWindow();
   return null;
+}
+
+/**
+ * Opens the deployed comparison `preview` gathered its texts for, as the
+ * reference's `openPreview` opens its answer in the diff viewer: this port's
+ * diff surface is the Compare window, so the tab here carries the texts and
+ * labels the preview already resolved, and no call inside re-reads them.
+ */
+export function showDeployedComparison(preview: {
+  local: string;
+  remote: string;
+  localLabel: string;
+  remoteLabel: string;
+  title: string;
+}) {
+  const id = nextTabId++;
+  const tab: DeployedTab = {
+    local: preview.local,
+    remote: preview.remote,
+    localLabel: preview.localLabel,
+    remoteLabel: preview.remoteLabel,
+  };
+  tabs.update((list) => [
+    ...list,
+    { id, title: preview.title, rev: "", files: [], error: "", loading: false, clipboard: null, deployed: tab },
+  ]);
+  activateComparison(id);
+  showCompareWindow();
+  void loadDeployedDiff(tab);
 }
 
 /** Activates a tab, as the reference's `activate`: the selection belongs to the shown list. */
@@ -164,7 +213,9 @@ export function activateComparison(id: number) {
   const tab = tabs().find((t) => t.id === id);
   // A clipboard tab carries its texts already; only a revision tab loads a list.
   if (tab?.clipboard && !tab.error) void loadClipboardDiff(tab.clipboard);
-  else if (tab && !tab.clipboard && !tab.loading && !tab.files.length && !tab.error) void loadComparison(id);
+  else if (tab?.deployed && !tab.error) void loadDeployedDiff(tab.deployed);
+  else if (tab && !tab.clipboard && !tab.deployed && !tab.loading && !tab.files.length && !tab.error)
+    void loadComparison(id);
 }
 
 /** Closes a comparison tab, as the reference's `closeTab` picks the next active one. */
@@ -445,6 +496,23 @@ async function loadClipboardDiff(tab: ClipboardTab) {
   }
 }
 
+/** The deployed comparison's diff rows: the same `vcs_diff_hunks` over the
+ * two texts the tab carries, the local side left, the remote copy right, as the
+ * reference's preview sides stand. */
+async function loadDeployedDiff(tab: DeployedTab) {
+  diffLoading.set(true);
+  diffFailure.set("");
+  diffRowsState.set([]);
+  try {
+    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: tab.local, newText: tab.remote }));
+    diffRowsState.set(diffRows(hunks, tab.remote.split("\n"), tab.local.split("\n")));
+  } catch (e) {
+    diffFailure.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    diffLoading.set(false);
+  }
+}
+
 /** The clipboard comparison's pane: the reference's `Clipboard ↔ file` view, this
  * port's rows over the same `diffRows` the revision pane draws. */
 function ClipboardPane() {
@@ -486,6 +554,53 @@ function ClipboardPane() {
           </View>
         }
         accessibilityLabel="Clipboard comparison"
+      >
+        {(row) => <DiffRowView row={row()} />}
+      </List>
+    </View>
+  );
+}
+
+/** The deployed comparison's pane: the reference's `Local ↔ server` preview,
+ * the tab's own side labels, the same rows the clipboard pane draws. */
+function DeployedPane() {
+  const tab = () => activeTab()?.deployed;
+  const counts = computed(() => diffCounts(diffRowsState()));
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Text class="text-[11px] text-fg-secondary truncate" style={{ maxWidth: 180 }}>
+          {tab()?.localLabel ?? ""}
+        </Text>
+        <Text class="flex-1 text-[12px] text-fg truncate text-right">{tab()?.remoteLabel ?? ""}</Text>
+        <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
+        <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
+      </View>
+      <If when={!!activeTab()?.error}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-destructive">{activeTab()?.error ?? ""}</Text>
+        </View>
+      </If>
+      <If when={diffLoading()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-fg-secondary">Diffing…</Text>
+        </View>
+      </If>
+      <If when={!!diffFailure()}>
+        <View class="px-2 py-1">
+          <Text class="text-[11px] text-destructive">{diffFailure()}</Text>
+        </View>
+      </If>
+      <List
+        class="flex-1"
+        each={diffRowsState()}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        empty={
+          <View class="px-2 py-1">
+            <Text class="text-[11px] text-fg-secondary">No text to compare</Text>
+          </View>
+        }
+        accessibilityLabel="Deployed comparison"
       >
         {(row) => <DiffRowView row={row()} />}
       </List>
@@ -539,7 +654,10 @@ function ComparePanel() {
         <If when={!!activeTab()?.clipboard}>
           <ClipboardPane />
         </If>
-        <If when={!activeTab()?.clipboard}>
+        <If when={!!activeTab()?.deployed}>
+          <DeployedPane />
+        </If>
+        <If when={!activeTab()?.clipboard && !activeTab()?.deployed}>
           <If
             when={!!openPath()}
             else={
@@ -579,6 +697,7 @@ export const panel: Panel = {
         onPress={() => {
           const tab = activeTab();
           if (tab?.clipboard) void loadClipboardDiff(tab.clipboard);
+          else if (tab?.deployed) void loadDeployedDiff(tab.deployed);
           else if (tab) void loadComparison(tab.id);
         }}
         class="h-6 rounded-md px-2 hover:bg-bg-hover"

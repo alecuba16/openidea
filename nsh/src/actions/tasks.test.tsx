@@ -54,6 +54,9 @@ test("registers the task-family menu actions", () => {
     "deployment.downloadFrom",
     "deployment.downloadFromDefault",
     "deployment.deleteFromServer",
+    "deployment.compareWithDefault",
+    "deployment.compareWith",
+    "deployment.syncWith",
   ];
   for (const id of registered) expect(getAction(id)?.id).toBe(id);
   // The ids with no real surface stay unregistered rather than stubbed.

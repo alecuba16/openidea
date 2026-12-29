@@ -31,8 +31,7 @@
  * `REARRANGE_LANGUAGES` reordering, which no ported server runs),
  * `db.newDataSource` / `db.openConsole` (properties dialog and query
  * console inputs), and the `deployment.*` entries that need the Deployment
- * dialog or a mapping editor, plus `compareWith` / `syncWith` (a two-phase
- * comparison against a server this shell cannot show).
+ * dialog or a mapping editor.
  */
 import { openUrl } from "nsh";
 import type { EditorCommand } from "nsh/base";
@@ -41,6 +40,7 @@ import { pickOne } from "../ui/pickOne";
 import { call, invoke, invokeStream, nextRequestId, IpcError } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, setOpenDocument } from "../editor/EditorArea";
+import type { SyncEntry, SyncStep } from "../panels/deployedDiff";
 import { openDocuments } from "../editor/tabs";
 import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { expandAt, type ExpandSession } from "../editor/wordCompletion";
@@ -344,6 +344,11 @@ type DeploymentSettings = { servers: DeploymentServer[]; defaultServer?: string 
 type TransferReport = { files: number; skipped: number; errors: unknown[] };
 type Coverage = { server: string; paths: string[]; skipped: unknown[] };
 
+/** The server's label, the reference's `serverLabel`: its name, else its id. */
+function serverLabel(server: { id: string; name: string }): string {
+  return server.name.trim() || server.id;
+}
+
 /** The configured server the settings name as default, as the reference's `resolveServer`. */
 export function resolveDefaultServer(
   servers: DeploymentServer[],
@@ -450,6 +455,161 @@ async function transferToDefault(direction: "upload" | "download") {
   const paths = await transferPaths(server);
   if (!paths) return;
   await runTransfer(direction, server, paths);
+}
+
+/**
+ * Compare with Deployed Version: the reference's `compareFile`, on one file the
+ * selection gives (the open document when the action carries no target). The
+ * server is the default for the plain id, the picker's answer for the `…` id,
+ * and the comparison itself is `deployedCompare.ts`'s honest wire, its text
+ * answer opened as the Compare window's deployed tab, its refusals kept as the
+ * reference's own notices.
+ */
+async function compareDeployedFile(arg: unknown, chooseServer: boolean) {
+  const root = projectRoot();
+  const path = (typeof arg === "string" && arg ? arg : null) ?? openDocument()?.path ?? null;
+  if (!root || !path || path === root) {
+    notify({ kind: "info", text: "Select a file to compare its contents" });
+    return;
+  }
+  try {
+    await call(invoke("fs_probe", { path }));
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot compare: ${errorText(e)}` });
+    return;
+  }
+  const settings = await call(
+    invoke<{ deployment: { servers: DeploymentServer[]; defaultServer?: string | null } }>("settings_get"),
+  );
+  const servers = settings.deployment.servers;
+  if (!servers.length) {
+    notify({ kind: "warn", text: "No deployment server configured" });
+    return;
+  }
+  const pick = () =>
+    pickOne<DeploymentServer>({
+      title: "Compare with Deployed Version on…",
+      items: servers.map((s) => ({ key: s.id, label: serverLabel(s), value: s })),
+    });
+  // The Default id resolves the default server and asks only without one, as
+  // the reference's `resolveServer` + `pickServer`; the `…` id always asks.
+  const server = chooseServer
+    ? await pick()
+    : (resolveDefaultServer(servers, settings.deployment.defaultServer ?? null) ?? (await pick()));
+  if (!server) return;
+  await openDeployedPreview(server, root, path);
+}
+
+/** The reference's `compareWithServer` + `openPreview`, with its notices. */
+async function openDeployedPreview(server: DeploymentServer, root: string, path: string) {
+  const { compareWithServer, deploymentConnection, deploymentSettings } = await import("../panels/deployedCompare");
+  const settings = await deploymentSettings();
+  const record = settings.servers.find((s) => s.id === server.id);
+  if (!record || !deploymentConnection(record)) {
+    notify({ kind: "warn", text: `No selected paths can be deployed to ${serverLabel(server)}` });
+    return;
+  }
+  let preview;
+  try {
+    preview = await compareWithServer(record, root, path);
+  } catch (e) {
+    // A cancelled request is the user's own stop, not a failure to report.
+    if (e instanceof IpcError && e.kind === "cancelled") return;
+    notify({ kind: "error", text: `Cannot open comparison for ${serverLabel(server)}: ${errorText(e)}` });
+    return;
+  }
+  if (preview.kind === "noCoverage" || preview.kind === "noConnection") {
+    notify({ kind: "warn", text: `No selected paths can be deployed to ${serverLabel(server)}` });
+    return;
+  }
+  if (preview.kind === "binary") {
+    notify({ kind: "info", text: "Binary files cannot be shown as text" });
+    return;
+  }
+  if (preview.kind === "tooLarge") {
+    notify({ kind: "info", text: "This file is too large to compare." });
+    return;
+  }
+  const { showDeployedComparison } = await import("../panels/compare");
+  showDeployedComparison({
+    local: preview.local,
+    remote: preview.remote,
+    localLabel: preview.localLabel,
+    remoteLabel: preview.remoteLabel,
+    title: preview.title,
+  });
+}
+
+/** The reference's `errorText`, the message a notice appends after its title. */
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * Sync with Deployed to: the reference's `openComparison` flow over the real
+ * wire, `deploy_coverage` then `deploy_compare` then `deploy_sync`. The
+ * reference's window lets the user edit each row's choice; this shell has no
+ * such dialog, so the choices are the reference's own defaults and the picker
+ * confirms the counts before anything is sent, which is the honest subset.
+ */
+async function syncWithServer(arg: unknown) {
+  const root = projectRoot();
+  const target = typeof arg === "string" && arg ? arg : root;
+  if (!target) return;
+  const settings = await call(
+    invoke<{ deployment: { servers: DeploymentServer[]; defaultServer?: string | null } }>("settings_get"),
+  );
+  const servers = settings.deployment.servers;
+  if (!servers.length) {
+    notify({ kind: "warn", text: "No deployment server configured" });
+    return;
+  }
+  const paths = [target];
+  const coverage = await call(invoke<Coverage[]>("deploy_coverage", { paths }));
+  const covering = servers.filter((s) => coverage.some((c) => c.server === s.id && c.paths.length));
+  if (!covering.length) {
+    notify({ kind: "warn", text: "No deployment server covers the selected paths" });
+    return;
+  }
+  // The reference keeps the chooser visible even when only one server covers
+  // the selection, so the picker always asks.
+  const server = await pickOne<DeploymentServer>({
+    title: "Sync with Deployed to",
+    items: covering.map((s) => ({ key: s.id, label: serverLabel(s), value: s })),
+  });
+  if (!server) return;
+  const covered = coverage.find((c) => c.server === server.id)?.paths ?? [];
+  if (!covered.length) {
+    notify({ kind: "warn", text: `No selected paths can be deployed to ${serverLabel(server)}` });
+    return;
+  }
+  const { initialSyncChoices, syncSteps } = await import("../panels/deployedDiff");
+  const request = nextRequestId();
+  const entries: SyncEntry[] = [];
+  for (const path of covered) {
+    // The reference compares each covered path in order and appends the
+    // entries, one `deploy_compare` per path.
+    // oxlint-disable-next-line no-await-in-loop -- entries are appended in path order, as the reference's scan does
+    entries.push(...(await call(invoke<SyncEntry[]>("deploy_compare", { path, server: server.id, request }))));
+  }
+  const deduped = [...new Map(entries.map((e) => [e.path, e])).values()];
+  const choices = initialSyncChoices(deduped);
+  const steps: SyncStep[] = syncSteps(choices);
+  const uploading = steps.filter((s) => s.action === "upload").length;
+  const downloading = steps.filter((s) => s.action === "download").length;
+  const deleting = steps.filter((s) => s.action === "deleteRemote" || s.action === "deleteLocal").length;
+  const confirmed = await pickOne<boolean>({
+    title: `Synchronize ${deduped.length} file(s) with ${serverLabel(server)}`,
+    items: [
+      { key: "no", label: `Cancel (${uploading} up, ${downloading} down, ${deleting} delete)`, value: false },
+      { key: "yes", label: "Synchronize", value: true },
+    ],
+  });
+  if (!confirmed) return;
+  const report = await call(
+    invoke<TransferReport>("deploy_sync", { steps, server: server.id, request: nextRequestId() }),
+  );
+  reportTransfer(report, `Synchronized ${serverLabel(server)}`);
 }
 
 /**
@@ -1036,6 +1196,21 @@ export function registerTaskActions(): () => void {
         const report = await call(invoke<TransferReport>("deploy_delete_remote", { paths, server: server.id }));
         reportTransfer(report, `Deleted from ${server.name}`);
       },
+    },
+    {
+      id: "deployment.compareWithDefault",
+      title: "Compare with Deployed Version",
+      run: ({ arg }) => compareDeployedFile(arg, false),
+    },
+    {
+      id: "deployment.compareWith",
+      title: "Compare with Deployed Version on…",
+      run: ({ arg }) => compareDeployedFile(arg, true),
+    },
+    {
+      id: "deployment.syncWith",
+      title: "Sync with Deployed to…",
+      run: ({ arg }) => syncWithServer(arg),
     },
     {
       id: "deployment.browseRemoteHost",
