@@ -5,16 +5,18 @@
  * notices are the reference's wording, and the depth rows are its labels.
  *
  * The mounted part runs against `svnHarness.tsx`: a scripted backend over a
- * fake WebSocket, where the four `svn.*` actions are driven end to end and
- * the frames they send are read back, so an argument the wire does not know
+ * fake WebSocket, where the `svn.*` actions are driven end to end and the
+ * frames they send are read back, so an argument the wire does not know
  * (a renamed flag, a missing `request` id) fails here instead of on a real
  * server.
  */
 import { expect, open, test } from "nsh/test";
 import {
   DEPTH_OPTIONS,
+  EXPORT_DEPTH_OPTIONS,
   SWITCH_DEPTH_OPTIONS,
   branchChoiceOptions,
+  exportRevisionError,
   repositoryUrlError,
   revisionError,
   switchUrlError,
@@ -104,6 +106,27 @@ test("known branches list trunk first, then branch and tag entries with the refe
   ]);
   // A refused layout draws no select, not an empty picker.
   expect(branchChoiceOptions(null)).toEqual([]);
+});
+
+test("the export depth rows are the reference's SVN_DEPTH_OPTIONS labels", () => {
+  expect(EXPORT_DEPTH_OPTIONS.map((o: { value: string }) => o.value)).toEqual([
+    "infinity",
+    "immediates",
+    "files",
+    "empty",
+  ]);
+  expect(EXPORT_DEPTH_OPTIONS[0]!.title).toBe("Infinity (full recursion)");
+  expect(EXPORT_DEPTH_OPTIONS[3]!.title).toBe("Empty (target only)");
+});
+
+test("the export revision rule takes a date, unlike the update dialog's", () => {
+  expect(exportRevisionError("")).toBeNull();
+  expect(exportRevisionError("HEAD")).toBeNull();
+  expect(exportRevisionError(" 42 ")).toBeNull();
+  expect(exportRevisionError("{2026-12-29}")).toBeNull();
+  expect(exportRevisionError("{2026-12-29T10:30Z}")).toBeNull();
+  expect(exportRevisionError("r42")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
+  expect(exportRevisionError("yesterday")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
 });
 
 test("the switch URL rule matches the reference: a scheme then something", () => {
@@ -289,4 +312,103 @@ test("svn.switchUrl refuses an invalid URL without asking the wire", async () =>
   await app.press("label:Switch");
   expect(app.shows("text:Enter a valid Subversion repository URL")).toBe(true);
   expect(app.texts().some((t) => t.startsWith("cmd svn_switch_url "))).toBe(false);
+});
+
+test("svn.export draws the reference's rows and fills its destination from the picker", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.export");
+  await app.waitFor("text:Export from Subversion");
+  // The reference's own rows: source, destination, revision, depth, the two
+  // checkboxes and the picker button on the destination.
+  expect(app.shows("label:From URL / Path")).toBe(true);
+  expect(app.shows("label:To directory")).toBe(true);
+  expect(app.shows("label:Revision")).toBe(true);
+  expect(app.shows("text:Depth")).toBe(true);
+  expect(app.shows("text:Ignore externals")).toBe(true);
+  expect(app.shows("text:Overwrite existing files")).toBe(true);
+  // The picker's chosen folder lands in the destination row, as the
+  // reference's `open({directory:true})` fill does.
+  await app.press("label:Choose export destination");
+  expect(app.shows("text:/\\/work\\/exports/")).toBe(true);
+  await app.type("label:From URL / Path", "https://svn.example.org/repo/trunk");
+  await app.submit("label:From URL / Path");
+  await app.press("label:Ignore externals");
+  await app.press("label:Overwrite existing files");
+  await app.press("label:Export");
+  const frame = await sentFrame(app, "svn_export");
+  expect(frame).toContain("cmd svn_export ");
+  const args = JSON.parse(frame.slice("cmd svn_export ".length)) as {
+    request: number;
+    source: string;
+    dest: string;
+    revision: string | null;
+    depth: string;
+    ignoreExternals: boolean;
+    overwrite: boolean;
+  };
+  expect(args.request).toBeGreaterThan(0);
+  expect(args.source).toBe("https://svn.example.org/repo/trunk");
+  expect(args.dest).toBe("/work/exports");
+  expect(args.revision).toBeNull();
+  expect(args.depth).toBe("infinity");
+  expect(args.ignoreExternals).toBe(true);
+  expect(args.overwrite).toBe(true);
+  // The export's own streamed lines crossed the channel; the harness echoes
+  // them, as the dialog closes on success like the reference's does.
+  await app.waitUntil(() => app.texts().some((t) => t === "out Export completed."));
+  expect(app.texts()).toContain("out Exported revision 7.");
+});
+
+test("svn.export refuses a missing source with the reference's own string", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.export");
+  await app.waitFor("text:Export from Subversion");
+  await app.press("label:Choose export destination");
+  await app.press("label:Export");
+  expect(app.shows("text:Enter a Subversion URL or working copy path to export")).toBe(true);
+  expect(app.texts().some((t) => t.startsWith("cmd svn_export "))).toBe(false);
+});
+
+test("svn.export refuses a missing destination with the reference's own string", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.export");
+  await app.waitFor("text:Export from Subversion");
+  await app.type("label:From URL / Path", "https://svn.example.org/repo/trunk");
+  await app.submit("label:From URL / Path");
+  await app.press("label:Export");
+  expect(app.shows("text:Select a destination directory")).toBe(true);
+  expect(app.texts().some((t) => t.startsWith("cmd svn_export "))).toBe(false);
+});
+
+test("svn.export refuses a bad revision with the reference's own string", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.export");
+  await app.waitFor("text:Export from Subversion");
+  await app.press("label:Choose export destination");
+  await app.type("label:From URL / Path", "https://svn.example.org/repo/trunk");
+  await app.submit("label:From URL / Path");
+  await app.type("label:Revision", "yesterday");
+  await app.submit("label:Revision");
+  await app.press("label:Export");
+  expect(app.shows("text:Enter HEAD, a numeric revision, or {YYYY-MM-DD}")).toBe(true);
+  expect(app.texts().some((t) => t.startsWith("cmd svn_export "))).toBe(false);
+});
+
+test("svn.export keeps a bad revision after a failed export is reported", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.export");
+  await app.waitFor("text:Export from Subversion");
+  await app.press("label:Choose export destination");
+  await app.type("label:From URL / Path", "https://svn.example.org/repo/missing");
+  await app.submit("label:From URL / Path");
+  await app.press("label:Export");
+  // The wire's refusal is the failure row, not the wire's own JSON, and the
+  // dialog stays open for the fix, as the reference's does.
+  await app.waitUntil(() => app.shows("text:svn export failed: repository not found"));
+  await app.type("label:Revision", "yesterday");
+  await app.submit("label:Revision");
+  await app.press("label:Export");
+  expect(app.shows("text:Enter HEAD, a numeric revision, or {YYYY-MM-DD}")).toBe(true);
+  const frames = app.texts().filter((t) => t.startsWith("cmd svn_export "));
+  expect(frames.length).toBe(1);
 });

@@ -16,7 +16,7 @@
  *   and quick popups) are covered by `tasks.ts`, which owns the Code menu;
  *   `code.parameterInfo` lives in `editorSurface.ts`, with the editor, and
  *   `code.unwrap` runs here on the syntax tree.
- * - `svn.*` besides the ones registered below: merge, browse, export and
+ * - `svn.*` besides the ones registered below: merge, browse and
  *   properties take a path list or a repository URL the reference asks
  *   for in a dialog (`focusedPaths`, `promptText`); no surface here asks
  *   for one. `svn.compareWithBranch` / `svn.configureBranches` are diff and
@@ -39,6 +39,7 @@ import { unwrapOptions, type ChainNode } from "../editor/unwrap";
 import { elementSwap } from "../editor/moveElement";
 import { promptText } from "../editor/promptText";
 import {
+  openSvnExportDialog,
   openSvnLockDialog,
   openSvnRelocateDialog,
   openSvnSwitchUrlDialog,
@@ -613,6 +614,13 @@ const actions: Action[] = [
     title: "Update Directory…",
     run: () => {
       openSvnUpdateDialog();
+    },
+  },
+  {
+    id: "svn.export",
+    title: "Export from Subversion…",
+    run: () => {
+      openSvnExportDialog();
     },
   },
   {
