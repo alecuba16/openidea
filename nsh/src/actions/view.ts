@@ -65,6 +65,16 @@ const actions: Action[] = [
   // the global reset are one body here, as `layout.restoreCurrent` pairs its
   // own default-layout id.
   { id: "editor.resetFontSize", title: "Reset Font Size", run: resetZoom },
+  {
+    // The reference's Presentation Assistant toggle: the settings leaf the
+    // overlay reads (`appearance.presentationAssistant.enabled`), flipped.
+    id: "view.togglePresentationAssistant",
+    title: "Presentation Assistant",
+    run: async () => {
+      const { assistantEnabled, setAssistantEnabled } = await import("../platform/presentationAssistant");
+      await setAssistantEnabled(!assistantEnabled());
+    },
+  },
 ];
 
 /** Registers this module's ids; the returned disposer removes them. */

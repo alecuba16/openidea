@@ -47,6 +47,7 @@ import { installThemeSync } from "./src/workbench/theme";
 import { installRunCount } from "./src/workbench/runWidget";
 import { installToolbarSync } from "./src/workbench/mainToolbar";
 import { installAppearanceSync } from "./src/workbench/appearance";
+import { installPresentationAssistant } from "./src/platform/presentationAssistant";
 import { installNavigationBarSync } from "./src/workbench/navigationBar";
 import { installPowerSaveSync } from "./src/actions/appWindow";
 import { KeymapReferenceDialog } from "./src/ui/keymapReference";
@@ -142,6 +143,7 @@ async function boot() {
     installAgentProviders();
     installToolbarSync();
     installAppearanceSync();
+    installPresentationAssistant();
     installNavigationBarSync();
     installPowerSaveSync();
     onEvent("vcsChanged", () => void refreshBranch());

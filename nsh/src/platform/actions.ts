@@ -65,6 +65,17 @@ export function getAction(id: string): Action | undefined {
   return actions.get(id);
 }
 
+/** Listeners told the id of each action the user runs, as the desktop app's `onActionExecuted` does. */
+const executedListeners = new Set<(id: string) => void>();
+
+/** Subscribes to the actions the user runs; the returned function unsubscribes. */
+export function onActionExecuted(listener: (id: string) => void): () => void {
+  executedListeners.add(listener);
+  return () => {
+    executedListeners.delete(listener);
+  };
+}
+
 /** Every registered action, in registration order, for the Find Action picker. */
 export function registeredActions(): Action[] {
   return [...actions.values()];
@@ -81,6 +92,14 @@ export async function runAction(id: string, arg?: unknown) {
   }
   if (running().includes(id)) return;
   running.update((r) => [...r, id]);
+  // Before the run, so a listener shows what was asked, not what it did.
+  for (const listener of executedListeners) {
+    try {
+      listener(id);
+    } catch {
+      // A listener that fails must not break the action it watches.
+    }
+  }
   try {
     await action.run({ arg });
   } catch (e) {

@@ -68,6 +68,21 @@ const quickDefinition: Action = {
   },
 };
 
+/**
+ * The reference's `code.quickTypeDefinition`: the same peek at the type's
+ * declaration (`lsp_goto` kind `typeDefinition`) rather than the value's.
+ */
+const quickTypeDefinition: Action = {
+  id: "code.quickTypeDefinition",
+  title: "Quick Type Definition",
+  run: async () => {
+    const doc = openDocument();
+    if (!doc) return void notify({ kind: "info", text: "No file is open" });
+    const shown = await showQuickDefinitionAtCaret("typeDefinition");
+    if (!shown) notify({ kind: "info", text: "No type definition found" });
+  },
+};
+
 type CodeAction = {
   title: string;
   kind: string | null;
@@ -327,6 +342,7 @@ function stepDiagnostic(dir: 1 | -1): Action["run"] {
 const actions: Action[] = [
   quickDocumentation,
   quickDefinition,
+  quickTypeDefinition,
   showIntentions,
   generate,
   implementMethods,

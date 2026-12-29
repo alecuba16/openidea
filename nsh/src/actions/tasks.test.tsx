@@ -38,6 +38,7 @@ test("registers the task-family menu actions", () => {
     "code.completion",
     "code.extendSelection",
     "code.shrinkSelection",
+    "code.rearrange",
     "code.showErrorDescription",
     "http.showToolWindow",
     "http.newRequest",
@@ -67,7 +68,6 @@ test("registers the task-family menu actions", () => {
     "code.expandToLevel1",
     "code.insertLiveTemplate",
     "code.quickDocumentation",
-    "code.rearrange",
     "db.newDataSource",
     "deployment.configure",
   ];

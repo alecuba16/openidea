@@ -19,6 +19,8 @@ import { setCaret, setStatusDocument } from "../workbench/statusBar";
 import { metrics } from "../ui/metrics";
 import { definitionSnippet } from "./definitionPeek";
 import { selectionSize } from "./selectionSize";
+import { takeSmartType, smartCompletions } from "./smartType";
+import { presented } from "../platform/presentationAssistant";
 import {
   completions,
   definitionTarget,
@@ -336,15 +338,36 @@ export async function showTypeInfoAtCaret(): Promise<boolean> {
  * reference peeks it in place from the server's resolved target; this reads the
  * target file's text, since the hover popup takes markdown rather than an editor
  * of its own. Returns whether there was anything to show.
+ *
+ * `kind` is the reference's Quick Type Definition: the type's declaration
+ * (`lsp_goto` kind `typeDefinition`) rather than the value's.
  */
-export async function showQuickDefinitionAtCaret(): Promise<boolean> {
+export async function showQuickDefinitionAtCaret(
+  kind: "definition" | "typeDefinition" = "definition",
+): Promise<boolean> {
   const doc = openDocument();
   const ref = editor();
   if (!doc || !ref) return false;
   const box = await ref.caretBounds();
   if (!box) return false;
   const pos = await caretPosition();
-  const target = await definitionTarget(doc.id, { line: pos.line, col: pos.col });
+  // The kind's own wire call, as `navigate.typeDeclaration` makes it: the two
+  // peek kinds differ only in what the server is asked for.
+  type GotoTarget = NonNullable<Awaited<ReturnType<typeof definitionTarget>>>;
+  let target: GotoTarget | null = null;
+  try {
+    const targets = await call(
+      invoke<GotoTarget[]>("lsp_goto", {
+        doc: doc.id,
+        pos: { line: pos.line, col: pos.col },
+        kind,
+        exact: null,
+      }),
+    );
+    target = targets[0] ?? null;
+  } catch {
+    target = null;
+  }
   if (!target) return false;
   let text: string;
   try {
@@ -928,13 +951,30 @@ export function EditorArea() {
                   const request = nextRequestId();
                   completionRequest = request;
                   // The snapshot command sees the editor's own text, so typing is
-                  // never answered against the last saved version.
-                  void completions(
-                    current.path,
-                    current.text,
-                    { line: e.position.line, col: e.position.column },
-                    request,
-                  ).then((items) => {
+                  // never answered against the last saved version. The smart
+                  // lookup runs its own request, over the raw items the resolve
+                  // needs (`data` / `server`), which the mapped items drop.
+                  const smart = takeSmartType();
+                  const answer = smart
+                    ? smartCompletions(
+                        current.id,
+                        current.path,
+                        current.text,
+                        { line: e.position.line, col: e.position.column },
+                        request,
+                        e.query,
+                        current.text[e.queryStart - 1] === ".",
+                      )
+                    : completions(
+                        current.path,
+                        current.text,
+                        {
+                          line: e.position.line,
+                          col: e.position.column,
+                        },
+                        request,
+                      );
+                  void answer.then((items) => {
                     completionRequest = null;
                     if (editor() !== ref) return;
                     ref.presentCompletions(e.id, items);
@@ -989,7 +1029,30 @@ export function EditorArea() {
       </If>
       <HoverPopup />
       <SignatureHelpPopup />
+      <PresentationAssistantPopup />
     </View>
+  );
+}
+
+/** The Presentation Assistant's popup: the run's title and shortcut, bottom-centred. */
+function PresentationAssistantPopup() {
+  const shown = () => presented();
+  return (
+    <If when={!!shown()}>
+      <Overlay
+        anchor={editorArea()}
+        placement="bottom"
+        align="center"
+        offset={8}
+        class="bg-popover rounded-md border border-border px-3 py-1.5"
+        onCancel={() => presented.set(null)}
+      >
+        <View class="flex-row items-center gap-2">
+          <Text class="text-[12px] text-fg font-semibold">{shown()?.title ?? ""}</Text>
+          {shown()?.shortcut ? <Text class="text-[11px] text-fg-secondary">{shown()?.shortcut}</Text> : null}
+        </View>
+      </Overlay>
+    </If>
   );
 }
 
