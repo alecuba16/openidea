@@ -12,8 +12,8 @@
  *   because the menu passes the path as `arg`).
  * - file.renameProject: `project_rename` renames the open project, but this
  *   shell has no project-name UI to offer before that.
- * - file.projectStructure / newProjectsSettings / togglePowerSave /
- *   exportSettings / importSettings / importJetBrains* / syncSettings: the
+ * - file.projectStructure / newProjectsSettings / exportSettings /
+ *   importSettings / importJetBrains* / syncSettings: the
  *   settings dialog edits scalar leaves; these need structured editors (a root
  *   table, an import wizard) that it does not generate. `file.settings` itself
  *   is registered above.
@@ -24,14 +24,13 @@
  * - view.zoomIn / zoomOut / resetZoom: no webview zoom API.
  * - view.showBytecode: the editor only opens real files.
  * - view.toggleZenMode: no chrome to hide.
- * - window.*: native window management is Tauri-only; the web backend's
- *   equivalents are no-ops.
+ * - window.next / window.previous: the reference cycles open project windows;
+ *   this shell has one window, so there is nothing to cycle.
  * - app.installCli / uninstallCli / checkForUpdates: the web backend has no
  *   updater and no CLI install path. The reference registers `checkForUpdates`
  *   only when `BuildInfo.updates` is true, and this build answers `false`; its
  *   `app_check_update` would refuse with `Software updates are managed
  *   externally in web server mode`. The web gear menu does not draw it either.
- * - help.keymapReference: no popup surface.
  * - runAnything.show / vim.toggle / templates.*: no palette, no vim, no template
  *   store. `toolbar.customize` is registered above.
  * - remote.connect / disconnect / reopenInContainer / stopBackend and

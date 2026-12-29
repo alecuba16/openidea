@@ -30,6 +30,10 @@ import { registerEditorSurfaceActions } from "./src/actions/editorSurface";
 import { registerFoldingActions } from "./src/actions/folding";
 import { registerViewerActions } from "./src/actions/viewers";
 import { registerViewActions } from "./src/actions/view";
+import { registerLocalAppearanceActions } from "./src/actions/localAppearance";
+import { registerNavigationBarActions } from "./src/actions/navigationBar";
+import { registerAppWindowActions } from "./src/actions/appWindow";
+import { registerKeymapReferenceActions } from "./src/actions/keymapReference";
 import { registerFindActions } from "./src/editor/findBar";
 import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
@@ -38,6 +42,9 @@ import { installThemeSync } from "./src/workbench/theme";
 import { installRunCount } from "./src/workbench/runWidget";
 import { installToolbarSync } from "./src/workbench/mainToolbar";
 import { installAppearanceSync } from "./src/workbench/appearance";
+import { installNavigationBarSync } from "./src/workbench/navigationBar";
+import { installPowerSaveSync } from "./src/actions/appWindow";
+import { KeymapReferenceDialog } from "./src/ui/keymapReference";
 import { installAgentProviders } from "./src/panels/agents";
 import { openProject, projectName } from "./src/platform/session";
 import "./src/panels";
@@ -109,6 +116,10 @@ async function boot() {
     registerFoldingActions();
     registerViewerActions();
     registerViewActions();
+    registerLocalAppearanceActions();
+    registerNavigationBarActions();
+    registerAppWindowActions();
+    registerKeymapReferenceActions();
     registerFindActions();
     // The default keymap skips ids no one has registered, so a shortcut
     // never lands on a dead action while a panel's actions are still landing.
@@ -122,6 +133,8 @@ async function boot() {
     installAgentProviders();
     installToolbarSync();
     installAppearanceSync();
+    installNavigationBarSync();
+    installPowerSaveSync();
     onEvent("vcsChanged", () => void refreshBranch());
     // Bounded: a command the backend never answers (macOS holds the project read
     // behind its Documents prompt) must not keep the window on its welcome screen.
@@ -164,6 +177,7 @@ function App() {
       <NotificationStack />
       <PickDialog />
       <SettingsDialog />
+      <KeymapReferenceDialog />
       <RunConfigDialog />
       <MainToolbarDialog />
       <PairMobileDialog />

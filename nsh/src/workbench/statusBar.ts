@@ -18,6 +18,7 @@ import type { IndentInfo } from "../editor/tabs";
 import { focusedIndex, openDocuments } from "../editor/tabs";
 import type { OutlineItem } from "../panels/structureView";
 import { projectRoot } from "../panels/projectRoot";
+import { navigationBarPosition } from "./navigationBar";
 
 export type StatusAlign = "left" | "right";
 
@@ -90,12 +91,12 @@ const items = signal<readonly StatusItem[]>([
   },
   { id: "workbench.info", align: "right", priority: 0, text: () => info(), icon: "info" },
   // The reference's Navigation Bar item: the focused file, then the symbols
-  // around the caret.
+  // around the caret. It speaks only while the position puts the chain here.
   {
     id: "editor.breadcrumbs",
     align: "left",
     priority: 5,
-    text: () => breadcrumbs(),
+    text: () => (navigationBarPosition() === "statusBar" ? breadcrumbs() : ""),
     hint: () => "Navigation Bar",
   },
   // The reference's ServerStatus ("Language Services"): what `lsp_servers`
@@ -168,8 +169,10 @@ const crumbs = signal<string[]>([]);
  * The Navigation Bar item: the focused file, then the outline's chain around
  * the caret, falling back to the file name, as the reference's first crumb
  * does. A page or viewer tab has no file and no buffer, so it says nothing.
+ * Exported because the top row draws the same chain when the position moves
+ * it out of the status bar.
  */
-function breadcrumbs() {
+export function breadcrumbs() {
   const doc = openDocuments()[focusedIndex()];
   if (!doc || doc.page || doc.viewer) return "";
   return [fileName(doc.path), ...crumbs()].filter(Boolean).join(" › ");
@@ -192,7 +195,8 @@ effect(() => {
       outline = [];
     }
     if (openDocuments()[focusedIndex()]?.id !== doc.id) return;
-    crumbs.set(chainNames(outline, at.line, at.col));
+    // An answer that is not a list (a null the wire can send) hides the chain.
+    crumbs.set(Array.isArray(outline) ? chainNames(outline, at.line, at.col) : []);
   })();
 });
 

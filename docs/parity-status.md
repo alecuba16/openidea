@@ -895,3 +895,64 @@ The bands that remain open from this round are the ones the lanes deferred with 
 VCS annotations in the gutter (no blame API for the native decoration), sticky scroll,
 rainbow brackets, the merge editor, and every settings page whose backend keys exist with no
 UI page yet.
+
+## Wave 16 re-measure (3178dcf3db plus this round)
+
+| Axis                          | Wave 15                    | This head                                                       |
+| ----------------------------- | -------------------------- | --------------------------------------------------------------- |
+| Served distinct menu ids      | 388, 253 resolve, 135 dead | 376, 265 resolve, 111 dead on the same 376                      |
+| Registered actions (runtime)  | 284                        | 296                                                             |
+| Navigation Bar                | status bar item only       | three positions, in the status bar, above the editor, or hidden |
+| Keymap Reference              | dead menu id               | dialog over the live bindings and registry                      |
+| Local editor appearance       | absent                     | line numbers, whitespace marks, indent guides                   |
+| Doc comment folding           | absent                     | Collapse and Expand Doc Comments                                |
+| Quit, full screen, power save | dead menu ids              | registered over `Application`, `windows()`, and `settings_set`  |
+
+Twelve ids landed: `app.quit`, `window.toggleFullScreen`, `file.togglePowerSave`,
+`view.navigationBarTop`, `view.navigationBarStatusBar`, `view.navigationBarHidden`,
+`help.keymapReference`, `editor.toggleLocalLineNumbers`, `editor.toggleLocalWhitespaces`,
+`editor.toggleLocalIndentGuides`, `code.collapseDocComments`, `code.expandDocComments`. The
+served count falls from 388 to 376 because the probe this round ran against the staged
+v0.1.61 server rather than a freshly built one: the twelve ids the two servers disagree on
+are Subversion, coverage, javadoc and similar families this port does not register either
+way, so the comparison that matters is both registered sets over the same 376 served ids:
+253 resolve before, 265 after, 123 dead before, 111 after. The method is the wave-15 one,
+`menu_model` over the websocket plus a runtime dump of `registeredActions()` after the same
+`register*` calls `App.tsx` makes.
+
+What landed, by lane:
+
+- **App and window ids** (`nsh/src/actions/appWindow.ts`): Quit through `Application.quit`,
+  Toggle Full Screen reading `windows()` and `state()?.mode` and calling `setMode`, Power
+  Save Mode flipping `general.powerSaveMode` with the appearance pattern's optimistic write
+  and rollback. `window.next` and `window.previous` stay unregistered with the reason in the
+  `shell.ts` list: one window, nothing to cycle. Live: the toggle writes
+  `powerSaveMode = true` then `false` under `[general]` and the notification follows it.
+- **Navigation Bar position** (`nsh/src/workbench/navigationBar.ts`,
+  `nsh/src/actions/navigationBar.ts`): the three-way leaf and the three radio rows in the
+  gear menu under the reference's wording. Live: choosing Top draws a 26 point row above the
+  editor island (`id:navigationbar` at y 43, 874 wide), Don't Show removes the chain from
+  both places, Status Bar returns it to the status item, and `settings.toml` carries
+  `navigationBar = "top"` then `"statusBar"`.
+- **Keymap Reference** (`nsh/src/ui/keymapReference.tsx`): the reference's builder rules
+  over the port's own bindings and registry, with the macOS glyph formatter, the filter, the
+  category sections and the count. Live: the dialog reads `Keymap: IntelliJ IDEA (macOS) ·
+  151 shortcuts`, filters to `1 shortcut` with `⇧⌘O` on "Go to File". The reference lists
+  every id its keymap names; this port lists only the ones `bindDefaultKeymap` installs,
+  because the other 15 are shortcuts nothing answers.
+- **Local editor appearance** (`nsh/src/editor/localAppearance.ts`): line numbers, whitespace
+  marks and indent guides reach the native editor's own props. Live: toggling whitespace
+  marks puts the `·` marks into the buffer. `editor.toggleLocalGutterIcons` stays
+  unregistered: the decoration strip is the native editor's and this shell draws no icons of
+  its own to hide.
+- **Doc comment folding** (`nsh/src/editor/docComments.ts`, `nsh/src/actions/folding.ts`):
+  the backend's comment-kind folds minus the file header, with the reference's
+  `firstCodeLine` rule and the language's comment tokens from `languages`. Verified against
+  the real `doc_folding` answer for a Python file with two docstrings: the module docstring
+  at lines 0-3 is the header and is excluded, the function docstring at 7-10 collapses and
+  expands, and a folded region at 6-11 is left alone either way.
+
+Still dead after this round, the families the screen pinned as not portable with what the port
+has: split editors (one buffer, one editor group), Subversion, deployment, remote hosts,
+plugins' live templates and macros, the structural search, and the window management the
+desktop app does natively.

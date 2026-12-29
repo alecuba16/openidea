@@ -38,6 +38,7 @@ import { clearInlayHints, inlayDecorations, refreshInlayHints } from "./inlayHin
 import { clearDocumentLinks, documentLinks, linkAt, openLink, refreshDocumentLinks } from "./documentLinks";
 import { recordClosedTab } from "./closedTabs";
 import { softWrap } from "./softWrap";
+import { indentGuides, lineNumbers, whitespaceMarks } from "./localAppearance";
 import { NewTaskPage } from "../ui/newTaskPage";
 import { HexViewer } from "../ui/hexViewer";
 import { ImageViewer } from "../ui/imageViewer";
@@ -797,7 +798,9 @@ export function EditorArea() {
                 value={doc()?.text ?? ""}
                 language={doc()?.language}
                 readOnly={doc()?.readOnly}
-                lineNumbers
+                lineNumbers={lineNumbers()}
+                showWhitespaces={whitespaceMarks()}
+                indentGuides={indentGuides()}
                 softWrap={softWrap()}
                 // Zoom is the editor's alone: nsh cannot scale a native surface.
                 fontSize={editorFontSize()}

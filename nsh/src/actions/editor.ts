@@ -21,11 +21,13 @@
  * unmake), `editor.resetFontSizeAll` (one editor, so no per-window "all
  * editors" surface to reset; the per-editor `editor.resetFontSize` lives in
  * `actions/view.ts`), `editor.toggleColumnSelection` (its selection is
- * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` /
- * `toggleLocalIndentGuides` / `toggleLocalLineNumbers` /
- * `toggleLocalWhitespaces` / `toggleRenderedDocs` (line
- * numbers are all it draws, set on its mount, not per view; the API's gutter
- * mark strip is unused by this shell). `editor.toggleSoftWrap` lives in
+ * caret-shaped, no column mode), `editor.toggleLocalGutterIcons` (the native
+ * editor draws the decoration strip itself; this shell draws no per-view
+ * icons of its own to hide), `editor.toggleRenderedDocs`. The other three
+ * local appearance ids (`toggleLocalLineNumbers` / `toggleLocalWhitespaces` /
+ * `toggleLocalIndentGuides`) now live in `actions/localAppearance.ts`, over
+ * `editor/localAppearance.ts`, the flags EditorArea reads into the `Editor`'s
+ * `lineNumbers`, `showWhitespaces` and `indentGuides` props. `editor.toggleSoftWrap` lives in
  * `actions/view.ts` too, over `editor/softWrap.ts`.
  *
  * The tab ids themselves live in `editorTabs.ts`: this module's one buffer

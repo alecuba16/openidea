@@ -28,3 +28,12 @@ test("registers the ten folding-level ids with the reference's titles", () => {
   undo();
   for (const [id] of TITLES) expect(getAction(id)).toBeUndefined();
 });
+
+test("registers the doc-comment ids with the reference's titles", () => {
+  const undo = registerFoldingActions();
+  expect(getAction("code.collapseDocComments")?.title).toBe("Collapse Doc Comments");
+  expect(getAction("code.expandDocComments")?.title).toBe("Expand Doc Comments");
+  undo();
+  expect(getAction("code.collapseDocComments")).toBeUndefined();
+  expect(getAction("code.expandDocComments")).toBeUndefined();
+});

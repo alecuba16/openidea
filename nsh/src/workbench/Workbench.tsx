@@ -46,7 +46,16 @@ import {
   type Anchor,
   type ToolWindow,
 } from "./toolWindows";
-import { pressStatusItem, setStatusBranch, setStatusInfo, statusItems, statusText, type StatusItem } from "./statusBar";
+import {
+  breadcrumbs,
+  pressStatusItem,
+  setStatusBranch,
+  setStatusInfo,
+  statusItems,
+  statusText,
+  type StatusItem,
+} from "./statusBar";
+import { navigationBarPosition } from "./navigationBar";
 
 /**
  * The layout the shell starts with, and what Restore Current Layout goes back
@@ -474,6 +483,36 @@ function SettingsMenu() {
         >
           <TitleMenuItem label="Configure Keymap…" onSelect={() => void runAction("settings.keymap")} />
         </Submenu>
+        {/* The reference's View > Appearance > Navigation Bar picker: three
+            radio rows, checked against the position the settings hold. */}
+        <Submenu
+          trigger={
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+              indicator={<View style={{ width: 12, height: 12 }} />}
+            >
+              <Text class="text-[12px] text-fg">Navigation Bar</Text>
+            </MenuItem>
+          }
+        >
+          <>
+            <TitleMenuItem
+              label="Top"
+              checked={navigationBarPosition() === "top"}
+              onSelect={() => void runAction("view.navigationBarTop")}
+            />
+            <TitleMenuItem
+              label="Status Bar"
+              checked={navigationBarPosition() === "statusBar"}
+              onSelect={() => void runAction("view.navigationBarStatusBar")}
+            />
+            <TitleMenuItem
+              label="Don't Show"
+              checked={navigationBarPosition() === "hidden"}
+              onSelect={() => void runAction("view.navigationBarHidden")}
+            />
+          </>
+        </Submenu>
         <TitleMenuItem label="Distraction Free Mode" onSelect={() => void runAction("editor.toggleZen")} />
         <MenuSeparator class="my-1 h-px bg-border" />
         <Submenu
@@ -773,6 +812,17 @@ export function Workbench(props: { project: string; branch: string; info: string
             </View>
           </If>
           <View class="flex-1" style={{ gap: ISLAND_GAP }}>
+            {/* The reference's Navigation Bar at "top": the same chain the
+                status item shows, drawn above the editor island instead. */}
+            <If when={navigationBarPosition() === "top"}>
+              <View
+                testID="navigationbar"
+                class="flex-row items-center"
+                style={{ height: metrics.navigationBar, gap: 2, paddingLeft: 10, paddingRight: 10 }}
+              >
+                <Text class="text-[13px] text-fg">{breadcrumbs()}</Text>
+              </View>
+            </If>
             <EditorArea />
             <If when={shown().bottom}>
               <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>

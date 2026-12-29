@@ -19,6 +19,8 @@ export const metrics = {
   toolwindowHeader: 41,
   /** `--titlebar-tool-button`: the title bar's own buttons, the gear among them. */
   titlebarButton: 30,
+  /** `--h-navigationbar`: the Navigation Bar row when View > Appearance puts it above the editor. */
+  navigationBar: 26,
   /** `--h-toolbar-widget` and `--w-titlebar-dropdown`: the project / VCS / run dropdowns. */
   toolbarWidget: 30,
   /** The project widget's avatar, an IDEA colour slot with the name's initials. */
