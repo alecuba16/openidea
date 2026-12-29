@@ -1451,3 +1451,51 @@ field descriptors). With the caret on the `package` line instead it says `No cla
 the bytecode of`, the reference's own notice. The next wave is the 50 ids that need a new surface, of
 which the 6-id folder picker and the 10-id split editor groups are the two clusters named in
 `~/.jcode/scratch/parity-wave25/WAVE26-GROUPS.md`.
+
+### Wave 26: the folder picker, and the six directory ids it unlocks
+
+The folder-picker cluster is ported, all six ids, on one new surface this shell lacked: **338 action
+ids** are registered (332 before) and **six more of the dead served ids resolve**, leaving **70 dead**
+(`~/.jcode/scratch/parity-wave26/registered-after.txt` is the dump). Five lanes: the browser first, then
+the ids that need it.
+
+**Why a new surface was needed, measured.** The reference asks the OS for a directory
+(`open({directory: true})`) and nsh 0.11.1 has no such picker: its current types carry `Picker.pickImages`
+and `Picker.pickFiles` only, and the older copy that had a `pickFolder` returned files with a
+folder-relative path, never the absolute directory. So the lanes browsed the file system over
+`fs_read_dir`, which lists any absolute path: measured live, the home directory answered 111 entries,
+`/Applications` 19, `/` 22, and a missing path failed with `No such file or directory (os error 2)`.
+`open_project` and `workspace_attach` take any absolute path too.
+
+- **The browser** (`fc8421686c`, `nsh/src/ui/folderPicker.tsx` + pure `folderBrowse.ts`): a `Dialog`
+  with `pickFolder(title, start?)` returning the chosen absolute directory or null on cancel; the path
+  field, the breadcrumb, an Up button, a scroll of folder rows (directories only, dot-folders hidden
+  behind the `Show hidden folders` checkbox, never a `..` row), `Cancel` and `Choose`. A refused read
+  shows the wire's message in the dialog instead of an empty list.
+- **`file.openProject`** ("Open…") and **`workspace.open`** ("Open Workspace…") (`4dd216d8cf`,
+  `nsh/src/actions/openProject.ts`): pick a folder, then `openProject(path)`. The reference's "Open
+  project in" policy reduces to this window, since the shell has one.
+- **`svn.export`** ("Export from Subversion…", `cf1053cc66`, in `svnDialog.tsx`): the reference's
+  export dialog over `svn_export`, with the shared picker behind its `Browse…` row.
+- **`vcs.clone`** ("Get from Version Control…") and **`vcs.cloneProject`** ("Project from Version
+  Control…", `a438ceb792`, `nsh/src/ui/cloneDialog.tsx` + pure `cloneRules.ts`): URL, parent directory
+  from the picker, the folder name from `cloneDirName`, `vcs_clone` streaming its progress with Cancel,
+  then the cloned folder opened.
+- **`project.attach`** ("Attach Project…", `462015bb82`, `nsh/src/actions/attachProject.ts`):
+  `workspace_attach` then `project_current`, and an honest notice when the tree cannot draw the attached
+  folder.
+
+Left out, and why: the attached-member list in the project tree (the tree draws the primary root's own
+folders, so an attach outside it is real on the server and said so in the notice, not drawn); the
+reference's clone-window of its own, its GitHub account sources, shallow depth, background handoff and
+recent-URL list (one window here, no account store); the svn export's own `pickSvnRemoteTarget` browser
+(the dialog takes a typed source, the picker covers the destination); the reference's `project.reveal`
+of the attached path and its drop handlers.
+
+Gates on the merged branch: `nsh check` clean, `nsh test` **773/773**, oxlint 0 warnings 0 errors on
+352 files, oxfmt clean on 356 files, no em dashes.
+
+Live: Search Everywhere finds all six titles; `Open…` draws the picker and choosing a folder switches
+the project (`fixtures` measured: the header and tree followed); `Export from Subversion…` and
+`Get from Version Control…` draw their own forms and the export dialog's `Browse…` opens the shared
+picker over it; `Attach Project…` opens the same picker.
