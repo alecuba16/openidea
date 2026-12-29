@@ -31,6 +31,26 @@ export type FormField = {
 
 export type ConfigValue = { value: string; name: string; description?: string | null };
 
+export type AgentStatus = "starting" | "running" | "needsInput" | "ready" | "failed" | "limited" | "archived";
+export type Isolation = "worktree" | "local";
+
+/** An agent session, as `agent_subscribe` reports it (the fields the panel draws). */
+export type AgentTask = {
+  id: string;
+  title: string;
+  provider: string;
+  model: string | null;
+  status: AgentStatus;
+  isolation: Isolation;
+  branch: string | null;
+  error: string | null;
+  /** Context window use, when the agent reports it. */
+  usage: { used: number; size: number } | null;
+  /** The session's settings (model, mode…) as last reported. */
+  config: ConfigOption[];
+  unread?: boolean;
+} & Record<string, unknown>;
+
 /** A session setting the agent reports; the model one is what a picker reads. */
 export type ConfigOption = {
   id: string;

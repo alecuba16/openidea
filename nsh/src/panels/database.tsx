@@ -17,20 +17,24 @@
  * `db_create_ducklake`, `db_database_catalog`, `db_catalog_table_details`,
  * `db_catalog_table_page`), row editing (`db_apply_edits`: the grid is
  * read-only), SQL completion (`db_completion`: `Input` has no completion
- * surface), explain plans, query history, dump/restore tools, export,
+ * surface), query history, dump/restore tools, export,
  * manual-commit controls, packages and Snowflake-only object folders, and
- * in-editor results.
+ * in-editor results. The schema tree is a real tree (lazy children on
+ * expansion) and the run's EXPLAIN plan shows as the reference's Query Plan
+ * tab (`db_explain`).
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { buildPlanTree, buildSchemaTree } from "./databaseTree";
+import type { DbPlanNode } from "./databaseWire";
 import type { Panel } from "./types";
 
 type Driver = "sqlite" | "postgres" | "mysql" | "sqlServer" | "clickhouse" | "oracle" | "snowflake" | "jdbc";
 
 /** What `db_sources` returns, matching `bindings.ts`' `DataSource_Serialize`. */
-type DataSource = {
+export type DataSource = {
   id: string;
   name: string;
   driver: Driver;
@@ -41,7 +45,7 @@ type DataSource = {
   introspection?: { allSchemas?: boolean; schemas?: string[] };
 };
 
-type SourceFolder = { id: string; name: string; order: number; sources: string[] };
+export type SourceFolder = { id: string; name: string; order: number; sources: string[] };
 
 type TableInfo = { name: string; kind: "table" | "view" | "materializedView"; comment?: string | null };
 
@@ -105,7 +109,7 @@ type SchemaObjects = { routines: RoutineInfo[]; sequences: SequenceInfo[] };
 type Folder = "tables" | "views" | "materializedViews" | "routines" | "sequences";
 type Group = "columns" | "keys" | "foreignKeys" | "indexes" | "triggers";
 
-type Node =
+export type Node =
   | { kind: "source"; key: string; source: DataSource }
   | { kind: "sourceFolder"; key: string; folder: SourceFolder }
   | { kind: "database"; key: string; id: string; name: string; current: boolean }
@@ -124,14 +128,13 @@ type Node =
 
 type Children = { status: "loading" } | { status: "ok"; nodes: Node[] } | { status: "error"; message: string };
 
-type Row = { node: Node; depth: number };
-
 const sources = signal<DataSource[]>([]);
 const folders = signal<SourceFolder[]>([]);
 const connected = signal<Set<string>>(new Set());
 const loaded = signal(false);
 const childrenOf = signal<Record<string, Children | undefined>>({});
-const expanded = signal<Record<string, boolean>>({});
+/** The expanded node keys. */
+const expandedKeys = signal<ReadonlySet<string>>(new Set());
 const selected = signal<string | null>(null);
 const failure = signal("");
 
@@ -405,43 +408,60 @@ function expandable(node: Node): boolean {
 }
 
 function toggle(node: Node) {
-  const open = !expanded()[node.key];
-  expanded.update((e) => ({ ...e, [node.key]: open }));
+  const open = !expandedKeys().has(node.key);
+  expandedKeys.update((e) => {
+    const next = new Set(e);
+    if (open) next.add(node.key);
+    else next.delete(node.key);
+    return next;
+  });
   if (open) ensure(node);
 }
 
-/** The tree's rows: the roots, then each expanded node's children under it. */
-const rows = computed<Row[]>(() => {
-  const grouped = new Set(folders().flatMap((f) => f.sources));
-  const roots: Node[] = [
+/** The schema tree's items: the roots, an expanded node's loaded children under it, as `buildSchemaTree` builds them. */
+const treeItems = computed(() =>
+  buildSchemaTree({ folders: folders(), sources: sources(), childrenOf: childrenOf(), expanded: expandedKeys() }),
+);
+
+/** The expanded items of the schema tree: every key `buildSchemaTree` nests children under. */
+const expandedIds = computed(() => {
+  const out: string[] = [];
+  const walk = (items: ReturnType<typeof buildSchemaTree>) => {
+    for (const item of items) {
+      if ((item.children ?? []).length === 0 && !item.expandable) continue;
+      if (expandedKeys().has(item.id)) {
+        out.push(item.id);
+        walk(item.children ?? []);
+      }
+    }
+  };
+  walk(treeItems());
+  return out;
+});
+
+/** Every node by key, roots and loaded children alike, as a row or press reads one. */
+const nodesByKey = computed(() => {
+  const out = new Map<string, Node>();
+  const walk = (nodes: Node[]) => {
+    for (const node of nodes) {
+      out.set(node.key, node);
+      const children = childrenOf()[node.key];
+      if (expandedKeys().has(node.key) && children?.status === "ok") walk(children.nodes);
+    }
+  };
+  walk([
     ...[...folders()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
       .map((folder): Node => ({ kind: "sourceFolder", key: `folder:${folder.id}`, folder })),
     ...sources()
-      .filter((s) => !grouped.has(s.id))
+      .filter((s) => !new Set(folders().flatMap((f) => f.sources)).has(s.id))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((source): Node => ({ kind: "source", key: source.id, source })),
-  ];
-  const out: Row[] = [];
-  const walk = (nodes: Node[], depth: number) => {
-    for (const node of nodes) {
-      out.push({ node, depth });
-      const children = childrenOf()[node.key];
-      if (!expanded()[node.key] || !children) continue;
-      if (children.status === "ok") walk(children.nodes, depth + 1);
-      else if (children.status === "error")
-        out.push({
-          node: { kind: "message", key: `${node.key}/err`, text: children.message, error: true },
-          depth: depth + 1,
-        });
-    }
-  };
-  walk(roots, 0);
+  ]);
   return out;
 });
 
-const nodeOf = (key: string | null): Node | null =>
-  key ? (rows().find((r) => r.node.key === key)?.node ?? null) : null;
+const nodeOf = (key: string | null): Node | null => (key ? (nodesByKey().get(key) ?? null) : null);
 
 /** The connection target a node belongs to, as the reference's `nodeTarget`. */
 function nodeTarget(node: Node | null): string | null {
@@ -465,6 +485,10 @@ function selectedSchema(): string | null {
 const query = signal("");
 const running = signal(false);
 const outcomes = signal<StatementOutcome[]>([]);
+/** The last run's EXPLAIN plan, as the reference's Query Plan tab shows it. */
+const plan = signal<readonly DbPlanNode[] | null>(null);
+const planStatement = signal("");
+let planRequest: number | null = null;
 let runRequest: number | null = null;
 /** The SQL field's ref, so the Query Console action can put the caret in it. */
 let queryField: { focus: () => void } | null = null;
@@ -519,6 +543,7 @@ async function runQuery() {
     );
     if (runRequest !== id) return;
     outcomes.set(result);
+    void explainPlan(target, text);
   } catch (e) {
     if (runRequest === id) {
       failure.set(msg(e));
@@ -535,6 +560,36 @@ async function runQuery() {
 function stopQuery() {
   if (runRequest === null) return;
   void call(invoke("cancel_request", { id: runRequest })).catch(() => {});
+}
+
+/**
+ * The run's EXPLAIN plan, as the reference's Query Plan tab builds it
+ * (`db_explain`): the statement's operations nested under it. A driver that
+ * cannot explain a statement leaves the plan it had, not an error.
+ */
+async function explainPlan(target: string, statement: string) {
+  const id = nextRequestId();
+  if (planRequest !== null) void call(invoke("cancel_request", { id: planRequest })).catch(() => {});
+  planRequest = id;
+  try {
+    const nodes = await call(
+      invoke<DbPlanNode[]>("db_explain", {
+        request: id,
+        id: target,
+        statement,
+        schema: selectedSchema(),
+        console: null,
+        consoleManual: null,
+      }),
+    );
+    if (planRequest !== id) return;
+    plan.set(nodes);
+    planStatement.set(statement);
+  } catch {
+    if (planRequest === id) plan.set(null);
+  } finally {
+    if (planRequest === id) planRequest = null;
+  }
 }
 
 /** ------------------------------------------------------------- Table page */
@@ -686,100 +741,99 @@ function detail(node: Node): string | null {
   }
 }
 
-function RowView(props: { row: Row }) {
-  const { node, depth } = props.row;
-  const open = () => !!expanded()[node.key];
-  const loading = () => expandable(node) && open() && childrenOf()[node.key]?.status === "loading";
-  const canExpand = expandable(node);
-  const isMessage = node.kind === "message";
+function RowView(props: { row: TreeEntry }) {
+  const node = () => nodesByKey().get(props.row.id) ?? messageNode(props.row);
+  return <If when={node()}>{(n) => <SchemaRow node={n} row={props.row} />}</If>;
+}
+
+/** An expansion error's message row, drawn from the item the tree passes. */
+function messageNode(row: TreeEntry): Node | null {
+  return row.id.endsWith("/err") ? { kind: "message", key: row.id, text: row.label, error: true } : null;
+}
+
+function SchemaRow(props: { node: () => Node; row: TreeEntry }) {
+  const node = props.node;
+  const open = () => expandedKeys().has(node().key);
+  const loading = () => expandable(node()) && open() && childrenOf()[node().key]?.status === "loading";
+  const canExpand = expandable(node());
+  const messageNode = () => (node().kind === "message" ? node() : null);
+  const isMessage = messageNode() !== null;
+  const isError = (node() as Extract<Node, { kind: "message" }>).error === true;
   const textClass = isMessage
-    ? node.error
+    ? isError
       ? "text-[12px] text-danger"
       : "text-[12px] text-fg-muted"
     : "text-[12px] text-fg";
   const isConnected = () =>
-    node.kind === "source" && [...connected()].some((t) => splitTarget(t).id === node.source.id);
+    node().kind === "source" &&
+    [...connected()].some((t) => splitTarget(t).id === (node() as Extract<Node, { kind: "source" }>).source.id);
   return (
     <View
       class={
         "flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover " +
-        (selected() === node.key && !isMessage ? "bg-bg-tree-selected" : "")
+        (selected() === node().key && !isMessage ? "bg-bg-tree-selected" : "")
       }
-      style={{ height: metrics.row, paddingLeft: 8 + depth * 12 }}
-      onPress={(e) => {
-        if (isMessage) return;
-        selected.set(node.key);
-        if (node.kind === "table" && e.clickCount === 2) openTable(node);
-        else if (canExpand) toggle(node);
-      }}
+      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
     >
       {canExpand ? <Chevron open={open()} /> : <View class="w-[10px]" />}
       <If when={isConnected()}>
         <View class="rounded-full bg-success" style={{ width: 6, height: 6 }} />
       </If>
-      <Text class={textClass + " truncate"}>{label(node)}</Text>
+      <Text class={textClass + " truncate"}>{label(node())}</Text>
       <If when={loading()}>
         <Text class="text-[11px] text-fg-muted">…</Text>
       </If>
       <View class="flex-1" />
-      <If when={!!detail(node)}>
-        <Text class="text-[11px] text-fg-secondary truncate">{detail(node) ?? ""}</Text>
+      <If when={!!detail(node())}>
+        <Text class="text-[11px] text-fg-secondary truncate">{detail(node()) ?? ""}</Text>
       </If>
     </View>
   );
 }
 
-function neighbour(key: string, step: number): string | null {
-  const list = rows();
-  const index = list.findIndex((r) => r.node.key === key);
-  if (index === -1) return null;
-  const next = list[index + step];
-  return next ? next.node.key : null;
-}
-
 function DatabaseTree() {
   return (
-    <View
+    <Tree
       class="flex-1"
-      focusable
-      onKeyDown={(e) => {
-        const current = selected();
-        const node = nodeOf(current);
-        if (!current || !node) return;
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          const next = neighbour(current, e.key === "ArrowDown" ? 1 : -1);
-          if (next) selected.set(next);
-        } else if (e.key === "ArrowRight" && expandable(node) && !expanded()[node.key]) {
-          toggle(node);
-        } else if (e.key === "ArrowLeft" && expanded()[node.key]) {
-          toggle(node);
-        } else if (e.key === "Enter") {
-          if (node.kind === "table") openTable(node);
-          else if (expandable(node)) toggle(node);
+      items={treeItems()}
+      expanded={expandedIds()}
+      onExpandedChange={(e) => {
+        const open = new Set(e.expanded);
+        for (const key of [...expandedKeys()].filter((k) => !open.has(k))) {
+          const node = nodesByKey().get(key);
+          if (node) toggle(node);
+        }
+        for (const key of [...open].filter((k) => !expandedKeys().has(k))) {
+          const node = nodesByKey().get(key);
+          if (node) toggle(node);
         }
       }}
-    >
-      <List
-        each={rows()}
-        keyExtractor={(row) => row.node.key}
-        estimatedItemSize={metrics.row}
-        class="flex-1"
-        accessibilityLabel="Data sources"
-        empty={
-          loaded() ? (
-            <View class="flex-1 items-center justify-center px-4">
-              <Text class="text-[12px] text-fg-secondary text-center">No data sources</Text>
-            </View>
-          ) : (
-            <View class="flex-1 items-center justify-center px-4">
-              <Text class="text-[12px] text-fg-secondary">Loading…</Text>
-            </View>
-          )
+      selected={selected()}
+      onSelectedChange={(e) => {
+        const node = nodesByKey().get(e.selected);
+        if (node && node.kind !== "message") selected.set(e.selected);
+      }}
+      onItemPress={(e) => {
+        // A table opens on a double press, as before; folders the tree itself expands.
+        if (e.clicks === 2) {
+          const node = nodesByKey().get(e.id);
+          if (node?.kind === "table") openTable(node);
         }
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
-    </View>
+      }}
+      renderItem={(row) => <RowView row={row} />}
+      accessibilityLabel="Data sources"
+      empty={
+        loaded() ? (
+          <View class="flex-1 items-center justify-center px-4">
+            <Text class="text-[12px] text-fg-secondary text-center">No data sources</Text>
+          </View>
+        ) : (
+          <View class="flex-1 items-center justify-center px-4">
+            <Text class="text-[12px] text-fg-secondary">Loading…</Text>
+          </View>
+        )
+      }
+    />
   );
 }
 
@@ -838,6 +892,52 @@ function OutcomeLine(props: { outcome: StatementOutcome; index: number }) {
   );
 }
 
+/** The run's EXPLAIN plan, as the reference's Query Plan tab: the operation tree with each node's params. */
+function PlanView() {
+  const nodes = () => (plan() ? plan()! : []);
+  const items = () => buildPlanTree(planStatement(), nodes());
+  const collapsed = signal<ReadonlySet<string>>(new Set());
+  const allKeys = (): string[] => {
+    const out: string[] = [];
+    const walk = (list: ReturnType<typeof buildPlanTree>) => {
+      for (const item of list) {
+        out.push(item.id);
+        walk(item.children ?? []);
+      }
+    };
+    walk(items());
+    return out;
+  };
+  return (
+    <View class="flex-col border-t border-border" style={{ height: 160 }}>
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Text class="text-[11px] text-fg-secondary">Query Plan</Text>
+      </View>
+      <Tree
+        class="flex-1"
+        items={items()}
+        expanded={allKeys().filter((k) => !collapsed().has(k))}
+        onExpandedChange={(e) => collapsed.set(new Set(allKeys().filter((k) => !e.expanded.includes(k))))}
+        renderItem={(row) => {
+          const params = nodes()[Number(row.id)]?.params ?? "";
+          return (
+            <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * row.depth, height: metrics.row }}>
+              {row.folder ? <Chevron open={!collapsed().has(row.id)} /> : <View class="w-[10px]" />}
+              <Text class="text-[12px] text-fg truncate" style={{ maxWidth: 160 }}>
+                {row.label}
+              </Text>
+              <If when={row.id !== "statement"}>
+                <Text class="flex-1 text-[11px] text-fg-secondary truncate">{params}</Text>
+              </If>
+            </View>
+          );
+        }}
+        accessibilityLabel="Query plan"
+      />
+    </View>
+  );
+}
+
 /** The query editor and the run's outcomes, for the selected data source. */
 function QueryBox() {
   const target = () => selectedTarget();
@@ -889,6 +989,9 @@ function QueryBox() {
           <View class="border-t border-border" style={{ height: 180 }}>
             <Grid result={gridOutcome()!} />
           </View>
+        </If>
+        <If when={!!plan()}>
+          <PlanView />
         </If>
       </View>
     </If>

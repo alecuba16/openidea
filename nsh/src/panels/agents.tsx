@@ -26,17 +26,20 @@
  * Agent and thought entries render through `TextView`'s markdown, with its
  * `streaming` option: the primitive is built for AI replies, so no parser is
  * hand-rolled here.
- *
+ * The session list is a real tree, as the reference's status-grouped task
+ * list: `GROUPS` in its attention order, `Archived` collapsed at first.
  * Still not ported, deliberately rather than faked: image attachments and
  * image previews, queued and steering messages, subagent transcripts, forks
  * and rollbacks, batch/parallel comparison, swarm views, mode and thought
  * pickers, `!` shell commands, entry editing, unread badges, recovery of
  * interrupted turns, and the settings, MCP, skills, memory and automations
- * pages. The transcript is a flat list of blocks, not a scrolling editor:
+ * pages. Pinned and user-made groups have no command on this wire (the
+ * desktop keeps them in its own organize store). The transcript is a flat list
+ * of blocks, not a scrolling editor:
  * entry selection, links and diff previews are not built.
  */
 import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
-import { Button, Checkbox, Input, Radio, TextView } from "nsh/base";
+import { Button, Checkbox, Input, Radio, TextView, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, status } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { pickOne } from "../ui/pickOne";
@@ -52,32 +55,16 @@ import {
   permissionOption,
   permissionResult,
   questionReply,
+  type AgentStatus,
+  type AgentTask,
   type ConfigOption,
   type FormField,
   type PermissionEntry,
   type QuestionDraft,
   type QuestionEntry,
 } from "./agentsModel";
+import { buildSessionTree } from "./agentsTree";
 import type { Panel } from "./types";
-
-type AgentStatus = "starting" | "running" | "needsInput" | "ready" | "failed" | "limited" | "archived";
-type Isolation = "worktree" | "local";
-
-type AgentTask = {
-  id: string;
-  title: string;
-  provider: string;
-  model: string | null;
-  status: AgentStatus;
-  isolation: Isolation;
-  branch: string | null;
-  error: string | null;
-  /** Context window use, when the agent reports it. */
-  usage: { used: number; size: number } | null;
-  /** The session's settings (model, mode…) as last reported. */
-  config: ConfigOption[];
-  unread?: boolean;
-} & Record<string, unknown>;
 
 /** One transcript entry, as `agent_entries` returns them. Only the kinds this view draws. */
 type AgentEntry =
@@ -315,6 +302,21 @@ function statusColor(s: AgentStatus): string {
 
 const selected = computed(() => tasks().find((t) => t.id === selectedId()) ?? null);
 
+/**
+ * The session list as the reference's task tree (`buildSessionTree`), with
+ * `Archived` collapsed by default as the reference's
+ * `useState(() => new Set(["g:archived"]))` has it.
+ */
+const treeItems = computed((): TreeItem[] => buildSessionTree(tasks()));
+
+/** The group keys the user collapsed; every other group starts open. */
+const collapsedGroups = signal<ReadonlySet<string>>(new Set(["g:archived"]));
+const expandedIds = computed(() =>
+  treeItems()
+    .map((g) => g.id)
+    .filter((id) => !collapsedGroups().has(id)),
+);
+
 function variantClass(variant: "primary" | "secondary" | "ghost"): string {
   return variant === "primary"
     ? "bg-accent text-fg-on-accent"
@@ -420,11 +422,10 @@ function TaskRow(props: { task: () => AgentTask }) {
   return (
     <View
       class={
-        "flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover " +
+        "flex-row items-center gap-2 rounded-sm px-1 flex-1 hover:bg-bg-tree-hover " +
         (selectedId() === props.task().id ? "bg-bg-tree-selected" : "")
       }
       style={{ height: metrics.row }}
-      onPress={() => void openTask(props.task().id)}
     >
       <Text
         class={"text-[10px] " + (props.task().status === "running" ? "text-accent" : "text-fg-muted")}
@@ -432,6 +433,32 @@ function TaskRow(props: { task: () => AgentTask }) {
       />
       <Text class="flex-1 text-[12px] text-fg truncate">{props.task().title || "New task"}</Text>
       <Text class={"text-[10px] " + statusColor(props.task().status)}>{statusLabel(props.task().status)}</Text>
+    </View>
+  );
+}
+
+/** A group header of the session tree, as the reference's `GroupRow` reads: its label and its count. */
+function GroupRow(props: { label: string; count: number }) {
+  return (
+    <>
+      <Text class="text-[12px] font-medium text-fg">{props.label}</Text>
+      <Text class="text-[11px] text-fg-secondary">{String(props.count)}</Text>
+    </>
+  );
+}
+
+/** The row of the session tree: a group header, or a session of the group it sits under. */
+function SessionRow(props: { row: TreeEntry }) {
+  const group = () => treeItems().find((g) => g.id === props.row.id);
+  const task = () => tasks().find((t) => t.id === props.row.id);
+  const chevronOpen = () => expandedIds().includes(props.row.id);
+  return (
+    <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}>
+      <If when={!!group()}>
+        <Text class={"text-[10px] text-fg-icon" + (chevronOpen() ? " rotate-90" : "")}>›</Text>
+        <GroupRow label={group()!.label} count={(group()!.children ?? []).length} />
+      </If>
+      <If when={task()}>{(t) => <TaskRow task={t} />}</If>
     </View>
   );
 }
@@ -1053,16 +1080,29 @@ function AgentsPanel() {
         </View>
       </If>
       <View class="flex-row" style={{ height: "40%" }}>
-        <List
+        <Tree
           class="flex-1"
-          each={tasks()}
-          keyExtractor={(t) => t.id}
-          estimatedItemSize={metrics.row}
-          empty={<EmptySessions />}
+          items={treeItems()}
+          expanded={expandedIds()}
+          selected={selectedId()}
+          onSelectedChange={(e) => selectedId.set(e.selected)}
+          onExpandedChange={(e) =>
+            collapsedGroups.set(
+              new Set(
+                treeItems()
+                  .map((g) => g.id)
+                  .filter((id) => !e.expanded.includes(id)),
+              ),
+            )
+          }
+          onAction={(e) => {
+            const task = tasks().find((t) => t.id === e.id);
+            if (task) void openTask(task.id);
+          }}
+          renderItem={(row) => <SessionRow row={row} />}
           accessibilityLabel="Agent sessions"
-        >
-          {(t) => <TaskRow task={t} />}
-        </List>
+          empty={<EmptySessions />}
+        />
       </View>
       <View class="flex-1 flex-col">
         <If when={!!selected()}>
