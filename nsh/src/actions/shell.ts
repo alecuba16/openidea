@@ -6,10 +6,12 @@
  * unregistered, never a fake.
  *
  * Not registered, and why:
- * - file.newProject / openFile / openInNewWindow / openProject: the
- *   platform exposes no file or folder picker, so "Open…" has no honest form
- *   here (`file.new` is registered above, acting at the tree's selection, and
- *   `file.openRecentProject` too, because the menu passes the path as `arg`).
+ * - file.newProject / openFile / openInNewWindow: `file.openProject` is
+ *   registered in `openProject.ts` (the folder picker that wave 26 adds), but
+ *   these still have no honest form: newProject is a wizard, openFile needs a
+ *   file picker, openInNewWindow a second window (`file.new` is registered
+ *   above, acting at the tree's selection, and `file.openRecentProject` too,
+ *   because the menu passes the path as `arg`).
  * - file.projectStructure / exportSettings / importSettings /
  *   importJetBrains* / syncSettings: the settings dialog edits scalar
  *   leaves; these need structured editors (a root table, an import wizard)
@@ -149,8 +151,8 @@ const actions: Action[] = [
     title: "New…",
     // The reference's hidden New menu entry: beginNew(file, folder) at the
     // selection, which its folderFrom(arg)/leadNode() read. A project-less
-    // window has no honest target and the platform has no folder picker, so
-    // the root-less case says so instead of guessing.
+    // window has no honest target for a new file, so the root-less case says
+    // so instead of guessing.
     run: async ({ arg }) => {
       const dir = folderForNew(typeof arg === "string" ? arg : selectedPath());
       if (!dir) {
