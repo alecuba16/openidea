@@ -82,6 +82,7 @@ const ALL_IDS = [
   "vcs.resetHead",
   "vcs.stash",
   "vcs.unstash",
+  "diff.compareWithClipboard",
 ];
 
 type Labeled = { kind?: string; label?: string; submenu?: Labeled[] };
@@ -132,6 +133,8 @@ test("with a selection, the menu follows the reference's order, labels and separ
         "|",
         "Local History",
         "Git",
+        "|",
+        "Compare with Clipboard",
       ]);
       // The rows that rename the action keep the reference's own label.
       expect(items.find((i) => (i as Labeled).label === "Rename…")).toEqual({
@@ -242,6 +245,14 @@ test("an action registered after the first build shows the next time the menu is
   expect(rowLabels(editorMenuItems(true))).toContain("Show Context Actions");
   undo();
   expect(rowLabels(editorMenuItems(true))).not.toContain("Show Context Actions");
+});
+
+// The reference's Compare with Clipboard row: a top-level row beside Git.
+test("Compare with Clipboard shows once the id is registered, and not before", () => {
+  withActions(["diff.compareWithClipboard"], () => {
+    expect(rowLabels(editorMenuItems(false))).toContain("Compare with Clipboard");
+  });
+  expect(rowLabels(editorMenuItems(false))).not.toContain("Compare with Clipboard");
 });
 
 // The reference's Source Definition row: JavaScript / TypeScript files only.

@@ -11,7 +11,8 @@
  * (editor.toggleColumnSelection: one caret, no column mode), `Split Right`
  * (one editor group), `Open In` (only navigate.selectIn, which is the Project
  * tree's own reveal, plus the platform's Finder rows this port has no actions
- * for), and both compare rows (no diff.compareWith or compareWithClipboard).
+ * for), and `Compare With…` (`diff.compareWith` needs a picker this shell has
+ * not built). `Compare with Clipboard` shows now that the id answers it.
  * `Source Definition` shows now that navigate.sourceDefinition answers it, in
  * the TypeScript files the reference's own condition keeps it to.
  *
@@ -160,6 +161,10 @@ const ENTRIES: readonly MenuEntry[] = [
       row("vcs.unstash", "Unstash Changes…"),
     ],
   },
+  { kind: "separator" },
+  // The reference has both compare rows here; `diff.compareWith` (two files or a
+  // revision against the disk) needs a picker this shell has not built.
+  { kind: "action", id: "diff.compareWithClipboard", label: "Compare with Clipboard" },
 ];
 
 /** The rows of one submenu: registered ids only, separators collapsed. */
