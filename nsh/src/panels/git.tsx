@@ -1065,16 +1065,36 @@ function GitPanel() {
       {detailsFor() ? (
         <CommitDetailsView />
       ) : (
-        <View class="flex-1 gap-2">
+        <View class="flex-1 flex-row gap-2">
           {/*
-           * The changes and the log's Commits group sit on the shell's Tree
-           * primitive, nested as the reference's own trees are, with real
-           * expansion and keyboard focus; the branch tree below it the same.
-           * The two views swap by a ternary, not an `If`: this shell's `If`
-           * wraps its branch in a sizing host, and a virtualized Tree inside it
-           * gets a collapsed viewport, one row tall. Each Tree gets its own
-           * sized parent, the shape the problems pane's Tree is proven with.
+           * The branches pane sits beside the changes and the log, as the
+           * reference's own horizontal split puts it (18%, 120 points at
+           * least). Stacked in one column the two trees shared what was left
+           * after the branch bar, the filters and the commit box, and at the
+           * default 280 point island each got one row.
            */}
+          <View class="min-w-0" style={{ width: 160 }}>
+            <Tree
+              class="flex-1"
+              items={branchItems()}
+              expanded={branchExpanded()}
+              selected={branchSelected()}
+              onSelectedChange={(e) => branchSelected.set(e.selected)}
+              onExpandedChange={(e) =>
+                branchCollapsed.set(
+                  new Set(defaultExpandedKeys(branchRoots(), currentBranch()).filter((k) => !e.expanded.includes(k))),
+                )
+              }
+              onAction={(e) => {
+                const node = branchById().get(e.id);
+                if (node?.branch && !node.branch.current) void checkoutBranch(node.branch.name);
+              }}
+              accessibilityLabel="Branches"
+              itemClass="rounded-sm hover:bg-bg-hover"
+              renderItem={renderItem}
+              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No branches</Text>}
+            />
+          </View>
           <View class="flex-1">
             <Tree
               class="flex-1"
@@ -1095,28 +1115,6 @@ function GitPanel() {
               itemClass="rounded-sm hover:bg-bg-hover"
               renderItem={renderItem}
               empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No changes</Text>}
-            />
-          </View>
-          <View class="flex-1">
-            <Tree
-              class="flex-1"
-              items={branchItems()}
-              expanded={branchExpanded()}
-              selected={branchSelected()}
-              onSelectedChange={(e) => branchSelected.set(e.selected)}
-              onExpandedChange={(e) =>
-                branchCollapsed.set(
-                  new Set(defaultExpandedKeys(branchRoots(), currentBranch()).filter((k) => !e.expanded.includes(k))),
-                )
-              }
-              onAction={(e) => {
-                const node = branchById().get(e.id);
-                if (node?.branch && !node.branch.current) void checkoutBranch(node.branch.name);
-              }}
-              accessibilityLabel="Branches"
-              itemClass="rounded-sm hover:bg-bg-hover"
-              renderItem={renderItem}
-              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No branches</Text>}
             />
           </View>
         </View>
