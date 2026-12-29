@@ -24,6 +24,12 @@ test("every tool window resolves an icon", () => {
   }
 });
 
+test("the pinned header tab's unpin button resolves the reference's pin icon", () => {
+  const asset = iconFor("pin");
+  expect(asset !== undefined).toBeTruthy();
+  expect(asset?.url.startsWith("asset:/assets/icons/")).toBeTruthy();
+});
+
 test("common file names resolve the reference's icons", () => {
   const cases: Array<[string, string]> = [
     ["main.ts", "ts"],

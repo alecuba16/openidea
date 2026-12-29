@@ -126,6 +126,7 @@ import action_rerun from "../../assets/icons/action.rerun.svg";
 import action_stop from "../../assets/icons/action.stop.svg";
 import branch from "../../assets/icons/branch.svg";
 import close from "../../assets/icons/close.svg";
+import pin from "../../assets/icons/pin.svg";
 import copy from "../../assets/icons/copy.svg";
 import diff from "../../assets/icons/diff.svg";
 import edit from "../../assets/icons/edit.svg";
@@ -203,6 +204,7 @@ const icons: Record<string, ImageAsset> = {
   "action.stop": action_stop,
   branch,
   close,
+  pin,
   copy,
   diff,
   edit,
