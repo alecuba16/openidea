@@ -1364,3 +1364,42 @@ port's own IPC settled it: `window_new`, `remote_connect`, `settings_export`, `a
 other desktop-placed refusals stand.
 
 Gates: `nsh check` clean, `nsh test` 656/656, oxlint 0 warnings 0 errors, oxfmt clean, no em dashes.
+
+### Wave 24: sixteen of the twenty portable ids ported, in three lanes
+
+The wave-23 classification's portable set is ported, sixteen ids in all: **328 action ids** are
+registered (312 before), and **16 of the 96 served ids that were dead after wave 23 now resolve**,
+leaving 80 dead (`~/.jcode/scratch/parity-wave24/registered-after.txt` is the id dump).
+
+Three lanes, disjoint files, merged in order (svn, code and view, menus):
+
+- **code and view** (`9204863b9c`): `code.quickTypeDefinition` ("Quick Type Definition", in the
+  hover popup this shell uses as its peek surface, as `code.quickDefinition` already does),
+  `code.smartTypeCompletion` (`nsh/src/editor/smartType.ts`, the reference's Python-only list),
+  `code.rearrange` ("Rearrange Code" over `doc_rearrange`, the reference's own language list,
+  unsaved editor text reaching the backend first), `debug.toggleFieldWatchpoint` (the Java source
+  line's field through `debug_data_breakpoint_info` + `debug_set_data_breakpoints`),
+  `editor.resetFontSizeAll` (the one editor, so "all" is the same reset) and
+  `view.togglePresentationAssistant` (`nsh/src/platform/presentationAssistant.ts`, a `runAction`
+  subscription and a transient popup naming the action and its keys).
+- **menus** (`cf10bc3058` and `7b6a4de1d6`): `file.new` (the tree's selected folder and
+  `fs_create_file`), `github.openInBrowser` ("Open on GitHub" from the PR panel's selected row or
+  the repository), `vcs.operations` ("VCS Operations…" as a chooser over the port's own VCS
+  actions), `deployment.configure` ("Deployment Configuration…", the settings dialog's deployment
+  page) and `file.newProjectsSettings` ("Settings for New Projects…", the settings dialog's global
+  layer) and `file.renameProject` ("Rename Project…" over `project_rename`, the id the placement
+  measurement made portable).
+- **svn** (`3e2f9238fe`): `svn.lock`, `svn.unlock`, `svn.relocate` and `svn.updateOptions`, all four
+  as real dialogs (`nsh/src/ui/svnDialog.tsx`) over `svn_lock`, `svn_unlock`,
+  `svn_repository_info` + `svn_relocate` and the streaming `svn_update_options`, with the
+  reference's own titles, labels and checkbox rows ("Steal existing locks", the force flag) and the
+  update's streamed output.
+
+Left out, and why: the watchpoint's Variables-view path (it needs the paused frame's variables
+from the debug panel's internals; only the Java source-line path is live); `code.smartTypeCompletion`
+is Python-only as the reference's list is; the svn dialogs act on the open document because this
+shell has no `focusedPaths` selection; `svn.switchUrl`, `run.updateApplication`, `view.showBytecode`
+and `welcome.recentProjects` stay for wave 25 (offered to the lanes, not reached).
+
+Gates on the merged branch: `nsh check` clean, `nsh test` **701/701**, oxlint 0 warnings 0 errors on
+329 files, oxfmt clean on 333 files, no em dashes.
