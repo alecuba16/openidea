@@ -12,8 +12,8 @@
  * folder) bookmarks, which need project-tree and editor-tab context menus this
  * port has not built.
  */
-import { computed, effect, signal, Clipboard, List, Storage, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, effect, signal, Clipboard, Storage, Text, View } from "nsh";
+import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { promptText } from "../editor/promptText";
 import { caretLine, openDocument, revealLine } from "../editor/EditorArea";
 import { projectRoot } from "./project";
@@ -167,27 +167,47 @@ export async function toggleAtCaret() {
   await addHere();
 }
 
-function RowView(props: { bookmark: Bookmark }) {
-  const name = () => props.bookmark.path.split("/").pop() ?? props.bookmark.path;
-  const label = () => props.bookmark.description || props.bookmark.text.trim() || "(empty line)";
+function RowView(props: { row: TreeEntry }) {
+  const bookmark = () => bookmarkById().get(props.row.id);
+  const name = () => bookmark()?.path.split("/").pop() ?? "";
+  const label = () => bookmark()?.description || bookmark()?.text.trim() || "(empty line)";
   return (
     <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row }}
-      onPress={() => void openBookmark(props.bookmark)}
-      onContextMenu={(e) => showBookmarkMenu(props.bookmark, e.pagePosition)}
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const b = bookmark();
+        if (b) showBookmarkMenu(b, e.pagePosition);
+      }}
     >
       <Text class="text-[10px] text-fg-secondary" style={{ width: 12 }}>
-        {props.bookmark.mnemonic ?? ""}
+        {bookmark()?.mnemonic ?? ""}
       </Text>
-      <Text class="text-[12px] font-medium text-fg truncate">{name()}</Text>
-      <Text class="text-[11px] text-fg-secondary" style={{ width: 30 }}>
-        {String(props.bookmark.line + 1)}
-      </Text>
-      <Text class="flex-1 text-[11px] text-fg-secondary truncate">{label()}</Text>
-      <Button accessibilityLabel="Remove bookmark" onPress={() => void remove(props.bookmark)} class="px-1 rounded-sm">
-        <Text class="text-[11px] text-fg-secondary">✕</Text>
-      </Button>
+      <If when={props.row.folder}>
+        <Chevron open={expanded().includes(props.row.id)} />
+      </If>
+      <If when={props.row.depth === 0}>
+        {/* A file group: its own name plus how many bookmarks it holds. */}
+        <Text class="text-[12px] font-medium text-fg truncate">{props.row.label}</Text>
+        <Text class="text-[11px] text-fg-secondary">{String(fileCounts().get(props.row.id) ?? 0)}</Text>
+      </If>
+      <If when={props.row.depth > 0}>
+        <Text class="text-[12px] font-medium text-fg truncate">{name()}</Text>
+        <Text class="text-[11px] text-fg-secondary" style={{ width: 30 }}>
+          {String((bookmark()?.line ?? 0) + 1)}
+        </Text>
+        <Text class="flex-1 text-[11px] text-fg-secondary truncate">{label()}</Text>
+        <Button
+          accessibilityLabel="Remove bookmark"
+          onPress={() => {
+            const b = bookmark();
+            if (b) void remove(b);
+          }}
+          class="px-1 rounded-sm"
+        >
+          <Text class="text-[11px] text-fg-secondary">✕</Text>
+        </Button>
+      </If>
     </View>
   );
 }
@@ -208,6 +228,46 @@ function EmptyBookmarks() {
   );
 }
 
+/** The bookmarks sorted by file then line, as the reference's view groups them. */
+const sorted = computed(() => [...bookmarks()].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line));
+
+/** Every bookmark by tree id (`<path>:<line>`), for the row renderer. */
+const bookmarkById = computed(() => new Map(sorted().map((b) => [idOf(b), b])));
+
+/** How many bookmarks each file holds, shown on its group row. */
+const fileCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const b of sorted()) counts.set(b.path, (counts.get(b.path) ?? 0) + 1);
+  return counts;
+});
+
+/** The tree: a file group per bookmarked file, its bookmarks under it. */
+const items = computed((): TreeItem[] => {
+  const byFile = new Map<string, Bookmark[]>();
+  for (const b of sorted()) {
+    const list = byFile.get(b.path);
+    if (list) list.push(b);
+    else byFile.set(b.path, [b]);
+  }
+  return [...byFile].map(([path, list]) => ({
+    id: path,
+    label: path.split("/").pop() ?? path,
+    children: list.map((b) => ({ id: idOf(b), label: b.description || b.text.trim() || `(line ${b.line + 1})` })),
+  }));
+});
+
+/** The file groups the user collapsed; every group starts open, as the reference's does. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expanded = computed(() => [...fileCounts().keys()].filter((path) => !collapsed().has(path)));
+
+/** The tree's selected row, owned here as the keyboard moves. */
+const selected = signal<string | null>(null);
+
+/** Chevron for a file group row: the Tree draws none on macOS, so the row draws its own. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
 function BookmarksPanel() {
   // Reloads when the project changes: the storage key carries its root.
   effect(() => {
@@ -215,7 +275,6 @@ function BookmarksPanel() {
     void root;
     void load();
   });
-  const sorted = computed(() => [...bookmarks()].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line));
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -231,15 +290,25 @@ function BookmarksPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </If>
       </View>
-      <List
+      <Tree
         class="flex-1"
-        each={sorted()}
-        keyExtractor={(b) => idOf(b)}
-        empty={<EmptyBookmarks />}
+        items={items()}
+        expanded={expanded()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) =>
+          collapsed.set(new Set([...fileCounts().keys()].filter((p) => !e.expanded.includes(p))))
+        }
+        onItemPress={(e) => {
+          if (e.clicks > 1) return;
+          const bookmark = bookmarkById().get(e.id);
+          if (bookmark) void openBookmark(bookmark);
+        }}
         accessibilityLabel="Bookmarks"
-      >
-        {(bookmark) => <RowView bookmark={bookmark()} />}
-      </List>
+        itemClass="rounded-sm hover:bg-bg-tree-hover"
+        renderItem={(row) => <RowView row={row} />}
+        empty={<EmptyBookmarks />}
+      />
     </View>
   );
 }

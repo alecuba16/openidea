@@ -15,12 +15,13 @@
  * re-searches the scope on the backend and replaces every match in it, so the
  * panel sends no targets; the Preserve Case semantics stay the backend's.
  */
-import { cleanup, effect, signal, Clipboard, Text, View, List, type Signal } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { cleanup, effect, signal, computed, Clipboard, Text, View, type Signal } from "nsh";
+import { Button, Input, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { buildFindTree, type Node } from "./findTree";
 import {
   applyReplaceEvent,
   noProgress,
@@ -45,11 +46,6 @@ type ReplaceArgs = {
   allInScope: true;
 };
 
-/** One result row: a file header, or one matching line inside it. */
-type Row =
-  | { kind: "file"; relPath: string; path: string; count: number }
-  | { kind: "line"; relPath: string; path: string; match: LineMatch };
-
 const pattern = signal("");
 const caseSensitive = signal(false);
 const wholeWord = signal(false);
@@ -67,28 +63,53 @@ const replaceResult = signal("");
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
-/** Rows in display order: each file header followed by its matching lines. */
-function rows(): Row[] {
-  const out: Row[] = [];
-  for (const file of files()) {
-    out.push({ kind: "file", relPath: file.relPath, path: file.path, count: file.matches.length });
-    for (const match of file.matches) {
-      out.push({ kind: "line", relPath: file.relPath, path: file.path, match });
-    }
-  }
-  return out;
-}
 
-/** Splits a line around its match ranges, so the matched text can be emphasised. */
-function segments(match: LineMatch): { text: string; hit: boolean }[] {
+/** The result tree: file roots with match children, as the reference's `findTree.ts` builds it. */
+const roots = computed(() => buildFindTree(files()));
+
+/** Every node by key, for the row renderer. */
+const byId = computed(() => {
+  const map = new Map<string, Node>();
+  for (const root of roots()) {
+    map.set(root.key, root);
+    for (const child of root.children) map.set(child.key, child);
+  }
+  return map;
+});
+
+/** The file roots the user collapsed; every file starts open, as the reference's does. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expanded = computed(() =>
+  roots()
+    .filter((n) => !collapsed().has(n.key))
+    .map((n) => n.key),
+);
+
+/** The tree's selected row, owned here as the keyboard moves. */
+const selected = signal<string | null>(null);
+
+/** The tree's items, nested as the builder's nodes are. */
+const items = computed((): TreeItem[] =>
+  roots().map((file) => ({
+    id: file.key,
+    label: file.dir ? `${file.dir}/${file.name}` : file.name,
+    children: file.children.map((m): TreeItem => ({
+      id: m.key,
+      label: m.kind === "match" ? m.text : m.key,
+    })),
+  })),
+);
+
+/** Splits a trimmed match line around its match ranges, so the matched text can be emphasised. */
+function segments(text: string, ranges: Array<[number, number]>): { text: string; hit: boolean }[] {
   const parts: { text: string; hit: boolean }[] = [];
   let at = 0;
-  for (const [start, end] of [...match.ranges].sort((a, b) => a[0] - b[0])) {
-    if (start > at) parts.push({ text: match.text.slice(at, start), hit: false });
-    parts.push({ text: match.text.slice(start, end), hit: true });
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    if (start > at) parts.push({ text: text.slice(at, start), hit: false });
+    parts.push({ text: text.slice(start, end), hit: true });
     at = end;
   }
-  if (at < match.text.length) parts.push({ text: match.text.slice(at), hit: false });
+  if (at < text.length) parts.push({ text: text.slice(at), hit: false });
   return parts;
 }
 
@@ -228,58 +249,75 @@ function StatusLine() {
  * to Text File) needs the marks, replace mode and export this port has not
  * built, so its rows keep only what the panel can genuinely do.
  */
-function showResultMenu(row: Row, at: { x: number; y: number }) {
+function showResultMenu(node: Node, at: { x: number; y: number }) {
   const items: Array<ContextMenuItem<"jump" | "copy-path" | "copy-line">> = [
     { value: "jump", label: "Jump to Source" },
     { kind: "separator" },
     { value: "copy-path", label: "Copy Path" },
-    { value: "copy-line", label: "Copy Line Text", disabled: row.kind !== "line" },
+    { value: "copy-line", label: "Copy Line Text", disabled: node.kind !== "match" },
   ];
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
-    if (picked === "jump") void openFile(row.path);
-    else if (picked === "copy-path") void Clipboard.writeText(row.path);
-    else if (picked === "copy-line" && row.kind === "line") void Clipboard.writeText(row.match.text);
+    if (picked === "jump") void openFile(node.path);
+    else if (picked === "copy-path") void Clipboard.writeText(node.path);
+    else if (picked === "copy-line" && node.kind === "match") void Clipboard.writeText(node.text);
   });
 }
 
-function ResultRow(props: { row: Row }) {
-  if (props.row.kind === "file") {
-    return (
-      <View
-        class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-        style={{ height: metrics.row }}
-        onPress={() => void openFile(props.row.path)}
-        onContextMenu={(e) => showResultMenu(props.row, e.pagePosition)}
-      >
-        <Text class="text-[12px] font-medium text-fg truncate">{props.row.relPath}</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(props.row.count)}</Text>
-      </View>
-    );
-  }
-  const match = props.row.match;
+/** Chevron for a file row: the Tree draws none on macOS, so the row draws its own. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function ResultRow(props: { row: TreeEntry }) {
+  const node = () => byId().get(props.row.id);
   return (
     <View
-      class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 20 }}
-      onPress={() => void openFile(props.row.path)}
-      onContextMenu={(e) => showResultMenu(props.row, e.pagePosition)}
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const n = node();
+        if (n) showResultMenu(n, e.pagePosition);
+      }}
     >
-      <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
-        {String(match.line + 1)}
-      </Text>
-      <View class="flex-row items-center">
-        <ForSegments match={match} />
-      </View>
+      <If when={props.row.folder}>
+        <Chevron open={expanded().includes(props.row.id)} />
+      </If>
+      <If when={node()?.kind === "file"}>
+        {() => {
+          const file = node() as Extract<Node, { kind: "file" }>;
+          return (
+            <>
+              <Text class="text-[12px] font-medium text-fg truncate">{props.row.label}</Text>
+              <Text class="text-[11px] text-fg-secondary">{String(file.count)}</Text>
+            </>
+          );
+        }}
+      </If>
+      <If when={node()?.kind === "match"}>
+        {() => {
+          const match = node() as Extract<Node, { kind: "match" }>;
+          return (
+            <>
+              <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
+                {String(match.line + 1)}
+              </Text>
+              <View class="flex-row items-center">
+                <ForSegments text={match.text} ranges={match.ranges} />
+              </View>
+            </>
+          );
+        }}
+      </If>
     </View>
   );
 }
 
 /** The line with its matched spans in the accent ink. */
-function ForSegments(props: { match: LineMatch }) {
+function ForSegments(props: { text: string; ranges: Array<[number, number]> }) {
   return (
     <>
-      <Each of={segments(props.match)} key={(part) => `${part.text}:${part.hit}`}>
+      <Each of={segments(props.text, props.ranges)} key={(part) => `${part.text}:${part.hit}`}>
         {(part) => (
           <Text
             class={part().hit ? "text-[12px] text-accent font-medium" : "text-[12px] text-fg"}
@@ -360,17 +398,31 @@ function FindPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(row) =>
-          row.kind === "file" ? `f:${row.path}` : `l:${row.path}:${row.match.line}:${row.match.textOffset}`
+        items={items()}
+        expanded={expanded()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) =>
+          collapsed.set(
+            new Set(
+              roots()
+                .map((n) => n.key)
+                .filter((k) => !e.expanded.includes(k)),
+            ),
+          )
         }
-        empty={<EmptyFind />}
+        onItemPress={(e) => {
+          if (e.clicks > 1) return;
+          const node = byId().get(e.id);
+          if (node) void openFile(node.path);
+        }}
         accessibilityLabel="Find results"
-      >
-        {(row) => <ResultRow row={row()} />}
-      </List>
+        itemClass="rounded-sm hover:bg-bg-tree-hover"
+        renderItem={(row) => <ResultRow row={row} />}
+        empty={<EmptyFind />}
+      />
     </View>
   );
 }

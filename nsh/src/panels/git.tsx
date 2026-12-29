@@ -1,11 +1,14 @@
 /**
- * The Git tool window: working-copy changes, recent commits, a commit box and a
- * commit detail view.
+ * The Git tool window: working-copy changes as the reference's change tree,
+ * recent commits, a commit box, a commit detail view and the branch tree.
  *
- * Ported from the desktop app's VCS tool window: staged rows before unstaged
- * ones, grouped by change kind with a letter badge, then the log's subjects.
- * Data comes from `vcs_status` / `vcs_log`; the backend's `vcsChanged` event
- * refreshes both, so no polling.
+ * Ported from the desktop app's VCS tool window: the changes draw as the
+ * reference's `buildChangeTree` (Merge Conflicts, Staged Changes, Unstaged
+ * Changes, Unversioned Files, Ignored Files, files under their directories) and
+ * the branch tree as its `buildBranchTree` (HEAD, Local, Remote per remote,
+ * Tags), both on the shell's Tree primitive with real nesting and expansion.
+ * Data comes from `vcs_status` / `vcs_log` / `vcs_branches` / `vcs_tags`; the
+ * backend's `vcsChanged` event refreshes them, so no polling.
  *
  * Pressing a log row opens that commit's details (`vcs_log_details` for the
  * message, `vcs_commit_files` for the changed files), as the reference's log
@@ -21,9 +24,17 @@
  * command). The `vcs.log.newBranch` and `vcs.log.newTag` actions exist in
  * `shell.ts` as `vcs.newBranch` / `vcs.newTag`, so the menu runs those action
  * ids instead of inventing new ones.
+ *
+ * The branch rows reduce the reference's branch menu to what this wire runs:
+ * checkout (a double press, as the reference's double click), delete, copy
+ * name, new branch from here. New Branch Here and the branch picker share
+ * `vcs_create_branch` / `vcs_checkout`. The reference's Update Selected
+ * (fetch + fast-forward), favorites (no `vcs_favorite_branches` command),
+ * Rename Branch (`vcs_rename_branch` exists, no dialog surface wired for it
+ * here) and its filter-to-log behaviour are left out.
  */
 import { computed, effect, signal, Clipboard, Image, List, Text, token, View } from "nsh";
-import { Button, Input, Tooltip, AlertDialog } from "nsh/base";
+import { Button, Input, Tooltip, Tree, AlertDialog, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
@@ -46,18 +57,16 @@ import {
   type CommitPick,
   type LogDetails,
 } from "./gitModel";
+import {
+  buildBranchTree,
+  buildChangeTree,
+  defaultExpandedKeys,
+  type BranchTreeNode,
+  type ChangeKind,
+  type ChangeNode,
+  type FileStatus,
+} from "./gitTree";
 import type { Panel } from "./types";
-
-type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
-
-type FileStatus = {
-  path: string;
-  relPath: string;
-  staged: ChangeKind | null;
-  unstaged: ChangeKind | null;
-  renamedFrom: string | null;
-  dir?: boolean;
-};
 
 type Commit = {
   id: string;
@@ -66,16 +75,6 @@ type Commit = {
   summary: string;
   message?: string;
   refs?: string[];
-};
-
-const KIND_LABEL: Record<ChangeKind, string> = {
-  added: "Added",
-  modified: "Modified",
-  deleted: "Deleted",
-  renamed: "Renamed",
-  untracked: "Untracked",
-  ignored: "Ignored",
-  conflicted: "Conflicted",
 };
 
 const KIND_BADGE: Record<ChangeKind, string> = {
@@ -98,12 +97,6 @@ const KIND_CLASS: Record<ChangeKind, string> = {
   conflicted: "text-vcs-conflict",
 };
 
-type Row =
-  | { type: "section"; label: string }
-  | { type: "group"; label: string; key: string }
-  | { type: "change"; badge: string; colorClass: string; label: string; path: string; key: string }
-  | { type: "commit"; shortId: string; author: string; summary: string; key: string };
-
 const files = signal<FileStatus[]>([]);
 const commits = signal<Commit[]>([]);
 const message = signal("");
@@ -116,6 +109,10 @@ const currentBranch = signal<string | null>(null);
 const detailsFor = signal<string | null>(null);
 const details = signal<CommitDetails | null>(null);
 const detailsLoading = signal(false);
+
+/** The branch tree's data, loaded once the panel opens and on every refresh. */
+const branches = signal<readonly Branch[]>([]);
+const tags = signal<readonly string[]>([]);
 
 /**
  * The log filters, as the reference's FilterBar keeps them. Only the ones the
@@ -176,14 +173,8 @@ async function refresh() {
     error.set(e instanceof Error ? e.message : String(e));
   }
   try {
-    commits.set(
-      await call(
-        invoke<Commit[]>("vcs_log", {
-          repo: null,
-          query: logQuery(),
-        }),
-      ),
-    );
+    const list = await call(invoke<Commit[]>("vcs_log", { repo: null, query: logQuery() }));
+    commits.set(list);
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   }
@@ -192,6 +183,17 @@ async function refresh() {
     currentBranch.set(info.head);
   } catch {
     // A project without git has no branch to name; the bar says so itself.
+  }
+  try {
+    const list = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+    branches.set(list);
+  } catch {
+    // The branch tree stays empty rather than guessing refs.
+  }
+  try {
+    tags.set(await call(invoke<string[]>("vcs_tags", { repo: null })));
+  } catch {
+    // Tags are optional decoration of the branch tree.
   }
 }
 
@@ -217,47 +219,6 @@ async function commit() {
     busy.set(false);
   }
 }
-
-function groupRows(slot: "staged" | "unstaged"): Row[] {
-  const groups = new Map<ChangeKind, FileStatus[]>();
-  for (const file of files()) {
-    const kind = file[slot];
-    if (!kind) continue;
-    const group = groups.get(kind);
-    if (group) group.push(file);
-    else groups.set(kind, [file]);
-  }
-  const rows: Row[] = [];
-  for (const [kind, group] of groups) {
-    rows.push({ type: "group", label: KIND_LABEL[kind], key: `${slot}-${kind}` });
-    for (const file of group) {
-      const label = file.renamedFrom ? `${file.relPath} (from ${file.renamedFrom})` : file.relPath;
-      rows.push({
-        type: "change",
-        badge: KIND_BADGE[kind],
-        colorClass: KIND_CLASS[kind],
-        label,
-        path: file.path,
-        key: `${slot}-${file.path}`,
-      });
-    }
-  }
-  return rows;
-}
-
-const rows = computed<Row[]>(() => [
-  { type: "section", label: "Changes" },
-  ...groupRows("staged"),
-  ...groupRows("unstaged"),
-  { type: "section", label: "Commits" },
-  ...commits().map((c) => ({
-    type: "commit" as const,
-    shortId: c.shortId,
-    author: c.author,
-    summary: c.summary,
-    key: c.id,
-  })),
-]);
 
 /** The FileStatus a change row stands for, looked up again at pick time so the row's data is fresh. */
 function statusOf(path: string): FileStatus | undefined {
@@ -300,7 +261,7 @@ async function rollback(path: string) {
 type ChangePick = "jump" | "stage" | "unstage" | "rollback" | "delete" | "copy-path" | "copy-name";
 
 /** A changed file's menu, as the reference's commit view has, reduced to the commands nsh can run. */
-function showChangeMenu(path: string, relPath: string, at: { x: number; y: number }) {
+function showChangeMenu(path: string, at: { x: number; y: number }) {
   const file = statusOf(path);
   // Untracked and ignored files have no working-copy changes to roll back.
   const rollbackable = file
@@ -325,7 +286,10 @@ function showChangeMenu(path: string, relPath: string, at: { x: number; y: numbe
     else if (picked === "rollback") void rollback(path);
     else if (picked === "delete") void deleteFile(path);
     else if (picked === "copy-path") void Clipboard.writeText(path);
-    else if (picked === "copy-name") void Clipboard.writeText(relPath.split("/").pop() ?? relPath);
+    else if (picked === "copy-name") {
+      const file = statusOf(path);
+      void Clipboard.writeText(file?.relPath.split("/").pop() ?? path);
+    }
   });
 }
 
@@ -437,14 +401,14 @@ async function checkoutBranch(branch: string) {
 /** Branch switching: pick a branch from `vcs_branches`, as the reference's branch picker does. */
 async function switchBranch() {
   try {
-    const branches = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
-    if (!branches.length) {
+    const list = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+    if (!list.length) {
       notify({ kind: "info", text: "No branches" });
       return;
     }
     const picked = await pickOne({
       title: "Checkout Branch",
-      items: branchPickItems(branches),
+      items: branchPickItems(list),
       empty: "No branches",
     });
     if (picked) await checkoutBranch(picked.name);
@@ -481,8 +445,8 @@ async function newBranchAt(commit: Commit) {
 function showCommitMenu(id: string, at: { x: number; y: number }) {
   const commit = commitOf(id);
   if (!commit) return;
-  const branches = containingBranches(commit.refs);
-  const items = commitMenuItems(commit.shortId, branches);
+  const menuBranches = containingBranches(commit.refs);
+  const items = commitMenuItems(commit.shortId, menuBranches);
   void showContextMenu<CommitPick>({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     // A branch row switches to its branch; only the revision row detaches.
@@ -613,41 +577,269 @@ async function createCommitPatch(id: string) {
   }
 }
 
-function RowView(props: { row: Row }) {
-  const row = props.row;
-  if (row.type === "section") {
-    return <Text class="px-2 py-1 text-[11px] font-semibold text-fg-secondary">{row.label}</Text>;
-  }
-  if (row.type === "group") {
-    return <Text class="px-2 text-[11px] text-fg-secondary">{row.label}</Text>;
-  }
-  if (row.type === "change") {
-    return (
-      <View
-        role="button"
-        accessibilityLabel={row.label}
-        onPress={() => void openFile(row.path)}
-        onContextMenu={(e) => showChangeMenu(row.path, row.label, e.pagePosition)}
-        class="flex-row items-center gap-2 px-2 hover:bg-bg-hover"
-        style={{ height: metrics.row }}
-      >
-        <Text class={`w-4 text-[12px] font-semibold ${row.colorClass}`}>{row.badge}</Text>
-        <Text class="flex-1 text-[12px] text-fg">{row.label}</Text>
-      </View>
-    );
-  }
+// --- the panel's trees ------------------------------------------------------------
+
+/** The change tree, rebuilt per status as the reference's `buildChangeTree` builds it. */
+const changeRoots = computed(() => buildChangeTree(files()));
+
+/** Every change node by key, for the row renderer's lookups. */
+const changeById = computed(() => {
+  const map = new Map<string, ChangeNode>();
+  const walk = (nodes: readonly ChangeNode[]) => {
+    for (const n of nodes) {
+      map.set(n.key, n);
+      if (n.children) walk(n.children);
+    }
+  };
+  walk(changeRoots());
+  return map;
+});
+
+/** The commits by tree id, one row per log entry under the Commits group. */
+const commitById = computed(() => new Map(commits().map((c) => [`commit:${c.id}`, c])));
+
+/** The change tree's items: the change roots, then the log as its Commits group. */
+const changeItems = computed((): TreeItem[] => {
+  const toItems = (nodes: readonly ChangeNode[]): TreeItem[] =>
+    nodes.map((n) => ({ id: n.key, label: n.label, children: n.children ? toItems(n.children) : undefined }));
+  const log: TreeItem[] = [
+    {
+      id: "group:commits",
+      label: "Commits",
+      children: commits().map((c) => ({ id: `commit:${c.id}`, label: c.summary })),
+    },
+  ];
+  return [...toItems(changeRoots()), ...(commits().length ? log : [])];
+});
+
+/** Every expandable key of the change tree plus the Commits group. */
+function changeFolderKeys(): string[] {
+  const keys: string[] = [];
+  const walk = (nodes: readonly ChangeNode[]) => {
+    for (const n of nodes) {
+      if (n.children) {
+        keys.push(n.key);
+        walk(n.children);
+      }
+    }
+  };
+  walk(changeRoots());
+  if (commits().length) keys.push("group:commits");
+  return keys;
+}
+
+/**
+ * The change folders the user collapsed; every group starts open, as the
+ * reference's own tree does, and the Commits group follows the same rule.
+ */
+const changeCollapsed = signal<ReadonlySet<string>>(new Set());
+const changeExpanded = computed(() => changeFolderKeys().filter((k) => !changeCollapsed().has(k)));
+
+/** The change tree's selected row, owned here as the keyboard moves. */
+const changeSelected = signal<string | null>(null);
+
+/** Chevron for a folder row: the Tree draws none on macOS, so the row draws its own. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+function ChangeRowView(props: { row: TreeEntry }) {
+  const node = () => changeById().get(props.row.id);
   return (
     <View
-      role="button"
-      accessibilityLabel={`${row.shortId} ${row.summary}`}
-      class="flex-row items-center gap-2 px-2 hover:bg-bg-hover"
-      style={{ height: metrics.row }}
-      onPress={() => void openDetails(row.key)}
-      onContextMenu={(e) => showCommitMenu(row.key, e.pagePosition)}
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const current = node();
+        // Only a file row carries a path; groups and directories have no menu.
+        if (current?.path) showChangeMenu(current.path, e.pagePosition);
+      }}
     >
-      <Text class="text-[12px] text-fg-secondary">{row.shortId}</Text>
-      <Text class="flex-1 text-[12px] text-fg">{row.summary}</Text>
-      <Text class="text-[11px] text-fg-secondary">{row.author}</Text>
+      <If when={props.row.folder}>
+        <Chevron open={changeExpanded().includes(props.row.id)} />
+      </If>
+      <If when={node()?.type === "group" || !node()}>
+        <Text class="text-[11px] font-semibold text-fg-secondary">{props.row.label}</Text>
+      </If>
+      <If when={node()?.type === "dir"}>
+        <Text class="text-[12px] text-fg-secondary">{`${props.row.label}/`}</Text>
+      </If>
+      <If when={node()?.type === "file"}>
+        {() => {
+          const file = node()!;
+          const kind = file.kind ?? "modified";
+          return (
+            <>
+              <Text class={`w-4 text-[12px] font-semibold ${KIND_CLASS[kind]}`}>{KIND_BADGE[kind]}</Text>
+              <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+              <If when={!!file.origin}>
+                <Text class="text-[11px] text-fg-secondary truncate">{file.origin}</Text>
+              </If>
+            </>
+          );
+        }}
+      </If>
+    </View>
+  );
+}
+
+/** The branch tree, as the reference's `buildBranchTree` shapes it. */
+const branchRoots = computed(() => buildBranchTree(branches(), null, tags()));
+
+/** The branch rows, every id mapped back to its node for the row renderer. */
+const branchById = computed(() => {
+  const map = new Map<string, BranchTreeNode>();
+  const walk = (nodes: readonly BranchTreeNode[]) => {
+    for (const n of nodes) {
+      map.set(n.key, n);
+      if (n.children) walk(n.children);
+    }
+  };
+  walk(branchRoots());
+  return map;
+});
+
+/** The branch tree's items, nested as its nodes are. */
+const branchItems = computed((): TreeItem[] => {
+  const toItems = (nodes: readonly BranchTreeNode[]): TreeItem[] =>
+    nodes.map((n) => ({ id: n.key, label: n.label, children: n.children ? toItems(n.children) : undefined }));
+  return toItems(branchRoots());
+});
+
+/**
+ * The branch groups the user collapsed; the defaults come from the reference's
+ * expansion rules (every group but Tags, every folder on the way to the
+ * current branch).
+ */
+const branchCollapsed = signal<ReadonlySet<string>>(new Set());
+const branchExpanded = computed(() => {
+  const collapsed = branchCollapsed();
+  return defaultExpandedKeys(branchRoots(), currentBranch()).filter((k) => !collapsed.has(k));
+});
+
+/** The selected branch row, owned here as the keyboard moves. */
+const branchSelected = signal<string | null>(null);
+
+/** Delete Branch, behind the reference's confirmation on a branch not checked out. */
+async function deleteBranchRow(node: BranchTreeNode) {
+  if (!node.branch || node.branch.current) return;
+  const confirmed = await AlertDialog.show({
+    title: "Delete Branch",
+    description: `Delete branch ${node.ref}?`,
+    actions: [
+      { id: "delete", label: "Delete", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "delete") return;
+  try {
+    await call(invoke("vcs_delete_branch", { repo: null, branch: node.ref }));
+    notify({ kind: "info", text: `Deleted ${node.ref}` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** New Branch starting at the selected branch, checked out as `vcs_create_branch` does. */
+async function newBranchFrom(node: BranchTreeNode) {
+  if (!node.ref) return;
+  const name = await askText("New Branch", `Starting at ${node.ref}`, "branch name");
+  if (!name) return;
+  try {
+    await call(
+      invoke("vcs_create_branch", {
+        repo: null,
+        name,
+        start: node.ref,
+        checkout: true,
+        overwrite: null,
+        expectedTip: null,
+        options: null,
+        shelfBatch: null,
+      }),
+    );
+    notify({ kind: "info", text: `Branch ${name} checked out` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+type BranchPick = "checkout" | "new-branch" | "delete" | "copy-name";
+
+/** A branch row's menu, the reference's branch menu reduced to the commands this wire runs. */
+function showBranchMenu(node: BranchTreeNode, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<BranchPick>> = [
+    { value: "checkout", label: "Checkout", disabled: !node.branch || node.branch.current },
+    { kind: "separator" },
+    { value: "new-branch", label: "New Branch from…", disabled: !node.ref },
+    { value: "delete", label: "Delete", disabled: !node.branch || node.branch.current },
+    { kind: "separator" },
+    { value: "copy-name", label: "Copy", disabled: !node.ref },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "checkout" && node.branch && !node.branch.current) void checkoutBranch(node.branch.name);
+    else if (picked === "new-branch") void newBranchFrom(node);
+    else if (picked === "delete") void deleteBranchRow(node);
+    else if (picked === "copy-name" && node.ref) void Clipboard.writeText(node.ref);
+  });
+}
+
+function BranchRowView(props: { row: TreeEntry }) {
+  const node = () => branchById().get(props.row.id);
+  const icon = () => {
+    const n = node();
+    if (!n) return "branch";
+    if (n.kind === "head") return "commit";
+    if (n.kind === "tag") return "tag";
+    if (n.kind === "group" || n.kind === "remote" || n.kind === "folder") return "folder";
+    return n.branch?.current ? "current-branch" : "branch";
+  };
+  const isCurrent = () => node()?.branch?.current ?? false;
+  return (
+    <View
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const n = node();
+        if (n) showBranchMenu(n, e.pagePosition);
+      }}
+    >
+      <If when={props.row.folder}>
+        <Chevron open={branchExpanded().includes(props.row.id)} />
+      </If>
+      <Image src={iconFor(icon())} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
+      <Text class={`text-[12px] truncate ${isCurrent() ? "font-medium text-fg" : "text-fg"}`}>{props.row.label}</Text>
+    </View>
+  );
+}
+
+// --- commit log rows ----------------------------------------------------------------
+
+function LogRowView(props: { row: TreeEntry }) {
+  const commit = () => commitById().get(props.row.id);
+  return (
+    <View
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        const c = commit();
+        if (c) showCommitMenu(c.id, e.pagePosition);
+      }}
+    >
+      <If when={!!commit()}>
+        {() => {
+          const c = commit()!;
+          return (
+            <View class="flex-row items-center gap-2">
+              <Text class="text-[12px] text-fg-secondary">{c.shortId}</Text>
+              <Text class="flex-1 text-[12px] text-fg truncate">{c.summary}</Text>
+              <Text class="text-[11px] text-fg-secondary truncate">{c.author}</Text>
+            </View>
+          );
+        }}
+      </If>
     </View>
   );
 }
@@ -748,7 +940,7 @@ function CommitBox() {
           }
           class="h-6 rounded-md bg-bg-button-primary px-3 text-[12px] text-fg-button-primary hover:bg-bg-button-primary-hover disabled:bg-bg-control disabled:text-fg-secondary"
         >
-          Commit
+          <Text class="text-[12px] text-fg-button-primary">Commit</Text>
         </Button>
         <If when={!!error()}>
           <Text class="flex-1 text-[11px] text-danger">{error()}</Text>
@@ -770,7 +962,7 @@ function HeaderButton(props: { label: string; title: string; onPress: () => void
       }
       class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover disabled:text-fg-secondary"
     >
-      {props.label}
+      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
     </Button>
   );
 }
@@ -804,8 +996,8 @@ function GitHeader() {
 /** The branch bar's filter twin: picks the log's branch, as the reference's Branch filter does. */
 async function pickLogBranch() {
   try {
-    const branches = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
-    if (!branches.length) {
+    const list = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+    if (!list.length) {
       notify({ kind: "info", text: "No branches" });
       return;
     }
@@ -815,9 +1007,7 @@ async function pickLogBranch() {
       title: "Filter by Branch",
       items: [
         { key: "all", label: "All", value: ALL },
-        ...branches
-          .filter((b) => !b.name.endsWith("/HEAD"))
-          .map((b) => ({ key: b.name, label: b.name, value: b.name })),
+        ...list.filter((b) => !b.name.endsWith("/HEAD")).map((b) => ({ key: b.name, label: b.name, value: b.name })),
       ],
       empty: "No branches",
     });
@@ -854,7 +1044,7 @@ function LogFilters() {
         onPress={() => void pickLogBranch()}
         class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
       >
-        {branchLabel()}
+        <Text class="text-[11px] text-fg-secondary">{branchLabel()}</Text>
       </Button>
     </View>
   );
@@ -863,25 +1053,74 @@ function LogFilters() {
 function GitPanel() {
   void refresh();
   effect(() => onEvent("vcsChanged", () => void refresh()));
+  const renderItem = (row: TreeEntry) => {
+    if (branchById().has(row.id)) return <BranchRowView row={row} />;
+    if (commitById().has(row.id)) return <LogRowView row={row} />;
+    return <ChangeRowView row={row} />;
+  };
   return (
     <View class="flex-1 gap-2 bg-card p-2">
       <BranchBar />
       <LogFilters />
-      <If
-        when={!!detailsFor()}
-        else={
-          <List
-            each={rows()}
-            keyExtractor={(row) => (row.type === "section" ? `section-${row.label}` : row.key)}
-            estimatedItemSize={metrics.row}
-            class="flex-1"
-          >
-            {(item) => <RowView row={item()} />}
-          </List>
-        }
-      >
+      {detailsFor() ? (
         <CommitDetailsView />
-      </If>
+      ) : (
+        <View class="flex-1 gap-2">
+          {/*
+           * The changes and the log's Commits group sit on the shell's Tree
+           * primitive, nested as the reference's own trees are, with real
+           * expansion and keyboard focus; the branch tree below it the same.
+           * The two views swap by a ternary, not an `If`: this shell's `If`
+           * wraps its branch in a sizing host, and a virtualized Tree inside it
+           * gets a collapsed viewport, one row tall. Each Tree gets its own
+           * sized parent, the shape the problems pane's Tree is proven with.
+           */}
+          <View class="flex-1">
+            <Tree
+              class="flex-1"
+              items={changeItems()}
+              expanded={changeExpanded()}
+              selected={changeSelected()}
+              onSelectedChange={(e) => changeSelected.set(e.selected)}
+              onExpandedChange={(e) =>
+                changeCollapsed.set(new Set(changeFolderKeys().filter((k) => !e.expanded.includes(k))))
+              }
+              onItemPress={(e) => {
+                if (e.clicks > 1) return;
+                const change = changeById().get(e.id);
+                if (change?.path) void openFile(change.path);
+                else if (commitById().has(e.id)) void openDetails(e.id.slice("commit:".length));
+              }}
+              accessibilityLabel="Changes"
+              itemClass="rounded-sm hover:bg-bg-hover"
+              renderItem={renderItem}
+              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No changes</Text>}
+            />
+          </View>
+          <View class="flex-1">
+            <Tree
+              class="flex-1"
+              items={branchItems()}
+              expanded={branchExpanded()}
+              selected={branchSelected()}
+              onSelectedChange={(e) => branchSelected.set(e.selected)}
+              onExpandedChange={(e) =>
+                branchCollapsed.set(
+                  new Set(defaultExpandedKeys(branchRoots(), currentBranch()).filter((k) => !e.expanded.includes(k))),
+                )
+              }
+              onAction={(e) => {
+                const node = branchById().get(e.id);
+                if (node?.branch && !node.branch.current) void checkoutBranch(node.branch.name);
+              }}
+              accessibilityLabel="Branches"
+              itemClass="rounded-sm hover:bg-bg-hover"
+              renderItem={renderItem}
+              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No branches</Text>}
+            />
+          </View>
+        </View>
+      )}
       <CommitBox />
     </View>
   );

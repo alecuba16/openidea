@@ -3,8 +3,9 @@
  *
  * `doc_outline` returns the language server's (or, for languages without one,
  * the syntax tree's) symbols as a tree of `OutlineItem`s: name, detail, kind,
- * the identifier range navigation lands on and the children. The panel is a
- * flattened tree of that, as the desktop app's `structure` view is.
+ * the identifier range navigation lands on and the children. The panel draws
+ * that on the shell's Tree primitive, nested as the outline is, as the
+ * desktop app's `structure` view is.
  *
  * It follows the editor's document rather than a path of its own, which is what
  * the reference does: the window always describes what the user is looking at.
@@ -12,8 +13,8 @@
  * alphabetically, by kind, by visibility), the Show Fields / Show Non-Public
  * filters and a query that narrows the rows as you type.
  */
-import { effect, signal, computed, Clipboard, List, Text, View } from "nsh";
-import { Input, Tooltip } from "nsh/base";
+import { effect, signal, computed, Clipboard, Text, View } from "nsh";
+import { Input, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { openDocument, revealLine } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
@@ -29,11 +30,10 @@ import {
 } from "./structureView";
 import type { Panel } from "./types";
 
-/** A visible row: one symbol and how deep it sits under the expanded ones. */
-type Row = { item: OutlineItem; depth: number; id: string };
+/** A visible row: one symbol and its stable tree id. */
+type Row = { item: OutlineItem; id: string };
 
 const outline = signal<readonly OutlineItem[]>([]);
-const collapsed = signal<ReadonlySet<string>>(new Set());
 const failure = signal("");
 const loading = signal(false);
 const sortMode = signal<SortMode>("source");
@@ -76,16 +76,27 @@ const shown = computed(() => {
   return sortOutline(items, sortMode());
 });
 
-function flatten(items: readonly OutlineItem[], depth: number, into: Row[]) {
+function flattenIds(items: readonly OutlineItem[], into: Row[]) {
   for (const item of items) {
     const id = idOf(item);
-    into.push({ item, depth, id });
-    if (item.children.length && !collapsed().has(id)) flatten(item.children, depth + 1, into);
+    into.push({ item, id });
+    if (item.children.length) flattenIds(item.children, into);
   }
   return into;
 }
 
-const rows = computed((): readonly Row[] => flatten(shown(), 0, []));
+/** Every shown symbol by tree id, for the row renderer's lookups. */
+const byId = computed(() => new Map(flattenIds(shown(), []).map((r) => [r.id, r.item])));
+
+/** Every symbol's stable id, for the reveal and expansion sets. */
+const shownIds = computed(() => flattenIds(shown(), []).map((r) => r.id));
+
+/** The symbols the user collapsed; the outline starts fully open, as the reference's does. */
+const collapsed = signal<ReadonlySet<string>>(new Set());
+const expanded = computed(() => shownIds().filter((id) => !collapsed().has(id)));
+
+/** The tree's selected symbol, owned here as the keyboard moves. */
+const selected = signal<string | null>(null);
 
 async function load() {
   const doc = openDocument();
@@ -110,7 +121,8 @@ async function load() {
  * to the panel's own navigation, so a right click reaches the same place a
  * press does.
  */
-function showSymbolMenu(row: Row, at: { x: number; y: number }) {
+function showSymbolMenu(row: TreeEntry, at: { x: number; y: number }) {
+  const item = () => byId().get(row.id);
   const items: Array<ContextMenuItem<"reveal" | "copy-name">> = [
     { value: "reveal", label: "Jump to Source" },
     { kind: "separator" },
@@ -118,44 +130,31 @@ function showSymbolMenu(row: Row, at: { x: number; y: number }) {
   ];
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
-    if (picked === "reveal") revealLine(row.item.selection_range.start.line);
-    else void Clipboard.writeText(row.item.name);
+    const symbol = item();
+    if (!symbol) return;
+    if (picked === "reveal") revealLine(symbol.selection_range.start.line);
+    else void Clipboard.writeText(symbol.name);
   });
 }
 
-function RowView(props: { row: Row }) {
-  const hasChildren = () => props.row.item.children.length > 0;
-  const open = () => !collapsed().has(props.row.id);
+function RowView(props: { row: TreeEntry }) {
+  const item = () => byId().get(props.row.id);
+  const hasChildren = () => (item()?.children.length ?? 0) > 0;
   return (
     <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row, paddingLeft: 4 + props.row.depth * 12 }}
-      onPress={() => revealLine(props.row.item.selection_range.start.line)}
+      class="flex-row items-center gap-2"
+      style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
       onContextMenu={(e) => showSymbolMenu(props.row, e.pagePosition)}
     >
-      <View
-        role={hasChildren() ? "button" : undefined}
-        accessibilityLabel={hasChildren() ? (open() ? "Collapse" : "Expand") : undefined}
-        onPress={() => {
-          if (!hasChildren()) return;
-          collapsed.update((set) => {
-            const next = new Set(set);
-            if (next.has(props.row.id)) next.delete(props.row.id);
-            else next.add(props.row.id);
-            return next;
-          });
-        }}
-        class="items-center justify-center"
-        style={{ width: 12 }}
-      >
-        <Text class="text-[10px] text-fg-icon">{hasChildren() ? (open() ? "▾" : "▸") : ""}</Text>
-      </View>
+      <If when={hasChildren()}>
+        <Chevron open={expanded().includes(props.row.id)} />
+      </If>
       <Text class="text-[11px] text-fg-icon" style={{ width: 12 }}>
-        {glyph(props.row.item.kind)}
+        {glyph(item()?.kind ?? "")}
       </Text>
-      <Text class="text-[12px] text-fg truncate">{props.row.item.name}</Text>
-      <If when={!!props.row.item.detail}>
-        <Text class="text-[11px] text-fg-secondary truncate">{props.row.item.detail ?? ""}</Text>
+      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      <If when={!!item()?.detail}>
+        <Text class="text-[11px] text-fg-secondary truncate">{item()?.detail ?? ""}</Text>
       </If>
     </View>
   );
@@ -181,6 +180,11 @@ const SORT_LABEL: Record<SortMode, string> = {
   kind: "Sort by Kind",
   visibility: "Sort by Visibility",
 };
+
+/** Chevron for a symbol row with children: the Tree draws none on macOS, so the row draws its own. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
 
 /** The reference's View Options menu: the sort entries, then the Show ones. */
 function showOptionsMenu(at: { x: number; y: number }) {
@@ -224,7 +228,7 @@ function HeaderButton(props: {
       class="flex-row items-center rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
       style={{ height: 24 }}
     >
-      {props.label}
+      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
     </View>
   );
 }
@@ -250,6 +254,12 @@ function StructurePanel() {
     void doc;
     void load();
   });
+  const toItems = (items: readonly OutlineItem[]): TreeItem[] =>
+    items.map((item) => ({
+      id: idOf(item),
+      label: item.name,
+      children: item.children.length ? toItems(item.children) : undefined,
+    }));
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -267,15 +277,23 @@ function StructurePanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <List
+      <Tree
         class="flex-1"
-        each={rows()}
-        keyExtractor={(row) => row.id}
-        empty={<EmptyStructure />}
+        items={toItems(shown())}
+        expanded={expanded()}
+        selected={selected()}
+        onSelectedChange={(e) => selected.set(e.selected)}
+        onExpandedChange={(e) => collapsed.set(new Set(shownIds().filter((id) => !e.expanded.includes(id))))}
+        onItemPress={(e) => {
+          if (e.clicks > 1) return;
+          const symbol = byId().get(e.id);
+          if (symbol) revealLine(symbol.selection_range.start.line);
+        }}
         accessibilityLabel="Structure"
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
+        itemClass="rounded-sm hover:bg-bg-tree-hover"
+        renderItem={(row) => <RowView row={row} />}
+        empty={<EmptyStructure />}
+      />
     </View>
   );
 }
