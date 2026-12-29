@@ -26,6 +26,8 @@ import { registerProjectActions } from "./src/actions/project";
 import { registerWorkspaceActions } from "./src/actions/workspace";
 import { registerOpenProjectActions } from "./src/actions/openProject";
 import { registerCloneActions } from "./src/actions/clone";
+import { registerAttachProjectActions } from "./src/actions/attachProject";
+import { pickFolder } from "./src/ui/folderPicker";
 import { registerProfilerActions } from "./src/actions/profiler";
 import { registerStructuralActions } from "./src/actions/structural";
 import { registerDiffActions } from "./src/actions/diff";
@@ -121,6 +123,7 @@ async function boot() {
     registerProjectActions();
     registerWorkspaceActions();
     registerOpenProjectActions();
+    registerAttachProjectActions(pickFolder);
     registerCloneActions();
     registerShellMenuActions();
     registerTaskActions();
