@@ -78,7 +78,9 @@ const socket = {
             ? { kind: "ready", repo: { url: "https://github.com/me/app" }, login: "me" }
             : frame.cmd === "vcs_status"
               ? []
-              : null;
+              : frame.cmd === "project_rename"
+                ? { root: "/p/app", name: "Renamed", displayName: "Renamed" }
+                : null;
     socket.onmessage?.({ data: JSON.stringify({ type: "response", id: frame.id, ok: true, data }) });
   },
   close() {},
@@ -135,6 +137,13 @@ function Harness() {
           class="px-2 py-1 rounded-md"
         >
           <Text class="text-[12px] text-fg">newProjectsSettings</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Run file.renameProject"
+          onPress={() => void runAction("file.renameProject")}
+          class="px-2 py-1 rounded-md"
+        >
+          <Text class="text-[12px] text-fg">renameProject</Text>
         </Button>
       </View>
       <Each of={wireCalls()} key="index">

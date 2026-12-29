@@ -16,11 +16,13 @@ import { clearNotifications, notifications } from "../platform/notifications";
 import { registerShellMenuActions } from "./shell";
 import { projectRoot } from "../panels/projectRoot";
 import { createFileAt, folderForNew } from "../panels/project";
+import { applyProjectInfo, projectPath, projectNameOverride } from "../platform/session";
 
-test("registers the five ids with the reference's titles", () => {
+test("registers the six ids with the reference's titles", () => {
   const undo = registerShellMenuActions();
   const titles: Record<string, string> = {
     "file.new": "New…",
+    "file.renameProject": "Rename Project…",
     "github.openInBrowser": "Open on GitHub",
     "vcs.operations": "VCS Operations…",
     "deployment.configure": "Deployment Configuration…",
@@ -137,6 +139,32 @@ test("folderForNew reads the tree's rules: dir is itself, file its parent, none 
   projectRoot.set(was);
 });
 
+test("applyProjectInfo keeps the server's naming rules", () => {
+  const wasPath = projectPath();
+  const wasOverride = projectNameOverride();
+  // A named project overrides the folder-derived name.
+  applyProjectInfo({ root: "/p/app", name: "Renamed", displayName: "Renamed, other" });
+  expect(projectNameOverride()).toBe("Renamed, other");
+  // A project the server names by its folder keeps the path-derived name.
+  applyProjectInfo({ root: "/p/app", name: "app", displayName: "app" });
+  expect(projectNameOverride()).toBe(null);
+  projectPath.set(wasPath);
+  projectNameOverride.set(wasOverride);
+});
+
+test("file.renameProject without a project says so instead of prompting", async () => {
+  const undo = registerShellMenuActions();
+  const was = projectRoot();
+  projectRoot.set(null);
+  clearNotifications();
+  wireCalls.length = 0;
+  await runAction("file.renameProject");
+  expect(notifications()[0]?.text).toBe("No project open");
+  expect(wireCalls.length).toBe(0);
+  projectRoot.set(was);
+  undo();
+});
+
 test("createFileAt creates through fs_create_file and reports a refusal", async () => {
   await ensureWire();
   acceptCreates = true;
@@ -248,4 +276,19 @@ test("file.newProjectsSettings opens the global languages page", async () => {
   await a.waitFor("text:Languages");
   expect(a.shows("text:All projects")).toBe(true);
   expect(a.texts().some((t) => t.startsWith("settings_get_global:"))).toBe(true);
+});
+
+test("file.renameProject renames through the wire and re-titles the shell", async () => {
+  const a = await app();
+  a.onDialog((dialog) => {
+    // The reference's prompt, empty allowed: the folder name is the default.
+    expect(dialog.title).toBe("Rename Project");
+    return "OK";
+  });
+  await a.press("label:Run file.renameProject");
+  await a.waitUntil(() => a.texts().some((t) => t.startsWith("project_rename:")));
+  // The empty answer went over the wire, and the server's own naming is
+  // what the shell now shows.
+  expect(a.texts().some((t) => t === 'project_rename:{"name":""}')).toBe(true);
+  await a.waitFor("text:Project renamed to Renamed");
 });

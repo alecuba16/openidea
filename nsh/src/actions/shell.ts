@@ -10,11 +10,6 @@
  *   platform exposes no file or folder picker, so "Open…" has no honest form
  *   here (`file.new` is registered above, acting at the tree's selection, and
  *   `file.openRecentProject` too, because the menu passes the path as `arg`).
- * - file.renameProject: `project_rename` works over the wire (it writes
- *   `general.projectName` and answers `ProjectInfo`), but this shell's header
- *   name (`session.ts`'s `projectName`) derives from the root path, so a
- *   rename would leave the header naming the project by its folder with no
- *   refresh path; `session.ts` is outside this lane's files.
  * - file.projectStructure / exportSettings / importSettings /
  *   importJetBrains* / syncSettings: the settings dialog edits scalar
  *   leaves; these need structured editors (a root table, an import wizard)
@@ -67,7 +62,8 @@ import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
 import { openDocument, openFile } from "../editor/EditorArea";
 import { appendAndFocus, type DocumentInfo } from "../editor/tabs";
-import { openRecentProject } from "../platform/session";
+import { applyProjectInfo, openRecentProject, projectName } from "../platform/session";
+import { projectRoot } from "../panels/projectRoot";
 import { active, shown } from "../workbench/Workbench";
 import { byId } from "../workbench/toolWindows";
 import { createFileAt, folderForNew, revealInTree, selectedPath } from "../panels/project";
@@ -170,6 +166,36 @@ const actions: Action[] = [
       if (!path) return;
       if (await revealInTree(path)) showWindow("project");
       await openFile(path);
+    },
+  },
+  {
+    id: "file.renameProject",
+    title: "Rename Project…",
+    // The reference's renameProject: prompt with the current name as the
+    // starting text, empty means the folder name, and the server's answer
+    // re-titles the window (`menuRefresh` there; the name signal here, which
+    // the header reads). The project-less window is refused up front,
+    // because a rename without an open project has nothing to rename.
+    run: async () => {
+      if (!projectRoot()) {
+        notify({ kind: "info", text: "No project open" });
+        return;
+      }
+      const name = await askText(
+        "Rename Project",
+        `${projectName() || "project name"} (empty for the folder name)`,
+        true,
+      );
+      if (name === null) return;
+      try {
+        const info = await call(
+          invoke<{ root: string; name?: string; displayName?: string }>("project_rename", { name }),
+        );
+        applyProjectInfo(info);
+        notify({ kind: "info", text: `Project renamed to ${projectName()}` });
+      } catch (e) {
+        notify({ kind: "error", text: `Cannot rename project: ${e instanceof Error ? e.message : String(e)}` });
+      }
     },
   },
   {
