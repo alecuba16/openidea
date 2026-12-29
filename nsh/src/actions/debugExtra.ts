@@ -15,8 +15,9 @@
  * Left unregistered, because nothing real can run them here:
  * `debug.toggleFieldWatchpoint`
  * (needs the frame's variable to watch, which this shell cannot pick),
- * `run.updateApplication` (HotSwap of a running JVM app through the run
- * window), and the macro.* ids (no macro recorder).
+ * and the macro.* ids (no macro recorder); `run.updateApplication` (HotSwap
+ * of a running JVM app through the run window) lives in
+ * `applicationUpdate.ts`.
  */
 import { registerActions, type Action } from "../platform/actions";
 import { pickOne } from "../ui/pickOne";

@@ -13,8 +13,8 @@
  * `build.xcode` / `build.flutter` / `build.rs` (the Build tool window runs one
  * build at a time through `build_run`; these menu entries run their own kind,
  * which `BuildKind` does not carry),
- * `run.updateApplication` (HotSwap of a running JVM app, which the
- * debug panel does not expose), `analyze.stackTrace` (a dialog; the
+ * `run.updateApplication` (HotSwap of a running JVM app) lives in
+ * `applicationUpdate.ts`, `analyze.stackTrace` (a dialog; the
  * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * live in `folding.ts`, which `doc_folding` drives),
  * `code.smartTypeCompletion` (the native editor's `showCompletions`

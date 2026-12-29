@@ -65,7 +65,6 @@ test("registers the task-family menu actions", () => {
   // settings dialog's deployment page).
   const unregistered = [
     "build.cmake",
-    "run.updateApplication",
     "analyze.stackTrace",
     "code.expandToLevel1",
     "code.insertLiveTemplate",

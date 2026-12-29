@@ -13,8 +13,8 @@
  * `debug.forceStepInto` (no host command; the desktop maps it to a plain step
  * into), `debug.toggleFieldWatchpoint` (the frame variable to watch cannot be
  * picked here), and on the Run side `run.runContext` / `run.debugContext`
- * (per-file context configurations the editor service derives) and
- * `run.updateApplication` (HotSwap).
+ * (per-file context configurations the editor service derives);
+ * `run.updateApplication` lives in `applicationUpdate.ts`.
  */
 import { registerActions, type Action } from "../platform/actions";
 import { notify } from "../platform/notifications";
