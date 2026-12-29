@@ -79,7 +79,7 @@ test("closing the selected tab selects the one after it, else the one before", (
   expect(tabs.state().tabs.map((t) => t.id)).toEqual([1, 2]);
   tabs.closeTab(2);
   expect(tabs.state().active).toBe(1);
-  expect(tabs.state().live?.root.name).toBe("a");
+  expect(tabs.state().live?.root?.name).toBe("a");
   tabs.closeTab(1);
   expect(tabs.state().tabs).toEqual([]);
   expect(tabs.state().live).toBeNull();

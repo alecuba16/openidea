@@ -25,7 +25,7 @@ import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import type { DocumentInfo } from "../editor/tabs";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
-import { HeaderTabs } from "../ui/headerTabs";
+import { TabStrip } from "./panelTabs";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 import { typeDefinesMethod } from "../editor/structureNav";
@@ -113,28 +113,6 @@ const inflight = new Set<number>();
  * signals below are the selected tab's; the two functions swap them.
  */
 const tabState = createHierarchyTabs();
-
-/** The live tree's saved shape, for a switch to snapshot into the tab left. */
-const savedShape = computed<SavedHierarchy>(() => {
-  const t = tree();
-  return {
-    mode: mode(),
-    direction: direction(),
-    root: t
-      ? {
-          name: t.root.name,
-          method: rootMethod(),
-          path: t.root.path,
-          line: t.root.selectionRange.start.line,
-          col: t.root.selectionRange.start.col,
-        }
-      : null,
-    children: t?.children ?? new Map(),
-    failed: t?.failed ?? new Set(),
-    loading: loading(),
-    expanded: [...expandedIds()],
-  };
-});
 
 /** Restores a tab's saved tree into the live signals, as the reference's `selectHierarchyTab` does. */
 function restore(saved: SavedHierarchy) {
@@ -539,6 +517,28 @@ const expandedIds = computed(() =>
     .map((row) => row.id),
 );
 
+/** The live tree's saved shape, for a switch to snapshot into the tab left. */
+const savedShape = computed<SavedHierarchy>(() => {
+  const t = tree();
+  return {
+    mode: mode(),
+    direction: direction(),
+    root: t
+      ? {
+          name: t.root.name,
+          method: rootMethod(),
+          path: t.root.path,
+          line: t.root.selectionRange.start.line,
+          col: t.root.selectionRange.start.col,
+        }
+      : null,
+    children: t?.children ?? new Map(),
+    failed: t?.failed ?? new Set(),
+    loading: loading(),
+    expanded: [...expandedIds()],
+  };
+});
+
 /** The row a tree id names, for the renderer's item detail and marks. */
 function rowOf(id: string): Row | null {
   return rows().find((row) => row.id === id) ?? null;
@@ -757,9 +757,9 @@ function HierarchyTabsStrip() {
   });
   if (!shown.length || active === null) return null;
   return (
-    <HeaderTabs
+    <TabStrip
       accessibilityLabel="Hierarchies"
-      tabs={shown.map(({ tab, label }) => ({ id: String(tab.id), label, pinned: tab.pinned }))}
+      items={shown.map(({ tab, label }) => ({ id: String(tab.id), label, pinned: tab.pinned }))}
       activeId={String(active)}
       onSelect={(id) => selectTab(Number(id))}
       onClose={(id) => closeTab(Number(id))}

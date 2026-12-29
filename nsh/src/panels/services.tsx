@@ -16,7 +16,10 @@
  * Compose Down need a confirm dialog this port has not built, so their buttons
  * are absent, not disabled), pull / push / prune, pause / unpause, terminal
  * exec into a container, jump-to-Compose-source, dev container limits, filter
- * persistence, and keyboard navigation.
+ * persistence, and keyboard navigation. The reference's header tab strip is
+ * absent too: its Database and HTTP Client service views are separate tool
+ * windows here, so this window hosts Docker only and the reference's own rule
+ * hides a strip below two views.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";

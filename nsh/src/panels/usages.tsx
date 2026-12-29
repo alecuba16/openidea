@@ -29,7 +29,7 @@ import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
-import { HeaderTabs } from "../ui/headerTabs";
+import { TabStrip } from "./panelTabs";
 import { metrics } from "../ui/metrics";
 import {
   DEFAULT_OPTIONS,
@@ -370,9 +370,9 @@ function UsagesTabs() {
   const list = tabs.state().tabs;
   const active = tabs.state().active;
   return (
-    <HeaderTabs
+    <TabStrip
       accessibilityLabel="Usage searches"
-      tabs={list.map((t) => ({ id: String(t.id), label: usageTabLabel(t), pinned: t.pinned }))}
+      items={list.map((t) => ({ id: String(t.id), label: usageTabLabel(t), pinned: t.pinned }))}
       activeId={active === null ? null : String(active)}
       onSelect={(id) => tabs.selectTab(Number(id))}
       onClose={(id) => tabs.closeTab(Number(id))}

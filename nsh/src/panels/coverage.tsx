@@ -16,6 +16,8 @@ import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import { coverageTreeItems, coverageTree as buildCoverageTree, sortTree, type CoverageNode } from "./coverageTree";
+import { createCoverageSuites, suiteTabs } from "./coverageSuites";
+import { TabStrip } from "./panelTabs";
 import { projectRoot } from "./project";
 import type { Panel } from "./types";
 
@@ -37,7 +39,6 @@ type CoverageSuite = {
   hasBranches: boolean;
   files: FileCoverage[];
 };
-
 type RunConfig = { id: string; name: string } & Record<string, unknown>;
 
 type RunInfo = { id: number; running: boolean } & Record<string, unknown>;
@@ -49,7 +50,13 @@ type CoveragePrepared =
   | { status: "missingTool"; tool: string; message: string }
   | { status: "unsupported"; reason: string };
 
-const suite = signal<CoverageSuite | null>(null);
+/*
+ * The window's per-suite tabs, as the reference's coverage store owns them:
+ * one tab per imported report, the active suites merged into one pseudo-suite
+ * drawn first while it is the one shown, at most five recent kept.
+ */
+const suites = createCoverageSuites();
+const suite = computed(() => suites.active()?.data ?? null);
 const reportPath = signal("");
 const loading = signal(false);
 const failure = signal("");
@@ -122,10 +129,10 @@ async function load() {
   loading.set(true);
   failure.set("");
   try {
-    suite.set(await call(invoke<CoverageSuite>("coverage_import", { path })));
+    const data = await call(invoke<CoverageSuite>("coverage_import", { path }));
+    suites.import(path.split("/").pop() ?? path, data, path);
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
-    suite.set(null);
   } finally {
     loading.set(false);
   }
@@ -143,7 +150,7 @@ onEvent("runExited", (raw) => {
   void (async () => {
     try {
       const data = await call(invoke<CoverageSuite>("coverage_collect", { report }));
-      suite.set(data);
+      suites.import("Run result", data);
       loading.set(false);
     } catch (err) {
       loading.set(false);
@@ -277,9 +284,26 @@ function EmptyCoverage() {
   );
 }
 
+/** The reference's `CoverageTabs`: one closable tab per suite, the merged results first while shown. */
+function CoverageTabs() {
+  const s = suites.state();
+  if (s.tabs.length === 0) return null;
+  const items = suiteTabs(s);
+  return (
+    <TabStrip
+      accessibilityLabel="Coverage suites"
+      items={items}
+      activeId={s.active?.id ?? null}
+      onSelect={(id) => suites.select(id)}
+      onClose={(id) => suites.close(id)}
+    />
+  );
+}
+
 function CoveragePanel() {
   return (
     <View class="flex-1">
+      <CoverageTabs />
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
         <Input
           value={reportPath()}
