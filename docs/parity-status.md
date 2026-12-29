@@ -956,3 +956,74 @@ Still dead after this round, the families the screen pinned as not portable with
 has: split editors (one buffer, one editor group), Subversion, deployment, remote hosts,
 plugins' live templates and macros, the structural search, and the window management the
 desktop app does natively.
+
+## Wave 17 re-measure (wave 16 head plus this round)
+
+The user reported "git tree is not rendered". The cause was general: the port drew almost
+every hierarchical panel as a flat `List`, or as `Each` rows with hand-rolled
+`paddingLeft: 8 + depth() * 12`, while the reference draws a real `Tree`. Measured 2026-12-29
+against `/Users/alejandro.blanco/Documents/projects/openidea`:
+
+| Axis                                | Before | This head                                   |
+| ----------------------------------- | ------ | ------------------------------------------- |
+| Panels using the nsh `Tree`         | 1      | 26                                          |
+| Panels faking depth with padding    | 10     | 0                                           |
+| Tool window default bottom size     | 260    | 280, the reference's `DEFAULT_SIZES.bottom` |
+| `nsh test`                          | 442    | 505                                         |
+| Panels the reference trees, no tree | 24     | 0                                           |
+
+The 26 are agents, bookmarks, build, coverage, database, databaseOutput, debug, duplicates,
+endpoints, find, git, gradle, hierarchy, inspection, maven, nuget, problems, profiler,
+project, remoteHost, run, sbt, structure, todo, unitTests and usages. `problems.tsx` was the
+only one before this round, which is how the gap was missed: one working example made the
+rest look done.
+
+The `Tree` primitive, read from `nsh/.nsh/types/nsh/base.d.ts` and spiked before any lane ran:
+`items: TreeItem[]` with `{ id, label, children?, expandable?, disabled? }`, `expanded:
+string[]` controlled through `onExpandedChange`, `selected` through `onSelectedChange`,
+`onAction` (Return on a leaf or a double press), `onItemPress` (single press, `clicks`),
+`onExpand` / `onCollapse`, `ref` with `revealItem(id)`, and `itemClass` with `selected:`,
+`aria-expanded:`, `focus:`, `focus-visible:` and `group`. It nests three levels and reports a
+real `depth`, and it draws NO chevron on macOS, so a row that needs one draws its own.
+
+What landed, by lane, each with a pure tree module and its tests so the nesting is provable
+without a backend:
+
+- **VCS, search and todo** (`gitTree.ts`, `findTree.ts`): the Git window's branch tree
+  (HEAD, Local, Remote per remote, Tags, `feat/x` grouped into folders, favorites first,
+  tags newest version first) and its staged/unstaged change tree; Structure, Bookmarks, Find
+  and TODO grouped by file with their own children.
+- **Analysis, build, run and debug** (`usagesTree.ts`, `inspectionTree.ts`,
+  `duplicatesTree.ts`, `profilerTree.ts`, `buildTree.ts`, `runTree.ts`, `debugTree.ts`):
+  Find Usages summary > file > usage, Inspection severity > inspection > file > problem,
+  Duplicates clone group > fragment, the Profiler call tree, Build root > file > message,
+  Run and Unit Tests run > class > test from `run_test_reports`, and Debug's Variables as a
+  lazy tree (`expandable: true`, `debug_variables` on expand).
+- **Right side panels** (`agentsTree.ts`, `coverageTree.ts`, `endpointsTree.ts`,
+  `databaseTree.ts`, `nugetTree.ts`, `remoteHostTree.ts`): Agents, Coverage, Endpoints,
+  Database, NuGet and Remote Host, each on the reference's own nesting.
+- **Project and build tools** (`hierarchyTree.ts`, `buildToolTreeItems.ts`): the Project
+  file tree, Hierarchy, Maven, Gradle, sbt and Database Output.
+
+Also fixed this round, found while measuring:
+
+- **A `WARN nsh_js::protocol: a string in a <View> is not shown` on every Structure open.**
+  `structure.tsx`'s `HeaderButton` put `{props.label}` straight inside a `<View>`. It is a
+  `<Text>` now; a headless run that opens Structure logs no warning. That warning was the
+  first sign something was wrong in the panel tree, and it had been there since the header
+  was written.
+- **The bottom island opens 280 tall**, the reference's `DEFAULT_SIZES.bottom`, not 260: at
+  260 the Git window's branch tree sat below the fold under its branch bar, filters and
+  commit box.
+
+Verified live on the merged tip against the staged v0.1.61 server: pressing `src` in the
+Project tree reveals `lib.rs`, `main.rs`, `parser.rs` between `src` and `tests`; pressing
+`Local` in the Git window's branch tree reveals the `Remote` group; Structure opens with no
+runtime warning. Gates: `nsh check` clean, `nsh test` 505/505, oxlint 0 warnings 0 errors on
+266 files, oxfmt clean on 270 files, no em dashes in the diff.
+
+The band still open, and the next wave's first job: the reference puts a Tabs strip in the
+tool window header for 15 windows (`headerContent`: build, commit, compare, coverage, debug,
+find, githubIssues, hierarchy, problems, profiler, run, services, terminal, todo, usages) and
+the port renders one in only `problems.tsx`. `git.tsx` shows "Changes" and "Commits" as
+section rows inside one tree instead of as tabs.
