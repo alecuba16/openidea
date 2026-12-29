@@ -1,22 +1,31 @@
 /**
- * The Compare tool window: a revision against the working tree.
+ * The Compare tool window: one closable tab per comparison, as the reference's
+ * `compareTool.tsx` keeps them. A tab is a revision against the working tree
+ * (`vcs_diff_with_worktree(repo, rev)`), titled after what is compared; the
+ * reference also compares two revisions and swapped sides, which this port's
+ * backend surface has not built, so a worktree comparison is the one tab kind.
  *
  * `vcs_diff_with_worktree(repo, rev)` returns the files that differ between a
  * revision and what is on disk right now, which is what the reference's Compare
- * window shows when it is opened from the log (`src/features/vcs/compareTool.tsx`
- * → `showWorktreeComparison`). The revision to compare comes from the Git
- * window's log; this panel keeps its own selector so it works on its own too.
+ * window shows when it is opened from the log (`showWorktreeComparison`). The
+ * revision to compare comes from the Git window's log or this panel's own
+ * selector, which stays for a comparison without one.
  *
- * Ported: choosing a revision, the list of changed files with their change kind,
+ * Ported: the header's closable comparison tabs with the reference's titles,
+ * choosing a revision, the list of changed files with their change kind,
  * the counts, and opening a file. Not ported yet: the side-by-side text diff and
  * the swapped/two-revision comparison, both of which need the diff surface this
  * port has not built.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, effect, signal, Image, List, Text, token, View } from "nsh";
+import { Button, Input, Tab, Tabs } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { openDocument } from "../editor/EditorArea";
+import { active, shown } from "../workbench/Workbench";
+import { byId } from "../workbench/toolWindows";
+import { iconFor } from "../workbench/icons";
 import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
+import { comparisonTitle, nextActiveAfterClose } from "./compareTabs";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -41,14 +50,34 @@ const KIND_BADGE: Record<ChangeKind, string> = {
 };
 
 const revision = signal("");
-const changed = signal<readonly ChangedFile[]>([]);
-const loading = signal(false);
-const failure = signal("");
 
 /** The latest commits, offered as the comparison base. */
 const recent = signal<readonly Commit[]>([]);
 
-const sorted = computed(() => [...changed()].sort((a, b) => a.path.localeCompare(b.path)));
+/** One comparison open as a tab: IDEA's closable tab of the VCS changes view. */
+type ComparisonTab = {
+  id: number;
+  title: string;
+  rev: string;
+  files: readonly ChangedFile[];
+  error: string;
+  loading: boolean;
+};
+
+/** The open comparisons and which one is active, as the reference's `useCompareTool` keeps them. */
+const tabs = signal<ComparisonTab[]>([]);
+const activeId = signal<number | null>(null);
+
+/** The next comparison's id, as the reference's `show` numbers them. */
+let nextTabId = 1;
+
+export function comparisonTabs(): readonly ComparisonTab[] {
+  return tabs();
+}
+
+export function activeComparisonId(): number | null {
+  return activeId();
+}
 
 /** The file the diff pane shows, or null while the list is the whole panel. */
 const openPath = signal<string | null>(null);
@@ -57,6 +86,93 @@ const openAbs = signal<string | null>(null);
 const diffRowsState = signal<readonly DiffRow[]>([]);
 const diffFailure = signal("");
 const diffLoading = signal(false);
+
+/** Reveals the Compare tool window, as the reference's `ensureCompareWindow` does. */
+function showCompareWindow() {
+  const window = byId("compare");
+  if (!window) return;
+  active.update((a) => ({ ...a, [window.anchor]: "compare" }));
+  shown.update((s) => ({ ...s, [window.anchor]: true }));
+}
+
+/**
+ * Opens the worktree comparison of `rev` as a tab, as the reference's
+ * `showWorktreeComparison` does, and loads its file list. The comparison runs
+ * for the tab whatever the panel showed before.
+ */
+export function showWorktreeComparison(rev: string, label: string) {
+  const id = nextTabId++;
+  tabs.update((list) => [...list, { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true }]);
+  activateComparison(id);
+  showCompareWindow();
+  void loadComparison(id);
+}
+
+/** Activates a tab, as the reference's `activate`: the selection belongs to the shown list. */
+export function activateComparison(id: number) {
+  if (activeId() === id) return;
+  activeId.set(id);
+  openPath.set(null);
+  openAbs.set(null);
+  diffRowsState.set([]);
+  diffFailure.set("");
+  const tab = tabs().find((t) => t.id === id);
+  if (tab && !tab.loading && !tab.files.length && !tab.error) void loadComparison(id);
+}
+
+/** Closes a comparison tab, as the reference's `closeTab` picks the next active one. */
+export function closeComparison(id: number) {
+  const activeNow = activeId();
+  tabs.update((list) => list.filter((t) => t.id !== id));
+  activeId.set(
+    nextActiveAfterClose(
+      tabs().map((t) => t.id),
+      activeNow,
+      id,
+    ),
+  );
+  openPath.set(null);
+  openAbs.set(null);
+  diffRowsState.set([]);
+}
+
+/** Loads the comparison's file list into its tab, for a refresh or a reopen. */
+async function loadComparison(id: number) {
+  const tab = tabs().find((t) => t.id === id);
+  if (!tab) return;
+  updateTab(id, { loading: true, error: "" });
+  try {
+    const files = await call(invoke<ChangedFile[]>("vcs_diff_with_worktree", { repo: null, rev: tab.rev }));
+    updateTab(id, { files, loading: false });
+  } catch (e) {
+    updateTab(id, { files: [], error: e instanceof Error ? e.message : String(e), loading: false });
+  }
+}
+
+/** Closes every comparison, as the reference's project switch resets the tool. */
+export function resetComparisons() {
+  tabs.set([]);
+  activeId.set(null);
+  openPath.set(null);
+  openAbs.set(null);
+  diffRowsState.set([]);
+  diffFailure.set("");
+}
+
+function updateTab(id: number, over: Partial<ComparisonTab>) {
+  tabs.update((list) => list.map((t) => (t.id === id ? { ...t, ...over } : t)));
+}
+
+/** The active comparison, or null with no tab open. */
+function activeTab(): ComparisonTab | null {
+  return tabs().find((t) => t.id === activeId()) ?? null;
+}
+
+/** The active tab's file list, sorted, as the panel's rows read it. */
+const activeSorted = computed(() => {
+  const tab = activeTab();
+  return [...(tab?.files ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+});
 
 /**
  * Two texts to diff for one file: the revision's side from `vcs_diff_text` at
@@ -214,16 +330,15 @@ async function loadRecent() {
 async function compare() {
   const rev = revision().trim();
   if (!rev) return;
-  loading.set(true);
-  failure.set("");
-  try {
-    changed.set(await call(invoke<ChangedFile[]>("vcs_diff_with_worktree", { repo: null, rev })));
-  } catch (e) {
-    failure.set(e instanceof Error ? e.message : String(e));
-    changed.set([]);
-  } finally {
-    loading.set(false);
+  // The reference reuses a comparison of the same revision, keyed by its input.
+  const existing = tabs().find((t) => t.rev === rev);
+  if (existing) {
+    activateComparison(existing.id);
+    void loadComparison(existing.id);
+    return;
   }
+  showWorktreeComparison(rev, rev);
+  revision.set("");
 }
 
 function RowView(props: { file: ChangedFile }) {
@@ -252,9 +367,11 @@ function RowView(props: { file: ChangedFile }) {
 }
 
 function EmptyCompare() {
+  const tab = () => activeTab();
   const text = () => {
-    if (loading()) return "Comparing…";
-    if (!revision()) return "Enter a revision to compare with the working tree";
+    if (!tab()) return "Enter a revision to compare with the working tree";
+    if (tab()!.loading) return "Comparing…";
+    if (tab()!.error) return tab()!.error;
     return "No differences against the working tree";
   };
   return (
@@ -286,44 +403,46 @@ function ComparePanel() {
           <Text class="text-[11px] text-fg">Compare</Text>
         </Button>
       </View>
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-        <Each of={recent().slice(0, 4)} key={(commit) => commit.id}>
-          {(commit) => (
-            <Button
-              accessibilityLabel={`Compare with ${commit().shortId}`}
-              onPress={() => {
-                revision.set(commit().id);
-                void compare();
-              }}
-              class="px-2 rounded-md hover:bg-bg-hover"
-            >
-              <Text class="text-[11px] text-fg-secondary">{commit().shortId}</Text>
-            </Button>
-          )}
-        </Each>
-        <View class="flex-1" />
-        <Text class="text-[11px] text-fg-secondary">{`${changed().length} files`}</Text>
-      </View>
-      <If when={!!failure()}>
-        <View class="px-2">
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+      <If when={!!activeTab()}>
+        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+          <Each of={recent().slice(0, 4)} key={(commit) => commit.id}>
+            {(commit) => (
+              <Button
+                accessibilityLabel={`Compare with ${commit().shortId}`}
+                onPress={() => {
+                  revision.set(commit().id);
+                  void compare();
+                }}
+                class="px-2 rounded-md hover:bg-bg-hover"
+              >
+                <Text class="text-[11px] text-fg-secondary">{commit().shortId}</Text>
+              </Button>
+            )}
+          </Each>
+          <View class="flex-1" />
+          <Text class="text-[11px] text-fg-secondary">{`${activeTab()?.files.length ?? 0} files`}</Text>
         </View>
+        <If
+          when={!!openPath()}
+          else={
+            <List
+              class="flex-1"
+              each={activeSorted()}
+              keyExtractor={(file) => `${file.kind}:${file.path}`}
+              empty={<EmptyCompare />}
+              accessibilityLabel="Compared files"
+            >
+              {(file) => <RowView file={file()} />}
+            </List>
+          }
+        >
+          <DiffPane />
+        </If>
       </If>
-      <If
-        when={!!openPath()}
-        else={
-          <List
-            class="flex-1"
-            each={sorted()}
-            keyExtractor={(file) => `${file.kind}:${file.path}`}
-            empty={<EmptyCompare />}
-            accessibilityLabel="Compared files"
-          >
-            {(file) => <RowView file={file()} />}
-          </List>
-        }
-      >
-        <DiffPane />
+      <If when={!activeTab()}>
+        <View class="flex-1 items-center justify-center px-4">
+          <Text class="text-[12px] text-fg-secondary text-center">No comparisons</Text>
+        </View>
       </If>
     </View>
   );
@@ -333,16 +452,65 @@ export const panel: Panel = {
   id: "compare",
   render: () => <ComparePanel />,
   header: () => (
-    <Button
-      accessibilityLabel="Refresh comparison"
-      disabled={!revision().trim() || loading()}
-      onPress={() => void compare()}
-      class="h-6 rounded-md px-2 hover:bg-bg-hover"
-    >
-      <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-    </Button>
+    <View class="flex-row items-center gap-1">
+      <CompareHeaderTabs />
+      <Button
+        accessibilityLabel="Refresh comparison"
+        disabled={!activeTab() || activeTab()!.loading}
+        onPress={() => activeTab() && void loadComparison(activeTab()!.id)}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+      </Button>
+    </View>
   ),
 };
+
+/**
+ * The header's closable comparison tabs, the reference's `CompareTabs`: the
+ * active tab's title on each, a press activates it, the close button closes
+ * it. The reference's context menu (Close Other Tabs, Close All Tabs) needs a
+ * menu surface over the header row this shell has not opened there yet.
+ */
+function CompareHeaderTabs() {
+  // The Workbench's header row already scrolls what the panel contributes, so
+  // the strip itself lays the tabs out and clips nothing.
+  return (
+    <Tabs orientation="horizontal" accessibilityLabel="Comparisons" class="flex-row items-center">
+      <Each of={tabs()} key={(t) => t.id}>
+        {(entry) => <HeaderTab tab={entry()} />}
+      </Each>
+    </Tabs>
+  );
+}
+
+function HeaderTab(props: { tab: ComparisonTab }) {
+  const tab = () => props.tab;
+  const focused = () => activeId() === tab().id;
+  return (
+    <View class="flex-row items-center gap-1 shrink-0">
+      <Tab
+        selected={focused()}
+        accessibilityLabel={tab().title}
+        onPress={() => activateComparison(tab().id)}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover selected:bg-bg-selected"
+      >
+        <Text class="text-[11px] text-fg-secondary truncate" style={{ maxWidth: 160 }}>
+          {tab().title}
+        </Text>
+      </Tab>
+      <View
+        role="button"
+        accessibilityLabel={`Close ${tab().title}`}
+        class="items-center justify-center rounded-sm hover:bg-bg-hover"
+        style={{ width: 16, height: 16 }}
+        onPress={() => closeComparison(tab().id)}
+      >
+        <Image src={iconFor("close")} style={{ width: 11, height: 11, tintColor: token("fg-icon") }} />
+      </View>
+    </View>
+  );
+}
 
 /**
  * The absolute path of a file the changed-file list named relative to the git
