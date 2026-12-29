@@ -1243,3 +1243,23 @@ find.replaceStructural`), `Open Snapshot…` (`Action profiler.openSnapshot`), `
 (`Action workspace.create`) and `Compare with Clipboard` (`Action diff.compareWithClipboard`). Gates:
 `nsh check` clean, `nsh test` 632/632 (594 at the wave-20 tip), oxlint 0 warnings 0 errors on 312
 files, oxfmt clean on 316 files, no em dashes.
+
+### Wave 21 structural search, verified against a real server
+
+The action's own prompts cannot be driven headless (nsh's `AlertDialog` answers without drawing its
+field, and picker rows are not pressable by text), so the flow was checked in two halves against a
+live `openidea-server` on the rust-app fixture. Through the UI: `Search Everywhere` lists `Search
+Structurally…`, and the language picker lists all 70 bundled grammars sorted by display name. Through
+the port's own `runStructural` against that server: `structural_validate` accepts
+`fn $NAME($$$A) { $$$B }` and `structural_search` answers 11 matches in 4 files (`src/lib.rs` 6,
+`src/main.rs` 1, `src/parser.rs` 2, `tests/integration.rs` 2); `let $A = $B;` answers 11 in 4 files;
+`$A` answers 1501 in 4 files; and `buildReplaceEdit`'s edit (4 files, 11 edits) prepares and applies
+through `prepare_workspace_edit` + `apply_workspace_edit`.
+
+Two things measured while doing it. The backend normalizes IDEA-style placeholders
+(`crates/ide-analysis/src/structural.rs` `normalize_placeholders`), so the reference's `$a$.equals`
+placeholder works here and the prompt keeps it verbatim; only ast-grep's `$$$name` multi-metavariable
+form needs uppercase. And an identity replacement template is not a byte no-op: replacing
+`fn $NAME($$$A) { $$$B }` with itself re-indents each matched body (4 fixture files, 45 insertions and
+67 deletions), because ast-grep rebuilds the node from the template. The confirmation dialog's
+"Replace N matches" is therefore always a real edit; the fixture was restored after the probe.
