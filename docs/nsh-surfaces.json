@@ -483,89 +483,157 @@
     {
       "kind": "dialog",
       "id": "cloneDialog",
-      "source": "nsh/src/ui/cloneDialog.tsx"
+      "source": "nsh/src/ui/cloneDialog.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "contextMenu",
-      "source": "nsh/src/ui/contextMenu.tsx"
+      "source": "nsh/src/ui/contextMenu.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "folderPicker",
-      "source": "nsh/src/ui/folderPicker.tsx"
+      "source": "nsh/src/ui/folderPicker.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "hexViewer",
       "source": "nsh/src/ui/hexViewer.tsx",
       "reference": "features/viewers/HexViewer.tsx",
-      "leftOut": "Not ported: byte selection and its keyboard walk, Open as Text and Open"
+      "leftOut": "Not ported: byte selection and its keyboard walk, Open as Text and Open",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "imageViewer",
       "source": "nsh/src/ui/imageViewer.tsx",
       "reference": "features/viewers/ImageViewer.tsx",
-      "leftOut": "Not ported: the colour picker, Copy Image, ⌘/Ctrl+wheel zoom, panning and"
+      "leftOut": "Not ported: the colour picker, Copy Image, ⌘/Ctrl+wheel zoom, panning and",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "keymapReference",
       "source": "nsh/src/ui/keymapReference.tsx",
-      "reference": "KeymapReference.tsx"
+      "reference": "KeymapReference.tsx",
+      "function": {
+        "state": "verified",
+        "note": "opens from help.keymapReference (Find Action, title Keymap Reference); lists the bound shortcuts with a filter field"
+      },
+      "view": {
+        "state": "verified",
+        "note": "title, Filter by action or shortcut field and the shortcut rows draw (4482 chars of screen text measured)"
+      },
+      "position": {
+        "state": "verified",
+        "note": "modal Dialog centred over the workbench, accessibilityLabel Keymap Reference"
+      }
     },
     {
       "kind": "dialog",
       "id": "mainToolbarDialog",
       "source": "nsh/src/ui/mainToolbarDialog.tsx",
       "reference": "MainToolbarDialog.tsx",
-      "leftOut": "Not ported: the per-entry icon chooser and other shells' contributed actions,"
+      "leftOut": "Not ported: the per-entry icon chooser and other shells' contributed actions,",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "newTaskPage",
       "source": "nsh/src/ui/newTaskPage.tsx",
       "reference": "agents/HomeEditor.tsx",
-      "leftOut": "Not ported: the context picker, model comparison, the worktree and branch"
+      "leftOut": "Not ported: the context picker, model comparison, the worktree and branch",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "pairMobileDialog",
       "source": "nsh/src/ui/pairMobileDialog.tsx",
-      "reference": "mobile-pairing/PairDialog.tsx"
+      "reference": "mobile-pairing/PairDialog.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "pickOne",
-      "source": "nsh/src/ui/pickOne.tsx"
+      "source": "nsh/src/ui/pickOne.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "runConfigDialog",
       "source": "nsh/src/ui/runConfigDialog.tsx",
-      "leftOut": "Not ported, said plainly: folders and drag-and-drop ordering, templates,"
+      "leftOut": "Not ported, said plainly: folders and drag-and-drop ordering, templates,",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "settingsDialog",
-      "source": "nsh/src/ui/settingsDialog.tsx"
+      "source": "nsh/src/ui/settingsDialog.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "settingsPages",
-      "source": "nsh/src/ui/settingsPages.tsx"
+      "source": "nsh/src/ui/settingsPages.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "svnDialog",
-      "source": "nsh/src/ui/svnDialog.tsx"
+      "source": "nsh/src/ui/svnDialog.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "dialog",
       "id": "workspaceDialog",
       "source": "nsh/src/ui/workspaceDialog.tsx",
-      "reference": "WorkspaceDialog.tsx"
+      "reference": "WorkspaceDialog.tsx",
+      "ui": {
+        "state": "not-run",
+        "note": "not swept in the first tracker pass"
+      }
     },
     {
       "kind": "workbench",

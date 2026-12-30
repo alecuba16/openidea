@@ -11,6 +11,7 @@ Surfaces listed: **84** across 5 kinds.
 | ---------------- | -------- |
 | verified         | 3        |
 | partial          | 9        |
+| not-run          | 14       |
 
 Axes, in order:
 
@@ -81,23 +82,23 @@ Kinds:
 
 ## dialog (15)
 
-| id                  | Function     | Style        | View         | Position     | UI compare   |
-| ------------------- | ------------ | ------------ | ------------ | ------------ | ------------ |
-| `cloneDialog`       | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `contextMenu`       | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `folderPicker`      | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `hexViewer`         | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `imageViewer`       | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `keymapReference`   | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `mainToolbarDialog` | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `newTaskPage`       | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `pairMobileDialog`  | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `pickOne`           | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `runConfigDialog`   | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `settingsDialog`    | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `settingsPages`     | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `svnDialog`         | not recorded | not recorded | not recorded | not recorded | not recorded |
-| `workspaceDialog`   | not recorded | not recorded | not recorded | not recorded | not recorded |
+| id                  | Function                                                                                                                       | Style        | View                                                                                                                | Position                                                                               | UI compare                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------ | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `cloneDialog`       | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `contextMenu`       | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `folderPicker`      | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `hexViewer`         | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `imageViewer`       | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `keymapReference`   | verified: opens from help.keymapReference (Find Action, title Keymap Reference); lists the bound shortcuts with a filter field | not recorded | verified: title, Filter by action or shortcut field and the shortcut rows draw (4482 chars of screen text measured) | verified: modal Dialog centred over the workbench, accessibilityLabel Keymap Reference | not recorded                                 |
+| `mainToolbarDialog` | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `newTaskPage`       | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `pairMobileDialog`  | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `pickOne`           | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `runConfigDialog`   | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `settingsDialog`    | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `settingsPages`     | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `svnDialog`         | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
+| `workspaceDialog`   | not recorded                                                                                                                   | not recorded | not recorded                                                                                                        | not recorded                                                                           | not-run: not swept in the first tracker pass |
 
 ## workbench (5)
 
