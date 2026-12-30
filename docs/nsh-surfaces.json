@@ -1464,8 +1464,8 @@
         "note": "nsh/src/ui/settingsPages.tsx: rows `flex-row items-center gap-2 py-1` matching the dialog's Field rows: 12px name, 10px secondary detail, 11px secondary status, Checkbox `h-4 w-4`, 160px Input with `auto-detect` placeholder. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsPages.tsx: draws server rows (Ready/Busy/Crashed/… via serverStatusText), `Languages a server could serve` list, tool rows, `No language server has started for this project` / `No tools reported` empty states, and the reference's own empty-array sentences (externalTools, jsonSchemas, quickLists, runTargets, scopes, toolchains, ssh)."
+        "state": "verified",
+        "note": "the Languages settings page draws the schema rows from the languages/lsp_servers commands: a Black group then Dprint (Configuration Directory, Fix On Save, Languages, Path, Prefer, Run On Save), a Flutter group with Sdk, a Go group with Gofumpt and Gopath, each row a dotted key with a Reset (live, 1200x800, 2026-12-30, opened from the gear menu's Settings… then the Languages page, rust-app fixture)"
       },
       "position": {
         "state": "source",
