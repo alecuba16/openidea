@@ -20,8 +20,8 @@
         "note": "core loop ported (session list, transcript, composer); left out, not faked: the reference's attachment picking, slash-command autocomplete outside the command prefix and session rename (nsh/src/panels/agents.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "right anchor, order 0.5, so its stripe button draws between Notifications (order 0) and Endpoints (order 45), not alphabetically, as the reference's registerToolWindow places it; the reference capture has no geometry for this window (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide beside the 40px right stripe: nsh draws the panel content centred in it (Send button at x1117..1144 of a 1200-wide window, live 1200x800) and sets DEFAULT_SIZES.right 300 (nsh/src/workbench/Workbench.tsx:76); the reference draws it at x1100 y43 300x822 with a 41px header at 1440x900 (ref-views.json) and its own DEFAULT_SIZES is left 240 / right 300 / bottom 280 (src/workbench/toolwindows/store.ts:34)"
       }
     },
     {
@@ -293,8 +293,8 @@
         "note": "request sending, response headers/body and history ported; the reference's search_endpoints / endpoint filtering is left out because the web protocol does not carry it (nsh/src/panels/endpoints.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "right anchor, order 45 (after Agents at 0.5), pinned stripe button from the start; catalogue mirrors the reference's registerToolWindow calls, no runtime geometry measured (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide beside the 40px right stripe (nsh DEFAULT_SIZES.right 300, nsh/src/workbench/Workbench.tsx:76); the reference draws it at x1100 y43 300x822 with a 41px header and a toolbar row (Endpoints, Refresh, Expand All, Collapse All, Module, Type, Framework, Show Details, Search endpoints, HTTP Client) at 1440x900 (ref-views.json)"
       }
     },
     {
@@ -385,7 +385,7 @@
       },
       "position": {
         "state": "verified",
-        "note": "header tabs 206.5x22 inside toolwindow-header; window hosts bottom anchor"
+        "note": "bottom dock, 280 high (nsh DEFAULT_SIZES.bottom 280, nsh/src/workbench/Workbench.tsx:78, deliberately the reference's default rather than a smaller value); the reference draws it at x40 y585 1360x280 with a 41px header at 1440x900 (ref-views.json), matching"
       },
       "ui": {
         "state": "partial",
@@ -658,8 +658,8 @@
         "note": "list and Clear All ported over the same store shape as src/workbench/Notifications.tsx; the reference's balloon settings (per-type filtering) are left out rather than faked (nsh/src/panels/notifications.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "right anchor, order 0, first button on the right stripe; catalogue mirrors the reference's registerToolWindow calls, no runtime geometry measured (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide beside the 40px right stripe (nsh DEFAULT_SIZES.right 300, nsh/src/workbench/Workbench.tsx:76); the reference draws it at x1100 y43 300x822 with a 41px header at 1440x900 (ref-views.json)"
       }
     },
     {
@@ -705,8 +705,8 @@
         "note": "draws Plots, Delete All and its empty state (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "registered right anchor, order 100, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide beside the 40px right stripe (nsh DEFAULT_SIZES.right 300, nsh/src/workbench/Workbench.tsx:76); the reference draws it at x1100 y43 300x822 with a 41px header (Save as PNG, Copy to Clipboard, Delete Plot, Delete All Plots) at 1440x900 (ref-views.json)"
       },
       "ui": {
         "state": "divergent",
@@ -757,8 +757,8 @@
         "note": "grouping, severity icons and expand/collapse ported in the reference's own depth; Analyze Stack Trace is left out with the reason that no backend command backs it (nsh/src/panels/problems.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "bottom anchor, order 30, pinned stripe button from the start; catalogue mirrors the reference's registerToolWindow calls, no runtime geometry measured (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "bottom dock, 280 high (nsh DEFAULT_SIZES.bottom 280, nsh/src/workbench/Workbench.tsx:78); the reference draws it at x40 y585 1360x280 with a 41px header at 1440x900 (ref-views.json), matching"
       }
     },
     {
@@ -1009,8 +1009,8 @@
         "note": "the outline tree ported over doc_outline as the desktop structure view draws it; the reference's sort/filters toolbar and inherited-members toggle are left out rather than faked (nsh/src/panels/structure.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "left anchor, secondary: true, order 20, so its button draws in the left stripe's split group and its onUse default keeps it off the stripe until first use; catalogue mirrors the reference's registerToolWindow calls, no runtime geometry measured (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "left dock, 240 wide below the Project window (nsh DEFAULT_SIZES.left 240, nsh/src/workbench/Workbench.tsx:76; pinned as a secondary left-stripe group in nsh/src/workbench/toolWindows.ts:53); the reference draws it at x40 y457 240x408 with a 41px header at 1440x900 (ref-views.json)"
       }
     },
     {
@@ -1033,8 +1033,8 @@
         "note": "multi-session tabs with preserved scrollback ported like the reference's xterm.js hosts; split terminals and the reference's shell-path/runner profiles are left out rather than faked (nsh/src/panels/terminal.tsx header)"
       },
       "position": {
-        "state": "source",
-        "note": "bottom anchor, order 10, pinned stripe button from the start; catalogue mirrors the reference's registerToolWindow calls, no runtime geometry measured (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "bottom dock, 280 high (nsh DEFAULT_SIZES.bottom 280, nsh/src/workbench/Workbench.tsx:78); the reference draws it at x40 y585 1360x280 with a 41px header at 1440x900 (ref-views.json), matching"
       }
     },
     {
