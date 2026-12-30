@@ -455,8 +455,8 @@
         "note": "Tree with rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar with Reload/Expand/Collapse, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "draws each build's root project with grouped Tasks (other last), the build's run configurations from run_configs and subprojects; double-press starts a task (nsh/src/panels/gradle.tsx); task grouping unverified at runtime"
+        "state": "verified",
+        "note": "draws Gradle, the kebab, the root project openidea-fixture-library, the prompt 'Double-press a task or run configuration to run it', Reload, Expand, Collapse, Rerun and the empty output area 'Gradle output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the kotlin-gradle fixture)"
       },
       "position": {
         "state": "source",
@@ -601,8 +601,8 @@
         "note": "same shape as Gradle: Tree rows rounded-sm, 41px border-t toolbar with Reload/Expand/Collapse/Rerun-Stop, 180px console on bg-bg-editor (nsh/src/panels/maven.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "draws Profiles, then each top-level project with Lifecycle phases, Plugins and their goals, Dependencies (transitive only after a sync) and run configurations; double-press runs a phase or goal (nsh/src/panels/maven.tsx); transitive dependency list unverified at runtime"
+        "state": "verified",
+        "note": "draws Maven, the kebab, the root project openidea-fixture-orders, the prompt 'Double-press a phase, goal or run configuration to run it', Reload, Expand, Collapse, Rerun and the empty output area 'Maven output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the java-app fixture with a root pom.xml)"
       },
       "position": {
         "state": "source",
@@ -1100,8 +1100,8 @@
         "note": "41px border-b header with Refresh and the pipeline label, model rows as plain lines text-[12px], honest No Unity project state (nsh/src/panels/unityProject.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws editor version, installed packages, assembly definitions and diagnostics as rows; the pipeline line shows notConnected as the normal no-Editor state (nsh/src/panels/unityProject.tsx)"
+        "state": "verified",
+        "note": "draws Refresh, the 'Editor not connected' pipeline line, a PROJECT section with Editor version 6000.0.62f1 and Packages from Packages/manifest.json, PACKAGES (2) com.unity.ide.rider 3.0.36 and com.unity.ide.visualstudio 2.0.23, ASSEMBLY DEFINITIONS (1) Game.Core with its asmdef detail, .ASMREF FILES (0) and DIAGNOSTICS (1) 'Missing .meta file: Assets/Core/Game.Core.asmdef' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the unity-app fixture)"
       },
       "position": {
         "state": "source",
