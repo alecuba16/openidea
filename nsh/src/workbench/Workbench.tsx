@@ -32,7 +32,7 @@ import {
   type CustomizeItem,
 } from "./mainToolbar";
 import { openMainToolbarDialog } from "../ui/mainToolbarDialog";
-import { appearanceFlag } from "./appearance";
+import { appearanceFlag, widescreenToolWindows } from "./appearance";
 import { projectColorIndex, projectInitials } from "./projectBadge";
 import { RunWidget, BuildWidget } from "./runWidget";
 import {
@@ -800,41 +800,57 @@ export function Workbench(props: { project: string; branch: string; info: string
         <If when={appearanceFlag("showToolWindowBars")}>
           <VerticalStripe side="left" />
         </If>
-        {/* The islands keep a 3px block margin, the reference's `--island-edge`:
-            IDEA paints each island inside its bounds, so the editor and the
-            panels sit that far below the toolbar and above the status bar while
-            the stripes run the full height. */}
+        {/* The reference's `.frame` is a row of stripe, grid, stripe, so the
+            stripes run the whole height while the islands inside the grid keep
+            the 3px block margin (`--island-edge`): below the toolbar and above
+            the status bar. This column is that grid: the docks row, then the
+            bottom dock when it spans. */}
         <View
-          class="flex-1 flex-row"
-          style={{ gap: ISLAND_GAP, marginTop: metrics.islandEdge, marginBottom: metrics.islandEdge }}
+          class="flex-1"
+          style={{
+            gap: ISLAND_GAP,
+            marginTop: metrics.islandEdge,
+            marginBottom: metrics.islandEdge,
+          }}
         >
-          <If when={shown().left}>
-            <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
-              <ToolWindowPanel anchor="left" />
-            </View>
-          </If>
-          <View class="flex-1" style={{ gap: ISLAND_GAP }}>
-            {/* The reference's Navigation Bar at "top": the same chain the
-                status item shows, drawn above the editor island instead. */}
-            <If when={navigationBarPosition() === "top"}>
-              <View
-                testID="navigationbar"
-                class="flex-row items-center"
-                style={{ height: metrics.navigationBar, gap: 2, paddingLeft: 10, paddingRight: 10 }}
-              >
-                <Text class="text-[13px] text-fg">{breadcrumbs()}</Text>
+          <View class="flex-1 flex-row" style={{ gap: ISLAND_GAP }}>
+            <If when={shown().left}>
+              <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
+                <ToolWindowPanel anchor="left" />
               </View>
             </If>
-            <EditorArea />
-            <If when={shown().bottom}>
-              <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
-                <ToolWindowPanel anchor="bottom" />
+            <View class="flex-1" style={{ gap: ISLAND_GAP }}>
+              {/* The reference's Navigation Bar at "top": the same chain the
+                  status item shows, drawn above the editor island instead. */}
+              <If when={navigationBarPosition() === "top"}>
+                <View
+                  testID="navigationbar"
+                  class="flex-row items-center"
+                  style={{ height: metrics.navigationBar, gap: 2, paddingLeft: 10, paddingRight: 10 }}
+                >
+                  <Text class="text-[13px] text-fg">{breadcrumbs()}</Text>
+                </View>
+              </If>
+              <EditorArea />
+              {/* Wide-screen tool windows (the reference's `widescreenToolWindows`,
+                  default off) keeps the bottom dock between the side docks, which
+                  take the full height. With it off the default grid areas span the
+                  bottom dock under both, drawn below this row instead. */}
+              <If when={shown().bottom && widescreenToolWindows()}>
+                <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
+                  <ToolWindowPanel anchor="bottom" />
+                </View>
+              </If>
+            </View>
+            <If when={shown().right}>
+              <View class="bg-card rounded-lg" style={{ width: sizes().right }}>
+                <ToolWindowPanel anchor="right" />
               </View>
             </If>
           </View>
-          <If when={shown().right}>
-            <View class="bg-card rounded-lg" style={{ width: sizes().right }}>
-              <ToolWindowPanel anchor="right" />
+          <If when={shown().bottom && !widescreenToolWindows()}>
+            <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
+              <ToolWindowPanel anchor="bottom" />
             </View>
           </If>
         </View>

@@ -457,6 +457,43 @@ test("a saved layout redraws the bar and its customize list, without a remount",
   }
 });
 
+test("the bottom dock spans the content width, and the side docks shrink to fit", async () => {
+  const a = await app();
+  // Measured on the reference at 1440x900: its grid areas put the bottom tool
+  // window under both side docks (its `.grid` without `widescreenToolWindows`,
+  // the default), so the bottom window is 1360 wide at x40 while Project shrinks
+  // to 536 high. Here the stripes are 40 and the islands keep the 3px edge, so
+  // the span is 1200 - 80 = 1120 at x40.
+  const nodes = (): { testID: string; x: number; y: number; width: number; height: number }[] => {
+    const out: { testID: string; x: number; y: number; width: number; height: number }[] = [];
+    for (const root of a.layoutTree()) {
+      (function walk(node: typeof root) {
+        if (node.testID && node.frame) out.push({ testID: node.testID, ...node.frame });
+        for (const child of node.children ?? []) walk(child);
+      })(root);
+    }
+    return out;
+  };
+  // The editor island is inside the docks row, so its height is what the side
+  // docks take when the bottom dock spans under them.
+  const before = Math.round(a.layout("id:editor-group-main")!.height);
+  await a.press("label:Terminal");
+  await a.wait(300);
+  const open = nodes();
+  const left = open.find((n) => n.testID === "stripe-left")!;
+  const right = open.find((n) => n.testID === "stripe-right")!;
+  const headers = open.filter((n) => n.testID === "toolwindow-header").sort((p, q) => q.y - p.y);
+  const bottom = headers[0];
+  // The stripes run the frame's full height, the bottom dock between them.
+  expect(Math.round(left.height)).toBe(Math.round(right.height));
+  expect(Math.round(left.height)).toBeGreaterThan(Math.round(bottom.y + bottom.height - left.y));
+  expect(Math.round(bottom.x)).toBe(Math.round(left.x + left.width));
+  expect(Math.round(bottom.width)).toBe(Math.round(right.x - (left.x + left.width)));
+  // The editor island, and with it the side dock, lost the bottom dock and the
+  // 6px island gap: 280 + 6 at this window size.
+  expect(Math.round(a.layout("id:editor-group-main")!.height)).toBe(before - 280 - 6);
+});
+
 /** The window titles, as the port's registry spells them. */
 function titleOf(id: string): string {
   const titles: Record<string, string> = {

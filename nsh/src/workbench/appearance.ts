@@ -12,7 +12,7 @@
 import { effect, signal } from "nsh";
 import { call, invoke, onEvent, status } from "../platform/ipc";
 
-export type AppearanceFlag = "showStatusBar" | "showMainToolbar" | "showToolWindowBars";
+export type AppearanceFlag = "showStatusBar" | "showMainToolbar" | "showToolWindowBars" | "widescreenToolWindows";
 
 const tree = signal<Partial<Record<AppearanceFlag, boolean>>>({});
 
@@ -21,7 +21,18 @@ export function appearanceFlag(key: AppearanceFlag): boolean {
   return tree()[key] !== false;
 }
 
-/** Reads the three leaves again, after a write or another window's change. */
+/**
+ * Wide-screen tool windows: the side docks take the full height and the bottom
+ * dock fits between them, the reference's `styles.widescreen` grid area set
+ * (`ToolWindows.module.css:63`). With it off, the default, the bottom dock's
+ * area runs under both side docks. It is the one appearance leaf whose default
+ * is off, so it cannot use `appearanceFlag`, whose default is on.
+ */
+export function widescreenToolWindows(): boolean {
+  return tree().widescreenToolWindows === true;
+}
+
+/** Reads the leaves again, after a write or another window's change. */
 export async function refreshAppearance(): Promise<void> {
   try {
     const settings = await call(
@@ -32,6 +43,9 @@ export async function refreshAppearance(): Promise<void> {
       showStatusBar: appearance.showStatusBar !== false,
       showMainToolbar: appearance.showMainToolbar !== false,
       showToolWindowBars: appearance.showToolWindowBars !== false,
+      // Off by default, unlike the three above: the reference's
+      // `behaviorSchema.ts` `widescreenToolWindows: false`.
+      widescreenToolWindows: appearance.widescreenToolWindows === true,
     });
   } catch {
     // No answer yet (no project, socket opening): the defaults stand.
