@@ -1337,8 +1337,8 @@
         "note": "nsh/src/ui/newTaskPage.tsx: centered column, 19px heading `What should the agent do?`, 680x61 message box `rounded-md border border-border bg-bg-field px-2 py-2` with placeholder `Describe a task. @ for files, / for commands`, chip row (24px `rounded-md bg-bg-control`) with accent Start. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/newTaskPage.tsx: draws heading, message box, Add Context (+ chip, inert), Agent, Model, Start, refusal line. The header records the reference's 1440x900 web build measurements: heading, 680x61 box, placeholder, Add Context/Agent/Model/Start, Isolation (Local) and Branch (main) below. Isolation/Branch rows are not ported."
+        "state": "verified",
+        "note": "draws the New Agent Task tab: the heading 'What should the agent do?', a message box, a '+' context button, the Agent and Model selectors and Start (live, 1200x800, 2026-12-30, opened with the titlebar New Task button, rust-app fixture)"
       },
       "position": {
         "state": "source",
