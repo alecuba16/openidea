@@ -21,6 +21,20 @@ Every surface carries the same five, so two surfaces are always comparable:
 A cell is a string or `{ "state": "...", "note": "..." }`. A surface with no recorded axis renders
 as `not recorded`, which is the honest way to say "nobody looked yet".
 
+## States, and what each one claims
+
+| State       | What it means                                                             |
+| ----------- | ------------------------------------------------------------------------- |
+| `verified`  | Observed in the running app, or against a reference capture of that view. |
+| `partial`   | Part of it is observed, the rest is still unknown.                        |
+| `divergent` | It differs from the reference, and the note says how.                     |
+| `source`    | Read from the code only. The note says which file, and nobody ran it.     |
+| `not-run`   | Nobody looked, or it could not be run.                                    |
+
+`verified` is reserved for something that was actually seen at runtime or in a reference capture.
+A fact read out of the source is `source`, and the note carries the file it came from, so a later
+pass knows it still has to be confirmed against the app.
+
 ## Kinds
 
 | Kind        | What one row is                                                |
