@@ -36,8 +36,8 @@
       },
       "function": "line bookmarks with text, description and mnemonic letters, kept in nsh Storage under a per-project-root key as the reference keeps them in localStorage; not ported yet: named lists and path bookmarks, which need project-tree and editor-tab context menus this port has not built (nsh/src/panels/bookmarks.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg, text-fg-icon, bg-bg-field, bg-bg-tree-hover), Tree rows at metrics.row 22 with paddingLeft 4 + 12*depth, header at metrics.toolwindowHeader 41, gap-2/px-2 spacing on the 4px grid (nsh/src/panels/bookmarks.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg, text-fg-icon, bg-bg-field, bg-bg-tree-hover), Tree rows at metrics.row 22 with paddingLeft 4 + 12*depth, header at metrics.toolwindowHeader 41, gap-2/px-2 spacing on the 4px grid (nsh/src/panels/bookmarks.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -61,8 +61,8 @@
       },
       "function": "Build Project with streamed console and outcome, header tabs Build Output and Sync (a sync tab appears once a sync ran); build_start streams chunks over the shared socket, runExited resets the buttons (nsh/src/panels/build.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-bg-tree-hover, text-fg, text-danger, bg-danger, bg-warning, border-border), rows and header from metrics.ts, console body in --font-mono on bg-bg-editor; raw widths only for the progress bar (nsh/src/panels/build.tsx)"
+        "state": "partial",
+        "note": "theme classes only (bg-bg-tree-hover, text-fg, text-danger, bg-danger, bg-warning, border-border), rows and header from metrics.ts, console body in --font-mono on bg-bg-editor; raw widths only for the progress bar (nsh/src/panels/build.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -208,8 +208,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: editor breakpoint gutter",
       "function": "debug_sessions lists sessions, debug_start launches through the same cargo/js/node/generic launch builder as the reference, the debug IdeEvent streams state and console, debug_scopes + debug_variables read the selected frame (nsh/src/panels/debug.tsx)",
       "style": {
-        "state": "source",
-        "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; per-session tabs in the header (nsh/src/panels/debug.tsx)"
+        "state": "partial",
+        "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; per-session tabs in the header (nsh/src/panels/debug.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -261,8 +261,8 @@
       },
       "function": "analysis_locate_duplicates(request, scope, options) is a plain command, the whole DuplicatesReport in one reply, cancelled with cancel_request while it runs; options mirror the reference dialog (minTokens 60, both anonymizations on) (nsh/src/panels/duplicates.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg, text-menu, bg-bg-tree-hover, bg-accent, bg-bg-field, text-danger, border-border), rows and header from metrics.ts, snippet bodies in --font-mono; raw values only in the 28px snippet indent (nsh/src/panels/duplicates.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg, text-menu, bg-bg-tree-hover, bg-accent, bg-bg-field, text-danger, border-border), rows and header from metrics.ts, snippet bodies in --font-mono; raw values only in the 28px snippet indent (nsh/src/panels/duplicates.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -306,8 +306,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the file mask fields and the",
       "function": "search_start streamed over onEvent with file/done events, cancelled by cancel_request; Replace All via replace_in_files with all_in_scope, so the backend re-searches and replaces, no targets sent (nsh/src/panels/find.tsx)",
       "style": {
-        "state": "source",
-        "note": "matched spans in text-accent font-medium on var(--font-mono) text-[12px], search composer row in the 41px header, per-search TabStrip (nsh/src/panels/find.tsx)"
+        "state": "partial",
+        "note": "matched spans in text-accent font-medium on var(--font-mono) text-[12px], search composer row in the 41px header, per-search TabStrip (nsh/src/panels/find.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -479,8 +479,8 @@
       },
       "function": "the reference's Schemas and Project Structure tab: schema discovery over find_files and fs_read_text, matching .graphql/.gql/graphqlrc/graphql.config as discoverSchemasNow does, each schema row showing the definition counts of the discovery summary (nsh/src/panels/graphql.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, text-fg-secondary, bg-bg-hover), rows at metrics.row 22 and header at metrics.toolwindowHeader 41 from metrics.ts, gap-2/px-2 spacing; one raw width (44px count column) (nsh/src/panels/graphql.tsx)"
+        "state": "partial",
+        "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, text-fg-secondary, bg-bg-hover), rows at metrics.row 22 and header at metrics.toolwindowHeader 41 from metrics.ts, gap-2/px-2 spacing; one raw width (44px count column) (nsh/src/panels/graphql.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -1621,8 +1621,8 @@
         "note": "41px high at y43 live, matches --h-toolwindow-header 41 (docs/nsh-surfaces.json); the reference project header is 240x41 at x40 y43 (reference capture)"
       },
       "style": {
-        "state": "source",
-        "note": "tokens only: height metrics.toolwindowHeader 41, title 13px fg-strong, icon 16, the kebab a 33x33 hover:bg-bg-hover button, header actions scroll in the remaining width (nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx ToolWindowPanel)"
+        "state": "verified",
+        "note": "title span measured live: #dfe1e5 (dark theme fg-strong, nsh/openidea-theme.json) at 13px weight 400, header 41 tall matching metrics.toolwindowHeader 41; the title widths are real text extents at that size (Find 26, Duplicates 65, GraphQL 55, Bookmarks 68, Debug 40, Build 31). The shared ToolWindowPanel draws the header with a 16px tinted icon, a flex-1 spacer, actions scrolling at gap 1 and the 33x33 kebab (nsh/src/workbench/Workbench.tsx:715-745). Measured with app.spanStyle(\"id:toolwindow-header >> text:<title>\") and app.layoutTree() on 1200x800, 2026-12-30, wave31 rust-app fixture"
       },
       "view": {
         "state": "verified",
