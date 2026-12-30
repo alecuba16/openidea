@@ -1179,7 +1179,7 @@
       },
       "view": {
         "state": "source",
-        "note": "nsh/src/ui/contextMenu.tsx: draws whatever items the caller passed: label, disabled, checked indicator, one submenu level, separators. No header row, no mnemonics, no per-owner document scoping."
+        "note": "nsh/src/ui/contextMenu.tsx: an Overlay anchored to the press point drawing a role=\"menu\" View (minWidth 180, rounded-md, tooltip background, MenuSeparator rows) whose items are nsh/base MenuItem/Submenu rows with 12px labels and one submenu level; opened only by showContextMenu from an onContextMenu right-click, and the attach harness has no right-click, so no live capture is possible this way"
       },
       "position": {
         "state": "source",
@@ -1230,8 +1230,8 @@
         "note": "nsh/src/ui/hexViewer.tsx: 34px toolbar strip `border-b border-border px-2` with `Binary file/Large file · <size> · read-only`; rows are monospace (`token(\"font-mono\")`) 12px, ROW_H 20, offset column 96 wide, hex 380, ASCII 160. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/hexViewer.tsx: draws only the first 64 rows (VISIBLE_ROWS, no virtualisation) of the first loaded page; the reference virtualises and scrolls the whole file. Size line uses imageViewer's formatSize."
+        "state": "verified",
+        "note": "opening a 38-byte binary blob via Search Everywhere draws the header \"Binary file · 38 B · read-only\" then hex rows \"00000000\", \"00000010\", \"00000020\" each followed by an empty ASCII gutter (app.texts() on the packaged worker server, scratch copy of fixtures/rust-app with a blob.bin)"
       },
       "position": {
         "state": "source",
@@ -1257,8 +1257,8 @@
         "note": "nsh/src/ui/imageViewer.tsx: 34px toolbar role=toolbar with 24x24 icon buttons (16px tinted icons, Tooltip per button, pressed state bg-toolbar-selected), separator, 11px info line `W × H  size  zoom%`; grid lines one image-pixel wide via repeating-linear-gradient border-strong, pixelated rendering from 4x, grid shown from 3x (GRID_MIN_ZOOM). Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/imageViewer.tsx: draws the image, dimensions, file size, zoom percent, chessboard/grid backgrounds, error line `Cannot show the image: …`. Cannot draw: clipboard copy, picked pixel colour, pan/zoom gestures, SVG preview."
+        "state": "verified",
+        "note": "opening a PNG via Search Everywhere draws \"sample.png\" and the info line \"2880 × 1800  168 KB  100%\" (app.texts() on the packaged worker server, scratch copy of fixtures/rust-app with the reference capture as sample.png)"
       },
       "position": {
         "state": "source",
@@ -1776,7 +1776,7 @@
       },
       "view": {
         "state": "source",
-        "note": "serves the full File spec from crates/ide-host/src/menu.rs:234-319: 39 ids plus New / Open Recent / File Properties / Manage IDE Settings / New Projects Setup submenus, RecentProjects entries from the recent list, line separators and read-only toggles; consumed by nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 40 action ids on the served Windows/Linux shape, incl. Settings… and Exit, which macOS moves to the app menu (crates/ide-host/src/menu.rs:234-319, 315-318), plus New, Open Recent, File Properties (with nested Line Separators), Manage IDE Settings and New Projects Setup submenus; Open Recent fills from the recent list (remote projects grouped by host) or draws the 'No Recent Projects' placeholder (crates/ide-host/src/menu.rs:1269-1335, 1471-1473); no dynamic slots; consumed via menu_model (crates/ide-host/src/web_server/commands.rs:377-381) by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1798,7 +1798,7 @@
       },
       "view": {
         "state": "source",
-        "note": "macOS sends Undo/Redo/Cut/Copy/Paste/SelectAll to native roles, Windows/Linux hint edit.* with Ctrl accelerators routed by the webview; Find submenu 8 ids, Macros 5, Bookmarks 5, per crates/ide-host/src/menu.rs:365-418, mapped in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 13 action ids with Ctrl hints plus Find (8 ids), Macros (5) and Bookmarks (5) submenus on the served Windows/Linux shape (crates/ide-host/src/menu.rs:390-417); the macOS branch swaps Undo/Redo/Cut/Copy/Paste/SelectAll for native roles, which the served model drops entirely (crates/ide-host/src/menu.rs:365-389, model() at 1469); each action node dispatches through runAction, the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx:35-54)"
       },
       "position": {
         "state": "source",
@@ -1820,7 +1820,7 @@
       },
       "view": {
         "state": "source",
-        "note": "35 ids plus Tool Windows (dynamic toolWindows slot), Appearance (13 ids incl. the Navigation Bar 3-way and the Status Bar Widgets dynamic slot), Active Editor (6 ids), per crates/ide-host/src/menu.rs:420-493, consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 35 action ids plus Tool Windows (dynamic toolWindows slot + hideAll), Appearance (17 ids, incl. the Navigation Bar 3-way and the dynamic statusBarWidgets slot) and Active Editor (6 ids) submenus (crates/ide-host/src/menu.rs:420-493); both dynamic slots arrive empty over this wire because menu_model builds the model with MenuConfig::default() (crates/ide-host/src/web_server/commands.rs:377-381, crates/ide-host/src/menu.rs:1401-1404); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1842,7 +1842,7 @@
       },
       "view": {
         "state": "source",
-        "note": "27 ids: Search Everywhere, goto Class/File/Symbol/Line, back/forward, declaration/usages and the hierarchy family, file structure, next/prev method and error, per crates/ide-host/src/menu.rs:495-533, consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 27 action ids, no submenus and no dynamic slots (crates/ide-host/src/menu.rs:495-533); nsh dispatches each id through runAction, ids whose action is not registered warn and do nothing (nsh/src/workbench/MenuBar.tsx:46, nsh/src/platform/actions.ts)"
       },
       "position": {
         "state": "source",
@@ -1864,7 +1864,7 @@
       },
       "view": {
         "state": "source",
-        "note": "57 ids plus Code Completion, Folding (Expand to Level 1-5, Expand All to Level 1-5) and Analyze Code submenus, per crates/ide-host/src/menu.rs:535-636, consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 57 action ids plus Code Completion (4 ids), Folding (Expand/Collapse All, Expand to Level 1-5, Expand All to Level 1-5 as nested submenus, doc comments and block folding) and Analyze Code (3 ids) submenus (crates/ide-host/src/menu.rs:535-636); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1886,7 +1886,7 @@
       },
       "view": {
         "state": "source",
-        "note": "17 ids: Refactor This, Rename, Change Signature, the extract family, Inline, Pull/Push Members, Move, Copy, Safe Delete, Invert Boolean, per crates/ide-host/src/menu.rs:638-664, consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 17 action ids, no submenus and no dynamic slots (crates/ide-host/src/menu.rs:638-664); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1908,7 +1908,7 @@
       },
       "view": {
         "state": "source",
-        "note": "5 static ids plus three dynamic slots served as Flutter / Xcode / CMake submenus, filled only when the project has Flutter deps, Xcode schemes or CMake configurations (crates/ide-host/src/menu.rs:666-680), consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 5 static ids (Build Project, Build Module, Recompile, Rebuild Project, Build Artifacts) plus the flutterBuild / xcodeBuild / cmakeBuild dynamic slots, shown as Flutter / Xcode / CMake submenus only when filled (crates/ide-host/src/menu.rs:666-680, dynamic_submenu 190-197); all three arrive empty over this wire because menu_model takes no MenuConfig (crates/ide-host/src/menu.rs:1401-1404), so the menu shows only the static ids; consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1930,7 +1930,7 @@
       },
       "view": {
         "state": "source",
-        "note": "38 ids: run/debug/coverage/profile, Run Anything, Edit Configurations, the debug stepping family, breakpoint toggles, View Breakpoints, plus the Debugging Actions submenu, per crates/ide-host/src/menu.rs:682-733, consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 38 action ids (run/debug/coverage/profile, Run Anything, Edit Configurations, the debug stepping family, breakpoint toggles, View Breakpoints) plus the Debugging Actions submenu (crates/ide-host/src/menu.rs:682-733); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1952,7 +1952,7 @@
       },
       "view": {
         "state": "source",
-        "note": "27 ids: live templates, HTTP client, Database, Javadoc/JShell, SSH and the Deployment submenu, XML Actions, Vim, plus the dynamic pluginTools slot for [[contributes.menus]] entries (crates/ide-host/src/menu.rs:858-907), consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 27 action ids on the served Windows/Linux shape (incl. Install/Uninstall 'openidea' Command, which macOS keeps in the app menu) plus the Deployment submenu (13 ids) and the dynamic pluginTools slot for [[contributes.menus]] entries (crates/ide-host/src/menu.rs:858-907, 900-906); the pluginTools slot arrives empty over this wire because menu_model takes no MenuConfig (crates/ide-host/src/menu.rs:1401-1404); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1974,7 +1974,7 @@
       },
       "view": {
         "state": "source",
-        "note": "served as the Git menu, 67 ids plus Submodules, Subversion, Patch, Uncommitted Changes, Current File and GitHub submenus; operation items (Abort Merge, Continue Rebase) enable only mid-operation (crates/ide-host/src/menu.rs:735-856), consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "served as the Git menu: 67 action ids plus Submodules, Subversion, Patch, Uncommitted Changes, Current File and GitHub submenus (crates/ide-host/src/menu.rs:735-856); the mid-operation items (Abort Merge, Continue Rebase…) are plain ids in the spec with no enabled state, the served model carries no disabled items, so enabling them mid-operation is the host's job; consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -1996,7 +1996,7 @@
       },
       "view": {
         "state": "source",
-        "note": "40 ids in all: macOS native Minimize/Zoom and Bring All To Front, Tool Window Layouts (dynamic layouts slot), Active Tool Window with the Resize submenu, Editor Tabs carrying the 13 split ids, New Window and project-window cycling (crates/ide-host/src/menu.rs:909-995), consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves 39 action ids per platform: Tool Window Layouts (3 static ids plus the dynamic toolWindowLayouts slot, empty over this wire, crates/ide-host/src/menu.rs:1401-1404), Active Tool Window with the Resize submenu, Editor Tabs with the 13 split ids, New Window and project-window cycling (crates/ide-host/src/menu.rs:909-995); macOS adds native Minimize/Zoom/Bring All to Front, which the served model drops (crates/ide-host/src/menu.rs:1469); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
@@ -2018,7 +2018,7 @@
       },
       "view": {
         "state": "source",
-        "note": "Find Action, Keymap Reference, What's New, Show Log (Finder/Explorer/Files by OS); Windows/Linux add Check for Updates and About, macOS keeps those in the app menu (crates/ide-host/src/menu.rs:997-1007), consumed in nsh/src/workbench/MenuBar.tsx"
+        "note": "serves Find Action, Keymap Reference, What's New, Show Log (in Files on the served Linux shape) and About; the served model drops Check for Updates because updates are managed with the host (crates/ide-host/src/menu.rs:997-1007, 1399-1404, test at 1369-1382); consumed by nsh/src/workbench/MenuBar.tsx"
       },
       "position": {
         "state": "source",
