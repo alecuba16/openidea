@@ -120,17 +120,12 @@ const cell = (entry, axis) => {
 };
 
 /**
- * The rows still waiting for a judgement, so the file can be worked top down.
- * A right column is one the UI comparison has not settled; a left one is a
- * surface nothing has been recorded about at all.
+ * The rows still waiting for a judgement, most-settled first so the near-done
+ * ones get closed before the untouched ones. Shares `openRows` with `--claim`,
+ * so what this prints and what a worker is handed cannot disagree.
  */
 function next() {
-  const settled = new Set(["verified"]);
-  const rank = (e) => AXES.filter((a) => !settled.has((e[a.key] && e[a.key].state) || "")).length;
-  const open = entries
-    .map((e) => ({ e, missing: AXES.filter((a) => (e[a.key] && e[a.key].state) !== "verified").map((a) => a.key) }))
-    .filter((x) => x.missing.length)
-    .sort((a, b) => rank(b.e) - rank(a.e) || a.e.kind.localeCompare(b.e.kind) || a.e.id.localeCompare(b.e.id));
+  const open = openRows();
   console.log(`${open.length} of ${entries.length} surfaces still have an axis to settle`);
   for (const { e, missing } of open.slice(0, 40)) {
     console.log(`  ${e.kind}:${e.id}  missing ${missing.join(", ")}`);
