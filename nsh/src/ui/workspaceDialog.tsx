@@ -1,9 +1,15 @@
 /**
  * The New Workspace dialog, this port's form over `editor/workspaceForm`:
- * name and location typed, the linked project list, Add Projects discovering
- * real folders under a typed root, and the stored-workspace question the wire
- * reports. Ported from the reference's `WorkspaceDialog.tsx` create mode;
- * its browse buttons have no folder picker here, so their rows are typed.
+ * name and location, the linked project list, Add Projects discovering real
+ * folders under a picked root, and the stored-workspace question the wire
+ * reports. Ported from the reference's `WorkspaceDialog.tsx` create mode.
+ *
+ * Both browse rows use `folderPicker.tsx`'s `pickFolder`, the in-app browser
+ * this port has for the reference's OS directory chooser, and the location
+ * stays editable by hand, as the reference's Input also is. The reference's
+ * remote-window browsing (a remote window browses the machine its commands
+ * run on) and its multi-folder Add Projects stay out: this shell has one
+ * window, and the picker takes one folder per press.
  *
  * Mount next to the other dialogs (App.tsx); `openWorkspaceDialog` is what
  * the `workspace.create` action calls.
@@ -29,6 +35,7 @@ import {
   type Workspace,
 } from "../editor/workspaceForm";
 import { promptText } from "../editor/promptText";
+import { pickFolder } from "./folderPicker";
 import { openProject } from "../platform/session";
 import { projectRoot } from "../panels/projectRoot";
 
@@ -49,26 +56,26 @@ export function openWorkspaceDialog(): void {
   open.set(true);
 }
 
-/** Asks for one line of text; resolves null on cancel or empty. */
-async function askText(title: string, placeholder: string): Promise<string | null> {
-  const result = await promptText({
-    title,
-    actions: [
-      { id: "ok", label: "OK", role: "default" },
-      { id: "cancel", label: "Cancel", role: "cancel" },
-    ],
-    input: { placeholder, required: true, selectTextOnFocus: true },
-  });
-  if (result.action !== "ok") return null;
-  return result.value?.trim() || null;
+/** The picker the browse rows call: the real one, scriptable by a harness. */
+let pickFolderFn: typeof pickFolder = pickFolder;
+
+/** Test-only: the scripted picker a harness installs. */
+export function setFolderPickerForTests(fn: typeof pickFolder): void {
+  pickFolderFn = fn;
+}
+
+/** The form as it stands, for the tests that read what a browse wrote. */
+export function currentDraft(): Draft {
+  return draft();
 }
 
 /**
- * Add Projects: asks for a root folder and scans it, the reference's
- * browse("project") with the typed path this port has instead of a picker.
+ * Add Projects: the picker names a root folder and the scan reads it, the
+ * reference's browse("project") with one folder per press (its chooser
+ * takes many; this port's picker takes one).
  */
 async function scanProjects(): Promise<void> {
-  const root = await askText("Add Projects", "Folder to search");
+  const root = await pickFolderFn("Add Projects");
   if (!root) return;
   scanning.set(true);
   failure.set("");
@@ -81,6 +88,13 @@ async function scanProjects(): Promise<void> {
   } finally {
     scanning.set(false);
   }
+}
+
+/** The Location row's Browse: the picker names the workspace's folder, as the reference's chooser does. */
+async function browseLocation(): Promise<void> {
+  const picked = await pickFolderFn("Workspace Location", draft().path || undefined);
+  if (!picked) return;
+  draft.set({ ...draft(), path: picked });
 }
 
 /** The exists question, the reference's `askExisting`: Open, or Replace when free. */
@@ -243,13 +257,24 @@ export function WorkspaceDialog() {
           </View>
           <View class="gap-1">
             <Text class="text-[11px] text-fg-secondary">Location</Text>
-            <Input
-              value={draft().path}
-              placeholder="/absolute/path/to/workspace"
-              accessibilityLabel="Workspace location"
-              disabled={busy()}
-              onChange={(e: { value: string }) => draft.set({ ...draft(), path: e.value })}
-            />
+            <View class="flex-row items-center gap-2">
+              <Input
+                value={draft().path}
+                placeholder="/absolute/path/to/workspace"
+                accessibilityLabel="Workspace location"
+                disabled={busy()}
+                onChange={(e: { value: string }) => draft.set({ ...draft(), path: e.value })}
+                class="flex-1"
+              />
+              <Button
+                accessibilityLabel="Choose workspace location"
+                disabled={busy()}
+                onPress={() => void browseLocation()}
+                class="px-2 py-1 rounded-md bg-bg-control"
+              >
+                <Text class="text-[11px] text-fg">Browse…</Text>
+              </Button>
+            </View>
           </View>
           <View class="flex-row items-baseline justify-between">
             <Text class="text-[11px] text-fg-secondary">Linked projects</Text>

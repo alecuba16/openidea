@@ -1,26 +1,33 @@
 /**
- * The Jupyter Variables tool window: the kernel variables of an open notebook,
- * ported from `src/features/notebook/VariablesView.tsx`.
+ * The Jupyter Variables tool window: the kernel variables of the notebook the
+ * editor follows, ported from `src/features/notebook/VariablesView.tsx`.
  *
- * The reference shows the active notebook session's variables; this shell has
- * no per-tab session tracking, so the panel walks the project for `.ipynb`
- * files (the Notebook panel's own rule) and opens the chosen one. The backend
- * shares one live document per file (`notebook_open` joins this window to an
- * already open one, kernel included), and `notebook_variables` answers from
- * its kernel: `null` means none is running, which the reference shows the same
- * way. A list that settles when the kernel reaches `idle` re-reads it, as the
- * reference does on each finished run; a busy kernel keeps the last list, and
- * `unavailable` (the backend's "notebook is running") is retried, not an error.
+ * The follow rule is the reference's: a focused `.ipynb` tab names the notebook,
+ * and a focused non-notebook tab (or none) keeps the last followed one, as its
+ * `notebookSession` keeps the session active last. Before anything has ever
+ * been followed this shell shows the project's `.ipynb` files to pick from, a
+ * list the reference does not have (it shows "No notebook open" until a
+ * notebook session exists, and offers no manual pick at all); the list is the
+ * shell's stand-in for the session store it does not track, and opening one is
+ * the same `notebook_open` join the follow uses. The backend shares one live
+ * document per file (joining this window to an already open one, kernel
+ * included), and `notebook_variables` answers from its kernel: `null` means
+ * none is running, which the reference shows the same way. A list that settles
+ * when the kernel reaches `idle` re-reads it, as the reference does on each
+ * finished run; a busy kernel keeps the last list, and `unavailable` (the
+ * backend's "notebook is running") is retried, not an error.
  *
- * Not ported, deliberately rather than faked: binding to the editor's active
- * notebook tab (no session tracking in this shell), saved Jupyter servers
+ * Not ported, deliberately rather than faked: per-tab session tracking (a
+ * second notebook tab's own session and kernel lifecycle; `notebook_open`
+ * joins the shared live document instead), saved Jupyter servers
  * (`jupyter_servers` / `jupyter_server_add` / `jupyter_server_remove`, the
  * Connect dialog), and closing the notebook here (`notebook_close` would drop
  * the document the Notebook panel shares).
  */
-import { cleanup, effect, signal, List, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
+import { focusedDocument } from "../editor/tabs";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -41,6 +48,17 @@ type Snapshot = { id: string; path: string; version: number; cells: unknown[] };
 /** `bindings.ts`' `NotebookVariable`. */
 type Variable = { name: string; type: string; value: string };
 
+/**
+ * The notebook the focus names, as the reference's `notebookSession` picks its
+ * session: a focused `.ipynb` tab wins, whatever else was followed before,
+ * and any other focus keeps `last`, the session active last there. `null` is
+ * "nothing to follow", not a command to drop the follow.
+ */
+export function followedNotebook(focused: string | null, last: string | null): string | null {
+  if (focused && /\.ipynb$/i.test(focused)) return focused;
+  return last;
+}
+
 /** A notebook this panel opened, with the last list its kernel answered. */
 type Loaded = { id: string; rows: Variable[] | null };
 
@@ -51,6 +69,11 @@ const loaded = signal<Loaded | null>(null);
 const kernelState = signal<string | null>(null);
 const failure = signal("");
 const busy = signal(false);
+/** The last followed path; the keep-last rule's memory, the reference's `sessions` map end. */
+const lastFollowed = signal<string | null>(null);
+
+/** The notebook the focus names now, or the last one it named. */
+const followed = computed(() => followedNotebook(focusedDocument()?.path ?? null, lastFollowed()));
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -80,17 +103,32 @@ async function listNotebooks() {
 }
 
 /** Joins the notebook's live document, kernel included, on the shared window. */
+let joining: string | null = null;
 async function openNotebook(path: string) {
+  // `joining` is the in-flight guard: the follow's own `lastFollowed` write
+  // re-runs the effect, and one focus move must be one join, not two.
+  if (open()?.path === path || joining === path) return;
+  joining = path;
   failure.set("");
   loaded.set(null);
   kernelState.set(null);
+  lastFollowed.set(path);
   try {
     open.set(await call(invoke<Snapshot>("notebook_open", { path })));
   } catch (e) {
     open.set(null);
     failure.set(msg(e));
+  } finally {
+    if (joining === path) joining = null;
   }
 }
+
+// The follow: the focus naming a notebook joins it, as the reference opens its
+// session on the same event; a pick from the list is the same join by hand.
+effect(() => {
+  const path = followed();
+  if (path) void openNotebook(path);
+});
 
 /** Reads the kernel's variables; `null` answers "no kernel running". */
 async function loadVariables() {
