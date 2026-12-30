@@ -87,6 +87,23 @@ function check() {
     for (const m of missing) console.error(`  ${m}`);
     process.exit(1);
   }
+  // Every axis cell is a string or `{ state, note }`; anything else would render
+  // as garbage in the table, so it fails here instead.
+  const bad = [];
+  for (const e of entries) {
+    for (const a of AXES) {
+      const v = e[a.key];
+      if (v === undefined || typeof v === "string") continue;
+      const ok = v && typeof v === "object" && typeof v.state === "string";
+      const noteOk = ok && (v.note === undefined || typeof v.note === "string");
+      if (!ok || !noteOk) bad.push(`${e.kind}:${e.id}.${a.key}`);
+    }
+  }
+  if (bad.length) {
+    console.error(`docs/nsh-surfaces.json has ${bad.length} malformed axis cell(s):`);
+    for (const b of bad) console.error(`  ${b}`);
+    process.exit(1);
+  }
   console.log(`nsh-surfaces: ${entries.length} surfaces listed, tree scan clean`);
 }
 

@@ -104,7 +104,11 @@
       "id": "duplicates",
       "source": "nsh/src/panels/duplicates.tsx",
       "title": "Duplicates",
-      "anchor": "bottom"
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "Duplicates opens with Run to find duplicated code in the project (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -167,7 +171,11 @@
       "source": "nsh/src/panels/githubActions.tsx",
       "title": "GitHub Actions",
       "anchor": "bottom",
-      "leftOut": "Not ported, and not faked: \"re-run failed jobs\" and the per-job re-run"
+      "leftOut": "Not ported, and not faked: \"re-run failed jobs\" and the per-job re-run",
+      "view": {
+        "state": "verified",
+        "note": "GitHub Actions opens (measured 4395 chars of screen text) (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -190,21 +198,33 @@
       "id": "graphql",
       "source": "nsh/src/panels/graphql.tsx",
       "title": "GraphQL",
-      "anchor": "bottom"
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "GraphQL opens (measured 4289 chars of screen text) (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
       "id": "hierarchy",
       "source": "nsh/src/panels/hierarchy.tsx",
       "title": "Hierarchy",
-      "anchor": "right"
+      "anchor": "right",
+      "view": {
+        "state": "verified",
+        "note": "Hierarchy opens with Method Hierarchy and a Callers tab; No file is open (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
       "id": "inspection",
       "source": "nsh/src/panels/inspection.tsx",
       "title": "Inspection Results",
-      "anchor": "bottom"
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "Inspection Results opens; empty until a run reports problems (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -219,7 +239,11 @@
       "id": "logcat",
       "source": "nsh/src/panels/logcat.tsx",
       "title": "Logcat",
-      "anchor": "bottom"
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "Logcat opens (measured 4399 chars of screen text) (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -235,7 +259,11 @@
       "source": "nsh/src/panels/notebook.tsx",
       "title": "Notebook",
       "anchor": "right",
-      "leftOut": "Not ported, deliberately rather than faked: editing as an editor tab with"
+      "leftOut": "Not ported, deliberately rather than faked: editing as an editor tab with",
+      "view": {
+        "state": "not-run",
+        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+      }
     },
     {
       "kind": "panel",
@@ -255,7 +283,11 @@
       "title": "NuGet Packages",
       "anchor": "bottom",
       "reference": "dotnet",
-      "leftOut": "Not ported, deliberately rather than faked: package search, install /"
+      "leftOut": "Not ported, deliberately rather than faked: package search, install /",
+      "view": {
+        "state": "not-run",
+        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+      }
     },
     {
       "kind": "panel",
@@ -269,7 +301,11 @@
       "kind": "panel",
       "id": "ports",
       "source": "nsh/src/panels/ports.tsx",
-      "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per"
+      "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per",
+      "view": {
+        "state": "not-run",
+        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+      }
     },
     {
       "kind": "panel",
@@ -289,7 +325,11 @@
       "source": "nsh/src/panels/profiler.tsx",
       "title": "Profiler",
       "anchor": "bottom",
-      "leftOut": "Not ported, because this shell has no canvas: the flame graph, which draws"
+      "leftOut": "Not ported, because this shell has no canvas: the flame graph, which draws",
+      "view": {
+        "state": "verified",
+        "note": "Profiler opens; snapshot list empty without a recording (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -303,7 +343,19 @@
       "id": "pullRequests",
       "source": "nsh/src/panels/pullRequests.tsx",
       "title": "Pull Requests",
-      "anchor": "left"
+      "anchor": "left",
+      "view": {
+        "state": "verified",
+        "note": "Pull Requests opens and lists real GitHub rows (number, review state, branch, +adds/-dels, author) over gh_pr_* wire (live, 2026-12-30)"
+      },
+      "function": {
+        "state": "verified",
+        "note": "lists PR rows from the GitHub wire: number, review state, branch pair, adds/dels, author, draft flag (live, 2026-12-30)"
+      },
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse; reached from the More Tool Windows menu"
+      }
     },
     {
       "kind": "panel",
@@ -311,7 +363,11 @@
       "source": "nsh/src/panels/pythonConsole.tsx",
       "title": "Python Console",
       "anchor": "bottom",
-      "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain"
+      "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain",
+      "view": {
+        "state": "not-run",
+        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+      }
     },
     {
       "kind": "panel",
@@ -357,7 +413,11 @@
       "title": "Services",
       "anchor": "bottom",
       "reference": "services",
-      "leftOut": "Not ported, deliberately rather than faked: connection and registry editing"
+      "leftOut": "Not ported, deliberately rather than faked: connection and registry editing",
+      "view": {
+        "state": "verified",
+        "note": "Services opens; its body draws no providers in this fixture (live, 2026-12-30)"
+      }
     },
     {
       "kind": "panel",
@@ -414,7 +474,11 @@
       "id": "usages",
       "source": "nsh/src/panels/usages.tsx",
       "title": "Find Usages",
-      "anchor": "bottom"
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "opened from the More menu; draws its own body then the shared tail (no rows without a target) (live, 2026-12-30)"
+      }
     },
     {
       "kind": "dialog",
