@@ -16,7 +16,8 @@ import { call, invoke, onEvent, status } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { showContextMenu } from "../ui/contextMenu";
 import { iconFor } from "./icons";
-import { configs, selectedConfig, stopRun } from "../panels/run";
+import { configs, reloadConfigs, selectedConfig, stopRun } from "../panels/run";
+import { projectRoot } from "../panels/projectRoot";
 
 /** A live session as `run_list` reports it. */
 type LiveRun = { id: number; running: boolean };
@@ -47,6 +48,23 @@ export function installRunCount(): void {
   });
   effect(() => {
     onEvent("runExited", () => void refreshRunCount());
+  });
+}
+
+/**
+ * Reads the run configurations once a project is open and the socket is up, so
+ * the combo shows a real configuration name at boot rather than the reference's
+ * "Current File" fallback. The reference does the same on activate:
+ * `if (hasProject()) void loadConfigs()` (`src/features/run/index.ts:1795`).
+ * Without it the configuration list stayed empty until the Run panel mounted,
+ * which is an onUse window: the title bar measured the fallback label on a
+ * project that has a detected configuration.
+ */
+export function installRunConfigs(): void {
+  effect(() => {
+    if (status() !== "connected") return;
+    if (!projectRoot()) return;
+    void reloadConfigs();
   });
 }
 

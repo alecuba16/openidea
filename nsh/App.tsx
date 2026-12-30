@@ -57,7 +57,7 @@ import { bindDefaultKeymap } from "./src/platform/keymap";
 import { installMenu } from "./src/workbench/MenuBar";
 import { installToolWindowAvailability } from "./src/workbench/availability";
 import { installThemeSync } from "./src/workbench/theme";
-import { installRunCount } from "./src/workbench/runWidget";
+import { installRunConfigs, installRunCount } from "./src/workbench/runWidget";
 import { installToolbarSync } from "./src/workbench/mainToolbar";
 import { installAppearanceSync } from "./src/workbench/appearance";
 import { installPresentationAssistant } from "./src/platform/presentationAssistant";
@@ -162,6 +162,7 @@ async function boot() {
     installToolWindowAvailability();
     installThemeSync();
     installRunCount();
+    installRunConfigs();
     installAgentProviders();
     installToolbarSync();
     installAppearanceSync();
