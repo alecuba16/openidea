@@ -136,8 +136,8 @@
       },
       "function": "coverage_import(path) reads an existing report (lcov, JaCoCo, Go profiles) and the panel draws the parsed suite as the reference's directory tree, every directory summing its files, sorted by name or percentage; the per-line gutter decoration is not ported (nsh/src/panels/coverage.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-bg-hover, bg-accent, text-fg-icon, bg-bg-field, border-border), Tree rows at metrics.row 22 with the reference's 4 + 12*depth indent, header at metrics.toolwindowHeader 41; raw widths only inside the coverage bar (nsh/src/panels/coverage.tsx)"
+        "state": "partial",
+        "note": "theme classes only (bg-bg-hover, bg-accent, text-fg-icon, bg-bg-field, border-border), Tree rows at metrics.row 22 with the reference's 4 + 12*depth indent, header at metrics.toolwindowHeader 41; raw widths only inside the coverage bar (nsh/src/panels/coverage.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -161,8 +161,8 @@
       },
       "function": "data sources as a schema tree, a table's data page and a query editor with a result grid, over db_sources/db_connect/db_tables/db_table_page and the rest of the db_* wire (verified against ide-host/src/ops/db.rs in the module header) (nsh/src/panels/database.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, bg-bg-button-primary, border-border), rows and header from metrics.ts, grid header row at a fixed 52 with 8px column padding; inline 6px status dots (nsh/src/panels/database.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, bg-bg-button-primary, border-border), rows and header from metrics.ts, grid header row at a fixed 52 with 8px column padding; inline 6px status dots (nsh/src/panels/database.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -183,8 +183,8 @@
       "leftOut": "Not ported, deliberately rather than faked: following the active SQL editor",
       "function": "db_sources + db_consoles pick a console, db_statements splits the text, db_execute_stream runs it statement by statement over onProgress, db_explain draws the plan; cancellation by RequestId + cancel_request (nsh/src/panels/databaseOutput.tsx)",
       "style": {
-        "state": "source",
-        "note": "monospaced log lines (var(--font-mono)) on bg-bg-editor with [timestamp] in text-fg-muted, plan tree plus a 120px-capped property strip, accent Run button (nsh/src/panels/databaseOutput.tsx)"
+        "state": "partial",
+        "note": "monospaced log lines (var(--font-mono)) on bg-bg-editor with [timestamp] in text-fg-muted, plan tree plus a 120px-capped property strip, accent Run button (nsh/src/panels/databaseOutput.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -233,8 +233,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: pinning, back/forward",
       "function": "lsp_hover of the caret position, RequestId + cancel_request per candidate, caret's column first then the line's identifier columns with declaration keywords skipped (nsh/src/panels/documentation.tsx)",
       "style": {
-        "state": "source",
-        "note": "plain paragraphs text-[12px] text-fg leading-5, fenced code on bg-bg-hover rounded-md mx-2 with var(--font-mono), no other chrome (nsh/src/panels/documentation.tsx)"
+        "state": "partial",
+        "note": "plain paragraphs text-[12px] text-fg leading-5, fenced code on bg-bg-hover rounded-md mx-2 with var(--font-mono), no other chrome (nsh/src/panels/documentation.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -405,8 +405,8 @@
       },
       "function": "the connected repository's workflow runs and their jobs with the selected job's log; REST calls go through gh_api after gh_availability says the project is on GitHub and signed in, as the reference's data path (nsh/src/panels/githubActions.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-success, text-danger, text-warning, bg-bg-tree-hover, bg-bg-selected, bg-bg-editor), rows and header from metrics.ts, job log in --font-mono on bg-bg-editor; raw widths only in the log level gutter and date columns (nsh/src/panels/githubActions.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-success, text-danger, text-warning, bg-bg-tree-hover, bg-bg-selected, bg-bg-editor), rows and header from metrics.ts, job log in --font-mono on bg-bg-editor; raw widths only in the log level gutter and date columns (nsh/src/panels/githubActions.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -426,8 +426,8 @@
       "leftOut": "Not ported: the context menu and New Issue, whose reference actions",
       "function": "gh_availability gates first (no gh / no login / no GitHub remote are three answers), then gh_api over repos/o/n/issues while only filters are set and search/issues once the query has text (nsh/src/panels/githubIssues.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px header with the search input, state filter row (open/closed/all) and quick filters (Open / Your issues / Assigned to you) in text-accent when selected, wrap for overflow (nsh/src/panels/githubIssues.tsx)"
+        "state": "partial",
+        "note": "41px header with the search input, state filter row (open/closed/all) and quick filters (Open / Your issues / Assigned to you) in text-accent when selected, wrap for overflow (nsh/src/panels/githubIssues.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -503,8 +503,8 @@
       },
       "function": "call and type hierarchies in one window as the reference's HierarchyView switches by mode; lsp_call_hierarchy builds callers/callees, lsp_typeDefinition plus outlines build the type tree, Method Hierarchy marks each class by whether its outline declares the caret's method (nsh/src/panels/hierarchy.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-icon, text-fg, bg-bg-hover, text-accent, bg-bg-tree-hover, bg-bg-tree-selected), header from metrics.toolwindowHeader 41, tree rows via the shell's Tree primitive; one raw width (12px chevron) (nsh/src/panels/hierarchy.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-icon, text-fg, bg-bg-hover, text-accent, bg-bg-tree-hover, bg-bg-tree-selected), header from metrics.toolwindowHeader 41, tree rows via the shell's Tree primitive; one raw width (12px chevron) (nsh/src/panels/hierarchy.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -527,8 +527,8 @@
       },
       "function": "inspect_code(request, scope, onEvent) streams started/file/done events over its Channel and is cancellable through its RequestId; runs the language servers over the project and collects what they report, distinct from Problems on purpose (nsh/src/panels/inspection.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-field, text-danger, text-destructive, bg-bg-selected), rows and header from metrics.ts, gap-2/px-2 spacing; raw widths only in the severity icon column (nsh/src/panels/inspection.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-field, text-danger, text-destructive, bg-bg-selected), rows and header from metrics.ts, gap-2/px-2 spacing; raw widths only in the severity icon column (nsh/src/panels/inspection.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -548,8 +548,8 @@
       "leftOut": "Not ported, deliberately rather than faked: binding to the editor's active",
       "function": "walks the project for .ipynb files, notebook_open joins the shared live document, notebook_variables reads the kernel's variables, notebookKernel events drive re-reads on idle and clears on dead (nsh/src/panels/jupyterVariables.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px header with Refresh and a count, rows of name (mono) / type (w-16) / value in text-fg and text-fg-secondary, hover:bg-bg-tree-hover (nsh/src/panels/jupyterVariables.tsx)"
+        "state": "partial",
+        "note": "41px header with Refresh and a count, rows of name (mono) / type (w-16) / value in text-fg and text-fg-secondary, hover:bg-bg-tree-hover (nsh/src/panels/jupyterVariables.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -676,8 +676,8 @@
       },
       "function": "the solution's projects and their packages with versions, read from disk the way the desktop's MSBuild evaluation reads it (csproj PackageReference plus lock files), because MSBuild is not a wire the web target can assume (nsh/src/panels/nuget.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-warning, text-fg-muted, bg-bg-control, text-danger), rows and header from metrics.ts with the 4 + 12*depth indent; vulnerability/deprecated/outdated states come from the nuget.cssVars tokens (nsh/src/panels/nuget.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-warning, text-fg-muted, bg-bg-control, text-danger), rows and header from metrics.ts with the 4 + 12*depth indent; vulnerability/deprecated/outdated states come from the nuget.cssVars tokens (nsh/src/panels/nuget.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -697,8 +697,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the zooming image viewer for",
       "function": "no list command: plotAdded events announce finished PNGs, plots_delete removes them, the 100-figure window drops and deletes the tail the same way (nsh/src/panels/plots.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px header with Delete All and a count, figure rows with 24px thumbnails on bg-bg-field rounded-sm border border-border, monospaced file names (nsh/src/panels/plots.tsx)"
+        "state": "partial",
+        "note": "41px header with Delete All and a count, figure rows with 24px thumbnails on bg-bg-field rounded-sm border border-border, monospaced file names (nsh/src/panels/plots.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -774,8 +774,8 @@
       },
       "function": "profiler_prepare resolves the launch under the language's profiler or names the missing tool, run_start runs it, profiler_collect reads the profile the finished run left; the method list shows functions ranked by self time with their totals in the units the backend reports (nsh/src/panels/profiler.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, bg-bg-field, border-border, bg-bg-control), rows and header from metrics.ts, snapshot times in --font-mono; raw widths only in the bar column and fixed column widths (nsh/src/panels/profiler.tsx)"
+        "state": "partial",
+        "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, bg-bg-field, border-border, bg-bg-control), rows and header from metrics.ts, snapshot times in --font-mono; raw widths only in the bar column and fixed column widths (nsh/src/panels/profiler.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -829,8 +829,8 @@
         "note": "left dock, 240 wide: the header measured 240x41 at x40 y43 live on 1200x800 (nsh DEFAULT_SIZES.left 240, nsh/src/workbench/Workbench.tsx:76); the reference draws it 240 wide at x40 y43 240x822 in 1440x900 (ref2-iso.json)"
       },
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-info, text-danger, text-success, text-fg-secondary, bg-bg-tree-hover, text-fg, bg-bg-hover, text-accent), rows from metrics.ts, gap-2/px-2 spacing; raw widths only in the count and branch columns (nsh/src/panels/pullRequests.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-info, text-danger, text-success, text-fg-secondary, bg-bg-tree-hover, text-fg, bg-bg-hover, text-accent), rows from metrics.ts, gap-2/px-2 spacing; raw widths only in the count and branch columns (nsh/src/panels/pullRequests.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -850,8 +850,8 @@
       },
       "function": "the project interpreter runs the reference's console.py driver through run_start, code goes through run_stdin, output streams on the onOutput channel of the shared socket; run_stop and the runExited event reset the buttons (nsh/src/panels/pythonConsole.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-danger, text-fg-muted, border-border, bg-bg-control, bg-bg-editor, bg-bg-field), rows and header from metrics.ts, console output in --font-mono on bg-bg-editor; one raw width (240px input) (nsh/src/panels/pythonConsole.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-danger, text-fg-muted, border-border, bg-bg-control, bg-bg-editor, bg-bg-field), rows and header from metrics.ts, console output in --font-mono on bg-bg-editor; one raw width (240px input) (nsh/src/panels/pythonConsole.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -871,8 +871,8 @@
       "leftOut": "Not ported, deliberately rather than faked: the outdated-versions check",
       "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall with onOutput streaming and cancel_request, pypi_package looks a typed name up (nsh/src/panels/pythonPackages.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx)"
+        "state": "partial",
+        "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -896,8 +896,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: New Folder (`remote_mkdir`",
       "function": "targets from settings_get (deployment.servers, ssh.configs) plus This Computer; remote_resolve_root + remote_list browse, folders expand on demand, remote_open opens a file; paired P2P hosts are not offered because iroh_hosts is desktop-only (nsh/src/panels/remoteHost.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px header with a target-cycle button and Up, a Remote path line, chevron tree rows (nsh/src/panels/remoteHost.tsx)"
+        "state": "partial",
+        "note": "41px header with a target-cycle button and Up, a Remote path line, chevron tree rows (nsh/src/panels/remoteHost.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -925,8 +925,8 @@
       },
       "function": "pick a configuration, start it, read its console: run_start streams OutputChunks on its onOutput channel over the shared socket, the exit arrives as a final system chunk and the runExited event resets the buttons; restart is stop plus start (nsh/src/panels/run.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-success, bg-danger, bg-bg-tree-hover, text-fg, bg-bg-field, border-border, bg-bg-control, text-danger), rows and header from metrics.ts, console in --font-mono on bg-bg-editor; raw values only in the progress and spacer heights (nsh/src/panels/run.tsx)"
+        "state": "partial",
+        "note": "theme classes only (bg-success, bg-danger, bg-bg-tree-hover, text-fg, bg-bg-field, border-border, bg-bg-control, text-danger), rows and header from metrics.ts, console in --font-mono on bg-bg-editor; raw values only in the progress and spacer heights (nsh/src/panels/run.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -977,8 +977,8 @@
       },
       "function": "the Docker connections of the project host, each with Compose projects and the Dev Containers/Containers/Images/Networks/Volumes groups, over docker_settings/docker_snapshot/docker_container_op/docker_compose_op/docker_events, kept live through a docker events subscription (nsh/src/panels/services.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-success, text-danger, text-fg-muted, bg-bg-control), rows and header from metrics.ts, tree rows at metrics.row 22; inline 6px status dots and an 8px group indent (nsh/src/panels/services.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-success, text-danger, text-fg-muted, bg-bg-control), rows and header from metrics.ts, tree rows at metrics.row 22; inline 6px status dots and an 8px group indent (nsh/src/panels/services.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -1050,8 +1050,8 @@
       },
       "function": "the project's TODO/FIXME/HACK/XXX items grouped by file over search_start, with the reference's two on-demand scopes: Project (default) and Current File ({ kind: files, paths: [path] } scope), matches filtered by the same comment-marker rules as itemsFromMatches (nsh/src/panels/todo.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-info, text-danger, text-warning, text-fg-icon, border-border, bg-bg-field, bg-bg-hover, bg-bg-selected), rows and header from metrics.ts, item texts in --font-mono; raw widths only in the scope picker and icon column (nsh/src/panels/todo.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-info, text-danger, text-warning, text-fg-icon, border-border, bg-bg-field, bg-bg-hover, bg-bg-selected), rows and header from metrics.ts, item texts in --font-mono; raw widths only in the scope picker and icon column (nsh/src/panels/todo.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
@@ -1071,8 +1071,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the .NET discovery tree",
       "function": "run_configs lists every detected test configuration, run_start launches with onOutput streaming, runExited collects test reports, run_stop ends it (nsh/src/panels/unitTests.tsx)",
       "style": {
-        "state": "source",
-        "note": "41px border-b toolbar with Rerun/Stop, grouped config rows, 180px results tree and 180px console on bg-bg-editor border-t; header carries a Run All button (nsh/src/panels/unitTests.tsx)"
+        "state": "partial",
+        "note": "41px border-b toolbar with Rerun/Stop, grouped config rows, 180px results tree and 180px console on bg-bg-editor border-t; header carries a Run All button (nsh/src/panels/unitTests.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
@@ -1124,8 +1124,8 @@
       },
       "function": "lsp_references(request, doc, pos, includeDeclaration, projectWide, libraries) streams the references found so far on its onPartial channel, each frame carrying the whole list so the last wins; the panel allocates the RequestId itself, so a re-run cancels the previous search through cancel_request (nsh/src/panels/usages.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-hover, bg-bg-selected), rows at metrics.row 22 with the 4 + 12*depth indent; raw widths only in the count column (nsh/src/panels/usages.tsx)"
+        "state": "partial",
+        "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-hover, bg-bg-selected), rows at metrics.row 22 with the 4 + 12*depth indent; raw widths only in the count column (nsh/src/panels/usages.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "ui": {
         "state": "partial",
