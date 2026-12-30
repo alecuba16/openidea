@@ -1388,8 +1388,8 @@
         "note": "nsh/src/ui/pickOne.tsx: Overlay 460 wide, maxHeight 420, `rounded-md bg-popover border border-border px-2 py-2`, 12px medium title, Input `rounded-sm border border-border px-2 py-1 text-[12px]` with `Type to filter`, rows px-2 py-1 hover:bg-tree-hover, highlighted row bg-accent-soft, 11px secondary detail, `Searching…`/empty text. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/pickOne.tsx: draws title, filter field, rows with optional detail line, empty state (`Nothing to choose from` or the caller's own), busy text for a search. Up/Down/Enter bound on the keymap; rows also pressable."
+        "state": "verified",
+        "note": "the Go to File picker draws its title, a filter field, the honest empty state 'No matching files' before you type, and the matching row src/main.rs once you type main (live, 1200x800, 2026-12-30, opened from the Go to File action in the action palette, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1489,8 +1489,8 @@
         "note": "nsh/src/ui/svnDialog.tsx: shared Dialog chrome `bg-popover rounded-md border border-border` with per-dialog content widths 440 (Lock/Unlock), 480 (Relocate), 500 (Update), 540 (Switch/Export); `gap-2 p-3`, Field-style 11px secondary labels, Select depth rows with the reference's own DEPTH/SWITCH/EXPORT option strings, Cancel bg-bg-control and accent OK. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/svnDialog.tsx: draws Lock comment + checkbox, Unlock checkbox, Relocate URL field, Update revision/depth/permanent/ignore-externals, Switch Known Branches Select + To URL + revision/depth/ignore-ancestry, Export From URL/To directory (Browse via pickFolder)/revision/depth. Revision rule differs: switch takes HEAD or a number only, no {date}; export keeps {date}."
+        "state": "verified",
+        "note": "the Lock Files dialog draws the target path of the open file (src/main.rs), a Lock comment field, the Steal existing locks checkbox and Cancel / Lock (live, 1200x800, 2026-12-30, opened from the Lock… action in the action palette with a file open, rust-app fixture); the same module serves the unlock, update and export forms over the same path rule"
       },
       "position": {
         "state": "source",
@@ -1515,8 +1515,8 @@
         "note": "nsh/src/ui/workspaceDialog.tsx: Dialog `bg-popover rounded-md border border-border` 640x520, `gap-2 p-3`, 13px title, Field-style rows, discovery list with per-project checkboxes and Add Selected, Cancel bg-bg-control and accent Create workspace. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/workspaceDialog.tsx: draws name/location Inputs, Add Projects, the linked list with Remove rows, the discovery panel (scanning state, found projects with relative_path labels), failure line + error notification. No OS folder browse buttons, no workspace-type radio beyond the port's one mode."
+        "state": "verified",
+        "note": "draws the New Workspace form: Name and Location fields, a Linked projects list (the linked rust-app row with its path and a Remove action), Add Projects…, the note 'Project folders stay in place. Removing a project here keeps its files.' and Cancel / Create (live, 1200x800, 2026-12-30, opened from the New Workspace… action in the action palette, rust-app fixture)"
       },
       "position": {
         "state": "source",
