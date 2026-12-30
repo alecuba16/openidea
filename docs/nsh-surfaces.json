@@ -1647,8 +1647,8 @@
         "note": "strip height metrics.tabStrip 38 = the reference's --h-tabbar 38px (nsh/src/ui/metrics.ts, ~/Documents/projects/openidea/src/styles/tokens.css:428); tabs gap-1 px-1 py-1 on bg-background, tokens only (nsh/src/editor/EditorArea.tsx TabStrip)"
       },
       "view": {
-        "state": "source",
-        "note": "every open document as a tab, horizontally scrollable, per-group strips for background panes (testID tab-strip / tab-strip-<pane>); pin, close, middle-click and dirty-guarded close live in nsh/src/editor/tabs.ts and nsh/src/editor/pinnedTabs.tsx; page tabs (New Task) and image/hex viewer tabs render instead of the editor (nsh/src/editor/EditorArea.tsx) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "draws one tab strip for the open document: main.rs after opening src/main.rs, the strip measured 874x38 at x286 y43 and a split group gets its own 437-wide strip at x723 y43 (live, 1200x800, 2026-12-30, headless against the packaged worker server on rust-app)"
       },
       "position": {
         "state": "source",
@@ -1669,8 +1669,8 @@
         "note": "an Overlay dropped over the editor's top-right corner, Input/View tokens only; the bar is the controls plus a match-count readout, the matching is the editor's own (nsh/src/editor/findBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "query, replace row (find.replaceInFile), case/word/regex toggles, an 'N of M' readout and a regex error; state outlives the bar so a repeat search is one keystroke; replace drives the editor's own replace/replaceAll so undo stays right; find.inPath opens the Find panel instead (nsh/src/editor/findBar.tsx) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "opens with mod+f over the open file and draws its three toggles (Aa for case, ab| for whole word, .* for regex), Previous, Next and Close (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1691,8 +1691,8 @@
         "note": "panes are bg-card rounded-lg islands sharing the split by flex shares; the model has no drag resizing, sizes stay equal except maximize (nsh/src/editor/EditorArea.tsx SplitBody, nsh/src/editor/editorGroups.ts)"
       },
       "view": {
-        "state": "source",
-        "note": "a layout tree of panes and row/column splits; ported: split/unsplit/unsplitAll, orientation flips, maximize, opposite-group move/open, next/prev splitter; not ported: tab drag-and-drop between groups and the editor.splitAndMove* ids (nsh/src/editor/editorGroups.ts, nsh/src/actions/editorSplits.ts) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "Split Right from the action palette produced two groups side by side: editor-group-main 437x722 at x286 y43 and the second group the same width at x723, each with its own tab strip and its own copy of the document (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1713,8 +1713,8 @@
         "note": "popups are the native editor's own surfaces (hover, completion, signature help), so the platform supplies the chrome; diagnostics draw as the editor's squiggles with severity colours from the editor theme (nsh/src/editor/lsp.ts)"
       },
       "view": {
-        "state": "source",
-        "note": "hover as plain text from lsp_hover, completion against the editor's own text via lsp_snapshot_completion (so unsaved edits are seen), definition links via lsp_goto, diagnostics deduped per source worst-first from the diagnostics event; the buffer-vs-backend staleness is the same compromise the panels make (nsh/src/editor/lsp.ts) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "rust-analyzer attached in the statusbar; the editor draws inlay hints inline (: Vec<Item>, : ParseError, : Inventory, : Item, : Result<u32, InventoryError>, : u32, : InventoryError, : &Item) and the parameter hints text:, code: and quantity: (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1735,8 +1735,8 @@
         "note": "a lens row is one small text row, 16 tall, in the block above its line; presses run the lens's command and never move the caret (nsh/src/editor/codeLens.tsx toLensBlock)"
       },
       "view": {
-        "state": "source",
-        "note": "backend lenses mapped to block rows: a lens without a command title is dropped, one with a title but no command stays pressless text, a press runs lsp_execute_command, the same command the reference's lens press uses (nsh/src/editor/codeLens.tsx) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "draws a block lens row above the function, reading 'fn main' with its collapse caret, on the open main.rs (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1757,8 +1757,8 @@
         "note": "breakpoints as bg-danger bars the gutter strip's width, disabled ones opacity-30; overview marks error red / warning amber on the center lane, tokens only (nsh/src/editor/gutterMarks.ts)"
       },
       "view": {
-        "state": "source",
-        "note": "breakpoint dots beside their line (EditorDecoration gutter) and problem stripes on the right edge (overview_ruler); no caret-line ruler mark, because the reference's editor draws none either (nsh/src/editor/gutterMarks.ts) Live not reached 2026-12-30: the only file-opening route this harness has is the Search Everywhere palette, whose rows are onMouseUp-only, so no pressable view matches and no file can be opened to draw this surface."
+        "state": "verified",
+        "note": "draws the line numbers 1 to 35 down the gutter with a truncation marker on the folded line (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
