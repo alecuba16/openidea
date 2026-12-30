@@ -128,7 +128,7 @@ export const toolWindows: ToolWindow[] = [
     appliesToProject: true,
     order: 44,
   },
-  { id: "jupyterVariables", title: "Jupyter Variables", anchor: "right", stripe: "onUse", order: 28 },
+  { id: "jupyterVariables", title: "Jupyter Variables", anchor: "bottom", stripe: "onUse", order: 28 },
   { id: "nuget", title: "NuGet Packages", anchor: "bottom", stripe: "onUse", order: 29 },
   { id: "logcat", title: "Logcat", anchor: "bottom", stripe: "onUse", order: 26 },
   { id: "githubActions", title: "GitHub Actions", anchor: "bottom", stripe: "onUse", order: 38 },

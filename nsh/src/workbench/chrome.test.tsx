@@ -494,6 +494,31 @@ test("the bottom dock spans the content width, and the side docks shrink to fit"
   expect(Math.round(a.layout("id:editor-group-main")!.height)).toBe(before - 280 - 6);
 });
 
+test("Jupyter Variables opens in the bottom dock, as the reference registers it", async () => {
+  const a = await app();
+  // The reference registers it with `anchor: "bottom"`, `stripe: "onUse"`, order 28
+  // (src/features/notebook/index.ts:76-79), and its own capture opens it at
+  // 1360x280 at x40 y585 on 1440x900 (ref2/ref2-iso.json). nsh had it on the right.
+  await a.press("label:More Tool Windows");
+  await a.press("text:Jupyter Variables");
+  await a.wait(300);
+  const headers: { x: number; y: number; width: number; height: number }[] = [];
+  for (const root of a.layoutTree()) {
+    (function walk(node: typeof root) {
+      if (node.testID === "toolwindow-header" && node.frame) headers.push(node.frame);
+      for (const child of node.children ?? []) walk(child);
+    })(root);
+  }
+  // Two docks open now: Project on the left at the top, Jupyter Variables at the
+  // foot in the bottom dock, spanning between the stripes.
+  expect(headers.length).toBe(2);
+  const bottom = headers.sort((p, q) => q.y - p.y)[0];
+  const left = a.layout("id:stripe-left")!;
+  const right = a.layout("id:stripe-right")!;
+  expect(Math.round(bottom.x)).toBe(Math.round(left.x + left.width));
+  expect(Math.round(bottom.width)).toBe(Math.round(right.x - (left.x + left.width)));
+});
+
 /** The window titles, as the port's registry spells them. */
 function titleOf(id: string): string {
   const titles: Record<string, string> = {
