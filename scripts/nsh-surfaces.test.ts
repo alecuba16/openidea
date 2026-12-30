@@ -1,10 +1,30 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Runs the tracker against a scratch copy of the state, never the repo's own. */
+function scratch() {
+  const dir = mkdtempSync(join(tmpdir(), "nsh-surfaces-"));
+  const state = join(dir, "state.json");
+  writeFileSync(state, readFileSync(join(repo, "docs/nsh-surfaces.json")));
+  mkdirSync(join(dir, "fragments"));
+  const env = {
+    ...process.env,
+    NSH_SURFACES_STATE: state,
+    NSH_SURFACES_OUT: join(dir, "view.md"),
+    NSH_SURFACES_CLAIMS: join(dir, "claims.json"),
+    NSH_SURFACES_FRAGMENTS: join(dir, "fragments"),
+  };
+  const run = (...args) =>
+    spawnSync("node", ["nsh/scripts/surfaces.mjs", ...args], { cwd: repo, env, encoding: "utf8" });
+  return { dir, state, env, run, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
 
 describe("the nsh surface tracker", () => {
   // A panel or dialog module that no row lists would leave the tracker silently
@@ -24,5 +44,67 @@ describe("the nsh surface tracker", () => {
     execFileSync("node", ["nsh/scripts/surfaces.mjs"], { cwd: repo, encoding: "utf8" });
     const after = execFileSync("cat", ["docs/nsh-surfaces.md"], { cwd: repo, encoding: "utf8" });
     expect(after).toEqual(before);
+  });
+
+  // Two workers on one file is the failure mode the ledger exists for: claims must not
+  // overlap, and a fold must land the measured cells and release what it settled.
+  it("gives two workers disjoint rows and folds a fragment into the state", () => {
+    const s = scratch();
+    try {
+      s.run("--claim", "alpha", "2");
+      s.run("--claim", "beta", "2");
+      const ledger = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
+      const rows = ledger.map((c) => c.row);
+      expect(new Set(rows).size).toBe(4);
+      expect(ledger.filter((c) => c.who === "alpha")).toHaveLength(2);
+      expect(ledger.filter((c) => c.who === "beta")).toHaveLength(2);
+
+      const claimed = ledger[0].row;
+      writeFileSync(
+        join(s.env.NSH_SURFACES_FRAGMENTS, "alpha.json"),
+        JSON.stringify([{ row: claimed, axes: { view: { state: "verified", note: "two rows drawn" } } }]),
+      );
+      const fold = s.run("--merge");
+      expect(fold.status).toBe(0);
+      expect(fold.stdout).toMatch(/merged 1 fragment\(s\), 1 axis cell\(s\), released 1 claim\(s\)/);
+
+      const state = JSON.parse(readFileSync(s.state, "utf8"));
+      const [kind, id] = claimed.split(":");
+      const row = state.surfaces.find((e) => e.kind === kind && e.id === id);
+      expect(row.view).toEqual({ state: "verified", note: "two rows drawn" });
+
+      const left = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
+      expect(left.map((c) => c.row)).not.toContain(claimed);
+      expect(left).toHaveLength(3);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  // A fragment that names a row the state does not have, or an axis it does not
+  // carry, must stop the fold: a worker's typo cannot be what the tracker says.
+  it("refuses a fragment that names an unknown row or a malformed cell", () => {
+    const s = scratch();
+    try {
+      const before = readFileSync(s.state, "utf8");
+      writeFileSync(
+        join(s.env.NSH_SURFACES_FRAGMENTS, "bad.json"),
+        JSON.stringify([{ row: "panel:nope", axes: { view: "x" } }]),
+      );
+      const unknown = s.run("--merge");
+      expect(unknown.status).toBe(1);
+      expect(unknown.stderr).toMatch(/unknown row panel:nope/);
+
+      writeFileSync(
+        join(s.env.NSH_SURFACES_FRAGMENTS, "bad.json"),
+        JSON.stringify([{ row: "panel:git", axes: { view: { state: "verified", note: 42 } } }]),
+      );
+      const malformed = s.run("--merge");
+      expect(malformed.status).toBe(1);
+      expect(malformed.stderr).toMatch(/panel:git\.view is not a string or \{ state, note \}/);
+      expect(readFileSync(s.state, "utf8")).toBe(before);
+    } finally {
+      s.cleanup();
+    }
   });
 });

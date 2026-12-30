@@ -16,17 +16,17 @@
  * panel, dialog or editor id) so the list cannot silently fall behind the
  * tree; it never guesses a verdict.
  */
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const statePath = join(root, "docs/nsh-surfaces.json");
-const outPath = join(root, "docs/nsh-surfaces.md");
+const statePath = process.env.NSH_SURFACES_STATE ?? join(root, "docs/nsh-surfaces.json");
+const outPath = process.env.NSH_SURFACES_OUT ?? join(root, "docs/nsh-surfaces.md");
 /** Whose rows a worker has taken, so two workers never measure the same one. */
-const claimsPath = join(root, "docs/nsh-surfaces-claims.json");
+const claimsPath = process.env.NSH_SURFACES_CLAIMS ?? join(root, "docs/nsh-surfaces-claims.json");
 /** One fragment per worker: the rows it settled, folded in by `--merge`. */
-const fragments = join(root, "docs/nsh-surfaces-fragments");
+const fragments = process.env.NSH_SURFACES_FRAGMENTS ?? join(root, "docs/nsh-surfaces-fragments");
 
 /** The axes every surface carries, in the order the table shows them. */
 const AXES = [
@@ -233,7 +233,7 @@ function claims() {
  * state, or an axis whose value is not a string or `{ state, note }`, stops it.
  */
 function merge() {
-  const names = readdirSync(fragments).filter((f) => f.endsWith(".json"));
+  const names = existsSync(fragments) ? readdirSync(fragments).filter((f) => f.endsWith(".json")) : [];
   if (!names.length) {
     console.log("no fragments to merge");
     return;
