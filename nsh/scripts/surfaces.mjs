@@ -41,7 +41,11 @@ const AXES = [
   { key: "style", title: "Style", hint: "tokens, spacing and chrome against DESIGN.md" },
   { key: "view", title: "View", hint: "which data it draws and which it cannot" },
   { key: "position", title: "Position", hint: "where it sits, measured against the reference" },
-  { key: "ui", title: "UI compare", hint: "the reference-vs-nsh comparison: verified, partial or not run" },
+  {
+    key: "ui",
+    title: "UI compare",
+    hint: "the reference-vs-nsh comparison: verified, partial, divergent, source or not run",
+  },
 ];
 
 /** The canonical kinds, and which tree the `--check` scan compares against. */
@@ -343,8 +347,10 @@ function render() {
     byKind.get(e.kind).push(e);
   }
 
+  // Rows with no `ui` cell yet are counted too: a summary that sums to fewer than
+  // `entries.length` invites reading the parity numbers as the whole file.
   const counts = entries.reduce((acc, e) => {
-    const s = (e.ui && e.ui.state) || "none";
+    const s = (e.ui && e.ui.state) || "not-recorded";
     acc[s] = (acc[s] || 0) + 1;
     return acc;
   }, {});

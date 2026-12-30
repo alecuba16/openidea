@@ -12,6 +12,7 @@ Surfaces listed: **84** across 5 kinds.
 | verified         | 3        |
 | partial          | 9        |
 | not-run          | 14       |
+| not-recorded     | 58       |
 
 Axes, in order:
 
@@ -19,7 +20,7 @@ Axes, in order:
 - **Style** (`style`): tokens, spacing and chrome against DESIGN.md
 - **View** (`view`): which data it draws and which it cannot
 - **Position** (`position`): where it sits, measured against the reference
-- **UI compare** (`ui`): the reference-vs-nsh comparison: verified, partial or not run
+- **UI compare** (`ui`): the reference-vs-nsh comparison: verified, partial, divergent, source or not run
 
 Kinds:
 

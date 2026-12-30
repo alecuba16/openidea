@@ -46,6 +46,18 @@ describe("the nsh surface tracker", () => {
     expect(after).toEqual(before);
   });
 
+  // The parity summary is the number people quote. If it does not add up to the rows
+  // the file lists, the "how many surfaces are verified" answer is wrong.
+  it("sums the UI compare summary to every surface it lists", () => {
+    execFileSync("node", ["nsh/scripts/surfaces.mjs"], { cwd: repo, encoding: "utf8" });
+    const md = readFileSync(join(repo, "docs/nsh-surfaces.md"), "utf8");
+    const listed = Number(md.match(/Surfaces listed: \*\*(\d+)\*\*/)[1]);
+    const rows = [...md.match(/\| UI compare state \|[\s\S]*?\n\n/)[0].matchAll(/^\| (\S[^|]*?)\s*\| (\d+)\s*\|$/gm)];
+    const summed = rows.reduce((n, r) => n + Number(r[2]), 0);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(summed).toBe(listed);
+  });
+
   // Two workers on one file is the failure mode the ledger exists for: claims must not
   // overlap, and a fold must land the measured cells and release what it settled.
   it("gives two workers disjoint rows and folds a fragment into the state", () => {
