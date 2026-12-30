@@ -301,13 +301,7 @@ function Paragraph(props: { index: number; lines: string[] }) {
               <Each of={runs}>
                 {(run) => (
                   <Text
-                    class={
-                      run().marked
-                        ? "text-[12px] text-fg-search-match"
-                        : run().code
-                          ? "text-[12px] text-fg"
-                          : "text-[12px] text-fg"
-                    }
+                    class={run().marked ? "text-[12px] text-fg-search-match" : "text-[12px] text-fg"}
                     style={{
                       ...(run().code ? { fontFamily: "var(--font-mono)" } : {}),
                       ...(run().marked
