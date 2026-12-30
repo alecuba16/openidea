@@ -1,0 +1,749 @@
+{
+  "surfaces": [
+    {
+      "kind": "panel",
+      "id": "agents",
+      "source": "nsh/src/panels/agents.tsx",
+      "title": "Agents",
+      "anchor": "right",
+      "view": {
+        "state": "verified",
+        "note": "draws: Pick a session, or send a message to start one; Agent, Model, Send (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "bookmarks",
+      "source": "nsh/src/panels/bookmarks.tsx",
+      "title": "Bookmarks",
+      "anchor": "left",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "build",
+      "source": "nsh/src/panels/build.tsx",
+      "title": "Build",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: Build Module (the module of",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "commit",
+      "source": "nsh/src/panels/commit.tsx",
+      "title": "Commit",
+      "anchor": "left",
+      "reference": "src/features/vcs/CommitView.tsx",
+      "leftOut": "Not ported: AI commit message generation, hooks UI, partial-line staging,"
+    },
+    {
+      "kind": "panel",
+      "id": "compare",
+      "source": "nsh/src/panels/compare.tsx",
+      "title": "Compare",
+      "anchor": "left"
+    },
+    {
+      "kind": "panel",
+      "id": "coverage",
+      "source": "nsh/src/panels/coverage.tsx",
+      "title": "Coverage",
+      "anchor": "right",
+      "leftOut": "Not ported yet, and not faked: the per-line gutter decoration in the editor.",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "database",
+      "source": "nsh/src/panels/database.tsx",
+      "title": "Database",
+      "anchor": "right",
+      "leftOut": "Not ported, deliberately rather than faked: creating or editing data sources",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "databaseOutput",
+      "source": "nsh/src/panels/databaseOutput.tsx",
+      "title": "Database Output",
+      "anchor": "bottom",
+      "reference": "database",
+      "leftOut": "Not ported, deliberately rather than faked: following the active SQL editor"
+    },
+    {
+      "kind": "panel",
+      "id": "debug",
+      "source": "nsh/src/panels/debug.tsx",
+      "title": "Debug",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: editor breakpoint gutter"
+    },
+    {
+      "kind": "panel",
+      "id": "documentation",
+      "source": "nsh/src/panels/documentation.tsx",
+      "title": "Documentation",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: pinning, back/forward"
+    },
+    {
+      "kind": "panel",
+      "id": "duplicates",
+      "source": "nsh/src/panels/duplicates.tsx",
+      "title": "Duplicates",
+      "anchor": "bottom"
+    },
+    {
+      "kind": "panel",
+      "id": "endpoints",
+      "source": "nsh/src/panels/endpoints.tsx",
+      "title": "Endpoints",
+      "anchor": "right",
+      "view": {
+        "state": "verified",
+        "note": "draws: Send, No .http files found, History, Clear (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "find",
+      "source": "nsh/src/panels/find.tsx",
+      "title": "Find",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: the file mask fields and the"
+    },
+    {
+      "kind": "panel",
+      "id": "flutterPropertyEditor",
+      "source": "nsh/src/panels/flutterPropertyEditor.tsx",
+      "leftOut": "Not ported, deliberately rather than faked: applying the server's edit to"
+    },
+    {
+      "kind": "panel",
+      "id": "flutterWidgetPreview",
+      "source": "nsh/src/panels/flutterWidgetPreview.tsx",
+      "leftOut": "Not ported, deliberately rather than faked: the per-window tab strip and the"
+    },
+    {
+      "kind": "panel",
+      "id": "git",
+      "source": "nsh/src/panels/git.tsx",
+      "title": "Git",
+      "anchor": "bottom",
+      "function": "Local Changes / Log / Worktrees tabs, Refresh/Fetch/Pull/Push, commit log over vcs_* wires",
+      "style": {
+        "state": "partial",
+        "note": "tokens only, no row-height comparison yet"
+      },
+      "view": {
+        "state": "verified",
+        "note": "draws: Local Changes, Log, Worktrees, Refresh, Fetch, Pull, Push and the commit log rows (live, 1200x800, 2026-12-30)"
+      },
+      "position": {
+        "state": "verified",
+        "note": "header tabs 206.5x22 inside toolwindow-header; window hosts bottom anchor"
+      },
+      "ui": {
+        "state": "partial",
+        "note": "drawn and interacted with live; no side-by-side reference capture for this panel"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "githubActions",
+      "source": "nsh/src/panels/githubActions.tsx",
+      "title": "GitHub Actions",
+      "anchor": "bottom",
+      "leftOut": "Not ported, and not faked: \"re-run failed jobs\" and the per-job re-run"
+    },
+    {
+      "kind": "panel",
+      "id": "githubIssues",
+      "source": "nsh/src/panels/githubIssues.tsx",
+      "title": "GitHub Issues",
+      "anchor": "left",
+      "leftOut": "Not ported: the context menu and New Issue, whose reference actions"
+    },
+    {
+      "kind": "panel",
+      "id": "gradle",
+      "source": "nsh/src/panels/gradle.tsx",
+      "title": "Gradle",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: Reload / `build_sync`, the"
+    },
+    {
+      "kind": "panel",
+      "id": "graphql",
+      "source": "nsh/src/panels/graphql.tsx",
+      "title": "GraphQL",
+      "anchor": "bottom"
+    },
+    {
+      "kind": "panel",
+      "id": "hierarchy",
+      "source": "nsh/src/panels/hierarchy.tsx",
+      "title": "Hierarchy",
+      "anchor": "right"
+    },
+    {
+      "kind": "panel",
+      "id": "inspection",
+      "source": "nsh/src/panels/inspection.tsx",
+      "title": "Inspection Results",
+      "anchor": "bottom"
+    },
+    {
+      "kind": "panel",
+      "id": "jupyterVariables",
+      "source": "nsh/src/panels/jupyterVariables.tsx",
+      "title": "Jupyter Variables",
+      "anchor": "right",
+      "leftOut": "Not ported, deliberately rather than faked: binding to the editor's active"
+    },
+    {
+      "kind": "panel",
+      "id": "logcat",
+      "source": "nsh/src/panels/logcat.tsx",
+      "title": "Logcat",
+      "anchor": "bottom"
+    },
+    {
+      "kind": "panel",
+      "id": "maven",
+      "source": "nsh/src/panels/maven.tsx",
+      "title": "Maven",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: profile toggles and the"
+    },
+    {
+      "kind": "panel",
+      "id": "notebook",
+      "source": "nsh/src/panels/notebook.tsx",
+      "title": "Notebook",
+      "anchor": "right",
+      "leftOut": "Not ported, deliberately rather than faked: editing as an editor tab with"
+    },
+    {
+      "kind": "panel",
+      "id": "notifications",
+      "source": "nsh/src/panels/notifications.tsx",
+      "title": "Notifications",
+      "anchor": "right",
+      "view": {
+        "state": "verified",
+        "note": "draws: Notifications header, Clear All, No notifications (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "nuget",
+      "source": "nsh/src/panels/nuget.tsx",
+      "title": "NuGet Packages",
+      "anchor": "bottom",
+      "reference": "dotnet",
+      "leftOut": "Not ported, deliberately rather than faked: package search, install /"
+    },
+    {
+      "kind": "panel",
+      "id": "plots",
+      "source": "nsh/src/panels/plots.tsx",
+      "title": "Plots",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: the zooming image viewer for"
+    },
+    {
+      "kind": "panel",
+      "id": "ports",
+      "source": "nsh/src/panels/ports.tsx",
+      "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per"
+    },
+    {
+      "kind": "panel",
+      "id": "problems",
+      "source": "nsh/src/panels/problems.tsx",
+      "title": "Problems",
+      "anchor": "bottom",
+      "leftOut": "Left out, with the reason: Analyze Stack Trace",
+      "view": {
+        "state": "verified",
+        "note": "draws: Project Errors header, No file is open, Collapse, Expand (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "profiler",
+      "source": "nsh/src/panels/profiler.tsx",
+      "title": "Profiler",
+      "anchor": "bottom",
+      "leftOut": "Not ported, because this shell has no canvas: the flame graph, which draws"
+    },
+    {
+      "kind": "panel",
+      "id": "project",
+      "source": "nsh/src/panels/project.tsx",
+      "title": "Project",
+      "anchor": "left"
+    },
+    {
+      "kind": "panel",
+      "id": "pullRequests",
+      "source": "nsh/src/panels/pullRequests.tsx",
+      "title": "Pull Requests",
+      "anchor": "left"
+    },
+    {
+      "kind": "panel",
+      "id": "pythonConsole",
+      "source": "nsh/src/panels/pythonConsole.tsx",
+      "title": "Python Console",
+      "anchor": "bottom",
+      "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain"
+    },
+    {
+      "kind": "panel",
+      "id": "pythonPackages",
+      "source": "nsh/src/panels/pythonPackages.tsx",
+      "title": "Python Packages",
+      "anchor": "bottom",
+      "leftOut": "Not ported, deliberately rather than faked: the outdated-versions check"
+    },
+    {
+      "kind": "panel",
+      "id": "remoteHost",
+      "source": "nsh/src/panels/remoteHost.tsx",
+      "title": "Remote Host",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: New Folder (`remote_mkdir`"
+    },
+    {
+      "kind": "panel",
+      "id": "run",
+      "source": "nsh/src/panels/run.tsx",
+      "title": "Run",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: stdin input, PTY",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "sbt",
+      "source": "nsh/src/panels/sbt.tsx",
+      "title": "sbt",
+      "anchor": "right",
+      "reference": "build-tools",
+      "leftOut": "Not ported yet, deliberately rather than faked: linking and unlinking"
+    },
+    {
+      "kind": "panel",
+      "id": "services",
+      "source": "nsh/src/panels/services.tsx",
+      "title": "Services",
+      "anchor": "bottom",
+      "reference": "services",
+      "leftOut": "Not ported, deliberately rather than faked: connection and registry editing"
+    },
+    {
+      "kind": "panel",
+      "id": "structure",
+      "source": "nsh/src/panels/structure.tsx",
+      "title": "Structure",
+      "anchor": "left",
+      "view": {
+        "state": "verified",
+        "note": "draws: drawn (shares the body the Project panel shows for an open file) (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "terminal",
+      "source": "nsh/src/panels/terminal.tsx",
+      "title": "Terminal",
+      "anchor": "bottom",
+      "view": {
+        "state": "verified",
+        "note": "draws: shell prompt with cwd, the run's own time line (live, 1200x800, 2026-12-30)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "todo",
+      "source": "nsh/src/panels/todo.tsx",
+      "title": "TODO",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: the Scope Based and Changes",
+      "position": {
+        "state": "verified",
+        "note": "stripe onUse: no stripe button until its first use (catalogue stripe: onUse)"
+      }
+    },
+    {
+      "kind": "panel",
+      "id": "unitTests",
+      "source": "nsh/src/panels/unitTests.tsx",
+      "title": "Unit Tests",
+      "anchor": "bottom",
+      "leftOut": "Not ported yet, deliberately rather than faked: the .NET discovery tree"
+    },
+    {
+      "kind": "panel",
+      "id": "unityProject",
+      "source": "nsh/src/panels/unityProject.tsx",
+      "title": "Unity Project",
+      "anchor": "right",
+      "leftOut": "Not ported yet, deliberately rather than faked: the Model / JSON tab pair"
+    },
+    {
+      "kind": "panel",
+      "id": "usages",
+      "source": "nsh/src/panels/usages.tsx",
+      "title": "Find Usages",
+      "anchor": "bottom"
+    },
+    {
+      "kind": "dialog",
+      "id": "cloneDialog",
+      "source": "nsh/src/ui/cloneDialog.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "contextMenu",
+      "source": "nsh/src/ui/contextMenu.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "folderPicker",
+      "source": "nsh/src/ui/folderPicker.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "hexViewer",
+      "source": "nsh/src/ui/hexViewer.tsx",
+      "reference": "features/viewers/HexViewer.tsx",
+      "leftOut": "Not ported: byte selection and its keyboard walk, Open as Text and Open"
+    },
+    {
+      "kind": "dialog",
+      "id": "imageViewer",
+      "source": "nsh/src/ui/imageViewer.tsx",
+      "reference": "features/viewers/ImageViewer.tsx",
+      "leftOut": "Not ported: the colour picker, Copy Image, ⌘/Ctrl+wheel zoom, panning and"
+    },
+    {
+      "kind": "dialog",
+      "id": "keymapReference",
+      "source": "nsh/src/ui/keymapReference.tsx",
+      "reference": "KeymapReference.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "mainToolbarDialog",
+      "source": "nsh/src/ui/mainToolbarDialog.tsx",
+      "reference": "MainToolbarDialog.tsx",
+      "leftOut": "Not ported: the per-entry icon chooser and other shells' contributed actions,"
+    },
+    {
+      "kind": "dialog",
+      "id": "newTaskPage",
+      "source": "nsh/src/ui/newTaskPage.tsx",
+      "reference": "agents/HomeEditor.tsx",
+      "leftOut": "Not ported: the context picker, model comparison, the worktree and branch"
+    },
+    {
+      "kind": "dialog",
+      "id": "pairMobileDialog",
+      "source": "nsh/src/ui/pairMobileDialog.tsx",
+      "reference": "mobile-pairing/PairDialog.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "pickOne",
+      "source": "nsh/src/ui/pickOne.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "runConfigDialog",
+      "source": "nsh/src/ui/runConfigDialog.tsx",
+      "leftOut": "Not ported, said plainly: folders and drag-and-drop ordering, templates,"
+    },
+    {
+      "kind": "dialog",
+      "id": "settingsDialog",
+      "source": "nsh/src/ui/settingsDialog.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "settingsPages",
+      "source": "nsh/src/ui/settingsPages.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "svnDialog",
+      "source": "nsh/src/ui/svnDialog.tsx"
+    },
+    {
+      "kind": "dialog",
+      "id": "workspaceDialog",
+      "source": "nsh/src/ui/workspaceDialog.tsx",
+      "reference": "WorkspaceDialog.tsx"
+    },
+    {
+      "kind": "workbench",
+      "id": "titlebar",
+      "source": "nsh/src/workbench/Workbench.tsx",
+      "function": "project widget, run widget, VCS widget, New Task, Search Everywhere, gear over the action registry",
+      "position": {
+        "state": "verified",
+        "note": "1200x40 at 0,0 (live); matches --h-titlebar 40"
+      },
+      "style": {
+        "state": "verified",
+        "note": "tokens only, Islands Light/Dark"
+      },
+      "view": {
+        "state": "verified",
+        "note": "13 of the reference's 12 measured controls? see docs/parity-status.md"
+      },
+      "ui": {
+        "state": "partial",
+        "note": "reference bar 1440x40 with 30px widgets at y6: Main Menu 30 at x10, project 112.7 at x54, branch 141 at x176.7, Build widget at x868.7; nsh bar 1200x40 reads RA, rust-app, feat/nsh-shell, Current File, New Task (live). same height, nsh has no Main Menu widget and the run widget reads Current File instead of the build label"
+      }
+    },
+    {
+      "kind": "workbench",
+      "id": "statusbar",
+      "source": "nsh/src/workbench/statusBar.ts",
+      "function": "7 items of the reference's 24 registered (branch, line ending, encoding, position, servers, tasks, read-only)",
+      "position": {
+        "state": "verified",
+        "note": "1200x32 at y768 (live); matches --h-statusbar 32"
+      },
+      "style": {
+        "state": "verified",
+        "note": "tokens only"
+      },
+      "view": {
+        "state": "partial",
+        "note": "7 of 24 registered items; the reference hides empty ones"
+      },
+      "ui": {
+        "state": "partial",
+        "note": "reference 1440x32 with 32 control items; nsh 1200x32 with 7 registered items (measured live)"
+      }
+    },
+    {
+      "kind": "workbench",
+      "id": "stripe-left",
+      "source": "nsh/src/workbench/Workbench.tsx",
+      "function": "left tool window stripe buttons from the catalogue, plus the row menu",
+      "position": {
+        "state": "verified",
+        "note": "40x728 at x0 y40 (live)"
+      },
+      "style": {
+        "state": "verified",
+        "note": "tokens only"
+      },
+      "view": {
+        "state": "verified",
+        "note": "45 catalogue entries, stripes draw by anchor and order"
+      },
+      "ui": {
+        "state": "verified",
+        "note": "reference 40 wide at x0 y40 with 7 buttons (1440x900); nsh 40 wide at x0 y40 (1200x800). same width and anchor"
+      }
+    },
+    {
+      "kind": "workbench",
+      "id": "stripe-right",
+      "source": "nsh/src/workbench/Workbench.tsx",
+      "function": "right tool window stripe",
+      "position": {
+        "state": "verified",
+        "note": "40x728 at x1160 y40 (live)"
+      },
+      "style": {
+        "state": "verified",
+        "note": "tokens only"
+      },
+      "view": {
+        "state": "verified",
+        "note": "right-anchored windows only"
+      },
+      "ui": {
+        "state": "verified",
+        "note": "reference 40 wide at x1400 y40 with 3 buttons; nsh 40 wide at x1160 of 1200. same width, right-anchored"
+      }
+    },
+    {
+      "kind": "workbench",
+      "id": "toolwindow-header",
+      "source": "nsh/src/workbench/Workbench.tsx",
+      "function": "panel title, header tabs (where a panel has them) and the window menu",
+      "position": {
+        "state": "verified",
+        "note": "41px high at y43 (live); matches --h-toolwindow-header 41"
+      },
+      "style": {
+        "state": "verified",
+        "note": "tokens only"
+      },
+      "view": {
+        "state": "verified",
+        "note": "one per open window, 9 panels carry header tabs"
+      },
+      "ui": {
+        "state": "verified",
+        "note": "reference header 41 (token --h-toolwindow-header); nsh measured 41 at y43"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-tabs",
+      "source": "nsh/src/editor",
+      "function": "tab strip: open documents, pin, close, middle-click, per-group strips",
+      "ui": {
+        "state": "partial",
+        "note": "wave 27 verified two groups side by side live"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-find",
+      "source": "nsh/src/editor",
+      "function": "FindBar over the native editor search; replace in file and in path",
+      "ui": {
+        "state": "partial",
+        "note": "driven live in earlier waves"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-splits",
+      "source": "nsh/src/editor",
+      "function": "ten split ids over the group model (editorGroups.ts)",
+      "ui": {
+        "state": "partial",
+        "note": "wave 27: split right/down/unsplit/maximize/orientation/next-prev verified live"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-lsp",
+      "source": "nsh/src/editor",
+      "function": "hover, signature help, completion, inline completion, diagnostics",
+      "ui": {
+        "state": "partial",
+        "note": "measured in the LSP probes; popups anchor to the native surface"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-code-lens",
+      "source": "nsh/src/editor",
+      "function": "code lens rows over the document",
+      "ui": {
+        "state": "partial",
+        "note": "drawn through the native editor decoration channel"
+      }
+    },
+    {
+      "kind": "editor",
+      "id": "editor-gutter",
+      "source": "nsh/src/editor",
+      "function": "breakpoints and diagnostic gutter marks",
+      "ui": {
+        "state": "partial",
+        "note": "ported in the wave-15 gutter lane"
+      }
+    },
+    {
+      "kind": "menu",
+      "id": "file",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "File menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "edit",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Edit menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "view",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "View menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "navigate",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Navigate menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "code",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Code menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "refactor",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Refactor menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "build",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Build menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "run",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Run menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "tools",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Tools menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "vcs",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "VCS menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "window",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Window menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    },
+    {
+      "kind": "menu",
+      "id": "help",
+      "source": "crates/ide-host/src/menu.rs served menu_model",
+      "function": "Help menu items dispatch through registered actions; unregistered ids warn and do nothing"
+    }
+  ]
+}
