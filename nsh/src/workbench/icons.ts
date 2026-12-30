@@ -137,6 +137,11 @@ import history from "../../assets/icons/history.svg";
 import info from "../../assets/icons/info.svg";
 import mainMenu from "../../assets/icons/mainMenu.svg";
 import moreHorizontal from "../../assets/icons/moreHorizontal.svg";
+import arrowLeft from "../../assets/icons/arrow-left.svg";
+import arrowRight from "../../assets/icons/arrow-right.svg";
+import arrowUp from "../../assets/icons/arrow-up.svg";
+import arrowDown from "../../assets/icons/arrow-down.svg";
+import rerunAutomatically from "../../assets/icons/rerun-automatically.svg";
 import chevronDown from "../../assets/icons/chevronDown.svg";
 import plus from "../../assets/icons/plus.svg";
 import refresh from "../../assets/icons/refresh.svg";
@@ -216,6 +221,11 @@ const icons: Record<string, ImageAsset> = {
   info,
   "main-menu": mainMenu,
   moreHorizontal,
+  "arrow-left": arrowLeft,
+  "arrow-right": arrowRight,
+  "arrow-up": arrowUp,
+  "arrow-down": arrowDown,
+  "rerun-automatically": rerunAutomatically,
   chevronDown,
   plus,
   refresh,
