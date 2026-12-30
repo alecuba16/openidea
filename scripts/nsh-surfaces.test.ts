@@ -81,6 +81,29 @@ describe("the nsh surface tracker", () => {
     }
   });
 
+  // A worker checks its own file before handing it over, so the coordinator's fold
+  // does not have to be the first thing that reads it. Same rules, nothing written.
+  it("validates a fragment the way the fold will, without writing", () => {
+    const s = scratch();
+    try {
+      const fragment = join(s.env.NSH_SURFACES_FRAGMENTS, "probe.json");
+      writeFileSync(fragment, JSON.stringify([{ row: "panel:notebook", axes: { view: "source: read it" } }]));
+      const ok = s.run("--validate", fragment);
+      expect(ok.status).toBe(0);
+      expect(ok.stdout).toMatch(/1 axis cell\(s\), would fold cleanly/);
+
+      writeFileSync(
+        fragment,
+        JSON.stringify([{ row: "panel:notebook", axes: { ui: { state: "looks-fine", note: "" } } }]),
+      );
+      const bad = s.run("--validate", fragment);
+      expect(bad.status).toBe(1);
+      expect(bad.stderr).toMatch(/panel:notebook\.ui has unknown state looks-fine/);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   // A fragment that names a row the state does not have, or an axis it does not
   // carry, must stop the fold: a worker's typo cannot be what the tracker says.
   it("refuses a fragment that names an unknown row or a malformed cell", () => {

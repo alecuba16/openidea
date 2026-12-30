@@ -83,6 +83,7 @@ pnpm trackers:claim <worker> 3      # the worker takes 3 free rows (name it afte
 pnpm trackers:claims                # who holds what; reports a row held twice
 # the worker measures and writes docs/nsh-surfaces-fragments/<worker>.json:
 #   [{ "row": "panel:git", "axes": { "view": { "state": "verified", "note": "..." } } }]
+pnpm trackers:validate <fragment>   # the worker checks its own file before handing it over
 pnpm trackers:merge                 # the coordinator folds every fragment in and renders
 ```
 

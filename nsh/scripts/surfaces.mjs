@@ -28,6 +28,9 @@ const claimsPath = process.env.NSH_SURFACES_CLAIMS ?? join(root, "docs/nsh-surfa
 /** One fragment per worker: the rows it settled, folded in by `--merge`. */
 const fragments = process.env.NSH_SURFACES_FRAGMENTS ?? join(root, "docs/nsh-surfaces-fragments");
 
+/** The cell state vocabulary, and what each one claims (see the guide). */
+const STATES = new Set(["verified", "partial", "divergent", "source", "not-run"]);
+
 /** The axes every surface carries, in the order the table shows them. */
 const AXES = [
   {
@@ -100,7 +103,8 @@ function check() {
       if (v === undefined || typeof v === "string") continue;
       const ok = v && typeof v === "object" && typeof v.state === "string";
       const noteOk = ok && (v.note === undefined || typeof v.note === "string");
-      if (!ok || !noteOk) bad.push(`${e.kind}:${e.id}.${a.key}`);
+      const stateOk = ok && STATES.has(v.state);
+      if (!ok || !noteOk || !stateOk) bad.push(`${e.kind}:${e.id}.${a.key}`);
     }
   }
   if (bad.length) {
@@ -176,6 +180,20 @@ function openRows() {
 }
 
 /**
+ * Checks one fragment file the way `--merge` will, without writing anything, so
+ * a worker can be sure its file will fold before it hands it over.
+ */
+function validate(name) {
+  if (!name) {
+    console.error("usage: surfaces.mjs --validate <fragment.json>");
+    process.exit(2);
+  }
+  const byRow = new Map(entries.map((e) => [`${e.kind}:${e.id}`, e]));
+  const cells = applyFragment(name, JSON.parse(readFileSync(name, "utf8")), byRow, false, new Set());
+  console.log(`${name}: ${cells} axis cell(s), would fold cleanly`);
+}
+
+/**
  * Takes rows for `who`: the next `n` that nobody holds. Prints them so the
  * worker knows exactly what it may measure, and writes the ledger so the next
  * worker does not take the same ones.
@@ -221,6 +239,58 @@ function claims() {
 }
 
 /**
+ * Applies one fragment's parts to the state. With `write` false nothing is
+ * touched, which is how `--validate` checks a worker's file before the fold.
+ * Either way an unknown row, an unknown axis or a malformed cell throws, so a
+ * fragment can never half-apply.
+ */
+function applyFragment(name, parts, byRow, write, taken) {
+  if (!Array.isArray(parts)) {
+    console.error(`${name}: a fragment is an array of { row, axes }`);
+    process.exit(1);
+  }
+  let cells = 0;
+  for (const part of parts) {
+    const e = byRow.get(part.row);
+    if (!e) {
+      console.error(`${name}: unknown row ${part.row}`);
+      process.exit(1);
+    }
+    const axes = Object.entries(part.axes ?? {});
+    if (!axes.length) {
+      console.error(`${name}: ${part.row} records no axis`);
+      process.exit(1);
+    }
+    for (const [axis, value] of axes) {
+      if (!AXES.some((a) => a.key === axis)) {
+        console.error(`${name}: ${part.row} has unknown axis ${axis}`);
+        process.exit(1);
+      }
+      const okString = typeof value === "string";
+      const okCell =
+        value &&
+        typeof value === "object" &&
+        typeof value.state === "string" &&
+        (value.note === undefined || typeof value.note === "string");
+      if (!okString && !okCell) {
+        console.error(`${name}: ${part.row}.${axis} is not a string or { state, note }`);
+        process.exit(1);
+      }
+      // Only a `{ state, note }` cell names a state; a plain string cell is prose and
+      // is what the hand-written `function` cells already are.
+      if (okCell && !STATES.has(value.state)) {
+        console.error(`${name}: ${part.row}.${axis} has unknown state ${value.state}`);
+        process.exit(1);
+      }
+      if (write) e[axis] = value;
+      cells++;
+    }
+    if (write) taken.add(part.row);
+  }
+  return cells;
+}
+
+/**
  * Folds every fragment into the state and drops the claims it settles. A
  * fragment is an array of `{ row, axes }`, where `axes` is any subset of the
  * five axis keys; every axis it names is written, and the claim for that row
@@ -238,32 +308,7 @@ function merge() {
   let written = 0;
   for (const name of names) {
     const parts = JSON.parse(readFileSync(join(fragments, name), "utf8"));
-    for (const part of parts) {
-      const e = byRow.get(part.row);
-      if (!e) {
-        console.error(`${name}: unknown row ${part.row}`);
-        process.exit(1);
-      }
-      for (const [axis, value] of Object.entries(part.axes ?? {})) {
-        if (!AXES.some((a) => a.key === axis)) {
-          console.error(`${name}: ${part.row} has unknown axis ${axis}`);
-          process.exit(1);
-        }
-        const okString = typeof value === "string";
-        const okCell =
-          value &&
-          typeof value === "object" &&
-          typeof value.state === "string" &&
-          (value.note === undefined || typeof value.note === "string");
-        if (!okString && !okCell) {
-          console.error(`${name}: ${part.row}.${axis} is not a string or { state, note }`);
-          process.exit(1);
-        }
-        e[axis] = value;
-        written++;
-      }
-      taken.add(part.row);
-    }
+    written += applyFragment(name, parts, byRow, true, taken);
   }
   writeFileSync(statePath, `${JSON.stringify({ surfaces: entries }, null, 2)}\n`);
   writeClaims(readClaims().filter((c) => !taken.has(c.row)));
@@ -340,4 +385,5 @@ else if (process.argv.includes("--claim")) {
   claim(who, n);
 } else if (process.argv.includes("--claims")) claims();
 else if (process.argv.includes("--merge")) merge();
+else if (process.argv.includes("--validate")) validate(process.argv[process.argv.indexOf("--validate") + 1]);
 else render();

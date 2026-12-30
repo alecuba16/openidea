@@ -52,7 +52,8 @@
     "surfaces:next": "node nsh/scripts/surfaces.mjs --next",
     "trackers:claim": "node nsh/scripts/surfaces.mjs --claim",
     "trackers:claims": "node nsh/scripts/surfaces.mjs --claims",
-    "trackers:merge": "node nsh/scripts/surfaces.mjs --merge"
+    "trackers:merge": "node nsh/scripts/surfaces.mjs --merge",
+    "trackers:validate": "node nsh/scripts/surfaces.mjs --validate"
   },
   "simple-git-hooks": {
     "pre-commit": "pnpm lint-staged"
