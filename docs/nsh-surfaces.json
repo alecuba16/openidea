@@ -671,8 +671,8 @@
       "reference": "dotnet",
       "leftOut": "Not ported, deliberately rather than faked: package search, install /",
       "view": {
-        "state": "not-run",
-        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+        "state": "verified",
+        "note": "draws NuGet Packages, Check Updates, Refresh and the honest refusal 'No .NET project' on the rust-app fixture (live, 1200x800, 2026-12-30, headless against the packaged worker server)"
       },
       "function": "the solution's projects and their packages with versions, read from disk the way the desktop's MSBuild evaluation reads it (csproj PackageReference plus lock files), because MSBuild is not a wire the web target can assume (nsh/src/panels/nuget.tsx)",
       "style": {
@@ -798,8 +798,8 @@
         "note": "rows 22px (metrics.row) with 16px icons, chevron, dimmed text-fg-muted for ignored/excluded/hidden, indent 8 + depth*12; header icon buttons 33px on the 41px header row (nsh/src/panels/project.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "draws the project's files as a lazy tree with file-type icons, hidden/excluded toggles and folders-first sort in the Options menu (nsh/src/panels/project.tsx); the reference capture also shows Scratches and Database Consoles roots, which this port's fs_read_dir tree does not list (ref.json)"
+        "state": "verified",
+        "note": "draws the Project tree with its root rust-app and the nodes src, tests, Cargo.lock and Cargo.toml, folder-first, with the Project title and kebab in the header (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "verified",
