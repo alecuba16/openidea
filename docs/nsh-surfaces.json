@@ -44,8 +44,8 @@
         "note": "reference stores in localStorage, this port in nsh Storage (same persistence shape, per-project key); line bookmarks ported, named lists and path bookmarks left out (nsh/src/panels/bookmarks.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws line bookmarks with their line text, description, mnemonic letters and the default list, kept in per-project Storage; cannot draw named multiple lists or path (file/folder) bookmarks, which need the project-tree and editor-tab context menus this port has not built (nsh/src/panels/bookmarks.tsx header)"
+        "state": "verified",
+        "note": "draws Bookmarks, Add and the empty state 'No bookmarks in this project' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the rust-app fixture)"
       }
     },
     {
@@ -69,8 +69,8 @@
         "note": "Build Output and Sync tabs ported in IntelliJ order; left out, not faked: Build Module (the module of the selected file), build notifications and the reference's filtered-view toolbar (nsh/src/panels/build.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws Build Output and Sync header tabs, the streamed console with progress and outcome, and the reference's root > file > message tree from the full BuildMessages build_run streams; cannot draw Build Module, the CMake and .NET variants, clickable file links, rerun, the status-bar title item or the Sync tab's step-file split preview (no editor preview primitive) (nsh/src/panels/build.tsx header)"
+        "state": "verified",
+        "note": "draws Build, a Build action and the prompt 'Run Build to compile the project with its build system' (live, 1200x800, 2026-12-30, rust-app fixture)"
       }
     },
     {
@@ -87,8 +87,8 @@
         "note": "tokens only in nsh/src/panels/commit.tsx: text-vcs-added/modified/deleted/conflict kind inks, bg-diff-inserted/deleted, metrics.row 22 rows, bg-bg-button-primary Commit button, bg-card p-2 island body"
       },
       "view": {
-        "state": "source",
-        "note": "draws Staged/Unstaged sections with per-row stage checkboxes and A/M/D/R/U/I/C badges, commit box with Amend, plain-text unified diff; stash rows with Apply/Pop/Drop, shelf rows with Unshelve (nsh/src/panels/commit.tsx)"
+        "state": "verified",
+        "note": "draws the Commit and Stash tabs, Staged Changes and Unstaged Changes, the message field, Commit and Amend, then the honest refusal 'project is not a git repository' and 'Select a changed file to see its diff' on the non-git rust-app fixture (live, 1200x800, 2026-12-30, headless against the packaged worker server)"
       },
       "position": {
         "state": "source",
@@ -169,8 +169,8 @@
         "note": "tree, data page and query editor ported; left out, not faked: creating or editing data sources and the reference's console/introspection surfaces (nsh/src/panels/database.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the data sources as a lazy schema tree, a table's data page and a query editor with a read-only result grid, plus the run's EXPLAIN plan as the Query Plan tab, all over the db_* wire; cannot draw creating or editing data sources, credential and host-key prompts, DuckLake/JDBC approval, row editing, SQL completion, query history, dump/restore, export, manual-commit controls or in-editor results (nsh/src/panels/database.tsx header)"
+        "state": "verified",
+        "note": "draws Database, Refresh, Disconnect and the empty state 'No data sources' (live, 1200x800, 2026-12-30, rust-app fixture)"
       }
     },
     {
@@ -187,8 +187,8 @@
         "note": "monospaced log lines (var(--font-mono)) on bg-bg-editor with [timestamp] in text-fg-muted, plan tree plus a 120px-capped property strip, accent Run button (nsh/src/panels/databaseOutput.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the console selector, SQL input, streamed output lines (Connected, statement with source-name prompt, IDEA summary or error), the explain-plan tree with per-node properties; 2000-line and 500-row caps (nsh/src/panels/databaseOutput.tsx)"
+        "state": "verified",
+        "note": "draws Database Output, Run, Explain, Clear and the prompt 'Run a console to see its output' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -212,8 +212,8 @@
         "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; per-session tabs in the header (nsh/src/panels/debug.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws start/stop toolbar with config select plus attachable processes, threads/frames tree, lazy variable tree, breakpoints of the open document with server-reported states, plain-text console per session (nsh/src/panels/debug.tsx)"
+        "state": "verified",
+        "note": "draws Debug, Break, 'No debug sessions', a Breakpoints section 'No breakpoints in the open file' and Console 'Start a session to see its output' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -237,8 +237,8 @@
         "note": "plain paragraphs text-[12px] text-fg leading-5, fenced code on bg-bg-hover rounded-md mx-2 with var(--font-mono), no other chrome (nsh/src/panels/documentation.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the hover markup as paragraphs and fenced blocks with `code` spans monospaced only; no headers-by-level, links or lists parsed; polls caretPosition every 700ms (2500ms while empty) because the caret has no change event (nsh/src/panels/documentation.tsx)"
+        "state": "verified",
+        "note": "draws Documentation with the empty state 'No file is open' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -310,8 +310,8 @@
         "note": "matched spans in text-accent font-medium on var(--font-mono) text-[12px], search composer row in the 41px header, per-search TabStrip (nsh/src/panels/find.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws pattern input with Search/Replace buttons, per-search tabs with pin and close, file-grouped matches with hit-span highlighting, status line with matches/files summary; replacement mode and Preserve Case supported (nsh/src/panels/find.tsx)"
+        "state": "verified",
+        "note": "draws Find, Search, Replace, the Match case, Words and Regex toggles and the prompt 'Search the project for text' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -430,8 +430,8 @@
         "note": "41px header with the search input, state filter row (open/closed/all) and quick filters (Open / Your issues / Assigned to you) in text-accent when selected, wrap for overflow (nsh/src/panels/githubIssues.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws issue rows (rows with a pull_request field filtered out), load-more paging, filters and blockers as honest empty states with a Clear filters action (nsh/src/panels/githubIssues.tsx)"
+        "state": "verified",
+        "note": "draws GitHub Issues, Refresh, the open/closed/all filters, Open and Your issues tabs, 'Assigned to you', then the honest refusal 'This project has no GitHub remote' on the rust-app fixture (live, 1200x800, 2026-12-30)"
       },
       "position": {
         "state": "source",
@@ -552,8 +552,8 @@
         "note": "41px header with Refresh and a count, rows of name (mono) / type (w-16) / value in text-fg and text-fg-secondary, hover:bg-bg-tree-hover (nsh/src/panels/jupyterVariables.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws a notebook list first, then the open notebook's variables with honest empty states: No kernel running, The kernel is not running, Run a cell to start the kernel (nsh/src/panels/jupyterVariables.tsx)"
+        "state": "verified",
+        "note": "draws Jupyter Variables, Refresh and the empty state 'No notebook open' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -701,8 +701,8 @@
         "note": "41px header with Delete All and a count, figure rows with 24px thumbnails on bg-bg-field rounded-sm border border-border, monospaced file names (nsh/src/panels/plots.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws one row per collected figure path with a thumbnail and per-row Delete; the selected figure has no zooming viewer (nsh/src/panels/plots.tsx)"
+        "state": "verified",
+        "note": "draws Plots, Delete All and its empty state (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -875,8 +875,8 @@
         "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws installed packages with install/uninstall buttons, a PyPI lookup of a typed exact name, pip job progress and log, honest No interpreter state (nsh/src/panels/pythonPackages.tsx)"
+        "state": "verified",
+        "note": "draws Python Packages, the refusal 'No Python interpreter', 'Select an interpreter for this project to manage its packages.' and Retry (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -900,8 +900,8 @@
         "note": "41px header with a target-cycle button and Up, a Remote path line, chevron tree rows (nsh/src/panels/remoteHost.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the target's file tree with expand-on-demand folders, single-press file open, and honest empty/error states (nsh/src/panels/remoteHost.tsx)"
+        "state": "verified",
+        "note": "draws Remote Host, Refresh, Upload…, Download…, a 'This Computer' browser with Up and a Remote path field, and expands the home directory (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -933,8 +933,8 @@
         "note": "core run loop ported from src/features/run; stdin input, PTY configurations and the reference's console hyperlinks/filters are left out rather than faked (nsh/src/panels/run.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the configuration picker, the streamed console (exit line included) and one session tab per run in the header strip; cannot draw stdin input (run_stdin exists but the console has no input line), PTY configurations rendered as a terminal, rerun or build output routing (nsh/src/panels/run.tsx header)"
+        "state": "verified",
+        "note": "draws Run, Edit, Run, Stop, the empty state 'Run a configuration to see its output', and the detected run widget 'cargo run inventory' in the titlebar (live, 1200x800, 2026-12-30, rust-app fixture)"
       }
     },
     {
@@ -1058,8 +1058,8 @@
         "note": "file-grouped TODO list with Project/Current File scopes ported from src/features/todo; Scope Based and Changes scopes are left out rather than faked (nsh/src/panels/todo.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the project's TODO/FIXME/HACK/XXX items grouped by file over search_start with the reference's two on-demand scopes, Project (default) and Current File (files scope of the open document), filtered by the same comment-marker rules as itemsFromMatches; cannot draw the Scope Based and Changes tabs (custom-scope and VCS wiring not built) or live rescans on file events (nsh/src/panels/todo.tsx header)"
+        "state": "verified",
+        "note": "draws TODO with the Project, Scope Based and Changes scopes, Current File, Expand, Collapse, Scan and the prompt 'Scan the project for TODOs' (live, 1200x800, 2026-12-30, rust-app fixture)"
       }
     },
     {
@@ -1075,8 +1075,8 @@
         "note": "41px border-b toolbar with Rerun/Stop, grouped config rows, 180px results tree and 180px console on bg-bg-editor border-t; header carries a Run All button (nsh/src/panels/unitTests.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws test configurations grouped by kind with per-config start via context menu, Run All, streamed console and a results tree when a run reports items (nsh/src/panels/unitTests.tsx)"
+        "state": "verified",
+        "note": "draws Unit Tests, Run All, Rerun, the prompt 'Double-press a test configuration to run it', and the detected CARGO test configurations 'cargo test' and 'cargo test inventory' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
         "state": "source",
