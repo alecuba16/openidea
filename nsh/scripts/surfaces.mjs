@@ -119,12 +119,17 @@ function check() {
   console.log(`nsh-surfaces: ${entries.length} surfaces listed, tree scan clean`);
 }
 
-/** A surface's state for one axis, or the sentinel that says it is not recorded yet. */
+/**
+ * A surface's state for one axis, or the sentinel that says it is not recorded yet.
+ * Runs of whitespace collapse to one space: oxfmt rewrites a Markdown cell that holds
+ * a double space, so a note copied verbatim from a screen would leave the generated
+ * view failing `format:check` after every render.
+ */
 const cell = (entry, axis) => {
   const v = entry[axis];
   if (v === undefined || v === null || v === "") return "not recorded";
-  if (typeof v === "string") return v;
-  return `${v.state}: ${v.note ?? ""}`.trim();
+  const text = typeof v === "string" ? v : `${v.state}: ${v.note ?? ""}`;
+  return text.replace(/\s+/g, " ").trim();
 };
 
 /**

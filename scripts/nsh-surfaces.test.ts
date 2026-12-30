@@ -81,6 +81,25 @@ describe("the nsh surface tracker", () => {
     expect(bad).toEqual([]);
   });
 
+  // A note copied from a screen can hold a double space, which oxfmt rewrites in a
+  // Markdown cell; the renderer must collapse it or every render breaks format:check.
+  it("collapses whitespace in a cell so the view stays formatter-stable", () => {
+    const s = scratch();
+    try {
+      const state = JSON.parse(readFileSync(s.state, "utf8"));
+      const row = state.surfaces.find((e) => e.kind === "panel" && e.id === "notebook");
+      row.view = { state: "verified", note: "2880 × 1800  168 KB  100%" };
+      writeFileSync(s.state, `${JSON.stringify(state, null, 2)}\n`);
+      const out = s.run();
+      expect(out.status).toBe(0);
+      const view = readFileSync(s.env.NSH_SURFACES_OUT, "utf8");
+      expect(view).toContain("2880 × 1800 168 KB 100%");
+      expect(view).not.toContain("1800  168");
+    } finally {
+      s.cleanup();
+    }
+  });
+
   // Two workers on one file is the failure mode the ledger exists for: claims must not
   // overlap, and a fold must land the measured cells and release what it settled.
   it("gives two workers disjoint rows and folds a fragment into the state", () => {
