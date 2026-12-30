@@ -166,13 +166,13 @@ function writeClaims(claims) {
   writeFileSync(claimsPath, `${JSON.stringify({ claims }, null, 2)}\n`);
 }
 
+/** The axes of one row that are not settled yet. */
+const missingAxes = (e) => AXES.filter((a) => (e[a.key] && e[a.key].state) !== "verified").map((a) => a.key);
+
 /** The rows that still have an axis to settle, most-settled first. */
 function openRows() {
   return entries
-    .map((e) => ({
-      e,
-      missing: AXES.filter((a) => (e[a.key] && e[a.key].state) !== "verified").map((a) => a.key),
-    }))
+    .map((e) => ({ e, missing: missingAxes(e) }))
     .filter((x) => x.missing.length)
     .sort(
       (a, b) => a.missing.length - b.missing.length || a.e.kind.localeCompare(b.e.kind) || a.e.id.localeCompare(b.e.id),
@@ -194,22 +194,41 @@ function validate(name) {
 }
 
 /**
- * Takes rows for `who`: the next `n` that nobody holds. Prints them so the
- * worker knows exactly what it may measure, and writes the ledger so the next
- * worker does not take the same ones.
+ * Takes rows for `who`. With no row ids it takes the next `n` free ones, so two
+ * workers started at once never overlap; with row ids it takes exactly those,
+ * which is how a coordinator partitions the file by niche. A row another worker
+ * already holds is refused, never stolen. The ledger is what makes it safe.
  */
-function claim(who, n) {
+function claim(who, n, explicit) {
   if (!who) {
-    console.error("usage: surfaces.mjs --claim <who> [n]");
+    console.error("usage: surfaces.mjs --claim <who> [n | kind:id ...]");
     process.exit(2);
   }
   const claims = readClaims().filter((c) => c.who !== who);
+  const byRow = new Map(entries.map((e) => [`${e.kind}:${e.id}`, e]));
   const mine = [];
-  const free = openRows().filter((x) => !claims.some((c) => c.row === `${x.e.kind}:${x.e.id}`));
-  for (const x of free.slice(0, Math.max(1, n))) {
-    const row = `${x.e.kind}:${x.e.id}`;
+  const add = (row, missing) => {
     claims.push({ row, who, at: new Date().toISOString() });
-    mine.push({ row, missing: x.missing });
+    mine.push({ row, missing });
+  };
+
+  if (explicit.length) {
+    for (const row of explicit) {
+      const e = byRow.get(row);
+      if (!e) {
+        console.error(`no such row: ${row}`);
+        process.exit(1);
+      }
+      const held = claims.find((c) => c.row === row);
+      if (held) {
+        console.error(`${row} is already held by ${held.who}`);
+        process.exit(1);
+      }
+      add(row, missingAxes(e));
+    }
+  } else {
+    const free = openRows().filter((x) => !claims.some((c) => c.row === `${x.e.kind}:${x.e.id}`));
+    for (const x of free.slice(0, Math.max(1, n))) add(`${x.e.kind}:${x.e.id}`, x.missing);
   }
   writeClaims(claims);
   if (!mine.length) {
@@ -379,10 +398,13 @@ function render() {
 if (process.argv.includes("--check")) check();
 else if (process.argv.includes("--next")) next();
 else if (process.argv.includes("--claim")) {
-  const who = process.argv[process.argv.indexOf("--claim") + 1];
-  const n = Number(process.argv[process.argv.indexOf("--claim") + 2]) || 3;
+  const at = process.argv.indexOf("--claim");
+  const who = process.argv[at + 1];
+  const rest = process.argv.slice(at + 2).filter((a) => !a.startsWith("--"));
+  const rows = rest.filter((a) => a.includes(":"));
+  const n = Number(rest.find((a) => /^\d+$/.test(a))) || 3;
   mkdirSync(fragments, { recursive: true });
-  claim(who, n);
+  claim(who, n, rows);
 } else if (process.argv.includes("--claims")) claims();
 else if (process.argv.includes("--merge")) merge();
 else if (process.argv.includes("--validate")) validate(process.argv[process.argv.indexOf("--validate") + 1]);

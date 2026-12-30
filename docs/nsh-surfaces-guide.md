@@ -79,7 +79,8 @@ workers off the same row.
 
 ```bash
 pnpm surfaces:next                  # the coordinator reads what is left
-pnpm trackers:claim <worker> 3      # the worker takes 3 free rows (name it after the worker)
+pnpm trackers:claim <worker> 3      # the worker takes the next 3 free rows
+pnpm trackers:claim <worker> dialog:cloneDialog panel:notebook   # or the coordinator names them
 pnpm trackers:claims                # who holds what; reports a row held twice
 # the worker measures and writes docs/nsh-surfaces-fragments/<worker>.json:
 #   [{ "row": "panel:git", "axes": { "view": { "state": "verified", "note": "..." } } }]

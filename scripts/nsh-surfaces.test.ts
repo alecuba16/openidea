@@ -81,6 +81,30 @@ describe("the nsh surface tracker", () => {
     }
   });
 
+  // A coordinator partitions the file by giving each worker its rows by name. A row
+  // another worker already holds must be refused, or the partition means nothing.
+  it("claims named rows and refuses one another worker holds", () => {
+    const s = scratch();
+    try {
+      const first = s.run("--claim", "alpha", "dialog:cloneDialog", "dialog:contextMenu");
+      expect(first.status).toBe(0);
+      expect(first.stdout).toContain("dialog:cloneDialog");
+
+      const steal = s.run("--claim", "beta", "dialog:contextMenu");
+      expect(steal.status).toBe(1);
+      expect(steal.stderr).toMatch(/dialog:contextMenu is already held by alpha/);
+
+      const unknown = s.run("--claim", "beta", "dialog:nope");
+      expect(unknown.status).toBe(1);
+      expect(unknown.stderr).toMatch(/no such row: dialog:nope/);
+
+      const ledger = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
+      expect(ledger.map((c) => c.row).sort()).toEqual(["dialog:cloneDialog", "dialog:contextMenu"]);
+    } finally {
+      s.cleanup();
+    }
+  });
+
   // A worker checks its own file before handing it over, so the coordinator's fold
   // does not have to be the first thing that reads it. Same rules, nothing written.
   it("validates a fragment the way the fold will, without writing", () => {
