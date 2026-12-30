@@ -4,8 +4,8 @@
  * persistence (a single entry, absent at 0), the same reset on a step of 0.
  * The reference gates wheel zoom behind an editor preference and shares its
  * step with a global wheelZoom helper; this shell has neither preference nor
- * a window-wide wheel listener, so the panel binds its own wheel handling
- * and always zooms on its modifier+wheel, as the reference's setting allows.
+ * a window-wide wheel listener, so nothing here triggers a step yet:
+ * `stepDocumentationFontZoom` is exported for the trigger a later change adds.
  */
 import { signal } from "nsh";
 import { Storage } from "nsh";
