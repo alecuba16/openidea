@@ -58,6 +58,29 @@ describe("the nsh surface tracker", () => {
     expect(summed).toBe(listed);
   });
 
+  // A `source` cell is a claim a later pass still has to confirm, so it must say where the
+  // fact came from. Without that the row reads as measured when nobody ran anything.
+  it("names a file in every source cell and leaves no cell without a note", () => {
+    const state = JSON.parse(readFileSync(join(repo, "docs/nsh-surfaces.json"), "utf8"));
+    const bad = [];
+    for (const e of state.surfaces) {
+      for (const axis of ["function", "style", "view", "position", "ui"]) {
+        const v = e[axis];
+        if (v === undefined) continue;
+        const where = `${e.kind}:${e.id}.${axis}`;
+        if (typeof v === "string") {
+          if (!v.trim()) bad.push(`${where} is an empty string`);
+          continue;
+        }
+        if (!(v.note ?? "").trim()) bad.push(`${where} has no note`);
+        if (v.state === "source" && !/\.(tsx?|css)|DESIGN\.md|tokens/.test(v.note ?? "")) {
+          bad.push(`${where} is source without a file`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
   // Two workers on one file is the failure mode the ledger exists for: claims must not
   // overlap, and a fold must land the measured cells and release what it settled.
   it("gives two workers disjoint rows and folds a fragment into the state", () => {
