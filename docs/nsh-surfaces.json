@@ -1443,8 +1443,8 @@
         "note": "draws the schema page list (Actions On Save through Web Server, 41 pages from the settings_get tree) and the selected page body: the Actions On Save section with the This project scope, Cleanup / Optimize Imports / Rearrange rows and a Reset per row (live, 1200x800, 2026-12-30, opened from the titlebar gear menu's Settings… row, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsDialog.tsx: auxiliary window of its own, matching the reference's settings-<parent> window (src-tauri/src/windows.rs SETTINGS_SIZE 980x720, SETTINGS_MIN 900x700); in-page fallback Dialog centred in the workbench."
+        "state": "verified",
+        "note": "the settings window body measured 980x720 at 0,0 live on 1200x800 (testID settings-window-body, 2026-12-30, wave31 rust-app fixture), matching the reference's SETTINGS_SIZE 980x720 (src-tauri/src/windows.rs); nsh opens it as an auxiliary window of its own, and the Plugins settings page (the gear's Plugins… row) draws into the same 980x720 body"
       }
     },
     {
@@ -1468,8 +1468,8 @@
         "note": "the Languages settings page draws the schema rows from the languages/lsp_servers commands: a Black group then Dprint (Configuration Directory, Fix On Save, Languages, Path, Prefer, Run On Save), a Flutter group with Sdk, a Go group with Gofumpt and Gopath, each row a dotted key with a Reset (live, 1200x800, 2026-12-30, opened from the gear menu's Settings… then the Languages page, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsPages.tsx: PageRows is drawn inside the Settings dialog/window in place of the generic sections for the two enriched pages; not a surface of its own."
+        "state": "partial",
+        "note": "PageRows is drawn inside the Settings window body, measured 980x720 at 0,0 live on 1200x800 (testID settings-window-body, 2026-12-30); the enriched pages have no container of their own, so there is no separate rect to measure"
       }
     },
     {
