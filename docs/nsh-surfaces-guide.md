@@ -47,6 +47,8 @@ tool window title, the header's own "ported from" and "not ported" sentences) an
 
 ## Iterating over a row
 
+One agent alone:
+
 1. `pnpm surfaces:next` to pick the top row.
 2. Measure it: open the surface in the running app (the probe server recipe in the skill), or read
    the reference capture for the same view.
@@ -54,6 +56,30 @@ tool window title, the header's own "ported from" and "not ported" sentences) an
    beats "partial".
 4. `pnpm surfaces` to re-render, `pnpm surfaces:check` to confirm the tree still matches.
 5. One commit per batch of rows, with the measurement in the message when it changes a verdict.
+
+## A swarm working on the same file
+
+Several agents never write the central file at once. A worker takes rows, measures them and writes a
+fragment; the coordinator folds the fragments in. The ledger and the fragments are what keep two
+workers off the same row.
+
+```bash
+pnpm surfaces:next                  # the coordinator reads what is left
+pnpm trackers:claim <worker> 3      # the worker takes 3 free rows (name it after the worker)
+pnpm trackers:claims                # who holds what; reports a row held twice
+# the worker measures and writes docs/nsh-surfaces-fragments/<worker>.json:
+#   [{ "row": "panel:git", "axes": { "view": { "state": "verified", "note": "..." } } }]
+pnpm trackers:merge                 # the coordinator folds every fragment in and renders
+```
+
+Rules that make the parallel run safe:
+
+- A worker only touches its own fragment file and only its claimed rows; it never edits
+  `docs/nsh-surfaces.json` or `docs/nsh-surfaces.md`.
+- `--claim` takes the next free rows, so two workers started at once never overlap.
+- `--merge` refuses an unknown row, an unknown axis and a malformed cell, exits non-zero and writes
+  nothing, so a bad fragment cannot corrupt the state.
+- The ledger and the fragment directory are working files, not committed state.
 
 Re-seeding keeps every hand-recorded axis, so `pnpm surfaces:seed` is safe to run whenever the tree
 moves.

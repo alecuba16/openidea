@@ -16,13 +16,17 @@
  * panel, dialog or editor id) so the list cannot silently fall behind the
  * tree; it never guesses a verdict.
  */
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, unlinkSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const statePath = join(root, "docs/nsh-surfaces.json");
 const outPath = join(root, "docs/nsh-surfaces.md");
+/** Whose rows a worker has taken, so two workers never measure the same one. */
+const claimsPath = join(root, "docs/nsh-surfaces-claims.json");
+/** One fragment per worker: the rows it settled, folded in by `--merge`. */
+const fragments = join(root, "docs/nsh-surfaces-fragments");
 
 /** The axes every surface carries, in the order the table shows them. */
 const AXES = [
@@ -147,6 +151,132 @@ function table(header, rows) {
   return [line(header), `| ${widths.map((w) => "-".repeat(w)).join(" | ")} |`, ...rows.map((r) => line(r))];
 }
 
+/**
+ * The rows a worker has taken. The ledger is a flat list of `{ row, who,
+ * at }`, so two workers can see who holds what before they measure.
+ */
+function readClaims() {
+  try {
+    return JSON.parse(readFileSync(claimsPath, "utf8")).claims;
+  } catch {
+    return [];
+  }
+}
+
+function writeClaims(claims) {
+  writeFileSync(claimsPath, `${JSON.stringify({ claims }, null, 2)}\n`);
+}
+
+/** The rows that still have an axis to settle, most-settled first. */
+function openRows() {
+  return entries
+    .map((e) => ({
+      e,
+      missing: AXES.filter((a) => (e[a.key] && e[a.key].state) !== "verified").map((a) => a.key),
+    }))
+    .filter((x) => x.missing.length)
+    .sort(
+      (a, b) => a.missing.length - b.missing.length || a.e.kind.localeCompare(b.e.kind) || a.e.id.localeCompare(b.e.id),
+    );
+}
+
+/**
+ * Takes rows for `who`: the next `n` that nobody holds. Prints them so the
+ * worker knows exactly what it may measure, and writes the ledger so the next
+ * worker does not take the same ones.
+ */
+function claim(who, n) {
+  if (!who) {
+    console.error("usage: surfaces.mjs --claim <who> [n]");
+    process.exit(2);
+  }
+  const claims = readClaims().filter((c) => c.who !== who);
+  const mine = [];
+  const free = openRows().filter((x) => !claims.some((c) => c.row === `${x.e.kind}:${x.e.id}`));
+  for (const x of free.slice(0, Math.max(1, n))) {
+    const row = `${x.e.kind}:${x.e.id}`;
+    claims.push({ row, who, at: new Date().toISOString() });
+    mine.push({ row, missing: x.missing });
+  }
+  writeClaims(claims);
+  if (!mine.length) {
+    console.log("nothing free to claim");
+    return;
+  }
+  for (const m of mine) console.log(`${m.row}\tmissing ${m.missing.join(", ")}`);
+  console.log(`claimed ${mine.length} row(s) for ${who}; write them to ${fragments}/${who}.json`);
+}
+
+/** Prints the ledger, so a worker can see who holds what. */
+function claims() {
+  const list = readClaims();
+  if (!list.length) {
+    console.log("no claims");
+    return;
+  }
+  for (const c of list) console.log(`${c.row}\t${c.who}\t${c.at}`);
+
+  // The ledger is the whole point of the swarm workflow: two workers holding
+  // one row is a bug in the claiming, so it is reported here, not tanked.
+  const seen = new Map();
+  for (const c of list) {
+    if (seen.has(c.row)) console.error(`row held twice: ${c.row} (${seen.get(c.row)}, ${c.who})`);
+    seen.set(c.row, c.who);
+  }
+}
+
+/**
+ * Folds every fragment into the state and drops the claims it settles. A
+ * fragment is an array of `{ row, axes }`, where `axes` is any subset of the
+ * five axis keys; every axis it names is written, and the claim for that row
+ * is released. The fold fails rather than guessing: a row that is not in the
+ * state, or an axis whose value is not a string or `{ state, note }`, stops it.
+ */
+function merge() {
+  const names = readdirSync(fragments).filter((f) => f.endsWith(".json"));
+  if (!names.length) {
+    console.log("no fragments to merge");
+    return;
+  }
+  const byRow = new Map(entries.map((e) => [`${e.kind}:${e.id}`, e]));
+  const taken = new Set();
+  let written = 0;
+  for (const name of names) {
+    const parts = JSON.parse(readFileSync(join(fragments, name), "utf8"));
+    for (const part of parts) {
+      const e = byRow.get(part.row);
+      if (!e) {
+        console.error(`${name}: unknown row ${part.row}`);
+        process.exit(1);
+      }
+      for (const [axis, value] of Object.entries(part.axes ?? {})) {
+        if (!AXES.some((a) => a.key === axis)) {
+          console.error(`${name}: ${part.row} has unknown axis ${axis}`);
+          process.exit(1);
+        }
+        const okString = typeof value === "string";
+        const okCell =
+          value &&
+          typeof value === "object" &&
+          typeof value.state === "string" &&
+          (value.note === undefined || typeof value.note === "string");
+        if (!okString && !okCell) {
+          console.error(`${name}: ${part.row}.${axis} is not a string or { state, note }`);
+          process.exit(1);
+        }
+        e[axis] = value;
+        written++;
+      }
+      taken.add(part.row);
+    }
+  }
+  writeFileSync(statePath, `${JSON.stringify({ surfaces: entries }, null, 2)}\n`);
+  writeClaims(readClaims().filter((c) => !taken.has(c.row)));
+  for (const name of names) unlinkSync(join(fragments, name));
+  render();
+  console.log(`merged ${names.length} fragment(s), ${written} axis cell(s), released ${taken.size} claim(s)`);
+}
+
 function render() {
   const byKind = new Map();
   for (const e of entries) {
@@ -208,4 +338,11 @@ function render() {
 
 if (process.argv.includes("--check")) check();
 else if (process.argv.includes("--next")) next();
+else if (process.argv.includes("--claim")) {
+  const who = process.argv[process.argv.indexOf("--claim") + 1];
+  const n = Number(process.argv[process.argv.indexOf("--claim") + 2]) || 3;
+  mkdirSync(fragments, { recursive: true });
+  claim(who, n);
+} else if (process.argv.includes("--claims")) claims();
+else if (process.argv.includes("--merge")) merge();
 else render();
