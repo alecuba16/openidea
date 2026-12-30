@@ -57,7 +57,7 @@
       "leftOut": "Not ported yet, deliberately rather than faked: Build Module (the module of",
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "function": "Build Project with streamed console and outcome, header tabs Build Output and Sync (a sync tab appears once a sync ran); build_start streams chunks over the shared socket, runExited resets the buttons (nsh/src/panels/build.tsx)",
       "style": {
@@ -192,7 +192,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "ui": {
         "state": "divergent",
@@ -217,7 +217,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "ui": {
         "state": "divergent",
@@ -270,7 +270,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -315,7 +315,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "ui": {
         "state": "divergent",
@@ -385,7 +385,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
       },
       "ui": {
         "state": "partial",
@@ -414,7 +414,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -488,7 +488,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -536,7 +536,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -685,7 +685,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -758,7 +758,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
       }
     },
     {
@@ -783,7 +783,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -859,7 +859,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -880,7 +880,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "ui": {
         "state": "divergent",
@@ -986,7 +986,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
@@ -1034,7 +1034,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks; corrects the earlier note in this file, which compared only the 280 height"
       }
     },
     {
@@ -1046,7 +1046,7 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the Scope Based and Changes",
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "function": "the project's TODO/FIXME/HACK/XXX items grouped by file over search_start, with the reference's two on-demand scopes: Project (default) and Current File ({ kind: files, paths: [path] } scope), matches filtered by the same comment-marker rules as itemsFromMatches (nsh/src/panels/todo.tsx)",
       "style": {
@@ -1080,7 +1080,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 874 wide at x286 y485 live on 1200x800, right dock closed with Project open on the left; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       },
       "ui": {
         "state": "divergent",
@@ -1133,7 +1133,7 @@
       },
       "position": {
         "state": "divergent",
-        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high — ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
+        "note": "bottom anchor, 280 high with a 41px header, as the reference, but the dock spans the centre column only: the header measured 568 wide at x286 y485 live on 1200x800, both side docks open; the reference's bottom window is 1360 wide at x40 y585, spanning under both docks, and its side docks shrink to 536 high instead (ref-views.json git/terminal/problems, confirmed by a three-dock capture with TODO and Coverage open: todo still 1360 at x40, project and coverage 300/240 wide at 536 high; capture in ref2/three-docks.png); nsh nests the bottom panel inside the editor column (nsh/src/workbench/Workbench.tsx:816-833), the reference spans it under the docks"
       }
     },
     {
