@@ -1537,8 +1537,8 @@
         "note": "tokens only, Islands Light/Dark: height metrics.titlebar 40, gap 10, widgets 30, icons 16, 13px strong inks (recorded live 1200x800 in docs/nsh-surfaces.json; nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx TitleBar)"
       },
       "view": {
-        "state": "source",
-        "note": "the saved toolbar layout resolved over this shell's widgets: project (avatar colour slot, name, menu with Close Project/About), VCS branch button (vcs.branches), Run widget (config combo, 'Current File' fallback, Run/Debug/Stop), Build widget, New Task with its Choose Agent chevron, Search Everywhere, and the Settings gear with Settings/Plugins/Pair Mobile/Notifications/Theme/Keymap/Navigation Bar/Distraction Free/Customize Main Toolbar/About (nsh/src/workbench/Workbench.tsx, nsh/src/workbench/runWidget.tsx, nsh/src/workbench/mainToolbar.ts)"
+        "state": "verified",
+        "note": "draws the 1200x40 bar at 0,0 with the project name rust-app, the branch button reading Version Control, the run widget reading Current File, New Task and the gear (live, 1200x800, 2026-12-30, headless against the packaged worker server on the rust-app fixture)"
       },
       "ui": {
         "state": "divergent",
@@ -1559,8 +1559,8 @@
         "note": "tokens only: height 32, items 13px fg-muted with fg-emphasis on pressables, 4px insets, 13px icons (recorded live in docs/nsh-surfaces.json; the reference capture css shows 13px 400 rgb(108,112,126), padding 0px 10px 3px; nsh/src/workbench/statusBar.ts)"
       },
       "view": {
-        "state": "source",
-        "note": "10 items registered (nsh/src/workbench/statusBar.ts:43-118): branch, the Navigation Bar breadcrumbs item when positioned there, caret position line:col with selection size, line ending LF/CRLF/CR, encoding, indentation 'N spaces'/'Tab (N)', read-only text, servers summary from lsp_servers, background task from Task events with its Cancel action, and info; an empty item draws nothing, as the reference's empty widgets hide"
+        "state": "verified",
+        "note": "draws the 1200x32 bar at y768, ending in the connection indicator reading connected (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "ui": {
         "state": "partial",
@@ -1581,8 +1581,8 @@
         "note": "tokens only, recorded live (docs/nsh-surfaces.json): stripe 40 wide, buttons 30 with 20px tinted icons, selected tinted fg-emphasis, hover bg-bg-stripe-hover (nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx StripeButton)"
       },
       "view": {
-        "state": "source",
-        "note": "the catalogue's pinned left windows: primary group, separator, split group, the More '…' menu of unpinned windows, a scroll spacer, and the bottom-anchored group at the foot; buttons open their tool window, the context menu offers hide/maximize/focus/close and stripe hide/show; 45 catalogue entries, 55 window ids (nsh/src/workbench/Workbench.tsx VerticalStripe, nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "draws the 40x728 left stripe at x0 y40 with the Project and Commit buttons pinned (live, 1200x800, 2026-12-30, rust-app fixture); onUse windows only appear there after their first use"
       },
       "ui": {
         "state": "partial",
@@ -1603,8 +1603,8 @@
         "note": "tokens only, recorded live (docs/nsh-surfaces.json); the same stripe chrome as the left: 40 wide, 30px buttons, 20px tinted icons (nsh/src/workbench/Workbench.tsx VerticalStripe/StripeButton)"
       },
       "view": {
-        "state": "source",
-        "note": "right-anchored windows only: primary then split group, the '…' when it holds more windows, the bottom-split group at the foot (nsh/src/workbench/Workbench.tsx VerticalStripe side 'right', nsh/src/workbench/toolWindows.ts stripe)"
+        "state": "verified",
+        "note": "draws the 40x728 right stripe at x1160 y40, empty on a fresh project because every right-anchored window in the catalogue is onUse or pinned-by-use (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "ui": {
         "state": "partial",
@@ -1625,8 +1625,8 @@
         "note": "tokens only: height metrics.toolwindowHeader 41, title 13px fg-strong, icon 16, the kebab a 33x33 hover:bg-bg-hover button, header actions scroll in the remaining width (nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx ToolWindowPanel)"
       },
       "view": {
-        "state": "source",
-        "note": "per open window: icon, title, the panel's contributed header actions (panelFor(id).header, 9 panels carry them) scrolling with min-w-0 so the kebab stays pressable at the 240px island, and a '⋮' kebab opening the same menu as the stripe entry (nsh/src/workbench/Workbench.tsx ToolWindowPanel, nsh/src/panels/registry.ts)"
+        "state": "verified",
+        "note": "draws the 240x41 header at x40 y43 with the window title Project, its header actions and the kebab (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "ui": {
         "state": "verified",
