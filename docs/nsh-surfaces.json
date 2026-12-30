@@ -1153,8 +1153,8 @@
         "note": "nsh/src/ui/cloneDialog.tsx: Dialog `bg-popover rounded-md border border-border`, 500-wide `gap-2 p-3` island, `text-[13px]` title, `text-[11px]` labels, accent Clone button with `text-fg-on-accent`, destructive `text-destructive` failure line. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/cloneDialog.tsx: draws URL input, Parent directory with Browse…, derived Directory (`cloneTarget`), live progress line with percent, failure line; Clone disabled while `validateClone` fails. No depth field, no source sidebar, no URL history."
+        "state": "verified",
+        "note": "draws Clone Repository with the URL field, Parent directory showing None chosen and its Browse… button, the derived Directory showing None, and Cancel / Clone (live, 1200x800, 2026-12-30, opened from the Get from Version Control… action in the action palette, rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -1414,8 +1414,8 @@
         "note": "nsh/src/ui/runConfigDialog.tsx: Dialog `bg-popover rounded-md border border-border` 720x520, `flex-row gap-3 p-3`: 240-wide list column with Add/Copy/Remove (Remove text-danger), 440-wide form column of Field rows (11px secondary label), selected row bg-accent-soft, Cancel bg-bg-control and accent Save. Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/runConfigDialog.tsx: draws the config list with `(detected)` suffix, the six-field form, the detected-config note, failure line and error notification. Fields it does not show ride through `extras`; no template list, no before-launch tasks."
+        "state": "verified",
+        "note": "draws the Run configurations editor: Add, Copy, Remove, the config list with the detected cargo run inventory, cargo test inventory, cargo test and cargo build entries marked (detected), the Name, Kind, Command, Arguments, Working directory and Environment fields, the note 'Detected from the project. Changes are saved as a user configuration that overrides it.', and Cancel / Save (live, 1200x800, 2026-12-30, opened from the Edit Configurations… action in the action palette, rust-app fixture)"
       },
       "position": {
         "state": "source",
