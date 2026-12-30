@@ -11,6 +11,7 @@
  */
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Dialog, Input, Tooltip } from "nsh/base";
+import { topMargin } from "./dialogPlacement";
 import { getAction, registeredActions, type Action } from "../platform/actions";
 import { defaultBindings } from "../platform/keymap";
 
@@ -201,7 +202,7 @@ export function KeymapReferenceDialog() {
       }}
       accessibilityLabel="Keymap Reference"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 720, height: 520 }}
+      style={{ width: 720, height: 520, ...topMargin(720) }}
     >
       <View class="gap-2 p-3" style={{ width: 700, height: 500 }}>
         <Text class="text-[13px] font-semibold text-fg">Keymap Reference</Text>

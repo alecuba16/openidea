@@ -10,6 +10,7 @@
  */
 import { signal, Text, View, Scroll } from "nsh";
 import { Button, Checkbox, Dialog, Input } from "nsh/base";
+import { centreMargin } from "./dialogPlacement";
 import { notify } from "../platform/notifications";
 import {
   addProject,
@@ -223,7 +224,7 @@ export function WorkspaceDialog() {
       }}
       accessibilityLabel="New Workspace"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 640, height: 520 }}
+      style={{ width: 640, height: 520, ...centreMargin(640, 520) }}
     >
       <View class="gap-2 p-3" style={{ width: 620, height: 500 }}>
         <Text class="text-[13px] font-semibold text-fg">New Workspace</Text>

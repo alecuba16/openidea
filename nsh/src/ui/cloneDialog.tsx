@@ -27,6 +27,7 @@
  */
 import { signal, Text, View, Scroll } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
+import { centreLeft } from "./dialogPlacement";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openProject } from "../platform/session";
 import { pickFolder } from "./folderPicker";
@@ -155,6 +156,7 @@ export function CloneDialogs() {
       }}
       accessibilityLabel="Clone Repository"
       class="bg-popover rounded-md border border-border"
+      style={{ ...centreLeft(500) }}
     >
       <If when={page()}>
         <View class="gap-2 p-3" style={{ width: 500 }}>

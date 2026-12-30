@@ -25,6 +25,7 @@
  */
 import { signal, Text, View, Scroll } from "nsh";
 import { Button, Checkbox, Dialog, Input } from "nsh/base";
+import { centreMargin } from "./dialogPlacement";
 import { call, invoke } from "../platform/ipc";
 import { projectRoot } from "../panels/projectRoot";
 import {
@@ -246,6 +247,7 @@ export function FilePickerDialog() {
       }}
       accessibilityLabel="Choose a File"
       class="bg-popover rounded-md border border-border"
+      style={{ ...centreMargin(560, 480) }}
     >
       <View class="gap-2 p-3" style={{ width: 560, height: 480 }}>
         <Text class="text-[13px] font-semibold text-fg">{filePending()?.title ?? ""}</Text>
@@ -360,6 +362,7 @@ export function FolderPickerDialog() {
       }}
       accessibilityLabel="Choose a Folder"
       class="bg-popover rounded-md border border-border"
+      style={{ ...centreMargin(560, 480) }}
     >
       <View class="gap-2 p-3" style={{ width: 560, height: 480 }}>
         <Text class="text-[13px] font-semibold text-fg">{pending()?.title ?? ""}</Text>

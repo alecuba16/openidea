@@ -27,6 +27,7 @@
  */
 import { signal, Text, View, Scroll, type JSX } from "nsh";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
+import { centreLeft } from "./dialogPlacement";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { openDocument } from "../editor/EditorArea";
@@ -564,6 +565,10 @@ function Buttons(props: { ok: string; okLabel: string; onSubmit: () => void }) {
   );
 }
 
+/** Each svn prompt's card width, so its margin can centre it. */
+const svnDialogWidth = (which: string | null): number =>
+  which === "relocate" ? 480 : which === "update" ? 500 : which === "switch" || which === "export" ? 540 : 440;
+
 const body = () => {
   const current = page();
   if (current === "lock") {
@@ -888,6 +893,7 @@ export function SvnDialogs() {
       }}
       accessibilityLabel="Subversion"
       class="bg-popover rounded-md border border-border"
+      style={{ ...centreLeft(svnDialogWidth(page())) }}
     >
       {body()}
     </Dialog>

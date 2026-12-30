@@ -42,3 +42,27 @@ test("the fallback dialog keeps its frame and paints a background", async () => 
   expect(dialog).not.toBeNull();
   expect(Math.round(dialog!.width)).toBeGreaterThan(0);
 });
+
+test("the dialog card is centred in the window, as the reference's flex backdrop centres it", async () => {
+  const a = await app();
+  await a.press("label:Open Settings");
+  await a.waitFor("text:This project");
+  // The reference's modal layer is `display:flex; align-items:center;
+  // justify-content:center` (src/ui/Dialog.module.css .backdrop), so its 980x720
+  // Settings window sits at (1440-980)/2 and (900-720)/2 = x230 y90 in 1440x900
+  // (ref3/ref-gear-dialogs.json). This fallback card is 760x560 in the harness's
+  // 1000x700 window, so centred is x120 y70; before the margin it drew at 0,0.
+  const card = a.layoutTree().flatMap((root) => {
+    const out: { x: number; y: number; width: number; height: number }[] = [];
+    (function walk(node: typeof root) {
+      if (node.frame && Math.round(node.frame.width) === 760 && Math.round(node.frame.height) === 560) {
+        out.push(node.frame);
+      }
+      for (const child of node.children ?? []) walk(child);
+    })(root);
+    return out;
+  });
+  expect(card.length).toBeGreaterThan(0);
+  expect(Math.round(card[0].x)).toBe(120);
+  expect(Math.round(card[0].y)).toBe(70);
+});

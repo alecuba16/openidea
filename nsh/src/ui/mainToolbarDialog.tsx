@@ -8,6 +8,7 @@
  */
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
+import { centreMargin } from "./dialogPlacement";
 import {
   addEntry,
   editableLayout,
@@ -110,7 +111,7 @@ export function MainToolbarDialog() {
       }}
       accessibilityLabel="Customize Main Toolbar"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 760, height: 520 }}
+      style={{ width: 760, height: 520, ...centreMargin(760, 520) }}
     >
       <View class="gap-2 p-3" style={{ width: 740, height: 500 }}>
         <Text class="text-[13px] font-semibold text-fg">Customize Main Toolbar</Text>

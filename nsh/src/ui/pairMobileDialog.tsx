@@ -10,6 +10,7 @@
 import { computed, signal, Text, View, Scroll } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { call, invoke, type IdeError } from "../platform/ipc";
+import { centreMargin } from "./dialogPlacement";
 
 type MobileDevice = { id: string; name: string };
 
@@ -61,7 +62,7 @@ export function PairMobileDialog() {
       }}
       accessibilityLabel="Pair Mobile Device with This Computer"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 460, height: 320 }}
+      style={{ width: 460, height: 320, ...centreMargin(460, 320) }}
     >
       <View class="gap-2 p-3" style={{ width: 440, height: 300 }}>
         <Text class="text-[13px] font-semibold text-fg">Pair Mobile Device with This Computer</Text>

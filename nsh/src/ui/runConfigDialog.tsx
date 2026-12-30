@@ -15,6 +15,7 @@
  */
 import { computed, signal, type JSX, Text, Scroll, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
+import { centreMargin } from "./dialogPlacement";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { argsText, copyName, envText, newConfig, parseArgs, parseEnv, savePayload } from "../editor/runConfigEdit";
@@ -139,7 +140,7 @@ export function RunConfigDialog() {
       }}
       accessibilityLabel="Run configurations"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 720, height: 520 }}
+      style={{ width: 720, height: 520, ...centreMargin(720, 520) }}
     >
       <View class="flex-row gap-3 p-3" style={{ width: 700, height: 500 }}>
         <View class="gap-1" style={{ width: 240 }}>

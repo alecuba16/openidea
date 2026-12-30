@@ -1280,7 +1280,7 @@
       },
       "position": {
         "state": "partial",
-        "note": "nsh: a modal Dialog 720x520 (nsh/src/ui/keymapReference.tsx:204) opened from the gear's Configure Keymap… row, accessibilityLabel Keymap Reference; the live probe could not press that row reliably (the gear menu had not settled), so the frame is unmeasured. Reference: its gear menu carries a Configure Keymap… row too and no dialog element appeared for it in the captures (ref3/ref-gear-dialogs.json, ref3/ref-dialogs2.json), so the reference rect is unmeasured as well"
+        "note": "nsh: a modal Dialog 720x520 (nsh/src/ui/keymapReference.tsx:205) now offset with the reference top anchor margin (topMargin: horizontally centred, padding-top 10vh). The reference gear row is Configure Keymap… and its dialog is position=top (src/features/app/KeymapReference.tsx:98, .top in src/ui/Dialog.module.css: align-items flex-start, padding-top 10vh), but no dialog element appeared for it in the captures (ref3/ref-gear-dialogs.json, ref3/ref-dialogs2.json) and the live probe could not press that row reliably, so neither rect is measured; the top-anchor rule is read from source on both sides"
       },
       "style": {
         "state": "source",
@@ -1315,7 +1315,7 @@
       },
       "position": {
         "state": "partial",
-        "note": "nsh: a modal Dialog whose card is 760x520 (nsh/src/ui/mainToolbarDialog.tsx:113), opened live on 1200x800 from the gear submenu's Customize Toolbar… row (texts Cancel and OK observed), but the attach harness never reported the card frame: only the 1200x800 modal node is in the tree. Reference: the gear's Customize Main Toolbar row opens a submenu (Customize Toolbar…, Restore Default Toolbar) and the dialog it then opens reports no [role=dialog] element (ref3/ref-gear-dialogs.json has an empty array for it), so neither side has a measured rect for this surface"
+        "note": "nsh: a modal Dialog whose card is 760x520 (nsh/src/ui/mainToolbarDialog.tsx:113), opened live on 1200x800 from the gear submenu Customize Toolbar… row, now offset with the centre margin so it sits at (1200-760)/2, (800-520)/2. Reference: CustomizeMainToolbar opens a Dialog with width 760 and no position prop (src/workbench/MainToolbarDialog.tsx:100), so it centres in the flex backdrop as its other dialogs do, but its own rect is unmeasured (the gear capture reported no dialog element for the submenu, ref3/ref-gear-dialogs.json)"
       }
     },
     {
@@ -1368,7 +1368,7 @@
       },
       "position": {
         "state": "verified",
-        "note": "nsh: the card measured 460x320 live on 1200x800 with the modal node at 0,0, drawn inside the modal's own frame (nsh/src/ui/pairMobileDialog.tsx:64 sets width 460 height 320). Reference: the same dialog is 460 wide, 353 high, centred at x490 y274 in 1440x900, again (1440-460)/2 and (900-353)/2, aria-label Pair Mobile Device with This Computer, 10px radius (ref3/ref-gear-dialogs.json). The 460 width matches; the reference is 33px taller because its device list grows the dialog rather than scrolling inside a fixed height"
+        "note": "centred on both sides. nsh: the card measured 460x320 at x370 y240 live on 1200x800, which is (1200-460)/2 and (800-320)/2, after nsh/src/ui/dialogPlacement.ts centreMargin; before it drew at 0,0. The reference modal layer centres dialogs with a flex backdrop (src/ui/Dialog.module.css .backdrop) and its own capture has this dialog at 460x353, x490 y274 in 1440x900, again (1440-460)/2 and (900-353)/2, aria-label Pair Mobile Device with This Computer, 10px radius (ref3/ref-gear-dialogs.json). The centring rule matches; the 33px height gap stays the reference device list growing the dialog rather than scrolling in a fixed height"
       }
     },
     {
@@ -1443,8 +1443,8 @@
         "note": "draws the schema page list (Actions On Save through Web Server, 41 pages from the settings_get tree) and the selected page body: the Actions On Save section with the This project scope, Cleanup / Optimize Imports / Rearrange rows and a Reset per row (live, 1200x800, 2026-12-30, opened from the titlebar gear menu's Settings… row, rust-app fixture)"
       },
       "position": {
-        "state": "verified",
-        "note": "nsh: the settings window body measured 980x720 at 0,0 live on 1200x800 (testID settings-window-body, 2026-12-30, wave31 rust-app fixture). Reference: its Settings dialog is exactly 980x720 and centred at x230 y90 in 1440x900, which is (1440-980)/2 and (900-720)/2, with a 10px corner radius and rgb(247, 248, 249) background (ref3/ref-gear-dialogs.json, rebuilt reference server on 8788). Same size on both sides; the Plugins… gear row opens the same reference Settings dialog and the same 980x720 nsh body"
+        "state": "partial",
+        "note": "two surfaces. The reference default is a window of its own (appearance.settingsInSeparateWindow true, src/features/settings/__tests__/behavior.test.ts:237) sized like IDEA Settings and centred over its parent (src-tauri/src/windows.rs:2937, centred() at 3405), and nsh does the same (nsh/src/ui/settingsDialog.tsx SETTINGS_SIZE 980x720, defaultPosition center at line 457): the live probe measured the settings window body 980x720 at 0,0 inside its own window on 1200x800, which is the window own origin, so it is not a dialog card and the two sides agree by construction. The in-page fallback dialog is 760x560 and the reference modal layer centres dialogs with a flex backdrop (src/ui/Dialog.module.css .backdrop align-items center justify-content center), which its 980x720 Settings dialog shows at x230 y90 in 1440x900 (ref3/ref-gear-dialogs.json); nsh draws the fallback at the window origin (Dialog has no placement prop), so nsh/src/ui/dialogPlacement.ts adds the centring margin to the dialog cards: measured live 980x720-equivalent card at x110 y40 in the harness 1000x700 window (fail-first in nsh/src/ui/settingsWindow.test.tsx, expected 0 to be 120 before). Still partial: the reference 980x720 dialog rect at 1440 was measured, the nsh fallback at 1440 was not, only at the harness window"
       }
     },
     {

@@ -27,6 +27,7 @@
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
+import { centreMargin } from "./dialogPlacement";
 import { call, invoke } from "../platform/ipc";
 import { refreshTheme } from "../workbench/theme";
 import { notify } from "../platform/notifications";
@@ -411,7 +412,7 @@ export function SettingsDialog() {
         if (!e.open) open.set(false);
       }}
       class="bg-popover rounded-md border border-border"
-      style={{ width: 760, height: 560 }}
+      style={{ width: 760, height: 560, ...centreMargin(760, 560) }}
     >
       <SettingsBody width={740} height={540} />
     </Dialog>
