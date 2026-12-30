@@ -7,19 +7,26 @@
  * socket through `invokeStream` and cancels with `cancel_request` (the panel
  * allocates the `RequestId` itself, as the desktop app does).
  *
- * Not ported yet, deliberately rather than faked: the file mask fields and the
- * search context filter. Each one is a UI this port has not built, and no part
- * of them is simulated here. The results live in the header strip's per-search
- * tabs, as the reference's Find window keeps them; the composer (pattern,
- * options, replacement) is the window's own, and a tab holds the query that
- * ran.
+ * Not ported yet, deliberately rather than faked: the search context filter,
+ * a UI this port has not built, no part of which is simulated here. The file
+ * mask is ported, following the reference's `buildQuery`: a "File mask"
+ * checkbox enables an input whose non-empty value rides the query's `include`
+ * as its one trimmed entry, and the "Include ignored files" checkbox rides the
+ * query's own `includeExcluded`. The mask's companions in the reference's
+ * header are left out where this port has no honest ground: recent masks (its
+ * store keeps them in localStorage over a project root, this port has no
+ * per-project Storage key to reuse) and the project mask suggestions
+ * (`index_file_extensions`, which this panel's backend does not answer). The
+ * results live in the header strip's per-search tabs, as the
+ * reference's Find window keeps them; the composer (pattern, options, mask,
+ * replacement) is the window's own, and a tab holds the query that ran.
  *
  * Replace All goes through `replace_in_files` with `all_in_scope`, which
  * re-searches the scope on the backend and replaces every match in it, so the
  * panel sends no targets; the Preserve Case semantics stay the backend's.
  */
 import { cleanup, effect, signal, computed, Clipboard, Text, View, type Signal } from "nsh";
-import { Button, Input, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { Button, Checkbox, Input, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
@@ -43,17 +50,32 @@ type SearchEvent = { type: "file"; file: FileMatches } | { type: "done"; summary
 /** `replace_in_files` args, minus the channel; the query reuses the search's. */
 type ReplaceArgs = {
   request: number;
-  query: FindQuery & { include: []; exclude: []; maxMatches: number; skipLargeFiles: boolean };
+  query: SearchQuery;
   replacement: string;
   preserveCase: boolean;
   targets: [];
   allInScope: true;
 };
 
+/** The search the wire runs, as `search_start` takes it (`includeExcluded` optional on it). */
+type SearchQuery = FindQuery & {
+  include: string[];
+  exclude: [];
+  maxMatches: number;
+  skipLargeFiles: boolean;
+  includeExcluded?: boolean;
+};
+
 const pattern = signal("");
 const caseSensitive = signal(false);
 const wholeWord = signal(false);
 const isRegex = signal(false);
+/* The mask, as the reference's FindOptions hold it: off until the checkbox
+   turns it on, the text free while it is off. */
+const maskEnabled = signal(false);
+const mask = signal("");
+/* Also search what the ignore rules leave out, the reference's `includeExcluded`. */
+const includeExcluded = signal(false);
 const failure = signal("");
 const replaceMode = signal(false);
 const replacement = signal("");
@@ -120,18 +142,25 @@ function segments(text: string, ranges: Array<[number, number]>): { text: string
   return parts;
 }
 
+/** The query's `include`, the reference's `buildQuery` mask line. */
+export function maskInclude(o: { maskEnabled: boolean; mask: string }): string[] {
+  return o.maskEnabled && o.mask.trim() ? [o.mask.trim()] : [];
+}
+
 /** The search the panel sends, shared by Find and Replace All. */
-function searchQuery(): FindQuery & { include: []; exclude: []; maxMatches: number; skipLargeFiles: boolean } {
+function searchQuery(): SearchQuery {
   return {
     pattern: pattern(),
     isRegex: isRegex(),
     caseSensitive: caseSensitive(),
     wholeWord: wholeWord(),
     scope: { kind: "project" },
-    include: [],
+    include: maskInclude({ maskEnabled: maskEnabled(), mask: mask() }),
     exclude: [],
     maxMatches: 0,
     skipLargeFiles: true,
+    /* The wire's optional field, as the reference's buildQuery adds it only on. */
+    ...(includeExcluded() ? { includeExcluded: true } : {}),
   };
 }
 
@@ -431,6 +460,36 @@ function FindPanel() {
         <Toggle label="Match case" on={caseSensitive} />
         <Toggle label="Words" on={wholeWord} />
         <Toggle label="Regex" on={isRegex} />
+        <View class="flex-row items-center gap-1">
+          {/* The box needs its own size, as the dialogs' checkboxes do. */}
+          <Checkbox
+            checked={maskEnabled()}
+            class="h-4 w-4"
+            accessibilityLabel="File mask"
+            onChange={(e: { checked: boolean }) => maskEnabled.set(e.checked)}
+          />
+          <Input
+            value={mask()}
+            placeholder="File mask"
+            onChange={(e) => {
+              /* Typing a mask implies the checkbox, as the reference's input does. */
+              mask.set(e.value);
+              maskEnabled.set(true);
+            }}
+            onSubmit={() => void search()}
+            class="w-32 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg disabled:opacity-50"
+            disabled={!maskEnabled()}
+          />
+        </View>
+        <View class="flex-row items-center gap-1">
+          <Checkbox
+            checked={includeExcluded()}
+            class="h-4 w-4"
+            accessibilityLabel="Include ignored files"
+            onChange={(e: { checked: boolean }) => includeExcluded.set(e.checked)}
+          />
+          <Text class="text-[11px] text-fg-secondary">Include ignored files</Text>
+        </View>
         <View class="flex-1" />
         <StatusLine />
       </View>

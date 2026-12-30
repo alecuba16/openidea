@@ -8,7 +8,7 @@
  * in Associated Application, which need the reference's editor service and
  * file-type settings; the port has neither for a binary file.
  */
-import { effect, signal, Text, View, Scroll } from "nsh";
+import { effect, signal, Text, View, List } from "nsh";
 import { token } from "nsh";
 import { call, invoke } from "../platform/ipc";
 import { formatSize } from "./imageViewer";
@@ -41,7 +41,30 @@ export const asciiChar = (b: number) => (b >= 0x20 && b < 0x7f ? String.fromChar
 
 export const rowCount = (total: number) => Math.ceil(total / BYTES_PER_ROW);
 
+/** Rows the view scrolls through: every row of the file, not a fixed first page. */
+export const shownRows = (total: number) => rowCount(total);
+
+/**
+ * The rows as a lazy index source, which `List` reads only at the indices it
+ * renders or prefetches. An array of every row would be one entry per 16 bytes,
+ * so a 64 MB file would build four million of them to draw a screenful, and the
+ * list source itself caps at 4194304 rows (ReadonlyListSource).
+ */
+export const rowSource = (total: number): { length: number; at: (index: number) => number } => ({
+  length: shownRows(total),
+  at: (index: number) => index,
+});
+
 const pageOf = (offset: number) => Math.floor(offset / PAGE_SIZE);
+
+/** Pages needed to show rows [first, last], the rows the viewport is approaching. */
+export function pagesForRows(first: number, last: number): number[] {
+  const a = pageOf(Math.max(0, first) * BYTES_PER_ROW);
+  const b = pageOf(Math.max(0, last) * BYTES_PER_ROW);
+  const out: number[] = [];
+  for (let p = a; p <= b; p += 1) out.push(p);
+  return out;
+}
 
 const COLUMNS = Array.from({ length: BYTES_PER_ROW }, (_, i) => i);
 
@@ -53,9 +76,6 @@ export function rowBytes(pages: ReadonlyMap<number, Uint8Array>, row: number, to
   const from = start - pageOf(start) * PAGE_SIZE;
   return page.subarray(from, Math.min(from + BYTES_PER_ROW, from + total - start));
 }
-
-/** The first rows of a page-loaded view: what fits on screen without virtualisation. */
-const VISIBLE_ROWS = 64;
 
 /** The hex view, mounted by the editor area for a `viewer: "hex"` tab. */
 export function HexViewer(props: { path: string }) {
@@ -79,8 +99,7 @@ export function HexViewer(props: { path: string }) {
     };
   });
   effect(() => {
-    const rows = Math.min(rowCount(total()), VISIBLE_ROWS);
-    for (const p of new Set(Array.from({ length: rows }, (_, r) => pageOf(r * BYTES_PER_ROW)))) load(p);
+    if (total()) loadPages(0, 0);
   });
   function load(page: number) {
     if (requested.has(page)) return;
@@ -101,12 +120,11 @@ export function HexViewer(props: { path: string }) {
         error.set(e instanceof Error ? e.message : String(e));
       });
   }
+  function loadPages(first: number, last: number) {
+    for (const p of pagesForRows(first, last)) load(p);
+  }
   const digits = () => offsetDigits(total());
   const loaded = () => pages();
-  const rowOffset = () => {
-    const rows = Math.min(rowCount(total()), VISIBLE_ROWS);
-    return Array.from({ length: rows }, (_, r) => r);
-  };
   const hexRow = (row: () => number) => {
     const r = row();
     const bytes = rowBytes(loaded(), r, total());
@@ -132,18 +150,26 @@ export function HexViewer(props: { path: string }) {
           {binary() ? "Binary file" : "Large file"} · {formatSize(total())} · read-only
         </Text>
       </View>
-      <Scroll class="flex-1">
-        <View class="px-2 py-1">
-          <If when={!!error()}>
-            <Text class="text-[12px] text-fg-secondary">Cannot read the file: {error()}</Text>
-          </If>
-          <If when={!error()}>
-            <Each of={rowOffset()} key="index">
-              {(row) => hexRow(row)}
-            </Each>
-          </If>
+      <If when={!!error()}>
+        <View class="flex-1 px-2 py-1">
+          <Text class="text-[12px] text-fg-secondary">Cannot read the file: {error()}</Text>
         </View>
-      </Scroll>
+      </If>
+      <If when={!error()}>
+        <List
+          class="flex-1"
+          each={rowSource(total())}
+          keyExtractor={(r) => String(r)}
+          estimatedItemSize={ROW_H}
+          contentClass="px-2 py-1"
+          onViewableItemsChange={(info) => {
+            for (const t of info.viewableItems) loadPages(t.index, t.index);
+          }}
+          onPrefetch={(e) => loadPages(e.first, e.last)}
+        >
+          {(row) => hexRow(row)}
+        </List>
+      </If>
     </View>
   );
 }

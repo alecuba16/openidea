@@ -128,6 +128,7 @@ import branch from "../../assets/icons/branch.svg";
 import close from "../../assets/icons/close.svg";
 import pin from "../../assets/icons/pin.svg";
 import copy from "../../assets/icons/copy.svg";
+import download from "../../assets/icons/download.svg";
 import diff from "../../assets/icons/diff.svg";
 import edit from "../../assets/icons/edit.svg";
 import error from "../../assets/icons/error.svg";
@@ -206,6 +207,7 @@ const icons: Record<string, ImageAsset> = {
   close,
   pin,
   copy,
+  download,
   diff,
   edit,
   error,

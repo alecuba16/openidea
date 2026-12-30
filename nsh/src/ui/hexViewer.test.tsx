@@ -5,7 +5,17 @@
  * before the answer and never redrawn with it.
  */
 import { expect, test } from "nsh/test";
-import { decodeBase64, formatOffset, hexByte, offsetDigits, rowBytes, asciiChar } from "./hexViewer";
+import {
+  decodeBase64,
+  formatOffset,
+  hexByte,
+  offsetDigits,
+  rowBytes,
+  asciiChar,
+  shownRows,
+  pagesForRows,
+  rowSource,
+} from "./hexViewer";
 
 const BYTES_PER_ROW = 16;
 const PAGE_SIZE = 64 * 1024;
@@ -46,4 +56,29 @@ test("a byte is two upper-case hex digits and ascii keeps only the printable", (
 test("decodeBase64 returns the bytes the backend sent", () => {
   const bytes = decodeBase64("AAECAw==");
   expect([...bytes]).toEqual([0, 1, 2, 3]);
+});
+
+test("a 2048-byte file shows all 128 rows, not a capped first page", () => {
+  expect(shownRows(2048)).toBe(128);
+  // The short last row still counts.
+  expect(shownRows(2049)).toBe(129);
+  expect(shownRows(0)).toBe(0);
+});
+
+test("pagesForRows loads the pages of the rows the viewport approaches", () => {
+  // Rows in page 0.
+  expect(pagesForRows(0, 31)).toEqual([0]);
+  // 4096 rows per page: rows straddling the first page boundary need both.
+  expect(pagesForRows(4090, 4100)).toEqual([0, 1]);
+  // A look-ahead deep in the file maps straight to its page.
+  expect(pagesForRows(10000, 10050)).toEqual([Math.floor((10000 * 16) / PAGE_SIZE)]);
+  expect(pagesForRows(-5, 0)).toEqual([0]);
+});
+
+test("the rows are a lazy source, so a large file is never materialized row by row", () => {
+  const source = rowSource(64 * 1024 * 1024);
+  // Four million rows exist by index without an array holding them.
+  expect(source.length).toBe(4 * 1024 * 1024);
+  expect(source.at(3_000_000)).toBe(3_000_000);
+  expect(Array.isArray(source)).toBe(false);
 });
