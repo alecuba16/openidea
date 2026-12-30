@@ -1439,8 +1439,8 @@
         "note": "nsh/src/ui/settingsDialog.tsx: 190-wide page-list column with scope Select and Search, page body of section headers (11px semibold secondary) and Field rows (12px label, 10px dotted path, Checkbox or 160px Input, Reset button); no dimmed backdrop on any nsh dialog (backdropClass exists but no dialog in this host renders one, header comment). Tokens only."
       },
       "view": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsDialog.tsx: draws every scalar leaf of the tree (boolean/number/text/list-of-scalars), sections per nested object, opaque values (lists of objects, nested objects) read-only with `not ported yet` notes, empty-page sentences. Cannot draw: hand-written editors for servers/mappings/toolchains pages; keymap preset stored but not applied (`Stored only`)."
+        "state": "verified",
+        "note": "draws the schema page list (Actions On Save through Web Server, 41 pages from the settings_get tree) and the selected page body: the Actions On Save section with the This project scope, Cleanup / Optimize Imports / Rearrange rows and a Reset per row (live, 1200x800, 2026-12-30, opened from the titlebar gear menu's Settings… row, rust-app fixture)"
       },
       "position": {
         "state": "source",
