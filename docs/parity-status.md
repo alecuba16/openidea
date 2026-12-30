@@ -1583,3 +1583,32 @@ outer worktree repo, so a patch written relative to the project root does not ma
 
 Remaining after this wave: 58 dead ids of the reference's served menu (26 refused for good, 32 needing a
 surface this shell does not have yet). Registered: 350.
+
+## The surface tracker (`docs/nsh-surfaces.json`)
+
+Wave numbers count ids; they do not say whether a panel, dialog or button is right. The tracker is the
+file that does: `docs/nsh-surfaces.json` holds one row per user-visible surface (panels, dialogs,
+editor surfaces, shell chrome, menu families), each carrying the same five axes, and
+`docs/nsh-surfaces.md` is the rendered view. The workflow is in `docs/nsh-surfaces-guide.md`.
+
+Commands: `pnpm surfaces` renders the view, `pnpm surfaces:check` fails when the tree has a panel or
+dialog no row lists and when an axis cell is malformed, `pnpm surfaces:next` lists the rows that still
+have an axis to settle, `pnpm surfaces:seed` refreshes the derived facts (source file, tool window
+title, the header's own ported and not-ported sentences) while keeping every recorded judgement. A repo
+test (`scripts/nsh-surfaces.test.ts`) runs `--check` and proves the rendered view matches the state.
+
+First pass, 84 surfaces across 5 kinds, recorded 2026-12-30:
+
+- Shell chrome measured live at 1200x800 and against a reference capture at 1440x900: titlebar 40 high
+  (reference 40, widgets 30 at y6; nsh has no Main Menu widget), statusbar 32 (reference 32, 32 control
+  items against nsh's 7 registered), stripes 40 wide at both edges (reference left 7 buttons, right 3),
+  tool window header 41 (`--h-toolwindow-header`).
+- Panels: 14 rows carry a live observation (six opened from the stripe, several from the More Tool
+  Windows menu), including `git` (three tabs, four action buttons, commit log rows) and `pullRequests`
+  (real PR rows: number, review state, branch pair, adds/dels, author, draft).
+- The Keymap Reference dialog measured (title, filter field, shortcut rows, 4482 chars).
+- The rest of the dialogs and panels are recorded `not recorded` or `not-run`, never guessed.
+
+Left out, and why: per-button rows inside a panel (one row per control would be thousands, so a
+panel's row records its controls in prose instead), and any surface the reference draws that the port
+does not have at all (those live in the wave sections above, not as rows here).
