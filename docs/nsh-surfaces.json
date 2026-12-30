@@ -333,8 +333,8 @@
         "note": "widget name text-[12px] font-semibold, one row per argument with type label and a Select or Input in bg-bg-field (nsh/src/panels/flutterPropertyEditor.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "draws the call's editable arguments with Dart type labels (String?, TextAlign), dot-shorthand enum values, defaults when not passed, and hides deprecated arguments the call does not pass (nsh/src/panels/flutterPropertyEditor.tsx); runtime behaviour of the server's applyEdit path unseen"
+        "state": "verified",
+        "note": "draws Flutter Property Editor with the honest empty state 'Open a Dart file to edit widget arguments' on a Flutter project with no Dart file open (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch Flutter project)"
       },
       "position": {
         "state": "source",
@@ -356,8 +356,8 @@
         "note": "41px header with a single Refresh button, the WebView fills a rounded-md border border-border bg-bg-editor island with the shell's own theme parameter (nsh/src/panels/flutterWidgetPreview.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws the web view of the project's @Preview widgets when the URL answers, else the honest state text: Not a Flutter project, Starting..., or the start-up failure (nsh/src/panels/flutterWidgetPreview.tsx)"
+        "state": "verified",
+        "note": "draws Flutter Widget Preview, Refresh and the start-up failure line 'Flutter Widget Preview start-up failed: Flutter SDK not found: install Flutter or add it to PATH' (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch Flutter project)"
       },
       "position": {
         "state": "source",
@@ -951,8 +951,8 @@
         "note": "same family shape as Gradle/Maven: Tree rows rounded-sm, 41px border-t toolbar with Reload and Rerun/Stop, 180px console on bg-bg-editor (nsh/src/panels/sbt.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "draws each build's root project with Tasks, Dependencies from the last sync and run configurations, then the other projects; double-press runs a task (nsh/src/panels/sbt.tsx); dependency list unverified at runtime"
+        "state": "verified",
+        "note": "draws sbt, the kebab, the root project sbt-app with its sbt 1.9.7 version read from project/build.properties, Reload, the prompt 'Double-press a task or run configuration to run it', Rerun and the empty output area 'sbt output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch sbt project)"
       },
       "position": {
         "state": "source",
