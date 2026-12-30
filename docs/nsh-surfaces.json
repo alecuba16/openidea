@@ -1651,8 +1651,8 @@
         "note": "draws one tab strip for the open document: main.rs after opening src/main.rs, the strip measured 874x38 at x286 y43 and a split group gets its own 437-wide strip at x723 y43 (live, 1200x800, 2026-12-30, headless against the packaged worker server on rust-app)"
       },
       "position": {
-        "state": "source",
-        "note": "the strip sits at the top of each editor island, 38 tall above the editor surface, per pane (nsh/src/editor/EditorArea.tsx PaneSlot)"
+        "state": "verified",
+        "note": "the strip measured 874x38 at x286 y43 live on 1200x800 with both side docks open (testID tab-strip), i.e. the full width of the editor island and the 38 of metrics.tabStrip (nsh/src/ui/metrics.ts:18), sitting directly above the editor surface inside editor-group-main 874x722 at the same x and y"
       }
     },
     {
@@ -1673,8 +1673,8 @@
         "note": "opens with mod+f over the open file and draws its three toggles (Aa for case, ab| for whole word, .* for regex), Previous, Next and Close (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "overlay anchored to the editor's top-right, over the buffer, not a row above it (nsh/src/editor/findBar.tsx)"
+        "state": "verified",
+        "note": "the bar measured 420x57 at x740 y16 live on 1200x800 with mod+f over the open Cargo.toml: an overlay anchored to the editor's top-right over the buffer, its toggles at Aa x990, ab| x1016, .* x1044, Previous x1064 and Next x1122 (all y27), Close x1117 y52; the anchor is above the 43 editor top, so it floats over the workbench rather than in a row"
       }
     },
     {
@@ -1761,8 +1761,8 @@
         "note": "draws the line numbers 1 to 35 down the gutter with a truncation marker on the folded line (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "gutter marks sit in the editor's own gutter strip, ruler marks on the right-edge overview lane (nsh/src/editor/gutterMarks.ts)"
+        "state": "partial",
+        "note": "gutter marks draw inside the native editor surface, which the attach harness exposes only as a whole island: editor-group-main measured 874x722 at x286 y43 live on 1200x800, and the 1..35 line numbers and fold markers were seen in the week-30 capture; the gutter's own strip width is not readable through a testID, so the inner geometry stays source (nsh/src/editor/gutterMarks.ts)"
       }
     },
     {
