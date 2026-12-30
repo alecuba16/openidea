@@ -368,9 +368,9 @@ function render() {
   lines.push(
     ...table(
       ["UI compare state", "surfaces"],
-      ["verified", "partial", "divergent", "not-run", "not-recorded"]
-        .filter((s) => counts[s])
-        .map((s) => [s, String(counts[s])]),
+      // Every state the vocabulary has, in the guide's order, so a state a lane uses
+      // cannot fall out of the summary and make the counts lie.
+      [...STATES, "not-recorded"].filter((s) => counts[s]).map((s) => [s, String(counts[s])]),
     ),
   );
   lines.push("");

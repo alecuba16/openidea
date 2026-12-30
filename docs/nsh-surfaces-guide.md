@@ -10,13 +10,13 @@ button right". The tracker is the file that answers that, one surface at a time.
 
 Every surface carries the same five, so two surfaces are always comparable:
 
-| Axis       | Question it answers                                                               |
-| ---------- | --------------------------------------------------------------------------------- |
-| `function` | What it does, over which wire, or why it refuses.                                 |
-| `style`    | Tokens, spacing, chrome, against `DESIGN.md`.                                     |
-| `view`     | Which data it draws, and which it cannot.                                         |
-| `position` | Where it sits, measured against the reference.                                    |
-| `ui`       | The reference-vs-nsh comparison: `verified`, `partial`, `divergent` or `not-run`. |
+| Axis       | Question it answers                                              |
+| ---------- | ---------------------------------------------------------------- |
+| `function` | What it does, over which wire, or why it refuses.                |
+| `style`    | Tokens, spacing, chrome, against `DESIGN.md`.                    |
+| `view`     | Which data it draws, and which it cannot.                        |
+| `position` | Where it sits, measured against the reference.                   |
+| `ui`       | The reference-vs-nsh comparison (same states as any other axis). |
 
 A cell is a string or `{ "state": "...", "note": "..." }`. A surface with no recorded axis renders
 as `not recorded`, which is the honest way to say "nobody looked yet".

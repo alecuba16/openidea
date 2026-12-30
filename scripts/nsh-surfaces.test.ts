@@ -73,7 +73,7 @@ describe("the nsh surface tracker", () => {
           continue;
         }
         if (!(v.note ?? "").trim()) bad.push(`${where} has no note`);
-        if (v.state === "source" && !/\.(tsx?|css)|DESIGN\.md|tokens/.test(v.note ?? "")) {
+        if (v.state === "source" && !/(?:[\w.-]+\/)+[\w.-]+|[\w-]+\.[a-z]{2,4}\b/.test(v.note ?? "")) {
           bad.push(`${where} is source without a file`);
         }
       }

@@ -68,14 +68,48 @@
       "title": "Commit",
       "anchor": "left",
       "reference": "src/features/vcs/CommitView.tsx",
-      "leftOut": "Not ported: AI commit message generation, hooks UI, partial-line staging,"
+      "leftOut": "Not ported: AI commit message generation, hooks UI, partial-line staging,",
+      "function": "vcs_status/vcs_stage/vcs_unstage/vcs_commit/vcs_diff_text over the shared socket, refreshed by the vcsChanged event; Stash tab over vcs_stashes with vcs_stash_apply/drop, Shelf tab over vcs_shelves with vcs_unshelve (nsh/src/panels/commit.tsx)",
+      "style": {
+        "state": "source",
+        "note": "tokens only in nsh/src/panels/commit.tsx: text-vcs-added/modified/deleted/conflict kind inks, bg-diff-inserted/deleted, metrics.row 22 rows, bg-bg-button-primary Commit button, bg-card p-2 island body"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws Staged/Unstaged sections with per-row stage checkboxes and A/M/D/R/U/I/C badges, commit box with Amend, plain-text unified diff; stash rows with Apply/Pop/Drop, shelf rows with Unshelve (nsh/src/panels/commit.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered left anchor, order 1, always-on stripe button (nsh/src/workbench/toolWindows.ts); reference puts Commit left too (src/features/vcs/index.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "header tabs Commit/Shelf/Stash match the reference's CommitTabs, but the diff is plain text and the stash/shelf bodies list entries only: no stash file tree, shelf file picker or patch dialog, and AI message, hooks, partial staging, change lists, author/date are not ported (nsh/src/panels/commit.tsx header)"
+      }
     },
     {
       "kind": "panel",
       "id": "compare",
       "source": "nsh/src/panels/compare.tsx",
       "title": "Compare",
-      "anchor": "left"
+      "anchor": "left",
+      "function": "one closable tab per comparison over vcs_diff_with_worktree, per-file vcs_file_at + fs_read_text/doc_open + vcs_diff_hunks; clipboard tabs over the same vcs_diff_hunks, deployed tabs carry pre-gathered texts (nsh/src/panels/compare.tsx)",
+      "style": {
+        "state": "source",
+        "note": "side-by-side rows in bg-diff-inserted/deleted/modified with 34px gutter columns and text-success/destructive counts (nsh/src/panels/compare.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws revision tabs titled by comparisonTitle, a revision input with the 4 most recent commits from vcs_log, changed-file rows with kind badges, per-file two-column diff rows; clipboard and deployed panes reuse the same diffRows (nsh/src/panels/compare.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered left anchor, order 2, stripe onUse so no stripe button until something is comparable, matching the reference's fresh-project behaviour (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "worktree comparison is the only revision tab kind: two-revision and swapped-sides comparison need the diff surface this port has not built, and the deployed comparison lives here rather than in the reference's diff viewer (nsh/src/panels/compare.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -126,7 +160,24 @@
       "title": "Database Output",
       "anchor": "bottom",
       "reference": "database",
-      "leftOut": "Not ported, deliberately rather than faked: following the active SQL editor"
+      "leftOut": "Not ported, deliberately rather than faked: following the active SQL editor",
+      "function": "db_sources + db_consoles pick a console, db_statements splits the text, db_execute_stream runs it statement by statement over onProgress, db_explain draws the plan; cancellation by RequestId + cancel_request (nsh/src/panels/databaseOutput.tsx)",
+      "style": {
+        "state": "source",
+        "note": "monospaced log lines (var(--font-mono)) on bg-bg-editor with [timestamp] in text-fg-muted, plan tree plus a 120px-capped property strip, accent Run button (nsh/src/panels/databaseOutput.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws the console selector, SQL input, streamed output lines (Connected, statement with source-name prompt, IDEA summary or error), the explain-plan tree with per-node properties; 2000-line and 500-row caps (nsh/src/panels/databaseOutput.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered bottom anchor, order 9, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "the reference's Output view follows the active SQL editor and the run of any console; this port runs its own statements and cannot follow the editor (no language of an open file), and result grids, query parameters, manual-commit lines and log Copy/Save are not ported (nsh/src/panels/databaseOutput.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -134,7 +185,24 @@
       "source": "nsh/src/panels/debug.tsx",
       "title": "Debug",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: editor breakpoint gutter"
+      "leftOut": "Not ported yet, deliberately rather than faked: editor breakpoint gutter",
+      "function": "debug_sessions lists sessions, debug_start launches through the same cargo/js/node/generic launch builder as the reference, the debug IdeEvent streams state and console, debug_scopes + debug_variables read the selected frame (nsh/src/panels/debug.tsx)",
+      "style": {
+        "state": "source",
+        "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; per-session tabs in the header (nsh/src/panels/debug.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws start/stop toolbar with config select plus attachable processes, threads/frames tree, lazy variable tree, breakpoints of the open document with server-reported states, plain-text console per session (nsh/src/panels/debug.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered bottom anchor, order 20, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "no editor breakpoint gutter marks or condition/logpoint editing, no watches, no expression input for non-attached adapters, no memory/disassembly/exception panes; breakpoints live in the window's store, not localStorage; console is plain text, no ANSI (nsh/src/panels/debug.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -142,7 +210,24 @@
       "source": "nsh/src/panels/documentation.tsx",
       "title": "Documentation",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: pinning, back/forward"
+      "leftOut": "Not ported yet, deliberately rather than faked: pinning, back/forward",
+      "function": "lsp_hover of the caret position, RequestId + cancel_request per candidate, caret's column first then the line's identifier columns with declaration keywords skipped (nsh/src/panels/documentation.tsx)",
+      "style": {
+        "state": "source",
+        "note": "plain paragraphs text-[12px] text-fg leading-5, fenced code on bg-bg-hover rounded-md mx-2 with var(--font-mono), no other chrome (nsh/src/panels/documentation.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws the hover markup as paragraphs and fenced blocks with `code` spans monospaced only; no headers-by-level, links or lists parsed; polls caretPosition every 700ms (2500ms while empty) because the caret has no change event (nsh/src/panels/documentation.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 90, secondary, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "pinning, back/forward history, doc links, find-in-doc bar and font zoom are not ported; the reference's caret event is replaced by polling (nsh/src/panels/documentation.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -190,19 +275,70 @@
       "source": "nsh/src/panels/find.tsx",
       "title": "Find",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: the file mask fields and the"
+      "leftOut": "Not ported yet, deliberately rather than faked: the file mask fields and the",
+      "function": "search_start streamed over onEvent with file/done events, cancelled by cancel_request; Replace All via replace_in_files with all_in_scope, so the backend re-searches and replaces, no targets sent (nsh/src/panels/find.tsx)",
+      "style": {
+        "state": "source",
+        "note": "matched spans in text-accent font-medium on var(--font-mono) text-[12px], search composer row in the 41px header, per-search TabStrip (nsh/src/panels/find.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws pattern input with Search/Replace buttons, per-search tabs with pin and close, file-grouped matches with hit-span highlighting, status line with matches/files summary; replacement mode and Preserve Case supported (nsh/src/panels/find.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered bottom anchor, order 5, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "file mask fields and the search context filter are not ported, no part of them simulated; the rest follows the reference's per-search tab shape (nsh/src/panels/find.tsx header)"
+      }
     },
     {
       "kind": "panel",
       "id": "flutterPropertyEditor",
       "source": "nsh/src/panels/flutterPropertyEditor.tsx",
-      "leftOut": "Not ported, deliberately rather than faked: applying the server's edit to"
+      "leftOut": "Not ported, deliberately rather than faked: applying the server's edit to",
+      "function": "lsp_editable_arguments (dart/textDocument/editableArguments) reads the widget call's arguments at the caret, lsp_edit_argument writes a change back; the server's workspace/applyEdit reaches the document (nsh/src/panels/flutterPropertyEditor.tsx)",
+      "style": {
+        "state": "source",
+        "note": "widget name text-[12px] font-semibold, one row per argument with type label and a Select or Input in bg-bg-field (nsh/src/panels/flutterPropertyEditor.tsx)"
+      },
+      "view": {
+        "state": "partial",
+        "note": "draws the call's editable arguments with Dart type labels (String?, TextAlign), dot-shorthand enum values, defaults when not passed, and hides deprecated arguments the call does not pass (nsh/src/panels/flutterPropertyEditor.tsx); runtime behaviour of the server's applyEdit path unseen"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered as id flutter-property-editor, right anchor, order 44, stripe onUse, appliesToProject so only a Flutter project gets it (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "the server's edit replaces the editor's view by doc_open re-read instead of a real apply-edit path, the reference's 300ms caret debounce is a re-asking poll, and workspaceEdit pushes from other windows are not ported (nsh/src/panels/flutterPropertyEditor.tsx header)"
+      }
     },
     {
       "kind": "panel",
       "id": "flutterWidgetPreview",
       "source": "nsh/src/panels/flutterWidgetPreview.tsx",
-      "leftOut": "Not ported, deliberately rather than faked: the per-window tab strip and the"
+      "leftOut": "Not ported, deliberately rather than faked: the per-window tab strip and the",
+      "function": "fs_read_text of the root pubspec.yaml gates on sdk: flutter exactly as the reference's devTools registration; flutter_widget_preview_url starts the preview server on first use, Refresh re-asks for the URL (nsh/src/panels/flutterWidgetPreview.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with a single Refresh button, the WebView fills a rounded-md border border-border bg-bg-editor island with the shell's own theme parameter (nsh/src/panels/flutterWidgetPreview.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws the web view of the project's @Preview widgets when the URL answers, else the honest state text: Not a Flutter project, Starting..., or the start-up failure (nsh/src/panels/flutterWidgetPreview.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered as id flutter-widget-preview, right anchor, order 45, stripe onUse, appliesToProject (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "no per-window tab strip, and the look parameters beyond theme (the reference sends the editor background colour too) are not sent; the page's own state lives behind the web view (nsh/src/panels/flutterWidgetPreview.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -255,7 +391,24 @@
       "source": "nsh/src/panels/githubIssues.tsx",
       "title": "GitHub Issues",
       "anchor": "left",
-      "leftOut": "Not ported: the context menu and New Issue, whose reference actions"
+      "leftOut": "Not ported: the context menu and New Issue, whose reference actions",
+      "function": "gh_availability gates first (no gh / no login / no GitHub remote are three answers), then gh_api over repos/o/n/issues while only filters are set and search/issues once the query has text (nsh/src/panels/githubIssues.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with the search input, state filter row (open/closed/all) and quick filters (Open / Your issues / Assigned to you) in text-accent when selected, wrap for overflow (nsh/src/panels/githubIssues.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws issue rows (rows with a pull_request field filtered out), load-more paging, filters and blockers as honest empty states with a Clear filters action (nsh/src/panels/githubIssues.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered left anchor, order 3, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "context menu and New Issue are workbench actions this window has no wire for, search history has no nsh localStorage equivalent, a row press opens the browser (no double-click event), and the header's account badge is not ported; the repository tab strip matches the reference's IssuesHeaderTabs (nsh/src/panels/githubIssues.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -263,7 +416,24 @@
       "source": "nsh/src/panels/gradle.tsx",
       "title": "Gradle",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: Reload / `build_sync`, the"
+      "leftOut": "Not ported yet, deliberately rather than faked: Reload / `build_sync`, the",
+      "function": "build_model gives the tree, run_start launches a task as a gradle run configuration with onOutput streaming the console, run_stop ends it, reload via build_sync (nsh/src/panels/gradle.tsx)",
+      "style": {
+        "state": "source",
+        "note": "Tree with rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar with Reload/Expand/Collapse, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)"
+      },
+      "view": {
+        "state": "partial",
+        "note": "draws each build's root project with grouped Tasks (other last), the build's run configurations from run_configs and subprojects; double-press starts a task (nsh/src/panels/gradle.tsx); task grouping unverified at runtime"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 11, appliesToProject so the window only exists while build_model reports Gradle (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "Offline / Skip Tests toggles, the Dependency Analyzer, the Execute Task popup, linked-build management and the build-file change banner are not ported; Reload/Expand/Collapse toolbar is the reference's build toolbar reduced (nsh/src/panels/gradle.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -331,7 +501,24 @@
       "source": "nsh/src/panels/jupyterVariables.tsx",
       "title": "Jupyter Variables",
       "anchor": "right",
-      "leftOut": "Not ported, deliberately rather than faked: binding to the editor's active"
+      "leftOut": "Not ported, deliberately rather than faked: binding to the editor's active",
+      "function": "walks the project for .ipynb files, notebook_open joins the shared live document, notebook_variables reads the kernel's variables, notebookKernel events drive re-reads on idle and clears on dead (nsh/src/panels/jupyterVariables.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with Refresh and a count, rows of name (mono) / type (w-16) / value in text-fg and text-fg-secondary, hover:bg-bg-tree-hover (nsh/src/panels/jupyterVariables.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws a notebook list first, then the open notebook's variables with honest empty states: No kernel running, The kernel is not running, Run a cell to start the kernel (nsh/src/panels/jupyterVariables.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 28, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "no binding to the editor's active notebook tab (no session tracking), so the notebook is picked from a list rather than following the reference's active session; saved Jupyter servers and closing the notebook here are not ported (nsh/src/panels/jupyterVariables.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -359,7 +546,24 @@
       "source": "nsh/src/panels/maven.tsx",
       "title": "Maven",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: profile toggles and the"
+      "leftOut": "Not ported yet, deliberately rather than faked: profile toggles and the",
+      "function": "build_model gives the tree, run_start launches a phase or goal as a maven run configuration with onOutput streaming, run_stop ends it, reload via build_sync (nsh/src/panels/maven.tsx)",
+      "style": {
+        "state": "source",
+        "note": "same shape as Gradle: Tree rows rounded-sm, 41px border-t toolbar with Reload/Expand/Collapse/Rerun-Stop, 180px console on bg-bg-editor (nsh/src/panels/maven.tsx)"
+      },
+      "view": {
+        "state": "partial",
+        "note": "draws Profiles, then each top-level project with Lifecycle phases, Plugins and their goals, Dependencies (transitive only after a sync) and run configurations; double-press runs a phase or goal (nsh/src/panels/maven.tsx); transitive dependency list unverified at runtime"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 10, appliesToProject so the window only exists while build_model reports Maven (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "profile toggles, offline/Skip Tests options, Dependency Analyzer, Edit Starters, dependency completion, goto/managed declarations, Execute Goal popup and change banners are not ported (nsh/src/panels/maven.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -430,7 +634,24 @@
       "source": "nsh/src/panels/plots.tsx",
       "title": "Plots",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: the zooming image viewer for"
+      "leftOut": "Not ported yet, deliberately rather than faked: the zooming image viewer for",
+      "function": "no list command: plotAdded events announce finished PNGs, plots_delete removes them, the 100-figure window drops and deletes the tail the same way (nsh/src/panels/plots.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with Delete All and a count, figure rows with 24px thumbnails on bg-bg-field rounded-sm border border-border, monospaced file names (nsh/src/panels/plots.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws one row per collected figure path with a thumbnail and per-row Delete; the selected figure has no zooming viewer (nsh/src/panels/plots.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 100, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "the zooming image viewer, Save as PNG and Copy to Clipboard are not ported, and the reference's bring-up-without-focus on arrival cannot exist here because the shell owns the stripes (nsh/src/panels/plots.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -498,7 +719,24 @@
       "id": "project",
       "source": "nsh/src/panels/project.tsx",
       "title": "Project",
-      "anchor": "left"
+      "anchor": "left",
+      "function": "fs_read_dir is the only backend command: a directory's children load on first expand and cache by path, a single press selects and expands, the file opens on onItemPress/onAction (nsh/src/panels/project.tsx)",
+      "style": {
+        "state": "source",
+        "note": "rows 22px (metrics.row) with 16px icons, chevron, dimmed text-fg-muted for ignored/excluded/hidden, indent 8 + depth*12; header icon buttons 33px on the 41px header row (nsh/src/panels/project.tsx)"
+      },
+      "view": {
+        "state": "partial",
+        "note": "draws the project's files as a lazy tree with file-type icons, hidden/excluded toggles and folders-first sort in the Options menu (nsh/src/panels/project.tsx); the reference capture also shows Scratches and Database Consoles roots, which this port's fs_read_dir tree does not list (ref.json)"
+      },
+      "position": {
+        "state": "verified",
+        "note": "reference: left island x=40 y=43 width=240, header 41px with Project, Select Opened File, Expand Selected, Collapse All, Options, Hide; nsh registers the same left anchor order 0 (ref.json; nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "partial",
+        "note": "header order Select Opened File, Expand Selected, Collapse All, Options matches the reference capture's; the reference's Hide button lives in the shell's kebab menu here (stripe.hide, nsh/src/workbench/Workbench.tsx), and the reference's pane switcher and sort/behavior options have no backend wire so the Options menu carries only the three a listing answers (ref.json; nsh/src/panels/project.tsx)"
+      }
     },
     {
       "kind": "panel",
@@ -554,7 +792,24 @@
       "source": "nsh/src/panels/pythonPackages.tsx",
       "title": "Python Packages",
       "anchor": "bottom",
-      "leftOut": "Not ported, deliberately rather than faked: the outdated-versions check"
+      "leftOut": "Not ported, deliberately rather than faked: the outdated-versions check",
+      "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall with onOutput streaming and cancel_request, pypi_package looks a typed name up (nsh/src/panels/pythonPackages.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws installed packages with install/uninstall buttons, a PyPI lookup of a typed exact name, pip job progress and log, honest No interpreter state (nsh/src/panels/pythonPackages.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered bottom anchor, order 28, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "outdated-versions check, PyPI search, package index check, container interpreters, a details pane, install from VCS/disk, editable installs, markdown descriptions, project links and context menus are not ported, and upgrade is not reachable (upgrade flag sent as false) (nsh/src/panels/pythonPackages.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -562,7 +817,24 @@
       "source": "nsh/src/panels/remoteHost.tsx",
       "title": "Remote Host",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: New Folder (`remote_mkdir`"
+      "leftOut": "Not ported yet, deliberately rather than faked: New Folder (`remote_mkdir`",
+      "function": "targets from settings_get (deployment.servers, ssh.configs) plus This Computer; remote_resolve_root + remote_list browse, folders expand on demand, remote_open opens a file; paired P2P hosts are not offered because iroh_hosts is desktop-only (nsh/src/panels/remoteHost.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px header with a target-cycle button and Up, a Remote path line, chevron tree rows (nsh/src/panels/remoteHost.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws the target's file tree with expand-on-demand folders, single-press file open, and honest empty/error states (nsh/src/panels/remoteHost.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 30, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "New Folder, rename, delete, upload/download, Sync with Deployed, drag out and the FTP path are not ported: they need prompts, pickers or settings this shell does not expose; targets are SFTP or local only (nsh/src/panels/remoteHost.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -592,7 +864,24 @@
       "title": "sbt",
       "anchor": "right",
       "reference": "build-tools",
-      "leftOut": "Not ported yet, deliberately rather than faked: linking and unlinking"
+      "leftOut": "Not ported yet, deliberately rather than faked: linking and unlinking",
+      "function": "build_model's sbt list gives the tree, run_start launches a task as the sbt run configuration with onOutput streaming, run_stop ends it, reload runs sbt_sync whose on_progress carries the sync lines (nsh/src/panels/sbt.tsx)",
+      "style": {
+        "state": "source",
+        "note": "same family shape as Gradle/Maven: Tree rows rounded-sm, 41px border-t toolbar with Reload and Rerun/Stop, 180px console on bg-bg-editor (nsh/src/panels/sbt.tsx)"
+      },
+      "view": {
+        "state": "partial",
+        "note": "draws each build's root project with Tasks, Dependencies from the last sync and run configurations, then the other projects; double-press runs a task (nsh/src/panels/sbt.tsx); dependency list unverified at runtime"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 12, appliesToProject so the window only exists while build_model reports sbt (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "linking/unlinking external builds, sync output history (only the last progress line), expand/collapse all, settings, the context menu and per-project test tasks from a sync are not ported (nsh/src/panels/sbt.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -683,7 +972,24 @@
       "source": "nsh/src/panels/unitTests.tsx",
       "title": "Unit Tests",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: the .NET discovery tree"
+      "leftOut": "Not ported yet, deliberately rather than faked: the .NET discovery tree",
+      "function": "run_configs lists every detected test configuration, run_start launches with onOutput streaming, runExited collects test reports, run_stop ends it (nsh/src/panels/unitTests.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px border-b toolbar with Rerun/Stop, grouped config rows, 180px results tree and 180px console on bg-bg-editor border-t; header carries a Run All button (nsh/src/panels/unitTests.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws test configurations grouped by kind with per-config start via context menu, Run All, streamed console and a results tree when a run reports items (nsh/src/panels/unitTests.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered bottom anchor, order 7, stripe onUse (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "the reference is .NET-only with a discovery tree from run_dotnet_discover_tests; this port lists test configurations across kinds (cargo test included) because no runExited payload carries per-test results, and .NET projects show the discovery error instead of a tree (nsh/src/panels/unitTests.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -691,7 +997,24 @@
       "source": "nsh/src/panels/unityProject.tsx",
       "title": "Unity Project",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: the Model / JSON tab pair"
+      "leftOut": "Not ported yet, deliberately rather than faked: the Model / JSON tab pair",
+      "function": "project_current's unity field gates the window, unity_project_model reads the model (cancellable by RequestId), unity_pipeline_state reads the pipeline line, unityPipeline events refresh it (nsh/src/panels/unityProject.tsx)",
+      "style": {
+        "state": "source",
+        "note": "41px border-b header with Refresh and the pipeline label, model rows as plain lines text-[12px], honest No Unity project state (nsh/src/panels/unityProject.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws editor version, installed packages, assembly definitions and diagnostics as rows; the pipeline line shows notConnected as the normal no-Editor state (nsh/src/panels/unityProject.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "registered right anchor, order 32, appliesToProject so the window only exists while project_current.unity is set (nsh/src/workbench/toolWindows.ts)"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "the Model/JSON tab pair is model-only here (the JSON dump is a desktop tab), assembly-reference and .asmref card detail is plain lines, and unity_editor_state transport commands (recompile, screenshot, add package) belong to the reference's toolbar/status surfaces, not this window (nsh/src/panels/unityProject.tsx header)"
+      }
     },
     {
       "kind": "panel",
@@ -1107,19 +1430,19 @@
       "function": "project widget, run widget, VCS widget, New Task, Search Everywhere, gear over the action registry",
       "position": {
         "state": "verified",
-        "note": "1200x40 at 0,0 (live); matches --h-titlebar 40"
+        "note": "1200x40 at 0,0 (live); matches --h-titlebar 40; reference 1440x40 with its widgets at y6 (reference capture ~/.jcode/scratch/parity-wave29/ref/ref.json)"
       },
       "style": {
         "state": "verified",
-        "note": "tokens only, Islands Light/Dark"
+        "note": "tokens only, Islands Light/Dark: height metrics.titlebar 40, gap metrics.stripeGap 10, widget 30 (metrics.toolbarWidget), icons 16, text-[13px] strong inks (live 1200x800; nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx TitleBar)"
       },
       "view": {
-        "state": "verified",
-        "note": "13 of the reference's 12 measured controls? see docs/parity-status.md"
+        "state": "source",
+        "note": "draws the saved toolbar layout resolved over this shell's widgets: project (avatar colour slot + name + menu: Close Project, About), VCS branch button (vcs.branches), Run widget (config combo, 'Current File' fallback, Run/Debug/Stop), Build widget, New Task with Choose Agent chevron over agentChoices, Search Everywhere, Settings gear with Settings/Plugins/Pair Mobile/Notifications/Theme/Keymap/Navigation Bar/Distraction Free/Customize Main Toolbar/About (nsh/src/workbench/Workbench.tsx, runWidget.tsx)"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference bar 1440x40 with 30px widgets at y6: Main Menu 30 at x10, project 112.7 at x54, branch 141 at x176.7, Build widget at x868.7; nsh bar 1200x40 reads RA, rust-app, feat/nsh-shell, Current File, New Task (live). same height, nsh has no Main Menu widget and the run widget reads Current File instead of the build label"
+        "state": "divergent",
+        "note": "reference titlebar widgets verified under header[data-window-drag-region] at 1440x900: Main Menu 30 at x10, project 112.7 at x54, branch 141 at x176.7, Build at x868.7; nsh live bar reads RA, rust-app, feat/nsh-shell, Current File, New Task: same 40 height, but nsh has no Main Menu widget (showsMainMenu is web-only) and its run widget reads 'Current File' where the reference's reads a build/config label; nsh reuses the reference's own measured offsets in runWidget.tsx"
       }
     },
     {
@@ -1129,19 +1452,19 @@
       "function": "7 items of the reference's 24 registered (branch, line ending, encoding, position, servers, tasks, read-only)",
       "position": {
         "state": "verified",
-        "note": "1200x32 at y768 (live); matches --h-statusbar 32"
+        "note": "1200x32 at y768 (live); matches --h-statusbar 32; reference 1440x32 at y868 (reference capture)"
       },
       "style": {
         "state": "verified",
-        "note": "tokens only"
+        "note": "tokens only: height metrics.statusbar 32, items text-[13px] fg-muted with fg-emphasis on pressables, 4px insets, icon 13 (live; reference capture css shows 13px 400 rgb(108,112,126), padding 0px 10px 3px)"
       },
       "view": {
-        "state": "partial",
-        "note": "7 of 24 registered items; the reference hides empty ones"
+        "state": "source",
+        "note": "10 items registered (nsh/src/workbench/statusBar.ts:43-118): branch (left), breadcrumbs Navigation Bar item (left when positioned there), position line:col with selection size, line ending LF/CRLF/CR, encoding, indentation 'N spaces'/'Tab (N)', read-only text, servers summary from lsp_servers, background task from Task events with Cancel action, info; an empty item draws nothing, as the reference's empty widgets hide"
       },
       "ui": {
         "state": "partial",
-        "note": "reference 1440x32 with 32 control items; nsh 1200x32 with 7 registered items (measured live)"
+        "note": "reference 1440x32 bar verified with 32 control items; nsh 1200x32 with 7 items measured live (docs/nsh-surfaces.json) though 10 are registered; the reference's 71-item registry (statusBar.ts header) dwarfs this shell's 10, and the line-ending/read-only/indent items are plain text where the reference's open pickers and toggle the writable bit"
       }
     },
     {
@@ -1151,19 +1474,19 @@
       "function": "left tool window stripe buttons from the catalogue, plus the row menu",
       "position": {
         "state": "verified",
-        "note": "40x728 at x0 y40 (live)"
+        "note": "40x728 at x0 y40 (live); reference 40x828 at x0 y40, 30x30 buttons at x5 starting y46, pitch 40, lower group at the foot (reference capture)"
       },
       "style": {
-        "state": "verified",
-        "note": "tokens only"
+        "state": "source",
+        "note": "stripe width metrics.stripe 40, buttons 30 (metrics.stripeButton) with 20px tinted icons, gap metrics.stripeGap 10, pad 5, tokens only; selected button tints fg-emphasis, hover bg-bg-stripe-hover (nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx StripeButton)"
       },
       "view": {
-        "state": "verified",
-        "note": "45 catalogue entries, stripes draw by anchor and order"
+        "state": "source",
+        "note": "draws the catalogue's pinned left windows: primary group, separator, split group, the More '…' menu of unpinned windows, scroll spacer, bottom-anchored group at the foot; buttons open their tool window, context menu offers hide/maximize/focus/close and stripe hide/show (nsh/src/workbench/Workbench.tsx VerticalStripe, toolWindows.ts: 45 catalogue entries, 55 window ids)"
       },
       "ui": {
-        "state": "verified",
-        "note": "reference 40 wide at x0 y40 with 7 buttons (1440x900); nsh 40 wide at x0 y40 (1200x800). same width and anchor"
+        "state": "divergent",
+        "note": "reference left stripe verified with 7 buttons (Project, Commit, Structure, More Tool Windows, Terminal, Problems, Git, pitch 40, selected Project tinted); nsh same 40 width and anchor, but live capture of the reference's default fixture shows 4 primary buttons before the '…' while nsh draws its own pinned set, and the reference's exact selection state came from its fixture project, so button counts differ by project state, not by design"
       }
     },
     {
@@ -1173,19 +1496,19 @@
       "function": "right tool window stripe",
       "position": {
         "state": "verified",
-        "note": "40x728 at x1160 y40 (live)"
+        "note": "40x728 at x1160 of 1200 (live); reference 40x828 at x1400 of 1440, y40, buttons at x5 from y46 (reference capture)"
       },
       "style": {
-        "state": "verified",
-        "note": "tokens only"
+        "state": "source",
+        "note": "same stripe chrome as the left: 40 wide, 30px buttons, 20px tinted icons, token inks and hover/selected states (nsh/src/workbench/Workbench.tsx VerticalStripe/StripeButton)"
       },
       "view": {
-        "state": "verified",
-        "note": "right-anchored windows only"
+        "state": "source",
+        "note": "right-anchored windows only: primary then split group, the '…' when it holds more windows, bottom group at the foot (nsh/src/workbench/Workbench.tsx VerticalStripe with side 'right')"
       },
       "ui": {
-        "state": "verified",
-        "note": "reference 40 wide at x1400 y40 with 3 buttons; nsh 40 wide at x1160 of 1200. same width, right-anchored"
+        "state": "partial",
+        "note": "reference right stripe verified with 3 buttons (Notifications, Agents, Endpoints, pitch 40); nsh same width, right-anchored (docs/nsh-surfaces.json live); which windows nsh pins by default on the right was not read, so the button set comparison is unmeasured"
       }
     },
     {
@@ -1195,19 +1518,19 @@
       "function": "panel title, header tabs (where a panel has them) and the window menu",
       "position": {
         "state": "verified",
-        "note": "41px high at y43 (live); matches --h-toolwindow-header 41"
+        "note": "41px high at y43 (live); matches --h-toolwindow-header 41; reference project header 240x41 at x40 y43 (reference capture)"
       },
       "style": {
-        "state": "verified",
-        "note": "tokens only"
+        "state": "source",
+        "note": "tokens only: height metrics.toolwindowHeader 41, title text-[13px] fg-strong, icon 16, kebab a 33x33 hover:bg-bg-hover button, header actions scroll in the remaining width (nsh/src/ui/metrics.ts, nsh/src/workbench/Workbench.tsx ToolWindowPanel)"
       },
       "view": {
-        "state": "verified",
-        "note": "one per open window, 9 panels carry header tabs"
+        "state": "source",
+        "note": "per open window: icon, title, the panel's contributed header actions (panelFor(id).header, 9 panels carry them) scrolling with min-w-0 so the kebab stays pressable at the 240px island, and a '⋮' kebab opening the same menu as the stripe entry (nsh/src/workbench/Workbench.tsx ToolWindowPanel)"
       },
       "ui": {
-        "state": "verified",
-        "note": "reference header 41 (token --h-toolwindow-header); nsh measured 41 at y43"
+        "state": "partial",
+        "note": "reference header 41 verified for the project tool window (capture); nsh measured 41 at y43 live; the reference's own header controls and options-inside behaviour were not itemized in the capture, so the kebab-vs-inline-controls comparison is source-only"
       }
     },
     {
@@ -1217,7 +1540,19 @@
       "function": "tab strip: open documents, pin, close, middle-click, per-group strips",
       "ui": {
         "state": "partial",
-        "note": "wave 27 verified two groups side by side live"
+        "note": "wave 27 verified two groups side by side live (docs/nsh-surfaces.json); source adds the per-group strip and scroll, but no side-by-side capture against the reference's Tabs.tsx exists"
+      },
+      "style": {
+        "state": "source",
+        "note": "strip height metrics.tabStrip 38 = the reference's --h-tabbar 38px (nsh/src/ui/metrics.ts, src/styles/tokens.css:428); tabs gap-1 px-1 py-1 on bg-background, tokens only (nsh/src/editor/EditorArea.tsx TabStrip)"
+      },
+      "view": {
+        "state": "source",
+        "note": "draws every open document as a tab, horizontally scrollable, per-group strips for background panes (testID tab-strip / tab-strip-<pane>); pin/close/middle-click and dirty-guarded close live in tabs.ts and pinnedTabs.ts, page tabs (New Task) and image/hex viewer tabs render instead of the editor (nsh/src/editor/EditorArea.tsx, tabs.ts)"
+      },
+      "position": {
+        "state": "source",
+        "note": "the strip sits at the top of each editor island, 38 tall above the editor surface, per pane (nsh/src/editor/EditorArea.tsx PaneSlot)"
       }
     },
     {
@@ -1227,7 +1562,19 @@
       "function": "FindBar over the native editor search; replace in file and in path",
       "ui": {
         "state": "partial",
-        "note": "driven live in earlier waves"
+        "note": "driven live in earlier waves (docs/nsh-surfaces.json); the reference's FindBar.tsx has the same controls but a capture-to-capture comparison has not been made"
+      },
+      "style": {
+        "state": "source",
+        "note": "an Overlay dropped over the editor's top-right corner, Input/View tokens only; the bar is controls plus a match-count readout, the matching is the editor's own (nsh/src/editor/findBar.tsx header)"
+      },
+      "view": {
+        "state": "source",
+        "note": "query, replace row (find.replaceInFile), case/word/regex toggles, 'N of M' readout and regex error; state outlives the bar so a repeat search is one keystroke; replace drives the editor's replace/replaceAll so undo stays right; find.inPath opens the Find panel instead (nsh/src/editor/findBar.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "overlay anchored to the editor's top-right, over the buffer, not a row above it (nsh/src/editor/findBar.tsx Overlay)"
       }
     },
     {
@@ -1237,7 +1584,19 @@
       "function": "ten split ids over the group model (editorGroups.ts)",
       "ui": {
         "state": "partial",
-        "note": "wave 27: split right/down/unsplit/maximize/orientation/next-prev verified live"
+        "note": "wave 27: split right/down/unsplit/maximize/orientation/next-prev verified live (docs/nsh-surfaces.json); drag-to-resize and tab drag remain divergent from the reference by omission (nsh/src/editor/editorGroups.ts header)"
+      },
+      "style": {
+        "state": "source",
+        "note": "panes are bg-card rounded-lg islands sharing the split by flex shares; the model has no drag resizing, sizes stay equal except maximize (nsh/src/editor/EditorArea.tsx SplitBody, editorGroups.ts header)"
+      },
+      "view": {
+        "state": "source",
+        "note": "layout tree of panes and row/column splits; ported: split/unsplit/unsplitAll, orientation flips, maximize, opposite-group move/open, next/prev splitter; not ported: tab drag-and-drop between groups and editor.splitAndMove* ids (nsh/src/editor/editorGroups.ts header, nsh/src/actions/editorSplits.ts)"
+      },
+      "position": {
+        "state": "source",
+        "note": "splits fill the editor island between the tab strip above and the workbench below; shares are percentages of the parent split (nsh/src/editor/EditorArea.tsx PaneSlot/SplitBody)"
       }
     },
     {
@@ -1247,7 +1606,19 @@
       "function": "hover, signature help, completion, inline completion, diagnostics",
       "ui": {
         "state": "partial",
-        "note": "measured in the LSP probes; popups anchor to the native surface"
+        "note": "measured in the LSP probes, popups anchor to the native surface (docs/nsh-surfaces.json); no capture comparison of the popups themselves"
+      },
+      "style": {
+        "state": "source",
+        "note": "popups are the native editor's own surfaces (hover, completion, signature help), so the platform supplies the chrome; diagnostics draw as the editor's squiggles with severity colours from the editor theme (nsh/src/editor/lsp.ts)"
+      },
+      "view": {
+        "state": "source",
+        "note": "hover as plain text from lsp_hover, completion against the editor's own text via lsp_snapshot_completion (so unsaved edits are seen), definition links via lsp_goto, diagnostics deduped per source worst-first from the diagnostics event; inline completion is bound too; buffer-vs-backend staleness is the same compromise the panels make (nsh/src/editor/lsp.ts header)"
+      },
+      "position": {
+        "state": "source",
+        "note": "popups anchor to the caret in the native editor surface; diagnostics follow their ranges (nsh/src/editor/lsp.ts)"
       }
     },
     {
@@ -1257,7 +1628,19 @@
       "function": "code lens rows over the document",
       "ui": {
         "state": "partial",
-        "note": "drawn through the native editor decoration channel"
+        "note": "drawn through the native editor's decoration channel (docs/nsh-surfaces.json); the reference's cm codeLens.ts does the same with grouping, indent columns and positions, not capture-compared"
+      },
+      "style": {
+        "state": "source",
+        "note": "a lens row is one small text row, 16 tall, in the block above its line; presses run the lens's command and never move the caret (nsh/src/editor/codeLens.tsx toLensBlock)"
+      },
+      "view": {
+        "state": "source",
+        "note": "backend lenses mapped to block rows: a lens without a command title is dropped; a lens with a command title but no command stays pressless text; a press runs lsp_execute_command, the same command the reference's lens press uses (nsh/src/editor/codeLens.tsx)"
+      },
+      "position": {
+        "state": "source",
+        "note": "rendered above the lens's line, placement 'above', height 16 (nsh/src/editor/codeLens.tsx toLensBlock)"
       }
     },
     {
@@ -1267,80 +1650,284 @@
       "function": "breakpoints and diagnostic gutter marks",
       "ui": {
         "state": "partial",
-        "note": "ported in the wave-15 gutter lane"
+        "note": "ported in the wave-15 gutter lane (docs/nsh-surfaces.json); no capture comparison of mark shapes against the reference's editor"
+      },
+      "style": {
+        "state": "source",
+        "note": "breakpoints as bg-danger bars the gutter strip's width, disabled ones opacity-30; overview marks error red / warning amber on the center lane, tokens only (nsh/src/editor/gutterMarks.ts)"
+      },
+      "view": {
+        "state": "source",
+        "note": "breakpoint dots beside their line (EditorDecoration::gutter), problem stripes on the right edge (overview_ruler); no caret-line ruler mark because the reference's editor draws none either (nsh/src/editor/gutterMarks.ts header)"
+      },
+      "position": {
+        "state": "source",
+        "note": "gutter marks sit in the editor's own gutter strip, ruler marks on the right-edge overview lane (nsh/src/editor/gutterMarks.ts)"
       }
     },
     {
       "kind": "menu",
       "id": "file",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "File menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "File menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "not a styled surface: nsh renders the backend model as native menu items (Menu.setApplicationMenu in nsh/src/workbench/MenuBar.tsx), so the platform supplies the chrome; only the model's own labels/shortcuts are drawn"
+      },
+      "view": {
+        "state": "source",
+        "note": "serves the full File spec: 39 ids plus New/Open Recent/File Properties/Manage IDE Settings/New Projects Setup submenus, RecentProjects from the recent list, line separator and read-only toggles (crates/ide-host/src/menu.rs:234-319)"
+      },
+      "position": {
+        "state": "source",
+        "note": "second top-level menu on macOS (after the OpenIDEA app menu Menu.setApplicationMenu prepends), first on Windows/Linux and the web popup (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "nsh consumes the same menu_model the reference desktop renders into its macOS menu and its MainMenu.tsx cascade (~/Documents/projects/openidea/src/workbench/MainMenu.tsx); ids and labels come from one backend spec, so parity is by construction, not measured"
+      }
     },
     {
       "kind": "menu",
       "id": "edit",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Edit menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Edit menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "macOS sends Undo/Redo/Cut/Copy/Paste/SelectAll to native roles, Windows/Linux hints edit.undo and friends with Ctrl accelerators the webview routes via execCommand; Find submenu 8 ids, Macros 5, Bookmarks 5 (crates/ide-host/src/menu.rs:365-418)"
+      },
+      "position": {
+        "state": "source",
+        "note": "third top-level menu (after OpenIDEA and File on macOS), second elsewhere (crates/ide-host/src/menu.rs spec order)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's MainMenu.tsx Edit cascade; native roles vs the reference's per-platform dispatch is the only difference (nsh/src/workbench/MenuBar.tsx toItem)"
+      }
     },
     {
       "kind": "menu",
       "id": "view",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "View menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "View menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "35 ids plus Tool Windows (dynamic toolWindows slot), Appearance (13 ids incl. Navigation Bar 3-way and Status Bar Widgets dynamic slot), Active Editor (6 ids) submenus (crates/ide-host/src/menu.rs:420-493)"
+      },
+      "position": {
+        "state": "source",
+        "note": "fourth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "partial",
+        "note": "served from the same spec as the reference (source, nsh/src/workbench/MenuBar.tsx); the nsh gear menu mirrors its Appearance entries (Workbench.tsx SettingsMenu) but the popup cascade itself was not compared against the reference capture"
+      }
     },
     {
       "kind": "menu",
       "id": "navigate",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Navigate menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Navigate menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "27 ids: Search Everywhere, goto Class/File/Symbol/Line, back/forward, declaration/usages and the hierarchy family, file structure, next/prev method and error (crates/ide-host/src/menu.rs:495-533)"
+      },
+      "position": {
+        "state": "source",
+        "note": "fifth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Navigate cascade; item behaviour lands only when the shell registers the action, otherwise runAction warns and does nothing (nsh/src/platform/actions.ts:90)"
+      }
     },
     {
       "kind": "menu",
       "id": "code",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Code menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Code menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "57 ids plus Code Completion, Folding (with Expand to Level 1-5 and Expand All to Level 1-5 submenus), Analyze Code submenus (crates/ide-host/src/menu.rs:535-636)"
+      },
+      "position": {
+        "state": "source",
+        "note": "sixth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Code cascade; the folding ids are registered in nsh/src/actions/folding.ts, the rest warn-and-nothing until their action exists (nsh/src/platform/actions.ts:90)"
+      }
     },
     {
       "kind": "menu",
       "id": "refactor",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Refactor menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Refactor menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "17 ids: Refactor This, Rename, Change Signature, the extract family, Inline, Pull/Push Members, Move, Copy, Safe Delete, Invert Boolean (crates/ide-host/src/menu.rs:638-664)"
+      },
+      "position": {
+        "state": "source",
+        "note": "seventh top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Refactor cascade; safeDelete and rename have shell actions (nsh/src/editor/safeDelete.ts, refactorCatalog), the rest warn until registered (nsh/src/platform/actions.ts:90)"
+      }
     },
     {
       "kind": "menu",
       "id": "build",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Build menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Build menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "5 ids plus three dynamic slots: Flutter, Xcode and CMake submenus, filled only when the project has Flutter deps, Xcode schemes or CMake configurations (crates/ide-host/src/menu.rs:666-680, DYNAMIC_* constants)"
+      },
+      "position": {
+        "state": "source",
+        "note": "eighth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference Build cascade (crates/ide-host/src/menu.rs, crates/ide-host/src/bin/server.rs:753); on this workbench fixture the dynamic slots are empty, so the menu serves only the 5 static ids"
+      }
     },
     {
       "kind": "menu",
       "id": "run",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Run menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Run menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "38 ids: run/debug/coverage/profile, Run Anything, Edit Configurations, the debug stepping family, breakpoint toggles, View Breakpoints; Debugging Actions submenu (crates/ide-host/src/menu.rs:682-733)"
+      },
+      "position": {
+        "state": "source",
+        "note": "ninth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Run cascade; run/debug/debug-step and breakpoint ids are registered in nsh/src/actions/debug.ts and debugExtra.ts (source), the coverage/profile tail warns until registered"
+      }
     },
     {
       "kind": "menu",
       "id": "tools",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Tools menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Tools menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "27 ids: live templates, HTTP client, Database, Javadoc/JShell, SSH and Deployment submenu, XML Actions, Vim, plus the dynamic pluginTools slot for [[contributes.menus]] entries (crates/ide-host/src/menu.rs:858-907)"
+      },
+      "position": {
+        "state": "source",
+        "note": "eleventh top-level menu (after Git), in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Tools cascade; most ids are server-workbench features this shell does not register, so they warn-and-nothing (nsh/src/platform/actions.ts:90)"
+      }
     },
     {
       "kind": "menu",
       "id": "vcs",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "VCS menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "VCS menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "the backend serves it as the Git menu, 67 ids plus Submodules, Subversion, Patch, Uncommitted Changes, Current File, GitHub submenus; operation items (Abort Merge, Continue Rebase) enable only mid-operation (crates/ide-host/src/menu.rs:735-856)"
+      },
+      "position": {
+        "state": "source",
+        "note": "tenth top-level menu, between Run and Tools, in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Git cascade; commit/push/pull/fetch/branches/annotate/showDiff ids have shell actions (nsh/src/actions/applyPatch.ts and the panels), the rest warn until registered (nsh/src/platform/actions.ts:90)"
+      }
     },
     {
       "kind": "menu",
       "id": "window",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Window menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Window menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "macOS adds native Minimize/Zoom and Bring All To Front; 40 ids in all: Tool Window Layouts (dynamic layouts slot), Active Tool Window with Resize submenu, Editor Tabs with the 13 split ids, New Window and project-window cycling (crates/ide-host/src/menu.rs:909-995)"
+      },
+      "position": {
+        "state": "source",
+        "note": "twelfth top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Window cascade; the split and tab ids are registered in nsh/src/actions/editorSplits.ts and editorTabs.ts, window.new/native roles stay with the platform (nsh/src/workbench/MenuBar.tsx)"
+      }
     },
     {
       "kind": "menu",
       "id": "help",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Help menu items dispatch through registered actions; unregistered ids warn and do nothing"
+      "function": "Help menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "style": {
+        "state": "source",
+        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+      },
+      "view": {
+        "state": "source",
+        "note": "Find Action, Keymap Reference, What's New, Show Log (Finder/Explorer/Files by OS); Windows/Linux add Check for Updates and About, macOS keeps those in the app menu (crates/ide-host/src/menu.rs:997-1007)"
+      },
+      "position": {
+        "state": "source",
+        "note": "last top-level menu in the spec order (crates/ide-host/src/menu.rs)"
+      },
+      "ui": {
+        "state": "source",
+        "note": "same menu_model wire as the reference's Help cascade; findAction and keymapReference have shell actions (nsh/src/actions/keymapReference.ts), app.* stay app-level"
+      }
     }
   ]
 }
