@@ -111,8 +111,8 @@
         "note": "side-by-side rows in bg-diff-inserted/deleted/modified with 34px gutter columns and text-success/destructive counts (nsh/src/panels/compare.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "draws revision tabs titled by comparisonTitle, a revision input with the 4 most recent commits from vcs_log, changed-file rows with kind badges, per-file two-column diff rows; clipboard and deployed panes reuse the same diffRows (nsh/src/panels/compare.tsx)"
+        "state": "verified",
+        "note": "draws the Compare tab: title Compare, Refresh, the comparison list showing 'No comparisons' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the rust-app fixture)"
       },
       "position": {
         "state": "source",
@@ -144,8 +144,8 @@
         "note": "report viewer with the reference's coverageTree grouping ported; the editor gutter decoration the reference draws is left out rather than faked (nsh/src/panels/coverage.tsx header)"
       },
       "view": {
-        "state": "source",
-        "note": "draws a coverage_import-parsed report (lcov, JaCoCo, Go profiles) as the reference's directory tree, every directory summing its files, sorted by name or percentage, with suite tabs; cannot draw the per-line gutter decoration in the editor (nsh/src/panels/coverage.tsx header)"
+        "state": "verified",
+        "note": "draws Coverage, Import and an empty state: 'Import a coverage report to see it here' (live, 1200x800, 2026-12-30, rust-app fixture)"
       }
     },
     {
@@ -257,7 +257,7 @@
       "anchor": "bottom",
       "view": {
         "state": "verified",
-        "note": "Duplicates opens with Run to find duplicated code in the project (live, 2026-12-30)"
+        "note": "draws Duplicates, Run, the Identifiers and Literals tabs, then 'Not run yet' with 'Run to find duplicated code in the project' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "function": "analysis_locate_duplicates(request, scope, options) is a plain command, the whole DuplicatesReport in one reply, cancelled with cancel_request while it runs; options mirror the reference dialog (minTokens 60, both anonymizations on) (nsh/src/panels/duplicates.tsx)",
       "style": {
@@ -621,8 +621,8 @@
       "anchor": "right",
       "leftOut": "Not ported, deliberately rather than faked: editing as an editor tab with",
       "view": {
-        "state": "not-run",
-        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+        "state": "verified",
+        "note": "draws Notebook and the empty state 'No notebooks' / 'The project has no .ipynb files' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "function": "the project's .ipynb files, notebook_open for the cell list with each cell's type, notebook_edit for a cell's source, notebook_execute streaming NotebookOutputEvents on its onOutput channel with its own RequestId, so closing the panel cancels the run (nsh/src/panels/notebook.tsx)",
       "style": {
@@ -719,8 +719,8 @@
       "source": "nsh/src/panels/ports.tsx",
       "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per",
       "view": {
-        "state": "not-run",
-        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+        "state": "verified",
+        "note": "draws Ports, Forward Port, 'No forwarded ports' and the hint 'Forward a port of the SSH host to reach it from this machine, e.g. a web server in a browser.' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "function": "ports of an SSH host forwarded by the server through its /api/port/<port>/ proxy: the panel picks the SSH configuration itself (settings_get over Tools > SSH Configurations) and forwards from wherever openidea-server runs; open in browser opens the proxy URL of the page's own origin (nsh/src/panels/ports.tsx)",
       "style": {
@@ -845,8 +845,8 @@
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain",
       "view": {
-        "state": "not-run",
-        "note": "not reached: the attach session hit its 30 s cap mid-sweep, re-run in a smaller batch"
+        "state": "verified",
+        "note": "draws Python Console, Restart, Stop, Clear, a 'Starting…' banner while the kernel comes up, and the Variables pane with 'No variables' (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "function": "the project interpreter runs the reference's console.py driver through run_start, code goes through run_stdin, output streams on the onOutput channel of the shared socket; run_stop and the runExited event reset the buttons (nsh/src/panels/pythonConsole.tsx)",
       "style": {
