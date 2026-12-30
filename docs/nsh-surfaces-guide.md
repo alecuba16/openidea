@@ -33,7 +33,8 @@ as `not recorded`, which is the honest way to say "nobody looked yet".
 
 `verified` is reserved for something that was actually seen at runtime or in a reference capture.
 A fact read out of the source is `source`, and the note carries the file it came from, so a later
-pass knows it still has to be confirmed against the app.
+pass knows it still has to be confirmed against the app. `scripts/nsh-surfaces.test.ts` enforces
+both: a `source` cell that does not name a file, or any cell without a note, fails the suite.
 
 ## Kinds
 
