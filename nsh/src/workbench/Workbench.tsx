@@ -80,6 +80,13 @@ export const DEFAULT_SIZES: Readonly<Record<Anchor, number>> = {
   bottom: 280,
 };
 
+/** The side anchors, the two that carry a split slot below the primary one. */
+export type SideAnchor = "left" | "right";
+
+/** The reference's `left-split` / `right-split`: empty until a secondary window opens. */
+export const DEFAULT_SPLIT_ACTIVE: Readonly<Record<SideAnchor, string | null>> = { left: null, right: null };
+export const DEFAULT_SPLIT_SHOWN: Readonly<Record<SideAnchor, boolean>> = { left: false, right: false };
+
 /** The reference's `--island-gap`: between islands, and never outside them. */
 const ISLAND_GAP = metrics.islandGap;
 
@@ -90,14 +97,75 @@ export const shown = signal<Record<Anchor, boolean>>({ ...DEFAULT_SHOWN });
 /** Sizes the user drags; the dock model replaces them later. */
 export const sizes = signal<Record<Anchor, number>>({ ...DEFAULT_SIZES });
 
-export function toggleWindow(window: ToolWindow) {
-  const anchor = window.anchor;
-  if (active()[anchor] === window.id && shown()[anchor]) {
-    shown.update((s) => ({ ...s, [anchor]: false }));
+/** The split slot of each side dock, the reference's second `SidePanel`. */
+export const splitActive = signal<Record<SideAnchor, string | null>>({ ...DEFAULT_SPLIT_ACTIVE });
+export const splitShown = signal<Record<SideAnchor, boolean>>({ ...DEFAULT_SPLIT_SHOWN });
+
+/** The two slots an anchor's dock stacks; the bottom anchor has only the primary one. */
+export type Slot = "primary" | "split";
+
+/** A secondary side window takes its anchor's split slot, every other window the primary one. */
+export function slotOf(window: ToolWindow): Slot {
+  return window.anchor !== "bottom" && !!window.secondary ? "split" : "primary";
+}
+
+/** The window one slot of an anchor shows. */
+export function activeInSlot(anchor: Anchor, slot: Slot): string | null {
+  return slot === "split" && anchor !== "bottom" ? splitActive()[anchor] : active()[anchor];
+}
+
+/** Whether one slot of an anchor is showing its panel. */
+export function slotIsShown(anchor: Anchor, slot: Slot): boolean {
+  return slot === "split" && anchor !== "bottom" ? splitShown()[anchor] : shown()[anchor];
+}
+
+/** Reveals a window in its own slot, as the reference's `toolWindowService().show` does. */
+export function showToolWindow(window: ToolWindow) {
+  if (window.anchor !== "bottom" && window.secondary) {
+    const anchor = window.anchor;
+    splitActive.update((a) => ({ ...a, [anchor]: window.id }));
+    splitShown.update((s) => ({ ...s, [anchor]: true }));
     return;
   }
-  active.update((a) => ({ ...a, [anchor]: window.id }));
-  shown.update((s) => ({ ...s, [anchor]: true }));
+  active.update((a) => ({ ...a, [window.anchor]: window.id }));
+  shown.update((s) => ({ ...s, [window.anchor]: true }));
+}
+
+/** Reveals a tool window by id, routed to its slot; false when no window has the id. */
+export function showToolWindowById(id: string): boolean {
+  const window = byId(id);
+  if (!window) return false;
+  showToolWindow(window);
+  return true;
+}
+
+/** Hides one slot of an anchor without touching the other. */
+export function hideSlot(anchor: Anchor, slot: Slot) {
+  if (slot === "split" && anchor !== "bottom") {
+    splitShown.update((s) => ({ ...s, [anchor]: false }));
+    return;
+  }
+  shown.update((s) => ({ ...s, [anchor]: false }));
+}
+
+/** Whether any of the anchor's slots is showing a panel. */
+export function anchorShown(anchor: Anchor): boolean {
+  return shown()[anchor] || (anchor !== "bottom" && splitShown()[anchor]);
+}
+
+/** Hides both slots of an anchor, as the hide ids do without focused-window tracking. */
+export function hideAnchor(anchor: Anchor) {
+  shown.update((s) => ({ ...s, [anchor]: false }));
+  if (anchor !== "bottom") splitShown.update((s) => ({ ...s, [anchor]: false }));
+}
+
+export function toggleWindow(window: ToolWindow) {
+  const slot = slotOf(window);
+  if (activeInSlot(window.anchor, slot) === window.id && slotIsShown(window.anchor, slot)) {
+    hideSlot(window.anchor, slot);
+    return;
+  }
+  showToolWindow(window);
   // Opening a window puts its button on the stripe, as it does in the reference.
   pinStripeButton(window.id);
 }
@@ -121,7 +189,7 @@ function showStripeMenu(window: ToolWindow, at: { x: number; y: number }) {
   }).then((picked) => {
     if (picked === "stripe.hide") {
       if (hasStripeButton(window)) {
-        if (active()[window.anchor] === window.id) shown.update((s) => ({ ...s, [window.anchor]: false }));
+        if (activeInSlot(window.anchor, slotOf(window)) === window.id) hideSlot(window.anchor, slotOf(window));
         unpinStripeButton(window.id);
       } else pinStripeButton(window.id);
       return;
@@ -137,7 +205,9 @@ function showStripeMenu(window: ToolWindow, at: { x: number; y: number }) {
  * which is still better than a gap.
  */
 function StripeButton(props: { window: ToolWindow }) {
-  const selected = () => active()[props.window.anchor] === props.window.id && shown()[props.window.anchor];
+  const slot = () => slotOf(props.window);
+  const selected = () =>
+    activeInSlot(props.window.anchor, slot()) === props.window.id && slotIsShown(props.window.anchor, slot());
   const icon = () => iconFor(props.window.id);
   return (
     <View
@@ -712,9 +782,9 @@ function StatusEntry(props: { item: StatusItem }) {
   );
 }
 
-/** The active tool window of one anchor, with its title row. */
-function ToolWindowPanel(props: { anchor: Anchor }) {
-  const id = () => active()[props.anchor] ?? "";
+/** The window one slot of an anchor shows, with its title row. */
+function ToolWindowPanel(props: { anchor: Anchor; slot: Slot }) {
+  const id = () => activeInSlot(props.anchor, props.slot) ?? "";
   const title = () => byId(id())?.title ?? id();
   const icon = () => iconFor(id());
   const header = () => panelFor(id())?.header?.() ?? null;
@@ -814,9 +884,23 @@ export function Workbench(props: { project: string; branch: string; info: string
           }}
         >
           <View class="flex-1 flex-row" style={{ gap: ISLAND_GAP }}>
-            <If when={shown().left}>
-              <View class="bg-card rounded-lg" style={{ width: sizes().left }}>
-                <ToolWindowPanel anchor="left" />
+            <If when={anchorShown("left")}>
+              {/* The reference's `left` area: a column of its two slots, the
+                  primary island above the split one, each half the dock when
+                  both show (its `DEFAULT_SPLIT` 50/50, with no drag handle).
+                  The column shows while either slot does, as its `sideVisible`
+                  does: a split window alone keeps the dock open. */}
+              <View class="flex-col" style={{ width: sizes().left, gap: ISLAND_GAP }}>
+                <If when={shown().left}>
+                  <View class="bg-card rounded-lg flex-1">
+                    <ToolWindowPanel anchor="left" slot="primary" />
+                  </View>
+                </If>
+                <If when={splitShown().left}>
+                  <View class="bg-card rounded-lg flex-1">
+                    <ToolWindowPanel anchor="left" slot="split" />
+                  </View>
+                </If>
               </View>
             </If>
             <View class="flex-1" style={{ gap: ISLAND_GAP }}>
@@ -838,19 +922,28 @@ export function Workbench(props: { project: string; branch: string; info: string
                   bottom dock under both, drawn below this row instead. */}
               <If when={shown().bottom && widescreenToolWindows()}>
                 <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
-                  <ToolWindowPanel anchor="bottom" />
+                  <ToolWindowPanel anchor="bottom" slot="primary" />
                 </View>
               </If>
             </View>
-            <If when={shown().right}>
-              <View class="bg-card rounded-lg" style={{ width: sizes().right }}>
-                <ToolWindowPanel anchor="right" />
+            <If when={anchorShown("right")}>
+              <View class="flex-col" style={{ width: sizes().right, gap: ISLAND_GAP }}>
+                <If when={shown().right}>
+                  <View class="bg-card rounded-lg flex-1">
+                    <ToolWindowPanel anchor="right" slot="primary" />
+                  </View>
+                </If>
+                <If when={splitShown().right}>
+                  <View class="bg-card rounded-lg flex-1">
+                    <ToolWindowPanel anchor="right" slot="split" />
+                  </View>
+                </If>
               </View>
             </If>
           </View>
           <If when={shown().bottom && !widescreenToolWindows()}>
             <View class="bg-card rounded-lg" style={{ height: sizes().bottom }}>
-              <ToolWindowPanel anchor="bottom" />
+              <ToolWindowPanel anchor="bottom" slot="primary" />
             </View>
           </If>
         </View>

@@ -34,8 +34,7 @@ import { computed, effect, signal, Image, List, Text, token, View } from "nsh";
 import { Button, Input, Tab, Tabs } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { openDocument } from "../editor/EditorArea";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import { iconFor } from "../workbench/icons";
 import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
 import { comparisonTitle, nextActiveAfterClose } from "./compareTabs";
@@ -123,10 +122,7 @@ const diffLoading = signal(false);
 
 /** Reveals the Compare tool window, as the reference's `ensureCompareWindow` does. */
 function showCompareWindow() {
-  const window = byId("compare");
-  if (!window) return;
-  active.update((a) => ({ ...a, [window.anchor]: "compare" }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  showToolWindowById("compare");
 }
 
 /**

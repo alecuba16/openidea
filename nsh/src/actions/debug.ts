@@ -25,16 +25,11 @@ import {
   toggleBreakpointAtCaret,
   toggleTemporaryBreakpointAtCaret,
 } from "../panels/debug";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 
 /** Reveals a tool window, as the shell's other modules do. */
 function showWindow(id: string) {
-  const window = byId(id);
-  if (!window) return;
-  const anchor = window.anchor;
-  active.update((a) => ({ ...a, [anchor]: id }));
-  shown.update((s) => ({ ...s, [anchor]: true }));
+  showToolWindowById(id);
 }
 
 /** Why a step did nothing, said rather than swallowed. */

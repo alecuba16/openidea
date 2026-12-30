@@ -31,8 +31,8 @@
       "title": "Bookmarks",
       "anchor": "left",
       "position": {
-        "state": "divergent",
-        "note": "nsh opens it as the only left panel: 240x41 header at x40 y43 live on 1200x800, replacing Project (the title text width went 43 to 68), while the reference stacks the split group, Project 240x408 at y43 above Bookmarks 240x408 at y457 (ref-views.json); nsh keeps one panel per anchor, its secondary flag only picks the stripe's split group (nsh/src/workbench/toolWindows.ts:53, Workbench.tsx:223-241)"
+        "state": "verified",
+        "note": "left dock stacks two windows, as the reference does: the Bookmarks header measured at x40 240x41 on 1200x800 live, stacked under Project in the same left dock (headers y43 and y407, each 240 wide, one 6px island gap between them, the two islands splitting the dock 50/50 as the reference DEFAULT_SPLIT does). The reference stacks the split group the same way: Project 240x408 at y43 above Bookmarks 240x408 at y457 in 1440x900 (ref-views.json), the same two-island column with its 6px gap. nsh now models two slots per side anchor (nsh/src/workbench/Workbench.tsx splitActive/splitShown, slotOf from ToolWindow.secondary), the second island draws only while its slot shows, and the bottom anchor keeps its single spanning island. The absolute heights differ only by window size: the dock is 722 high at 800 against 822 at 900, so each island is 358 against 408. Saved layouts from before the split slots still restore (nsh/src/workbench/toolWindowLayouts.ts defaults them)"
       },
       "function": "line bookmarks with text, description and mnemonic letters, kept in nsh Storage under a per-project-root key as the reference keeps them in localStorage; not ported yet: named lists and path bookmarks, which need project-tree and editor-tab context menus this port has not built (nsh/src/panels/bookmarks.tsx)",
       "style": {
@@ -1009,8 +1009,8 @@
         "note": "the outline tree ported over doc_outline as the desktop structure view draws it; the reference's sort/filters toolbar and inherited-members toggle are left out rather than faked (nsh/src/panels/structure.tsx header)"
       },
       "position": {
-        "state": "divergent",
-        "note": "nsh draws it as the only left panel at x40 y43 over the full 722 of the dock, where the reference stacks Project 240x408 at y43 above Structure 240x408 at y457 (ref-views.json); nsh keeps one panel per anchor, so opening Structure replaces Project rather than splitting the left dock"
+        "state": "verified",
+        "note": "left dock stacks two windows, as the reference does: the Structure header measured at x40 240x41 on 1200x800 live, stacked under Project in the same left dock (headers y43 and y407, each 240 wide, one 6px island gap between them, the two islands splitting the dock 50/50 as the reference DEFAULT_SPLIT does). The reference stacks the split group the same way: Project 240x408 at y43 above Structure 240x408 at y457 in 1440x900 (ref-views.json), the same two-island column with its 6px gap. nsh now models two slots per side anchor (nsh/src/workbench/Workbench.tsx splitActive/splitShown, slotOf from ToolWindow.secondary), the second island draws only while its slot shows, and the bottom anchor keeps its single spanning island. The absolute heights differ only by window size: the dock is 722 high at 800 against 822 at 900, so each island is 358 against 408. Saved layouts from before the split slots still restore (nsh/src/workbench/toolWindowLayouts.ts defaults them)"
       }
     },
     {

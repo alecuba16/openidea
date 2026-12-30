@@ -45,7 +45,16 @@ import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, editorRef } from "../editor/EditorArea";
 import { resetZoom } from "../editor/zoom";
 import { recordClosedTab, takeLastClosed } from "../editor/closedTabs";
-import { active, shown, sizes } from "../workbench/Workbench";
+import {
+  showToolWindowById,
+  active,
+  shown,
+  sizes,
+  splitActive,
+  splitShown,
+  anchorShown,
+  hideAnchor,
+} from "../workbench/Workbench";
 import {
   layoutNameIssue,
   layoutNames,
@@ -97,8 +106,8 @@ function symbolChain(items: readonly OutlineItem[], line: number, col: number): 
 }
 
 /**
- * The tool window used last, tracked from the same `active`/`shown` signals the
- * stripes write, as the reference's `lastUsedToolWindow` does from its store.
+ * The tool window used last, tracked from the signals the stripes write, as the
+ * reference's `lastUsedToolWindow` does from its store.
  */
 const lastUsed = (() => {
   let value: string | null = null;
@@ -106,6 +115,10 @@ const lastUsed = (() => {
     for (const anchor of ["left", "right", "bottom"] as const) {
       const id = active()[anchor];
       if (id && shown()[anchor]) value = id;
+      if (anchor !== "bottom") {
+        const split = splitActive()[anchor];
+        if (split && splitShown()[anchor]) value = split;
+      }
     }
   });
   return () => value;
@@ -113,23 +126,19 @@ const lastUsed = (() => {
 
 /** Reveals a tool window, as `navigate.ts` does for its menu ids. */
 function showWindow(id: string): boolean {
-  const window = byId(id);
-  if (!window) return false;
-  active.update((a) => ({ ...a, [window.anchor]: id }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
-  return true;
+  return showToolWindowById(id);
 }
 
 /** The anchor whose panel is showing; the last used one's, as the reference's resize does. */
 function activeAnchor(): Anchor | null {
   const id = lastUsed();
   const window = id ? byId(id) : undefined;
-  return window && shown()[window.anchor] ? window.anchor : null;
+  return window && anchorShown(window.anchor) ? window.anchor : null;
 }
 
 /** Moves a shown anchor's size by `delta`, clamped to the window and the reference's floor. */
 function resizeAnchor(anchor: Anchor, delta: number): boolean {
-  if (!shown()[anchor]) return false;
+  if (!anchorShown(anchor)) return false;
   const room = anchor === "bottom" ? windowSize().height : windowSize().width;
   const next = Math.min(Math.max(room - 160, 120), sizes()[anchor] + delta);
   if (next === sizes()[anchor]) return false;
@@ -224,7 +233,8 @@ async function resolveReference(): Promise<string | null> {
 }
 
 /** The layout `hideAll` hid, as the reference's restorable state, for its second press. */
-let hiddenLayout: Record<Anchor, boolean> | null = null;
+let hiddenLayout: { left: boolean; right: boolean; bottom: boolean; splits: Record<"left" | "right", boolean> } | null =
+  null;
 
 /** Whether Zen Mode is on: the flag behind its entry's mode-following title. */
 let zenOn = false;
@@ -246,13 +256,17 @@ function runZen() {
 /** Hides every panel, or restores the layout the previous press hid, as the reference's Hide All does. */
 function hideAll() {
   const current = shown();
-  if (current.left || current.right || current.bottom) {
-    hiddenLayout = { ...current };
+  const splits = splitShown();
+  if (current.left || current.right || current.bottom || splits.left || splits.right) {
+    hiddenLayout = { left: current.left, right: current.right, bottom: current.bottom, splits: { ...splits } };
     shown.update(() => ({ left: false, right: false, bottom: false }));
+    splitShown.update(() => ({ left: false, right: false }));
     return false;
   }
   if (hiddenLayout) {
-    shown.update(() => ({ ...hiddenLayout! }));
+    const hidden = hiddenLayout;
+    shown.update(() => ({ left: hidden.left, right: hidden.right, bottom: hidden.bottom }));
+    splitShown.update(() => ({ ...hidden.splits }));
     hiddenLayout = null;
   }
   return true;
@@ -417,10 +431,11 @@ const actions: Action[] = [
     run: () => {
       const anchor = activeAnchor();
       if (anchor && anchor !== "bottom") {
-        shown.update((s) => ({ ...s, [anchor]: false }));
+        hideAnchor(anchor);
         return;
       }
-      shown.update((s) => ({ ...s, left: false, right: false }));
+      hideAnchor("left");
+      hideAnchor("right");
     },
   },
   {
@@ -432,7 +447,7 @@ const actions: Action[] = [
         notify({ kind: "info", text: "No tool window is showing" });
         return;
       }
-      shown.update((s) => ({ ...s, [anchor]: false }));
+      hideAnchor(anchor);
     },
   },
   {
@@ -463,7 +478,7 @@ const actions: Action[] = [
     run: () => {
       const anchor = activeAnchor();
       if (!anchor) return;
-      shown.update((s) => ({ ...s, [anchor]: false }));
+      hideAnchor(anchor);
     },
   },
   {

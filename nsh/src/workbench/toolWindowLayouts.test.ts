@@ -84,6 +84,10 @@ test("parseLayoutsState drops malformed entries and keeps only a saved active na
   expect(state.layouts[0].layout.sizes).toEqual({ ...DEFAULT_SIZES });
   const noActive = parseLayoutsState(JSON.stringify({ layouts: [{ name: "X", layout: {} }], active: "Missing" }));
   expect(noActive.active).toBeNull();
+  // A layout the previous version saved has no split records, so it loads with
+  // the default: no split window open on either side.
+  expect(noActive.layouts[0].layout.splitActive).toEqual({ left: null, right: null });
+  expect(noActive.layouts[0].layout.splitShown).toEqual({ left: false, right: false });
   expect(parseLayoutsState("not json")).toEqual(empty);
   expect(parseLayoutsState(null)).toEqual(empty);
 });

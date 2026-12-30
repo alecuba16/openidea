@@ -29,8 +29,7 @@ import { expressionAt } from "../editor/expressionAt";
 import { promptText } from "../editor/promptText";
 import { currentSession, evaluate, showExecutionPoint } from "../panels/debug";
 import { projectRoot } from "../panels/project";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 
 type AttachableProcess = {
   pid: number;
@@ -419,11 +418,7 @@ const actions: Action[] = [
 
 /** Reveals a tool window, as the shell's other action modules do. */
 function showWindow(id: string) {
-  const window = byId(id);
-  if (!window) return;
-  const anchor = window.anchor;
-  active.update((a) => ({ ...a, [anchor]: id }));
-  shown.update((s) => ({ ...s, [anchor]: true }));
+  showToolWindowById(id);
 }
 
 export function registerDebugExtraActions(): () => void {

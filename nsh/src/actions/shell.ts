@@ -66,8 +66,7 @@ import { openDocument, openFile } from "../editor/EditorArea";
 import { appendAndFocus, type DocumentInfo } from "../editor/tabs";
 import { applyProjectInfo, openRecentProject, projectName } from "../platform/session";
 import { projectRoot } from "../panels/projectRoot";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import { createFileAt, folderForNew, revealInTree, selectedPath } from "../panels/project";
 import { selectedPullRequest } from "../panels/pullRequests";
 import { openUrl } from "nsh";
@@ -82,11 +81,7 @@ type Worktree = { branch: string | null; main: boolean };
 
 /** Reveals a tool window, as `navigate.ts` does for its menu ids. */
 function showWindow(id: string) {
-  const window = byId(id);
-  if (!window) return;
-  const anchor = window.anchor;
-  active.update((a) => ({ ...a, [anchor]: id }));
-  shown.update((s) => ({ ...s, [anchor]: true }));
+  showToolWindowById(id);
 }
 
 /**

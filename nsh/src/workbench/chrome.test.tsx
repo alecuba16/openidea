@@ -519,6 +519,34 @@ test("Jupyter Variables opens in the bottom dock, as the reference registers it"
   expect(Math.round(bottom.width)).toBe(Math.round(right.x - (left.x + left.width)));
 });
 
+// Measured on the reference at 1440x900: opening Structure with Project open
+// keeps Project on top and stacks Structure below it, each 240x408 inside the
+// left dock (its `left` and `left-split` areas, `DEFAULT_SPLIT` 50/50).
+test("opening Structure stacks it below Project in the left dock", async () => {
+  const a = await app();
+  await a.press("label:Structure");
+  await a.wait(300);
+  const headers: { x: number; y: number; width: number; height: number }[] = [];
+  for (const root of a.layoutTree()) {
+    (function walk(node: typeof root) {
+      if (node.testID === "toolwindow-header" && node.frame) headers.push(node.frame);
+      for (const child of node.children ?? []) walk(child);
+    })(root);
+  }
+  expect(headers.length).toBe(2);
+  // Both windows are in the left dock: the same 240px column, x 40 under the stripe.
+  for (const header of headers) {
+    expect(Math.round(header.x)).toBe(40);
+    expect(Math.round(header.width)).toBe(240);
+  }
+  // Project above Structure, and the two islands each half the dock.
+  const [project, structure] = headers.sort((p, q) => p.y - q.y);
+  expect(a.layout("text:Project")).not.toBeNull();
+  expect(a.layout("text:Structure")).not.toBeNull();
+  expect(structure.y).toBeGreaterThan(project.y + project.height);
+  expect(Math.round(structure.height)).toBe(Math.round(project.height));
+});
+
 /** The window titles, as the port's registry spells them. */
 function titleOf(id: string): string {
   const titles: Record<string, string> = {

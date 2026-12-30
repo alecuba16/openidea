@@ -7,8 +7,7 @@
 import { signal } from "nsh";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import { projectRoot } from "../panels/projectRoot";
 import type { Profile } from "./profilerTree";
 
@@ -186,8 +185,5 @@ export async function openSnapshotPaths(paths: readonly string[]): Promise<boole
 
 /** Reveals the Profiler tool window, as the reference's `showProfiler` does. */
 export function showProfiler(): void {
-  const window = byId("profiler");
-  if (!window) return;
-  active.update((a) => ({ ...a, [window.anchor]: window.id }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  showToolWindowById("profiler");
 }

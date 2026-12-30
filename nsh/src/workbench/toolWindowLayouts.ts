@@ -10,7 +10,19 @@
 import { signal } from "nsh";
 import { Storage } from "nsh";
 import type { Anchor } from "./toolWindows";
-import { active, DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SIZES, shown, sizes } from "./Workbench";
+import {
+  active,
+  DEFAULT_ACTIVE,
+  DEFAULT_SHOWN,
+  DEFAULT_SIZES,
+  DEFAULT_SPLIT_ACTIVE,
+  DEFAULT_SPLIT_SHOWN,
+  shown,
+  sizes,
+  splitActive,
+  splitShown,
+  type SideAnchor,
+} from "./Workbench";
 
 /** The reference's key shape, over this port's storage. */
 export const LAYOUTS_STORAGE_KEY = "openidea.toolWindowLayouts.v1";
@@ -20,6 +32,9 @@ export type LayoutSnapshot = {
   active: Readonly<Record<Anchor, string | null>>;
   shown: Readonly<Record<Anchor, boolean>>;
   sizes: Readonly<Record<Anchor, number>>;
+  /** The side docks' split slots; absent in a layout the previous version saved. */
+  splitActive?: Readonly<Record<SideAnchor, string | null>>;
+  splitShown?: Readonly<Record<SideAnchor, boolean>>;
 };
 
 /** Saved layouts by name, in save order, and the name last saved or restored. */
@@ -29,6 +44,7 @@ export type LayoutsState = {
 };
 
 const ANCHORS: readonly Anchor[] = ["left", "right", "bottom"];
+const SIDE_ANCHORS: readonly SideAnchor[] = ["left", "right"];
 
 const isAnchorRecord = <T>(value: unknown, check: (v: unknown) => v is T): value is Record<Anchor, T> =>
   typeof value === "object" &&
@@ -38,27 +54,42 @@ const isAnchorRecord = <T>(value: unknown, check: (v: unknown) => v is T): value
 
 const str = (v: unknown): v is string => typeof v === "string";
 
+const isSideRecord = <T>(value: unknown, check: (v: unknown) => v is T): value is Record<SideAnchor, T> =>
+  typeof value === "object" &&
+  value !== null &&
+  SIDE_ANCHORS.every((a) => a in (value as Record<string, unknown>)) &&
+  SIDE_ANCHORS.every((a) => check((value as Record<string, unknown>)[a]));
+
 /** A snapshot with anything malformed replaced by the default layout's values. */
 function sanitizeSnapshot(value: unknown): LayoutSnapshot {
+  const v = value as { splitActive?: unknown; splitShown?: unknown } | null;
   return {
     active: isAnchorRecord<string | null>(
       value && (value as { active: unknown }).active,
-      (v): v is string | null => v === null || str(v),
+      (w): w is string | null => w === null || str(w),
     )
       ? (value as { active: Record<Anchor, string | null> }).active
       : { ...DEFAULT_ACTIVE },
     shown: isAnchorRecord<boolean>(
       value && (value as { shown: unknown }).shown,
-      (v): v is boolean => typeof v === "boolean",
+      (w): w is boolean => typeof w === "boolean",
     )
       ? (value as { shown: Record<Anchor, boolean> }).shown
       : { ...DEFAULT_SHOWN },
     sizes: isAnchorRecord<number>(
       value && (value as { sizes: unknown }).sizes,
-      (v): v is number => typeof v === "number",
+      (w): w is number => typeof w === "number",
     )
       ? (value as { sizes: Record<Anchor, number> }).sizes
       : { ...DEFAULT_SIZES },
+    // A layout saved before the split slots existed has neither record, so it
+    // keeps the default: no split window open.
+    splitActive: isSideRecord<string | null>(v?.splitActive, (w): w is string | null => w === null || str(w))
+      ? v!.splitActive
+      : { ...DEFAULT_SPLIT_ACTIVE },
+    splitShown: isSideRecord<boolean>(v?.splitShown, (w): w is boolean => typeof w === "boolean")
+      ? v!.splitShown
+      : { ...DEFAULT_SPLIT_SHOWN },
   };
 }
 
@@ -85,7 +116,13 @@ export function parseLayoutsState(raw: string | null): LayoutsState {
 
 /** The workbench layout as it stands, the port's `toolWindowLayoutSnapshot`. */
 export function currentSnapshot(): LayoutSnapshot {
-  return { active: { ...active() }, shown: { ...shown() }, sizes: { ...sizes() } };
+  return {
+    active: { ...active() },
+    shown: { ...shown() },
+    sizes: { ...sizes() },
+    splitActive: { ...splitActive() },
+    splitShown: { ...splitShown() },
+  };
 }
 
 /** Writes `snapshot` back into the workbench's signals. */
@@ -93,6 +130,8 @@ function applySnapshot(snapshot: LayoutSnapshot) {
   active.set({ ...snapshot.active });
   shown.set({ ...snapshot.shown });
   sizes.set({ ...snapshot.sizes });
+  splitActive.set({ ...(snapshot.splitActive ?? DEFAULT_SPLIT_ACTIVE) });
+  splitShown.set({ ...(snapshot.splitShown ?? DEFAULT_SPLIT_SHOWN) });
 }
 
 export const toolWindowLayouts = signal<LayoutsState>({ layouts: [], active: null });
@@ -215,6 +254,12 @@ export function saveIntoActive(state: LayoutsState, snapshot: LayoutSnapshot): {
 /** Restore Default Layout: the workbench's own reset, and no layout active. */
 export async function restoreDefaultLayout(): Promise<void> {
   await loaded();
-  applySnapshot({ active: { ...DEFAULT_ACTIVE }, shown: { ...DEFAULT_SHOWN }, sizes: { ...DEFAULT_SIZES } });
+  applySnapshot({
+    active: { ...DEFAULT_ACTIVE },
+    shown: { ...DEFAULT_SHOWN },
+    sizes: { ...DEFAULT_SIZES },
+    splitActive: { ...DEFAULT_SPLIT_ACTIVE },
+    splitShown: { ...DEFAULT_SPLIT_SHOWN },
+  });
   write({ ...toolWindowLayouts(), active: null });
 }

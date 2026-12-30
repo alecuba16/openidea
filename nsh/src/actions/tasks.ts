@@ -46,8 +46,7 @@ import { diagnosticsOf, problemsAt } from "../editor/lsp";
 import { SMART_TYPE_LANGUAGES, armSmartType } from "../editor/smartType";
 import { expandAt, type ExpandSession } from "../editor/wordCompletion";
 import { applySurrounder, surroundersFor, type Surrounder } from "../editor/surround";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import { buildProject, compileFile } from "../panels/build";
 import { chooseConfig, reloadConfigs, selectedConfig, startSelected as startRun, startConfig } from "../panels/run";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
@@ -72,11 +71,7 @@ type RunInfo = { id: number; name: string; running: boolean } & Record<string, u
 
 /** Shows a tool window by id, as `toolWindowService().show` does. */
 function showWindow(id: string): boolean {
-  const window = byId(id);
-  if (!window) return false;
-  active.update((a) => ({ ...a, [window.anchor]: window.id }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
-  return true;
+  return showToolWindowById(id);
 }
 
 function requireWindow(id: string): boolean {

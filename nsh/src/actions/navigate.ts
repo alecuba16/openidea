@@ -31,8 +31,7 @@ import {
   revealLine,
   revealPlace,
 } from "../editor/EditorArea";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import { bookmarks, openBookmark, toggleAtCaret, toggleAtCaretWithMnemonic } from "../panels/bookmarks";
 import { projectRoot, revealInTree } from "../panels/project";
 import { setPattern } from "../panels/find";
@@ -46,11 +45,7 @@ import { promptText } from "../editor/promptText";
 
 /** Reveals a tool window, as the reference's `activateToolWindow` does. */
 function showWindow(id: string) {
-  const window = byId(id);
-  if (!window) return;
-  const anchor = window.anchor;
-  active.update((a) => ({ ...a, [anchor]: id }));
-  shown.update((s) => ({ ...s, [anchor]: true }));
+  showToolWindowById(id);
 }
 
 /** Opens the Hierarchy window on the caret's symbol in `mode`, as the reference's `showHierarchy` does. */

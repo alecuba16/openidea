@@ -49,8 +49,7 @@ import {
 import { prepareRename, rename, type Renamed } from "../editor/lsp";
 import { deletionRange, outlineItemAt, UNDELETABLE, usagesOutside, type CommentSyntax } from "../editor/safeDelete";
 import type { OutlineItem } from "../panels/structureView";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 
 type BranchInfo = { operation: string | null };
 
@@ -179,10 +178,7 @@ async function unwrapAtCaret(): Promise<void> {
 
 /** Reveals a tool window, as the shell's other action modules do. */
 function showWindow(id: string) {
-  const window = byId(id);
-  if (!window) return;
-  active.update((a) => ({ ...a, [window.anchor]: id }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  showToolWindowById(id);
 }
 
 type LanguageInfo = { id: string; lineComment: string | null; blockComment: [string, string] | null };

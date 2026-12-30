@@ -23,8 +23,7 @@ import { pickOne } from "../ui/pickOne";
 import { promptText } from "../editor/promptText";
 import { openDocument } from "../editor/EditorArea";
 import { showUsages } from "../panels/usages";
-import { active, shown } from "../workbench/Workbench";
-import { byId } from "../workbench/toolWindows";
+import { showToolWindowById } from "../workbench/Workbench";
 import {
   buildReplaceEdit,
   buildStructuralQuery,
@@ -90,10 +89,7 @@ function languageRows(langs: readonly StructuralLanguage[], preferred: string | 
 
 /** Reveals the Find Usages window, as the reference's `find.showUsageResults` does. */
 function showUsagesWindow() {
-  const window = byId("usages");
-  if (!window) return;
-  active.update((a) => ({ ...a, [window.anchor]: "usages" }));
-  shown.update((s) => ({ ...s, [window.anchor]: true }));
+  showToolWindowById("usages");
 }
 
 /**
