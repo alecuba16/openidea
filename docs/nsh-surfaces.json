@@ -337,8 +337,8 @@
         "note": "draws Flutter Property Editor with the honest empty state 'Open a Dart file to edit widget arguments' on a Flutter project with no Dart file open (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch Flutter project)"
       },
       "position": {
-        "state": "source",
-        "note": "registered as id flutter-property-editor, right anchor, order 44, stripe onUse, appliesToProject so only a Flutter project gets it (nsh/src/workbench/toolWindows.ts)"
+        "state": "partial",
+        "note": "registered as id flutter-property-editor in the right dock, stripe onUse, appliesToProject (nsh/src/workbench/toolWindows.ts:123-130); on the flutter-app fixture the gate fires (sdk: flutter in a root pubspec.yaml) but nsh puts no stripe button on an onUse window before its first use and the palette chord did not open there, so the header was never measured; the reference registers no Flutter tool window at all (no registerToolWindow call for one), so there is nothing to compare"
       },
       "ui": {
         "state": "divergent",
@@ -360,8 +360,8 @@
         "note": "draws Flutter Widget Preview, Refresh and the start-up failure line 'Flutter Widget Preview start-up failed: Flutter SDK not found: install Flutter or add it to PATH' (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch Flutter project)"
       },
       "position": {
-        "state": "source",
-        "note": "registered as id flutter-widget-preview, right anchor, order 45, stripe onUse, appliesToProject (nsh/src/workbench/toolWindows.ts)"
+        "state": "partial",
+        "note": "registered as id flutter-widget-preview in the right dock, stripe onUse, appliesToProject (nsh/src/workbench/toolWindows.ts:90-97); the same reach limit as the property editor: no stripe button before first use and the palette did not open on the fixture run, so the header was never measured; the reference registers no Flutter tool window at all, so there is nothing to compare"
       },
       "ui": {
         "state": "divergent",
@@ -459,8 +459,8 @@
         "note": "draws Gradle, the kebab, the root project openidea-fixture-library, the prompt 'Double-press a task or run configuration to run it', Reload, Expand, Collapse, Rerun and the empty output area 'Gradle output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the kotlin-gradle fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "registered right anchor, order 11, appliesToProject so the window only exists while build_model reports Gradle (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide, pinned to the stripe on the kotlin-gradle fixture whose build.gradle.kts plus settings.gradle.kts lights the gate: the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe, the Project dock on the left at 240x41 (nsh DEFAULT_SIZES.left 240 / right 300, nsh/src/workbench/Workbench.tsx:76); the reference registers Gradle right at order 11 (src/features/build-tools/index.ts) so the anchor agrees, but the reference's idle capture never opened it (a Gradle window needs its own build model), so the reference rect is unmeasured"
       },
       "ui": {
         "state": "divergent",
@@ -605,8 +605,8 @@
         "note": "draws Maven, the kebab, the root project openidea-fixture-orders, the prompt 'Double-press a phase, goal or run configuration to run it', Reload, Expand, Collapse, Rerun and the empty output area 'Maven output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the java-app fixture with a root pom.xml)"
       },
       "position": {
-        "state": "source",
-        "note": "registered right anchor, order 10, appliesToProject so the window only exists while build_model reports Maven (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide, pinned to the stripe on the java-app fixture whose root pom.xml lights the gate: the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe, the Project dock on the left at 240x41 (nsh DEFAULT_SIZES.left 240 / right 300, nsh/src/workbench/Workbench.tsx:76); the reference registers Maven right at order 10 (src/features/build-tools/index.ts:202-210), the same anchor and order as nsh, but its idle capture never opened it, so the reference rect is unmeasured"
       },
       "ui": {
         "state": "divergent",
@@ -955,8 +955,8 @@
         "note": "draws sbt, the kebab, the root project sbt-app with its sbt 1.9.7 version read from project/build.properties, Reload, the prompt 'Double-press a task or run configuration to run it', Rerun and the empty output area 'sbt output appears here' (live, 1200x800, 2026-12-30, headless against the packaged worker server on a scratch sbt project)"
       },
       "position": {
-        "state": "source",
-        "note": "registered right anchor, order 12, appliesToProject so the window only exists while build_model reports sbt (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide, pinned to the stripe on the sbt-app fixture whose build.sbt plus project/build.properties light the gate (title sbt, 20 wide): the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe, the Project dock on the left at 240x41 (nsh DEFAULT_SIZES.left 240 / right 300, nsh/src/workbench/Workbench.tsx:76); the reference registers sbt right at order 12 (src/features/build-tools/index.ts), the same anchor as nsh, but its idle capture never opened it, so the reference rect is unmeasured"
       },
       "ui": {
         "state": "divergent",
@@ -1104,8 +1104,8 @@
         "note": "draws Refresh, the 'Editor not connected' pipeline line, a PROJECT section with Editor version 6000.0.62f1 and Packages from Packages/manifest.json, PACKAGES (2) com.unity.ide.rider 3.0.36 and com.unity.ide.visualstudio 2.0.23, ASSEMBLY DEFINITIONS (1) Game.Core with its asmdef detail, .ASMREF FILES (0) and DIAGNOSTICS (1) 'Missing .meta file: Assets/Core/Game.Core.asmdef' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the unity-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "registered right anchor, order 32, appliesToProject so the window only exists while project_current.unity is set (nsh/src/workbench/toolWindows.ts)"
+        "state": "verified",
+        "note": "right dock, 300 wide, pinned to the stripe on the unity-app fixture whose Assets/ plus ProjectSettings/ProjectVersion.txt light the gate (title Unity Project, 79 wide): the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe, the Project dock on the left at 240x41 (nsh DEFAULT_SIZES.left 240 / right 300, nsh/src/workbench/Workbench.tsx:76); the reference registers Unity Project right (src/features/unity/index.ts), the same anchor, but its idle capture never opened it, so the reference rect is unmeasured"
       },
       "ui": {
         "state": "divergent",
