@@ -261,14 +261,17 @@
       "source": "nsh/src/panels/duplicates.tsx",
       "title": "Duplicates",
       "anchor": "bottom",
-      "function": "analysis_locate_duplicates(request, scope, options) is a plain command, the whole DuplicatesReport in one reply, cancelled with cancel_request while it runs; options mirror the reference dialog (minTokens 60, both anonymizations on) (nsh/src/panels/duplicates.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "analysis_locate_duplicates(request, scope, options) takes the full SearchScope, so all four scope choices run: whole project, a directory, the current file and the uncommitted files (vcs_status); Run answered 'Project: 0 duplicate groups in 4 files (1815 tokens)' live, so the command, the scope and the summary are verified end to end (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-fg, text-menu, bg-bg-tree-hover, bg-accent, bg-bg-field, text-danger, border-border), rows and header from metrics.ts, snippet bodies in --font-mono; raw values only in the 28px snippet indent (nsh/src/panels/duplicates.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
       },
       "view": {
         "state": "verified",
-        "note": "draws Duplicates, Run, the Identifiers and Literals tabs, then 'Not run yet' with 'Run to find duplicated code in the project' (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "note": "draws Duplicates, Run, the Identifiers and Literals tabs, the scope select, 'Not run yet' with 'Run to find duplicated code in the project', and after Run the summary 'Project: 0 duplicate groups in 4 files (1815 tokens)' with 'No duplicates found' from the real wire answer (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
       },
       "position": {
         "state": "verified",
@@ -276,7 +279,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "clone groups with counts and snippets ported; the reference's scope picker (only whole project here) and the exclude/compare actions on a group are left out rather than faked (nsh/src/panels/duplicates.tsx header)"
+        "note": "clone groups with counts and snippets, the scope picker and the group menu ported: the header claims 'only whole project' and 'exclude/compare actions' were both false; the wire's scope is a full SearchScope (crates/ide-search/src/lib.rs:145-163), so the picker offers Whole project, Module or directory, Current file and Uncommitted files (vcs_status), matching the reference's own SCOPE_LABELS (src/features/analysis/scope.ts:22-28), and the group context menu has exactly the reference's one action 'Show Diff' (DuplicatesView.tsx:176-188), opening the pair as a Compare tab (the reference's Exclude belongs to InspectionView, not duplicates, and stays out). Select popups are native components a headless probe cannot open (the svn dialog test says the same), so the picker was measured by its tree-only test and the live summary line (live, 1200x800 headless, 2026-12-31)"
       }
     },
     {
@@ -292,7 +295,7 @@
       },
       "view": {
         "state": "verified",
-        "note": "draws: Send, No .http files found, History, Clear (live, 1200x800, 2026-12-30)"
+        "note": "draws Send, the search box, the file tree (rust-app > api-test.http > Login, Health from a temp .http fixture), 'No endpoints match the filters' when the search keeps nothing, 'No .http files found' when the project has none, History, Clear (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
       },
       "position": {
         "state": "verified",
@@ -300,7 +303,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "request sending, response headers/body and history ported; the reference's search_endpoints / endpoint filtering is left out because the web protocol does not carry it (nsh/src/panels/endpoints.tsx header)"
+        "note": "request sending, response headers/body, history and the search box ported: the reference's filter is client-side (filterEndpoints, src/features/http-client/endpointsWindow/model.ts:51-58), so it runs here over the parsed .http blocks, the box 'Search endpoints' above the tree keeping only matching requests and their files (verified live: typing 'login' keeps the Login request and drops Health, a non-matching word empties the tree and shows 'No endpoints match the filters', live, 1200x800 headless, 2026-12-31, rust-app fixture with a temp api-test.http). The reference's FilterBar (Module/Type/Framework/Show Details) stays out: the wire reports no framework modules (http.rs:830-848)"
       }
     },
     {
@@ -575,14 +578,17 @@
       "source": "nsh/src/panels/logcat.tsx",
       "title": "Logcat",
       "anchor": "bottom",
-      "function": "Android device picker, level and text filters, streamed log: android_logcat streams line batches on its onLines channel until cancelled with cancel_request; the query language is a plain substring filter, iOS and package:mine are not ported rather than faked (nsh/src/panels/logcat.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "android_logcat streams line batches until cancelled; the query language is ported, not a substring filter: tag:, package:, package:mine (from android_modules' applicationIds on the wire), level:, age:, is:, -negation, | or, () grouping, ~ regex and quoted values (verbatim port of the reference parser, src/features/logcat/query.ts, in nsh/src/panels/logcatQuery.ts), with age: anchored at the moment the query is applied (live: the query box types 'tag:app level:error' and an invalid query's 'Filter ignored:' line is wired, though this fixture has no adb so the devices-error branch covers it, live, 1200x800 headless, 2026-12-31). The iOS simulator picker stays a named gap: ios_booted_simulators and ios_simulator_log are desktop-only commands (desktop_domain!, src-tauri/src/commands/android.rs:200-204)"
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (text-info, text-success, text-warning, text-danger, text-fg-muted, bg-bg-control, bg-bg-field, border-border), rows and header from metrics.ts, log lines in --font-mono; no raw width or colour values (nsh/src/panels/logcat.tsx)"
       },
       "view": {
         "state": "verified",
-        "note": "Logcat opens (measured 4399 chars of screen text) (live, 2026-12-30)"
+        "note": "draws Logcat, Start, Clear, Refresh, the level select, the query box (placeholder 'Filter, e.g. tag:glide -message:bitmap level:error'), 'No Android devices' with the adb error and Retry on a machine without adb (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
       },
       "position": {
         "state": "partial",
@@ -590,7 +596,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "device/level/text filters and the virtualised log ported; the reference's query language (tag:level, package:mine) and the iOS simulator picker are left out rather than faked (nsh/src/panels/logcat.tsx header)"
+        "note": "device/level filters, the virtualised log and the full query language (tag:, package:, package:mine, level:, age:, is:, -negation, |, (), ~ regex, quotes) ported; iOS tags read from the tag paren suffix, but the iOS simulator picker is left out because its commands are desktop-only (verified live: the panel drew device picker 'No Android devices', the adb-missing error and Retry, the query box accepts the language, live, 1200x800 headless, 2026-12-31)"
       }
     },
     {
@@ -726,14 +732,17 @@
       "id": "ports",
       "source": "nsh/src/panels/ports.tsx",
       "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per",
-      "function": "ports of an SSH host forwarded by the server through its /api/port/<port>/ proxy: the panel picks the SSH configuration itself (settings_get over Tools > SSH Configurations) and forwards from wherever openidea-server runs; open in browser opens the proxy URL of the page's own origin (nsh/src/panels/ports.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "ports_forward / ports_stop / ports_forwarded over the SSH configuration the panel picks (settings_get); remembered ports are re-forwarded on open and remembered again on every change, per configuration, through Storage (live: the panel drew Forward Port, the config placeholder 'No SSH configuration' and 'No forwarded ports' with its hint, and a typed port left Forward Port disabled because no SSH configuration exists, live, 1200x800 headless, 2026-12-31)"
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (bg-bg-tree-hover, text-fg, text-fg-secondary, bg-bg-control, bg-bg-field, border-border, border-danger, bg-accent), rows from metrics.ts, gap-2/px-2 spacing; no raw width, height or colour values (nsh/src/panels/ports.tsx)"
       },
       "view": {
         "state": "verified",
-        "note": "draws Ports, Forward Port, 'No forwarded ports' and the hint 'Forward a port of the SSH host to reach it from this machine, e.g. a web server in a browser.' (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "note": "draws Ports, the SSH configuration select (placeholder 'No SSH configuration' without configs), Forward Port (disabled with no configuration), 'No forwarded ports' and the hint 'Forward a port of the SSH host to reach it from this machine, e.g. a web server in a browser.', a Remote port input (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
       },
       "position": {
         "state": "partial",
@@ -741,7 +750,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "unlike the reference's PortsView.tsx, which forwards from the user's own remote session, this served client has none, so the panel picks the SSH host itself; remembering forwarded ports per project is left out rather than faked (nsh/src/panels/ports.tsx header)"
+        "note": "the header claim 'remembering forwarded ports per project is left out' was false: the reference stores them per host and folder in localStorage (savedPorts, src/features/remote-dev/ports.ts:13-51, key 'openidea.remote.ports:'), and nsh's Storage is the same persistent store, so remembering is ported per SSH configuration (config standing for the reference's host:folder), restored on panel open as the reference's restorePorts re-forwards on reconnect (ports.ts:95-104) and re-remembered on forward, stop and config switch (verified live: panel opens with no SSH configuration, Forward Port stays disabled with the empty state 'No forwarded ports' and its hint, live, 1200x800 headless, 2026-12-31). The open-in-browser URL is the server's /api/port proxy of the page origin, which the reference's own session does not need"
       }
     },
     {
