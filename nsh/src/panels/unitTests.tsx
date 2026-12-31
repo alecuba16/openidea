@@ -12,15 +12,23 @@
  * configuration: the server takes no per-test filter, so one node runs the
  * whole project, as the reference's adapter-less runs do.
  *
- * Not ported yet, deliberately rather than faked: debug and coverage launch,
- * Jump to Source, the output pane split, and result attachments from
- * `run_test_reports` beyond each test's own status.
+ * Not ported yet, deliberately rather than faked: Jump to Source (VSTest
+ * reports no file or line) and per-test running, since nsh's server takes
+ * no testMethods consumer and a discovered node runs its whole project. A
+ * configuration's context menu runs, debugs (`debug_start`, the Debug
+ * window's launch) and covers it (`coverage_prepare` + `run_start`, the
+ * Coverage window's flow), as the reference's tree menu does; the results
+ * area splits tree and output at the reference's default 45/55, without its
+ * resizable handle, and the output pane shows the selected test's message,
+ * stack trace and printed output from `run_test_reports`.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { startConfigDebug } from "./debug";
+import { runConfigWithCoverage } from "./coverage";
 import { classStatus, groupByClass, testResultItems, type TestCaseReport } from "./runTree";
 import {
   discoveryProjects,
@@ -274,19 +282,26 @@ function LineView(props: { line: Line }) {
 }
 
 /*
- * A configuration row's menu, as the reference's unit-test tree has, reduced
- * to this panel's own start (no coverage or debug launch here).
+ * A configuration row's menu, as the reference's unit-test tree has: run, debug
+ * and coverage launch over the wires the Debug and Coverage windows own
+ * (`debug_start` behind `startConfigDebug`, `coverage_prepare` behind
+ * `runConfigWithCoverage`), and Stop for the run in flight.
  */
 function showConfigMenu(config: RunConfig, at: { x: number; y: number }) {
   const busy = !!running();
-  const items: Array<ContextMenuItem<"run" | "stop">> = [
+  const items: Array<ContextMenuItem<"run" | "debug" | "coverage" | "stop">> = [
     { value: "run", label: `Run '${config.name}'`, disabled: busy },
+    { value: "debug", label: `Debug '${config.name}'`, disabled: busy || !config.debugAdapter },
+    { value: "coverage", label: `Run '${config.name}' with Coverage`, disabled: busy },
+    { kind: "separator" },
     { value: "stop", label: "Stop", disabled: !busy },
   ];
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     if (picked === "run") void start(config);
-    else void stop();
+    else if (picked === "debug") void startConfigDebug(config);
+    else if (picked === "coverage") void runConfigWithCoverage(config);
+    else if (picked === "stop") void stop();
   });
 }
 
@@ -319,6 +334,73 @@ const STATUS_COLOR: Record<string, string> = {
   failed: "bg-danger",
   skipped: "bg-fg-muted",
 };
+
+/**
+ * The selected row's report, the one whose output the pane beside the tree
+ * shows: a case's own, or the first case of the class or run a class row's
+ * group holds, as the reference's `nodeOutput` walks a node's children.
+ */
+const selectedReport = computed(() => {
+  const id = selectedRow();
+  if (!id) return null;
+  return byId().cases.get(id) ?? byId().classes.get(id)?.cases[0] ?? null;
+});
+
+/**
+ * The lines the output pane draws: the selected report's failure or error
+ * message, the stack trace `output` holds, and what the test printed in
+ * `stdout`, in that order, as the reference's output pane reads the selected
+ * node's `nodeOutput`. A component body runs once, so the pane reads this
+ * computed in its JSX, where the signal is tracked.
+ */
+const outputLines = computed(() => {
+  const report = selectedReport();
+  return report ? reportText(report) : [];
+});
+
+/**
+ * A report's message, stack trace and printed output, in the order the output
+ * pane shows them.
+ */
+function reportText(report: TestCaseReport): string[] {
+  const out: string[] = [];
+  if (report.message) out.push(report.message);
+  if (report.output) out.push(report.output);
+  if (report.stdout) out.push(report.stdout);
+  return out.flatMap((text) => text.split("\n"));
+}
+
+/**
+ * The output half of the results split, the reference's `output` SplitPanel:
+ * the selected test's message, stack trace and printed output, or the same
+ * prompts the reference shows with nothing selected or no output.
+ */
+function OutputPane() {
+  return (
+    <View class="flex-1 border-l border-border bg-bg-editor" style={{ flexGrow: 55, minWidth: 120 }}>
+      <If
+        when={outputLines().length}
+        else={
+          <View class="flex-1 items-center justify-center">
+            <Text class="text-[12px] text-fg-secondary">
+              {selectedReport() ? "No output" : "Select a test to see its output"}
+            </Text>
+          </View>
+        }
+      >
+        <List each={outputLines()} keyExtractor={(_, i) => String(i)} style={{ flex: 1 }} contentClass="p-1">
+          {(line) => (
+            <View class="px-1" style={{ minHeight: metrics.row }}>
+              <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+                {line() || " "}
+              </Text>
+            </View>
+          )}
+        </List>
+      </If>
+    </View>
+  );
+}
 
 function ResultRowView(props: { row: TreeEntry }) {
   const pad = { paddingLeft: 4 + 12 * props.row.depth };
@@ -550,17 +632,25 @@ function UnitTestsPanel() {
         </If>
       </View>
       <If when={!!resultItems().length}>
-        <Tree
-          style={{ height: 180 }}
-          items={resultItems()}
-          expanded={expandedIds()}
-          selected={selectedRow()}
-          onSelectedChange={(e) => selectedRow.set(e.selected)}
-          onExpandedChange={(e) => collapsed.set(new Set([...expandedIds()].filter((id) => !e.expanded.includes(id))))}
-          accessibilityLabel="Test results"
-          itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
-          renderItem={(row) => <ResultRowView row={row} />}
-        />
+        {/* The results split, the reference's tree|output SplitGroup at its
+            default 45/55, without the reference's resizable handle: nsh has no
+            split-handle primitive, so the proportions are fixed. */}
+        <View class="flex-row" style={{ height: 180 }}>
+          <Tree
+            style={{ flexGrow: 45, minWidth: 120 }}
+            items={resultItems()}
+            expanded={expandedIds()}
+            selected={selectedRow()}
+            onSelectedChange={(e) => selectedRow.set(e.selected)}
+            onExpandedChange={(e) =>
+              collapsed.set(new Set([...expandedIds()].filter((id) => !e.expanded.includes(id))))
+            }
+            accessibilityLabel="Test results"
+            itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+            renderItem={(row) => <ResultRowView row={row} />}
+          />
+          <OutputPane />
+        </View>
       </If>
       <List
         each={lines()}

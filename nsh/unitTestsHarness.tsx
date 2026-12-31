@@ -3,7 +3,10 @@
  * against a scripted `openidea-server` over a fake WebSocket, the unity
  * harness's shape. `run_configs` answers one .NET test project and one cargo
  * test configuration, and `run_dotnet_discover_tests` answers the project's
- * tests; every command is echoed as `cmd <name> <json>` for the wire checks.
+ * tests; `run_start` answers a finished run whose `run_test_reports` carries a
+ * failure with a message, a stack trace and printed output; `debug_start` and
+ * `coverage_prepare` answer what the context menu's Debug and Coverage entries
+ * need. Every command is echoed as `cmd <name> <json>` for the wire checks.
  */
 import { mount, signal, Text, View } from "nsh";
 import { connect } from "./src/platform/ipc";
@@ -52,6 +55,48 @@ const DISCOVERY = {
   ],
 };
 
+const RUN = { id: 7, configId: "cargo:test", name: "cargo test inventory", pid: null, running: true, pty: false };
+
+const REPORTS = [
+  {
+    className: "Shop.Tests.CartTests",
+    name: "Takes(1)",
+    status: "failed",
+    durationMs: 12,
+    message: "expected 3 items, found 2",
+    output: "at CartTests.Takes(1) in CartTests.cs: line 12",
+    stdout: "cart holds 2 items",
+  },
+  {
+    className: "Shop.Tests.CartTests",
+    name: "AddsUp",
+    status: "passed",
+    durationMs: 3,
+    message: null,
+    output: null,
+    stdout: null,
+  },
+];
+
+function answer(cmd: string): unknown {
+  if (cmd === "run_configs") return CONFIGS;
+  if (cmd === "run_dotnet_discover_tests") return DISCOVERY;
+  if (cmd === "run_test_reports") return REPORTS;
+  if (cmd === "debug_start") return 1;
+  if (cmd === "coverage_prepare") return { status: "unsupported", reason: "no coverage tool" };
+  if (cmd === "run_start") {
+    // The run exits once the panel adopted it: a task later, so `running` is set
+    // before the exit event arrives and the panel collects its reports.
+    setTimeout(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({ type: "event", event: { type: "runExited", run: RUN.id, code: 0 } }),
+      });
+    }, 0);
+    return RUN;
+  }
+  return null;
+}
+
 const socket = {
   onopen: null as ((event: unknown) => void) | null,
   onmessage: null as ((event: { data: string }) => void) | null,
@@ -65,7 +110,7 @@ const socket = {
     }
     if (frame.type !== "invoke" || !frame.cmd) return;
     rows.update((all) => [...all, `cmd ${frame.cmd} ${JSON.stringify(frame.args ?? {})}`]);
-    const data = frame.cmd === "run_configs" ? CONFIGS : frame.cmd === "run_dotnet_discover_tests" ? DISCOVERY : null;
+    const data = answer(frame.cmd);
     socket.onmessage?.({ data: JSON.stringify({ type: "response", id: frame.id, ok: true, data }) });
   },
   close() {},

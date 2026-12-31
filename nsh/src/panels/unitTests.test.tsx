@@ -11,7 +11,7 @@ import { expect, open, test } from "nsh/test";
 type Call = { cmd: string; args: Record<string, unknown> };
 
 async function app() {
-  const a = await open("../../unitTestsHarness.tsx", { width: 1200, height: 800 });
+  const a = await open("../../unitTestsHarness.tsx", { width: 1200, height: 800, platform: "macos" });
   await a.waitFor("id:unit-tests-harness-ready");
   return a;
 }
@@ -62,4 +62,63 @@ test("the cross-kind listing still shows the cargo test configuration", async ()
   const a = await app();
   await a.waitFor("text:cargo test inventory");
   expect(a.shows("text:dotnet test (Shop.Tests)")).toBe(true);
+});
+
+test("a configuration's menu runs, debugs and covers it, as the reference's tree menu", async () => {
+  const a = await app();
+  await a.waitFor("text:dotnet test (Shop.Tests)");
+  await a.rightClick("text:dotnet test (Shop.Tests)");
+  // The dotnet configuration has a debugger, so its Debug entry is enabled and
+  // sends `debug_start` with the configuration's launch.
+  expect(a.shows("text:Run 'dotnet test (Shop.Tests)'")).toBe(true);
+  expect(a.shows("text:Debug 'dotnet test (Shop.Tests)'")).toBe(true);
+  expect(a.shows("text:Run 'dotnet test (Shop.Tests)' with Coverage")).toBe(true);
+  await a.press("text:Debug 'dotnet test (Shop.Tests)'");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "debug_start"));
+  const started = wire(a).find((c) => c.cmd === "debug_start");
+  expect((started?.args.config as { name?: string } | undefined)?.name).toBe("dotnet test (Shop.Tests)");
+});
+
+test("the cargo configuration's Debug entry stays disabled without a debugger", async () => {
+  const a = await app();
+  await a.waitFor("text:cargo test inventory");
+  await a.rightClick("text:cargo test inventory");
+  expect(a.shows("text:Debug 'cargo test inventory'")).toBe(true);
+  // The entry cannot be chosen without a debugger: the press rejects as disabled
+  // and no `debug_start` ever reaches the wire.
+  let refused = false;
+  await a.press("text:Debug 'cargo test inventory'").catch((e) => {
+    refused = true;
+    expect(String(e?.code ?? e)).toContain("ERR_NSH_TEST_DISABLED");
+  });
+  expect(refused).toBe(true);
+  expect(wire(a).some((c) => c.cmd === "debug_start")).toBe(false);
+});
+
+test("the Coverage entry prepares the configuration for a covered run", async () => {
+  const a = await app();
+  await a.waitFor("text:cargo test inventory");
+  await a.rightClick("text:cargo test inventory");
+  await a.press("text:Run 'cargo test inventory' with Coverage");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "coverage_prepare"));
+  const prepared = wire(a).find((c) => c.cmd === "coverage_prepare");
+  expect((prepared?.args.config as { id?: string } | undefined)?.id).toBe("cargo:test");
+});
+
+test("the results split shows the selected test's message, stack trace and printed output", async () => {
+  const a = await app();
+  await a.waitFor("text:Double-press a test configuration to run it");
+  await a.press("label:Run dotnet test (Shop.Tests)");
+  // The harness's run exits at once, so the reports land and the results tree draws.
+  await a.waitFor("text:Shop.Tests.CartTests");
+  // The output pane prompts before a row is selected.
+  expect(a.shows("text:Select a test to see its output")).toBe(true);
+  await a.press("text:Takes(1)");
+  expect(a.shows("text:expected 3 items, found 2")).toBe(true);
+  expect(a.shows("text:at CartTests.Takes(1) in CartTests.cs: line 12")).toBe(true);
+  expect(a.shows("text:cart holds 2 items")).toBe(true);
+  // A test that printed nothing says so, as the reference's pane does. The
+  // results row is the second `AddsUp`: the discovery tree draws the first.
+  await a.press("text:AddsUp >> nth=1");
+  expect(a.shows("text:No output")).toBe(true);
 });

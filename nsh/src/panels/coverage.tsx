@@ -170,6 +170,15 @@ export async function runWithCoverage(): Promise<void> {
     failure.set("No run configurations found");
     return;
   }
+  await runConfigWithCoverage(config);
+}
+
+/**
+ * Runs one configuration with coverage, as the Coverage menu entry runs the
+ * first configuration: prepare it, run the launch the backend built, and
+ * collect the report it named when the run exits.
+ */
+export async function runConfigWithCoverage(config: RunConfig): Promise<void> {
   loading.set(true);
   failure.set("");
   try {
