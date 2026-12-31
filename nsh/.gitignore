@@ -1,0 +1,8 @@
+.nsh/
+node_modules/
+# Built by scripts/stage-server.mjs and shipped into the bundle as an asset.
+worker/openidea-server
+worker/openidea-server.exe
+# The stub web directory the bundled server needs beside its binary; the root
+# `dist` rule is for the built frontend.
+!worker/dist/

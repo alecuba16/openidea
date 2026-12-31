@@ -47,7 +47,15 @@
     "dogfood:local": "node scripts/dogfood.ts local",
     "dogfood:remote": "node scripts/dogfood-remote.ts",
     "dogfood:servers": "node scripts/dogfood.ts servers",
-    "dogfood:all": "node scripts/dogfood.ts all"
+    "dogfood:all": "node scripts/dogfood.ts all",
+    "surfaces": "node nsh/scripts/surfaces.mjs",
+    "surfaces:seed": "node nsh/scripts/seed-surfaces.mjs",
+    "surfaces:check": "node nsh/scripts/surfaces.mjs --check",
+    "surfaces:next": "node nsh/scripts/surfaces.mjs --next",
+    "trackers:claim": "node nsh/scripts/surfaces.mjs --claim",
+    "trackers:claims": "node nsh/scripts/surfaces.mjs --claims",
+    "trackers:merge": "node nsh/scripts/surfaces.mjs --merge",
+    "trackers:validate": "node nsh/scripts/surfaces.mjs --validate"
   },
   "simple-git-hooks": {
     "pre-commit": "pnpm lint-staged"

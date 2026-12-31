@@ -44,3 +44,8 @@ CLAUDE.local.md
 # Local reference screenshots
 pycharm-screenshots/
 dist-phone
+
+# The surface tracker's working files: the claim ledger and the per-worker fragments. The state and
+# its rendered view are committed; these two only exist while a swarm is running.
+docs/nsh-surfaces-claims.json
+docs/nsh-surfaces-fragments/

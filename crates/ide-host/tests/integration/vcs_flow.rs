@@ -26,7 +26,13 @@ fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
-        if entry.file_type().unwrap().is_dir() {
+        // A fixture can pick up a symlink from local build output (a cargo cache adopts
+        // `target`); follow it if it resolves, skip it if it dangles, so the copy never
+        // fails on something the fixture's own sources do not need.
+        if entry.file_type().unwrap().is_symlink() && !src.exists() {
+            continue;
+        }
+        if src.is_dir() {
             copy_dir(&src, &dst);
         } else {
             std::fs::copy(&src, &dst).unwrap();
