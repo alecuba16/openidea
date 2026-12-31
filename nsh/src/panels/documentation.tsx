@@ -14,23 +14,34 @@
  * line's other identifier columns follow (the reference's `hoverCandidates`,
  * declaration keywords skipped) and the first documented one wins.
  *
- * Not ported yet, deliberately rather than faked: doc links (source or web,
- * which open other documents or the browser), Edit Source and the import
- * statement row. The font zoom has no trigger: the reference reaches it via
- * its keymap and a wheel preference defaulting off, and this shell has
- * neither, so `stepDocumentationFontZoom` stays exported and unused. The
- * caret has no change event in this shell, so the panel polls
- * `caretPosition()` while it is open.
+ * Not ported yet, deliberately rather than faked: doc links that are
+ * neither source nor web (the reference's `docLinks/` language rules and
+ * `jdt://` virtual URIs need the servers' own metadata, which a plain hover
+ * text does not carry), and caret change events, so the panel polls
+ * `caretPosition()` while it is open. The zoom follows the reference's
+ * keymap: `editor.increaseFontSize` / `editor.decreaseFontSize` are actions
+ * the reference's IntelliJ macOS preset leaves unbound
+ * (`src/platform/keymaps/intellij-macos.ts:476`), so this shell registers them
+ * without a binding too; the wheel trigger follows the reference's
+ * `editor.general.wheelZoom` preference, default off.
  */
-import { cleanup, effect, signal, Image, Text, View, token, type Accessor } from "nsh";
-import { Button, Input, Tooltip } from "nsh/base";
+import { cleanup, effect, signal, Clipboard, Image, Text, View, token, type Accessor } from "nsh";
+import { Button, Input, Link, Tooltip } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
-import { caretPosition, openDocument } from "../editor/EditorArea";
+import { caretPosition, openDocument, openFile, revealLine, navigation } from "../editor/EditorArea";
 import { font, metrics } from "../ui/metrics";
 import { iconFor } from "../workbench/icons";
 import { pushHistory, stepHistory, type DocEntry, type DocHistory } from "./docHistory";
 import { findDocMatches, stepMatch, type DocSearchMatch } from "./docSearch";
-import { documentationFontZoom, initDocumentationFontZoom, stepDocumentationFontZoom } from "./docFontZoom";
+import {
+  documentationFontZoom,
+  initDocumentationFontZoom,
+  loadWheelZoomPreference,
+  stepDocumentationFontZoom,
+  wheelZoomEnabled,
+} from "./docFontZoom";
+import { docTarget, markdownLinks, openWebLink } from "./docLinks";
+import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
 
 let runSeq = 0;
@@ -44,6 +55,8 @@ const POLL_MS = 700;
 /** A slower re-check while the server has nothing for the caret yet (still
  * indexing, or no symbol on the line): `lastKey` alone would never retry it. */
 const EMPTY_POLL_MS = 2500;
+/** How often the wheel zoom's preference is reread while the panel is open. */
+const SETTINGS_POLL_MS = 5000;
 
 /** The window's history, as the reference's `useDocWindow` store: every answer is a step. */
 const history = signal<DocHistory>({ entries: [], index: 0 });
@@ -88,7 +101,91 @@ function cancel() {
 function showEntry(entry: DocEntry) {
   if (pinned()) return;
   history.update((h) => pushHistory(h, entry));
+  declaration.set(null);
+  void refreshImportStatement(entry);
   applyFind();
+}
+
+/**
+ * The declaration of the shown entry's symbol, as the reference's `docEntry`
+ * resolves it lazily for Edit Source (`definitionOf`, `src/editor/lsp/hover.ts:539`):
+ * the first `lsp_goto` definition target of the position the entry was asked about.
+ */
+async function entryDeclaration(
+  entry: DocEntry,
+): Promise<{ path: string; line: number; col: number; range: { start: { line: number; col: number } } } | null> {
+  if (!entry.origin) return null;
+  const doc = openDocument();
+  if (!doc) return null;
+  try {
+    const targets = await call(
+      invoke<
+        {
+          path: string;
+          range: { start: { line: number; col: number } };
+        }[]
+      >("lsp_goto", {
+        doc: doc.id,
+        pos: { line: entry.origin.line, col: entry.origin.col },
+        kind: "definition",
+        exact: null,
+      }),
+    );
+    const t = targets[0];
+    return t ? { path: t.path, line: t.range.start.line, col: t.range.start.col, range: t.range } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The shown entry's declaration, kept for the import row's module. */
+const declaration = signal<{
+  path: string;
+  line: number;
+  col: number;
+  range: { start: { line: number; col: number } };
+} | null>(null);
+/** The shown entry's import statement, as the reference's row shows it. */
+const importStatement = signal<string | null>(null);
+
+/** Edit Source (F4), the reference's `editDocSource`: open the declaration. */
+async function editSource() {
+  const entry = shown();
+  const loc = (await entryDeclaration(entry)) ?? null;
+  if (!loc) return;
+  await openFile(loc.path);
+  revealLine(loc.line);
+  // A jump is a navigation even inside one file, as the reference records it.
+  navigation.update({ path: loc.path, line: loc.line, col: loc.col }, true);
+}
+
+/** Reads the shown entry's import statement, as the reference's `useImportStatement` resolves it on show. */
+async function refreshImportStatement(entry: DocEntry) {
+  importStatement.set(null);
+  declaration.set(null);
+  const doc = openDocument();
+  if (!entry.origin || !doc) return;
+  const loc = await entryDeclaration(entry);
+  declaration.set(loc);
+  if (!loc) return;
+  if ((entry.language ?? "").toLowerCase() !== "python") return;
+  const { pythonImportStatement, readFileLines, navPythonModule } = await import("./docImport");
+  const statement = await pythonImportStatement(
+    doc.path,
+    doc.text,
+    offsetOf(doc.text, entry.origin.line, entry.origin.col),
+    async () => loc,
+    readFileLines,
+    navPythonModule,
+  ).catch(() => null);
+  importStatement.set(statement);
+}
+
+/** The offset of a line and column in UTF-16 units, as the editor counts them. */
+function offsetOf(text: string, line: number, col: number): number {
+  const lineStarts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  return (lineStarts[line] ?? text.length) + col;
 }
 
 async function load() {
@@ -121,7 +218,13 @@ async function load() {
       if (seq !== runSeq) return;
       request = null;
       if (hover && hover.contents.value.trim()) {
-        if (autoUpdate()) showEntry({ markup: hover.contents.value, key });
+        if (autoUpdate())
+          showEntry({
+            markup: hover.contents.value,
+            key,
+            origin: { path: doc.path, line, col },
+            language: doc.language,
+          });
         // Auto-update off: keep the answer provisional, as the reference's window does until a reload.
         else lastKey = "";
         return;
@@ -237,6 +340,9 @@ function closeFind() {
 
 function docStep(delta: -1 | 1) {
   history.update((h) => ({ entries: h.entries, index: stepHistory(h, delta) }));
+  const entry = shown();
+  declaration.set(null);
+  void refreshImportStatement(entry);
   applyFind();
 }
 
@@ -283,6 +389,65 @@ function currentMarkOnLine(line: number): { start: number; end: number } | null 
   return fragment ? { start: fragment.start, end: fragment.end } : null;
 }
 
+/** One paragraph line's runs, links pressable where the reference's doc links opened: source links reveal the file, web links open the browser. */
+function LineRuns(props: {
+  line: string;
+  marks: { start: number; end: number }[];
+  current: { start: number; end: number } | null;
+}) {
+  const runs = markedRuns(
+    props.line,
+    [...props.marks, ...(props.current ? [props.current] : [])].sort((a, b) => a.start - b.start),
+  );
+  const root = () => projectRoot() ?? "";
+  return (
+    <Each of={runs}>
+      {(run) => {
+        const r = run();
+        const links = r.marked ? [] : markdownLinks(r.text);
+        if (!links.length)
+          return (
+            <Text
+              class={r.marked ? "text-[12px] text-fg-search-match" : "text-[12px] text-fg"}
+              style={{
+                ...(r.code ? { fontFamily: "var(--font-mono)" } : {}),
+                ...(r.marked
+                  ? {
+                      backgroundColor:
+                        props.current && r.text ? token("bg-search-match-current") : token("bg-search-match"),
+                    }
+                  : {}),
+                fontSize: zoomSize(),
+              }}
+            >
+              {r.text}
+            </Text>
+          );
+        const linkTarget = links.length === 1 ? docTarget(links[0]!.href, root()) : null;
+        const targetKind =
+          linkTarget && "path" in linkTarget ? "source" : linkTarget && "url" in linkTarget ? "web" : null;
+        return (
+          <Link
+            href={targetKind ? links[0]!.href : null}
+            openWith={targetKind ? "app" : "system"}
+            disabled={!targetKind}
+            onOpen={() => {
+              const t = linkTarget;
+              if (t && "path" in t) void openFile(t.path).then(() => revealLine(t.line));
+              else if (t && "url" in t) void openWebLink(t.url);
+            }}
+            class={"cursor-pointer text-[12px] text-fg-link underline".concat(
+              targetKind ? "" : " cursor-default no-underline",
+            )}
+          >
+            {r.text}
+          </Link>
+        );
+      }}
+    </Each>
+  );
+}
+
 function Paragraph(props: { index: number; lines: string[] }) {
   const marked = () => matchCount() > 0;
   return (
@@ -292,31 +457,9 @@ function Paragraph(props: { index: number; lines: string[] }) {
           const text = line();
           const marks = marked() ? marksOnLine(props.index + i()) : [];
           const current = marked() ? currentMarkOnLine(props.index + i()) : null;
-          const runs = markedRuns(
-            text,
-            [...marks, ...(current ? [current] : [])].sort((a, b) => a.start - b.start),
-          );
           return (
             <Text class="text-[12px] text-fg leading-5" style={{ fontSize: zoomSize() }}>
-              <Each of={runs}>
-                {(run) => (
-                  <Text
-                    class={run().marked ? "text-[12px] text-fg-search-match" : "text-[12px] text-fg"}
-                    style={{
-                      ...(run().code ? { fontFamily: "var(--font-mono)" } : {}),
-                      ...(run().marked
-                        ? {
-                            backgroundColor:
-                              current && run().text ? token("bg-search-match-current") : token("bg-search-match"),
-                          }
-                        : {}),
-                      fontSize: zoomSize(),
-                    }}
-                  >
-                    {run().text}
-                  </Text>
-                )}
-              </Each>
+              <LineRuns line={text} marks={marks} current={current} />
             </Text>
           );
         }}
@@ -375,6 +518,33 @@ function HeaderButton(props: {
     >
       <Image src={iconFor(props.icon)} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
     </Button>
+  );
+}
+
+/** The entry's own toolbar row: the import statement with its copy button, as the reference's `docImport` span. */
+function ImportRow() {
+  const statement = () => importStatement();
+  return (
+    <If when={!!statement()}>
+      <View class="flex-row items-center gap-1 px-2" style={{ minHeight: metrics.row }}>
+        <Text class="flex-1 text-[12px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
+          {statement()}
+        </Text>
+        <Button
+          accessibilityLabel="Copy Import Statement"
+          onPress={() => statement() && void Clipboard.writeText(statement()!)}
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: 20, height: 20 }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">Copy Import Statement</Text>
+            </Tooltip>
+          }
+        >
+          <Image src={iconFor("copy")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+        </Button>
+      </View>
+    </If>
   );
 }
 
@@ -438,8 +608,25 @@ function DocumentationPanel() {
     const timer = setInterval(() => void load(), contents() ? POLL_MS : EMPTY_POLL_MS);
     cleanup(() => clearInterval(timer));
   });
+  // The wheel zoom's gate, reread while the panel is open so a settings
+  // change applies without a reopen (the reference's live editor prefs do).
+  effect(() => {
+    const timer = setInterval(() => void loadWheelZoomPreference(), SETTINGS_POLL_MS);
+    void loadWheelZoomPreference();
+    cleanup(() => clearInterval(timer));
+  });
   return (
-    <View class="flex-1" accessibilityLabel="Documentation">
+    <View
+      class="flex-1"
+      accessibilityLabel="Documentation"
+      onWheel={(e) => {
+        if (!wheelZoomEnabled()) return;
+        if (!(e.modifiers.control || e.modifiers.platform)) return;
+        if (e.delta.y === 0) return;
+        stepDocumentationFontZoom(e.delta.y < 0 ? 1 : -1);
+      }}
+    >
+      <ImportRow />
       <If when={renderList().length > 0} else={<EmptyDocumentation />}>
         <View class="flex-1 gap-2 py-2">
           <Each of={renderList()}>
@@ -461,16 +648,23 @@ function DocumentationPanel() {
   );
 }
 
-/** The header actions, the reference's window toolbar: Back, Forward, Find, Pin, Auto-Update. */
+/** The header actions, the reference's window toolbar: Back, Forward, Edit Source, Find, Pin, Auto-Update. */
 function DocumentationHeaderActions() {
   // Accessors, not values: the header draws once, so the buttons read the
   // signals live to follow the history and the toggles.
   const atStart = () => history().index === 0;
   const atEnd = () => history().index >= history().entries.length - 1;
+  const canEditSource = () => !!shown()?.origin;
   return (
     <View class="flex-row items-center gap-1">
       <HeaderButton label="Back" icon="arrow-left" disabled={atStart} onPress={() => docStep(-1)} />
       <HeaderButton label="Forward" icon="arrow-right" disabled={atEnd} onPress={() => docStep(1)} />
+      <HeaderButton
+        label="Edit Source"
+        icon="edit"
+        disabled={() => !canEditSource()}
+        onPress={() => void editSource()}
+      />
       <HeaderButton label="Find in Documentation" icon="search" onPress={openFind} />
       <HeaderButton
         label="Keep This Documentation"

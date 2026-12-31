@@ -10,21 +10,22 @@
  * (`src/features/debugger/launch.ts`'s cargo/js/node/generic line, minus
  * the settings the nsh shell does not hold).
  *
- * Not ported yet, deliberately rather than faked: editor breakpoint gutter
- * marks (no editor integration here; the breakpoint list toggles at the
- * caret's line and shows states), watches, expression evaluation input for
- * non-attached adapters, memory/disassembly/streams/exception filter panes,
- * session rerun, child-session re-parenting beyond display, a browser launch's
- * own session hiding behind its page's tab, and ANSI styling of console
- * output (plain text only). Breakpoints live in this window's store for the
- * session, not in localStorage, so a restart starts with none.
+ * Not ported yet, deliberately rather than faked: the execution point's
+ * line highlight and inline values (the reference's syntax-tree walk),
+ * memory/disassembly/streams/exception filter panes, session rerun,
+ * child-session re-parenting beyond display, a browser launch's own session
+ * hiding behind its page's tab, and ANSI styling of console output (plain
+ * text only). Breakpoints live in this window's store for the session, not
+ * in localStorage, so a restart starts with none; so do the watches, which
+ * the reference persists with its breakpoints.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
-import { Button, Select, Tree } from "nsh/base";
+import { Button, Input, Select, Tree } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { promptText } from "../editor/promptText";
 import { projectRoot } from "./project";
+import { executionPoint } from "../editor/executionPoint";
 import { metrics } from "../ui/metrics";
 import { pathOf, variableItems, type DebugVariable } from "./debugTree";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
@@ -152,6 +153,79 @@ const MAX_CONSOLE_LINES = 2000;
 /** `debug_start` calls in flight: events of their not-yet-known session adopt it. */
 let pendingStarts = 0;
 
+/** The window's watches, as the reference's `useDebug` `watches` list (`src/features/debugger/state.ts:159`): expressions in order, re-evaluated on every stop. */
+const watches = signal<readonly string[]>([]);
+/** The latest answer of each watch, by expression, for the selected frame's stop. */
+const watchResults = signal<ReadonlyMap<string, { value: string; error: string | null }>>(new Map());
+/** The expression input's text, the reference's Evaluate field. */
+const expressionInput = signal("");
+/** The last Evaluate answer, shown as a row above the watches, as the reference's `lastEval`. */
+const lastEval = signal<{ expression: string; value: string; error: string | null } | null>(null);
+
+/** Adds `expression` to the watches, as the reference's `addWatch` does (no duplicate). */
+function addWatch(expression: string) {
+  const e = expression.trim();
+  if (!e) return;
+  watches.update((all) => (all.includes(e) ? all : [...all, e]));
+}
+
+/** Removes the watch `expression`, as the reference's `removeWatch`. */
+function removeWatch(expression: string) {
+  watches.update((all) => all.filter((w) => w !== expression));
+  watchResults.update((all) => {
+    const map = new Map(all);
+    map.delete(expression);
+    return map;
+  });
+}
+
+/** IDEA's Move Watch Up (-1) / Down (1), as the reference's `moveWatch` swaps with its neighbour. */
+function moveWatch(expression: string, delta: -1 | 1) {
+  const all = [...watches()];
+  const from = all.indexOf(expression);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= all.length) return;
+  all.splice(to, 0, ...all.splice(from, 1));
+  watches.set(all);
+}
+
+/**
+ * Evaluates every watch in the selected frame, as the reference's pane does on
+ * every stop and frame change. Rows are keyed by expression, so a move keeps
+ * its answer; a failed one keeps its message.
+ */
+async function refreshWatches() {
+  const s = activeSession();
+  if (!s || s.status !== "paused" || s.selectedFrame == null) return;
+  const list = watches();
+  if (!list.length) return;
+  const rows = new Map<string, { value: string; error: string | null }>();
+  for (const w of list) {
+    // oxlint-disable-next-line no-await-in-loop -- the reference evaluates each watch; one failure must not stop the rest
+    const result = await evaluate(w, "watch")
+      .then((v): { value: string; error: string | null } => ({ value: v.value, error: null }))
+      .catch((e): { value: string; error: string | null } => ({
+        value: "",
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    rows.set(w, result);
+  }
+  watchResults.set(rows);
+}
+
+/** Runs the expression input: Evaluate, the reference's field on Enter. */
+async function runEvaluate() {
+  const s = activeSession();
+  const e = expressionInput().trim();
+  if (!s || s.status !== "paused" || !e) return;
+  try {
+    const result = await evaluate(e, s.adapter === "gdb" ? "watch" : "repl");
+    lastEval.set({ expression: e, value: result.value, error: null });
+  } catch (err) {
+    lastEval.set({ expression: e, value: "", error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 const running = computed(() => sessions().some((s) => s.status !== "terminated"));
 const activeSession = computed(() => sessions().find((s) => s.id === active()) ?? null);
 const liveSessions = computed(() => sessions().filter((s) => s.status !== "terminated"));
@@ -186,6 +260,7 @@ function appendSessionConsole(sessionId: number | null, text: string) {
 function setSession(id: number, patch: Partial<Session>) {
   sessions.update((all) => all.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   tabs.setSessions(sessions());
+  syncExecutionPoint();
 }
 
 function adopt(id: number, p: Partial<Session> = {}) {
@@ -206,6 +281,7 @@ function adopt(id: number, p: Partial<Session> = {}) {
   sessions.update((all) => [...all, s]);
   tabs.setSessions(sessions());
   if (active() == null || liveSessions().every((x) => x.id !== active())) active.set(id);
+  syncExecutionPoint();
 }
 
 async function loadConfigs(): Promise<readonly RunConfig[]> {
@@ -508,9 +584,30 @@ async function selectFrame(id: number, frameId: number) {
       ? await call(invoke<Variable[]>("debug_variables", { session: id, reference: scope.variablesReference }))
       : [];
     if (sessions().find((x) => x.id === id)?.selectedFrame === frameId) selectedFrameVars.set(vars);
+    // A frame change re-reads the watches in it, as the reference's generation does.
+    void refreshWatches();
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * The execution point, as the reference's `useExecutionPoint` store holds it
+ * (`src/features/debugger/state.ts`): the selected frame of the window's
+ * live session, when its source is an open file. The editor's marks read it,
+ * so the signal lives in `src/editor/executionPoint.ts` alone, keeping the
+ * import graph free of the cycle this panel closing with the editor would.
+ */
+
+/** Reads the active session's selected frame into the execution point. */
+function syncExecutionPoint() {
+  const s = activeSession();
+  if (!s || s.status !== "paused" || s.selectedFrame == null) {
+    executionPoint.set(null);
+    return;
+  }
+  const frame = s.frames.find((f) => f.id === s.selectedFrame);
+  executionPoint.set(frame?.path ? { path: frame.path, line: frame.line } : null);
 }
 
 /** The session the Debug window is showing, for the Debug menu's actions. */
@@ -650,6 +747,9 @@ export function setAskBreakpointFieldForTests(fn: typeof askField): void {
   askField = fn;
 }
 
+/** The watch list operations and the watch rows they build, for the tests that drive them without a backend. */
+export const watchesForTests = { addWatch, removeWatch, moveWatch, watches, watchResults, lastEval, expressionInput };
+
 /** One field of the breakpoint on `line`, null on cancel, as the ask dialog answers. */
 async function askFieldDialog(line: number, key: BreakpointField): Promise<string | null> {
   const doc = openDocument();
@@ -740,6 +840,7 @@ async function closeDebugTab(owner: number) {
     return map;
   });
   active.set(tabs.neighbourAfterClose(owner, remaining));
+  syncExecutionPoint();
 }
 
 /** Tool window header: one tab per root debug session, as the reference's `DebugTabs`. */
@@ -760,7 +861,10 @@ function DebugTabs() {
           tooltip: sessionLabel(g.session),
         }))}
         activeId={shown() == null ? null : String(shown())}
-        onSelect={(id) => active.set(Number(id))}
+        onSelect={(id) => {
+          active.set(Number(id));
+          syncExecutionPoint();
+        }}
         onClose={(id) => void closeDebugTab(Number(id))}
         onTogglePin={(id) => tabs.pinTab(Number(id), !tabs.state().find((g) => g.owner === Number(id))?.pinned)}
       />
@@ -955,6 +1059,121 @@ function variableReferenceOf(path: string): number | null {
   return variableAtPath(path)?.variablesReference ?? null;
 }
 
+/** One watch row's menu, the reference's own rows: remove, move, evaluate again. */
+async function watchMenu(expression: string, position: { x: number; y: number }) {
+  const all = watches();
+  const index = all.indexOf(expression);
+  const picked = await showContextMenu({
+    x: position.x,
+    y: position.y,
+    items: [
+      { label: "Remove Watch", value: "remove" },
+      { label: "Remove All Watches", value: "removeAll" },
+      { label: "Move Watch Up", value: "up", disabled: index <= 0 },
+      { label: "Move Watch Down", value: "down", disabled: index < 0 || index >= all.length - 1 },
+    ],
+  });
+  if (!picked) return;
+  if (picked === "remove") removeWatch(expression);
+  else if (picked === "removeAll")
+    watches.update(() => {
+      watchResults.set(new Map());
+      return [];
+    });
+  else if (picked === "up") moveWatch(expression, -1);
+  else if (picked === "down") moveWatch(expression, 1);
+}
+
+/**
+ * The Watches pane, the reference's own rows inside its Variables pane: the
+ * Evaluate field, the last answer, then a row per watch with its value for
+ * the selected frame. The field is disabled while the session runs, as the
+ * reference's is without a frame.
+ */
+function Watches() {
+  const canEvaluate = () => {
+    const s = activeSession();
+    return !!s && s.status === "paused";
+  };
+  return (
+    <View class="flex-1">
+      <View class="flex-row items-center gap-1 px-2 py-1">
+        <Input
+          class="flex-1 min-w-0 bg-bg-field border border-border rounded-md px-2 py-1"
+          value={expressionInput()}
+          onChange={(e) => expressionInput.set(e.value)}
+          placeholder="Evaluate expression"
+          submitBehavior="submit"
+          returnKeyType="search"
+          onSubmit={() => void runEvaluate()}
+          disabled={!canEvaluate()}
+          accessibilityLabel="Evaluate expression"
+        />
+        <Button
+          accessibilityLabel="Add to Watches"
+          disabled={!expressionInput().trim()}
+          onPress={() => {
+            addWatch(expressionInput());
+            expressionInput.set("");
+            void refreshWatches();
+          }}
+          class="px-2 py-1 rounded-md bg-bg-control"
+        >
+          <Text class="text-[11px] text-fg">+</Text>
+        </Button>
+      </View>
+      <If when={!!lastEval()}>
+        <View class="flex-row items-baseline gap-2 px-2" style={{ minHeight: metrics.row }}>
+          <Text class="text-[12px] text-fg truncate" style={{ maxWidth: 140 }}>
+            {lastEval()!.expression}
+          </Text>
+          <Text
+            class={`flex-1 text-[12px] truncate ${lastEval()!.error ? "text-destructive" : "text-fg-secondary"}`}
+            style={{ fontFamily: "var(--font-mono)" }}
+          >
+            {lastEval()!.error ?? lastEval()!.value}
+          </Text>
+        </View>
+      </If>
+      <List
+        each={watches()}
+        keyExtractor={(w) => `w:${w}`}
+        estimatedItemSize={metrics.row}
+        class="flex-1"
+        accessibilityLabel="Watches"
+        empty={
+          <Text class="px-2 text-[11px] text-fg-secondary">
+            {canEvaluate() || watches().length ? "No watches" : "Variables are available while suspended."}
+          </Text>
+        }
+      >
+        {(w) => {
+          const answer = () => watchResults().get(w());
+          return (
+            <View
+              class="flex-row items-baseline gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
+              style={{ height: metrics.row }}
+              testID={`watch-${w()}`}
+              accessibilityLabel={`Watch ${w()}`}
+              onContextMenu={(e) => void watchMenu(w(), e.pagePosition)}
+            >
+              <Text class="text-[12px] text-fg truncate" style={{ maxWidth: 140 }}>
+                {w()}
+              </Text>
+              <Text
+                class={`flex-1 text-[12px] truncate ${answer()?.error ? "text-destructive" : "text-fg-secondary"}`}
+                style={{ fontFamily: "var(--font-mono)" }}
+              >
+                {answer() ? (answer()?.error ?? answer()?.value) : ""}
+              </Text>
+            </View>
+          );
+        }}
+      </List>
+    </View>
+  );
+}
+
 function Variables() {
   const items = computed(() => variableItems(selectedFrameVars(), (p) => loadedChildren().get(p)));
   return (
@@ -1126,7 +1345,10 @@ function DebugPanel() {
           // The backend reports the debuggee's real name in `started`; the tab
           // keeps it, but a session the user just started stays the selected one
           // until that name is known, as the reference keeps its launch selected.
-          if (active() === null) active.set(e.session);
+          if (active() === null) {
+            active.set(e.session);
+            syncExecutionPoint();
+          }
           break;
         case "initialized":
           setSession(e.session, { status: "running" });
@@ -1140,6 +1362,7 @@ function DebugPanel() {
             selectedFrame: null,
           });
           active.set(e.session);
+          syncExecutionPoint();
           void loadThreads(e.session);
           void loadFrames(e.session, payload.threadId, payload.reason);
           break;
@@ -1178,6 +1401,7 @@ function DebugPanel() {
             </View>
             <View style={{ width: 1 }} class="bg-border" />
             <View class="flex-1 min-w-0 flex-col">
+              <Watches />
               <Variables />
             </View>
           </View>

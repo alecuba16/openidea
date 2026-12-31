@@ -2,13 +2,13 @@
  * The Documentation tool window's font zoom, ported from the reference's
  * `src/editor/lsp/fontZoom.ts`: the same bounds (MIN -6, MAX 36), the same
  * persistence (a single entry, absent at 0), the same reset on a step of 0.
- * The reference gates wheel zoom behind an editor preference and shares its
- * step with a global wheelZoom helper; this shell has neither preference nor
- * a window-wide wheel listener, so nothing here triggers a step yet:
- * `stepDocumentationFontZoom` is exported for the trigger a later change adds.
+ * The wheel trigger is the reference's own gate: `editor.wheelZoom` in the
+ * settings tree (default off, "Change font size with Ctrl/Command+Mouse
+ * Wheel"), read through `settings_get` as the other panels read their keys.
  */
 import { signal } from "nsh";
 import { Storage } from "nsh";
+import { call, invoke } from "../platform/ipc";
 
 /** The reference's `DOCUMENTATION_FONT_ZOOM_KEY`, kept stable so existing installs keep their zoom. */
 export const DOCUMENTATION_FONT_ZOOM_KEY = "openidea.lsp.documentationFontZoom";
@@ -58,3 +58,20 @@ export function stepDocumentationFontZoom(delta: number): void {
   void persistFontZoom(next);
   documentationFontZoom.set(next);
 }
+
+/** Reads `editor.wheelZoom` from the project settings tree, the reference's gate on the wheel zoom. */
+export async function loadWheelZoomPreference(): Promise<boolean> {
+  wheelZoomEnabled.set(false);
+  try {
+    const tree = await call(invoke<Record<string, unknown>>("settings_get", { scope: "project" }));
+    const editor =
+      typeof tree.editor === "object" && tree.editor !== null ? (tree.editor as Record<string, unknown>) : {};
+    wheelZoomEnabled.set(editor.wheelZoom === true);
+  } catch {
+    // No answer (no project, socket opening): the default stands, off.
+  }
+  return wheelZoomEnabled();
+}
+
+/** The wheel zoom's gate, reread whenever a settings write may have changed it. */
+export const wheelZoomEnabled = signal(false);

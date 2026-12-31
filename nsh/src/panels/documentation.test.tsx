@@ -14,11 +14,13 @@ async function app() {
   return a;
 }
 
-test("the header offers the reference's five actions with the history's disabled rules", async () => {
+test("the header offers the reference's six actions with the history's disabled rules", async () => {
   const a = await app();
-  // Empty history: Back and Forward are both disabled.
+  // Empty history: Back, Forward and Edit Source are all disabled, the
+  // last because no entry names a position to resolve.
   expect(a.accessibility("label:Back")?.disabled).toBe(true);
   expect(a.accessibility("label:Forward")?.disabled).toBe(true);
+  expect(a.accessibility("label:Edit Source")?.disabled).toBe(true);
   // Find, Pin and Auto-Update work without content.
   for (const label of ["Find in Documentation", "Keep This Documentation", "Auto-Update"]) {
     expect(a.accessibility(`label:${label}`)?.disabled).toBe(false);

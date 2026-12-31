@@ -63,6 +63,8 @@ import { showContextMenu } from "../ui/contextMenu";
 import { runAction } from "../platform/actions";
 import { editorMenuItems } from "./editorMenu";
 import { surfaceDecorations } from "./gutterMarks";
+import { executionDecoration } from "./executionMark";
+import { executionPoint } from "./executionPoint";
 import { breakpoints as breakpointStore, toggleAt, writeBreakpoints } from "../panels/breakpoints";
 import {
   appendAndFocus,
@@ -1116,11 +1118,15 @@ function SplitBody(props: { node: () => LayoutNode; share: () => number }) {
 function ActivePaneBody() {
   const doc = () => openDocument();
   const diagnostics = fileDiagnostics(() => doc()?.path ?? "");
-  const gutterAndRuler = surfaceDecorations({
-    breakpoints: breakpointStore,
-    path: () => doc()?.path ?? "",
-    diagnostics,
-  });
+  const gutterAndRuler = () => {
+    const marks = surfaceDecorations({
+      breakpoints: breakpointStore,
+      path: () => doc()?.path ?? "",
+      diagnostics,
+    })();
+    const exec = executionPoint();
+    return exec && exec.path === (doc()?.path ?? "") ? [executionDecoration(exec.line), ...marks] : marks;
+  };
   return (
     <If when={!!doc()} else={<EmptyEditor status={status()} />}>
       <View class="flex-1">

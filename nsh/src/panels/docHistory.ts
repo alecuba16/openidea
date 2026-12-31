@@ -10,6 +10,10 @@ export interface DocEntry {
   markup: string;
   /** The document and caret line the answer was for, as `load` keyed them. */
   key: string;
+  /** The position the entry was asked about: the declaration Edit Source resolves. */
+  origin?: { path: string; line: number; col: number };
+  /** The document's language, as the import statement row is Python-only. */
+  language?: string | null;
 }
 
 export interface DocHistory {
