@@ -57,7 +57,7 @@
       "source": "nsh/src/panels/build.tsx",
       "title": "Build",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: Build Module (the module of",
+      "leftOut": "Not ported, deliberately rather than faked: the CMake and .NET variants,",
       "function": "Build Project with streamed console and outcome, header tabs Build Output and Sync (a sync tab appears once a sync ran); build_start streams chunks over the shared socket, runExited resets the buttons (nsh/src/panels/build.tsx)",
       "style": {
         "state": "partial",
@@ -83,7 +83,7 @@
       "title": "Commit",
       "anchor": "left",
       "reference": "src/features/vcs/CommitView.tsx",
-      "leftOut": "Not ported: AI commit message generation, hooks UI, partial-line staging,",
+      "leftOut": "Not ported: AI commit message generation (the reference runs it as an agent",
       "function": "vcs_status/vcs_stage/vcs_unstage/vcs_commit over the shared socket, refreshed by the vcsChanged event; the selected file's diff drawn as unified hunk rows: the unstaged side over vcs_file_at(:0) + fs_read_text + vcs_diff_hunks with a Stage control per hunk (vcs_stage_hunks), the staged side over vcs_file_at(HEAD) + vcs_staged_text + vcs_diff_hunks with an Unstage control per hunk (unstageEdit splice saved through vcs_save_staged_text), all in nsh/src/panels/commitHunks.ts. Stash tab: each stash expands to its files (vcs_commit_files on the stash commit and on its untracked third parent), Apply/Pop/Drop toolbar actions plus the row context menu (vcs_stash_apply/drop), and selecting a file previews its diff in the same unified rows (vcs_file_at at the stash commit against its base, the reference's default local target, src/features/vcs/stashDiff.ts). Shelf tab: each shelf expands to the files vcs_shelves already returns, Unshelve/Delete toolbar and menu, and selecting a file previews its diff (vcs_shelf_diff's before/after through vcs_diff_hunks), the tree shaping in nsh/src/panels/commitTrees.ts (nsh/src/panels/commit.tsx)",
       "style": {
         "state": "source",
@@ -157,7 +157,7 @@
       "source": "nsh/src/panels/database.tsx",
       "title": "Database",
       "anchor": "right",
-      "leftOut": "Not ported, deliberately rather than faked: creating or editing data sources",
+      "leftOut": "Not ported, deliberately rather than faked: credential and host-key",
       "function": "data sources as a schema tree, a table's data page and a query editor with a result grid, over db_sources/db_connect/db_tables/db_table_page and the rest of the db_* wire (verified against ide-host/src/ops/db.rs in the module header) (nsh/src/panels/database.tsx)",
       "style": {
         "state": "partial",
@@ -173,7 +173,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "tree, data page and query editor ported; left out, not faked: creating or editing data sources and the reference's console/introspection surfaces (nsh/src/panels/database.tsx header)"
+        "note": "creating and editing data sources is ported now, correcting the earlier note that left it out: the header's New button opens the New menu (Query Console / Data Source), the dialog (nsh/src/ui/dataSourceDialog.tsx) edits the reference's vendors (VENDORS from src/features/database/vendors.ts, the ones this wire drives), and saving goes through db_save_sources with db_test behind Test Connection and db_set_password for the password; a new source gets its id at save as the reference's blank does (SourceDialog.tsx:280, newSourceId model.ts:355-359). Live on the nsh session at 8791 over openidea-server 8996 (rust-app fixture, 2026-12-31): New > Data Source opens the dialog, OK and Test Connection stay disabled until a file is typed, Test Connection answers 'Succeeded: SQLite 3.54.1' for /tmp/laneM-test.db, and OK saves the source so the tree lists it ('laneM-test' / 'SQLite'); an earlier failure ('unable to open database file') was test-harness state, not the wire: each attach run types into the same persistent draft, so repeated app.type calls appended to the File field. Still out, named in the header rather than faked: credential and host-key prompts, DuckLake and JDBC approval and attached catalogs, row editing, SQL completion, query history, dump/restore, export, manual-commit controls, packages, Snowflake-only folders, in-editor results (nsh/src/panels/database.tsx header)"
       }
     },
     {
@@ -183,7 +183,7 @@
       "title": "Database Output",
       "anchor": "bottom",
       "reference": "database",
-      "leftOut": "Not ported, deliberately rather than faked: result tabs and grids (the",
+      "leftOut": "Not ported, deliberately rather than faked: in-editor results (the",
       "function": "db_sources + db_consoles pick a console, db_statements splits the text, db_execute_stream runs it statement by statement over onProgress, db_explain draws the plan; cancellation by RequestId + cancel_request (nsh/src/panels/databaseOutput.tsx)",
       "style": {
         "state": "partial",
@@ -208,7 +208,7 @@
       "source": "nsh/src/panels/debug.tsx",
       "title": "Debug",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: editor breakpoint gutter",
+      "leftOut": "Not ported yet, deliberately rather than faked: the execution point's",
       "function": "debug_sessions lists sessions, debug_start launches through the same cargo/js/node/generic launch builder as the reference, the debug IdeEvent streams state and console, debug_scopes + debug_variables read the selected frame (nsh/src/panels/debug.tsx)",
       "style": {
         "state": "partial",
@@ -224,7 +224,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the execution point's gutter mark is ported now: the suspended frame's line draws the yellow bg-warning bar in the editor gutter (nsh/src/editor/executionMark.ts:17, wired in nsh/src/editor/EditorArea.tsx:1127-1128), the signal living in nsh/src/editor/executionPoint.ts to keep panels/debug and editor/EditorArea from closing an import cycle; the header's earlier claim that no editor gutter exists was wrong, breakpoint dots and problem stripes have been there since commit 3178dcf3db (nsh/src/editor/gutterMarks.ts:63). Watches are ported: the reference's own rows inside the Variables pane, an Evaluate field plus Add button that sends debug_evaluate_in with the selected frame, rows re-evaluated on every stop through the debug IdeEvent, and the context menu's Remove Watch, Remove All Watches, Move Watch Up/Down, Copy Value and Copy Expression (nsh/src/panels/debug.tsx:1090, driven by nsh/src/panels/debugWatches.test.tsx over debugWatchesHarness.tsx, 5 tests, the harness's bottom dock opened to 520px so the rows have room the default 280px dock cannot give its flex children). The rust-app fixture's codelldb adapter is not installed in the probe server's home (~/.openidea/data/tools holds debugpy and lombok only), so debug_start cannot run there and the stopped-session flow is covered by the harness's scripted stopped event instead of a live session. Still out, named in the header: the reference's line background and inline values after identifiers (both need the syntax tree this editor does not expose), the expression input for non-attached adapters, the memory, disassembly, streams and exception filter panes, session rerun, child-session re-parenting, the browser launch's hidden session and ANSI styling of the console, and breakpoints still live in this window's store rather than localStorage."
+        "note": "the execution point's gutter mark is ported now: the suspended frame's line draws the yellow bg-warning bar in the editor gutter (nsh/src/editor/executionMark.ts:17, wired in nsh/src/editor/EditorArea.tsx:1136-1137), the signal living in nsh/src/editor/executionPoint.ts to keep panels/debug and editor/EditorArea from closing an import cycle; the header's earlier claim that no editor gutter exists was wrong, breakpoint dots and problem stripes have been there since commit 3178dcf3db (nsh/src/editor/gutterMarks.ts:63) and the live run confirms the breakpoint flow: Cmd+F8 on a parser.rs line adds the row 'parser.rs › parse_line' to the Breakpoints section and takes it away again (measured live on the headless nsh at 8808 over openidea-server 8998, rust-app fixture, 2026-12-31). Watches are ported: the reference's own rows inside the Variables pane, an Evaluate field plus Add button that sends debug_evaluate_in with the selected frame, rows re-evaluated on every stop through the debug IdeEvent, and the context menu's Remove Watch, Remove All Watches, Move Watch Up/Down (nsh/src/panels/debug.tsx:1063-1074, driven by nsh/src/panels/debugWatches.test.tsx over debugWatchesHarness.tsx, 5 tests, the harness's bottom dock opened to 520px so the rows have room the default 280px dock cannot give its flex children). An earlier note here claimed the menu also carried the reference's Copy Value and Copy Expression: that was false, this port's menu stops at the four remove/move entries, and the reference's own row menu has Copy Value and Copy Name but no Copy Expression at all (src/features/debugger/ui/VariablesView.tsx:622-624); Copy Value stays out until the port grows a copy action. The rust-app fixture's codelldb adapter is not installed in the probe server's home: tools_list over the server answers codelldb status missing (the registry entry is crates/ide-tools/src/registry.rs:1080-1100, the command crates/ide-host/src/ops/tools.rs:132) and ~/.openidea/data/tools holds debugpy and lombok only, so debug_start cannot run there and the stopped-session flow is covered by the harness's scripted stopped event instead of a live session. Still out, named in the header: the reference's line background and inline values after identifiers (both need the syntax tree this editor does not expose), the expression input for non-attached adapters, the memory, disassembly, streams and exception filter panes, session rerun, child-session re-parenting, the browser launch's hidden session and ANSI styling of the console, and breakpoints still live in this window's store rather than localStorage."
       }
     },
     {
@@ -233,7 +233,7 @@
       "source": "nsh/src/panels/documentation.tsx",
       "title": "Documentation",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: doc links (source or web,",
+      "leftOut": "Not ported yet, deliberately rather than faked: doc links that are",
       "function": {
         "state": "partial",
         "note": "lsp_hover of the caret position as before, RequestId + cancel_request per candidate; the load now also records each entry's origin (path, line, column) and language from the hover's own targets, so Edit Source can open the file at the declaration and the Python import row can resolve it (nsh/src/panels/documentation.tsx, nsh/src/panels/docHistory.ts DocEntry.origin)"
@@ -309,7 +309,6 @@
       "source": "nsh/src/panels/find.tsx",
       "title": "Find",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: the search context filter,",
       "function": "search_start streamed over onEvent with file/done events, cancelled by cancel_request; Replace All via replace_in_files with all_in_scope, so the backend re-searches and replaces, no targets sent (nsh/src/panels/find.tsx)",
       "style": {
         "state": "partial",
@@ -380,6 +379,7 @@
       "source": "nsh/src/panels/git.tsx",
       "title": "Git",
       "anchor": "bottom",
+      "leftOut": "Not ported: the Date filter's custom range dialog (the presets are kept;",
       "function": "Local Changes / Log / Worktrees tabs, Refresh/Fetch/Pull/Push, commit log over vcs_* wires",
       "style": {
         "state": "source",
@@ -404,7 +404,7 @@
       "source": "nsh/src/panels/githubActions.tsx",
       "title": "GitHub Actions",
       "anchor": "bottom",
-      "leftOut": "Not ported, and not faked: \"re-run failed jobs\" and the per-job re-run",
+      "leftOut": "Not ported, and not faked: the 15 s poll while a run is active (manual",
       "function": "the connected repository's workflow runs and their jobs with the selected job's log; REST calls go through gh_api after gh_availability says the project is on GitHub and signed in, as the reference's data path (nsh/src/panels/githubActions.tsx)",
       "style": {
         "state": "partial",
@@ -429,7 +429,6 @@
       "source": "nsh/src/panels/githubIssues.tsx",
       "title": "GitHub Issues",
       "anchor": "left",
-      "leftOut": "Not ported: the context menu and New Issue, whose reference actions",
       "function": "gh_availability gates first (no gh / no login / no GitHub remote are three answers), then gh_api over repos/o/n/issues while only filters are set and search/issues once the query has text (nsh/src/panels/githubIssues.tsx)",
       "style": {
         "state": "partial",
@@ -600,7 +599,7 @@
       "source": "nsh/src/panels/maven.tsx",
       "title": "Maven",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: profile toggles (they only",
+      "leftOut": "Not ported yet, deliberately rather than faked: the Dependency Analyzer, Edit",
       "function": "build_model gives the tree, run_start launches a phase or goal as a maven run configuration with onOutput streaming, run_stop ends it, reload via build_sync whose profiles list carries the profile choices and whose result sets syncedAt/stale so a changed build file offers Load Maven Changes; the Execute Maven Goal popup completes phases and prefix:goal over the shared openidea.buildTools history key, maven project rows carry the reference's context menu (Open pom.xml, Reload All Maven Projects, Execute Maven Goal…, Unlink Maven Projects over settings_set of languages.java.maven.unlinkedProjects after the reference's own confirm, store.ts:385) (nsh/src/panels/maven.tsx)",
       "style": {
         "state": "source",
@@ -665,7 +664,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "list and Clear All ported over the same store shape as src/workbench/Notifications.tsx; the reference's balloon settings (per-type filtering) are left out rather than faked (nsh/src/panels/notifications.tsx header)"
+        "note": "the Don't Show Again pair is ported now, over the reference's store rules (notificationStore.ts): errors never offer it (canSuppress notificationStore.ts:130-134), the app-wide mute writes notifications.muted through settings_set exactly as suppressKey does (notificationStore.ts:163-175) with the id from notificationSuppressionId (notificationStore.ts:69), the per-project list is this shell's own session state because nsh has no localStorage (the reference's PROJECT_MUTED_PREFIX entries, notificationStore.ts:94-109), a muted notification's balloon closes while its history entry stays, and notify drops muted ones before they reach the store (nsh/src/platform/notifications.tsx, actions in nsh/src/panels/notifications.tsx:61-75). The muted list loads after connect through settings_get_global and again on settingsChanged, never from notify, so an action's own wire trace stays exact (App.tsx); a lazy read there had broken the editorSurface, problemsFixes and applicationUpdate trace tests and was moved out. Store rules covered by tests (nsh/notifications.test.tsx, 7 tests): suppressionId is the key else the text, the project mute drops the balloon and drops the next one of the same text, a keyed notification mutes by its key, errors never offer the action. Not runtime-verified: a live balloon with the actions drawn, since the served session raised no notification to press (the settings dialog's Reset path stays closed in that session); the reference's per-type balloon settings are still left out rather than faked"
       }
     },
     {
@@ -675,7 +674,7 @@
       "title": "NuGet Packages",
       "anchor": "bottom",
       "reference": "dotnet",
-      "leftOut": "Not ported, deliberately rather than faked: package search, install /",
+      "leftOut": "Not ported, deliberately rather than faked: the update check's audit",
       "function": {
         "state": "partial",
         "note": "the disk-read project/package tree stays; package search, install/update and remove now run over run_start the same `dotnet package search --take 30 --format json` / `dotnet add ... package id --version v` / `dotnet remove ... package id` the desktop runs (store.ts:338 searchPackages, store.ts:352 changePackage), each change followed by a rescan of the project touched; parseSearch (nuget.tsx) flattens sources, reverses exact searches and throws the CLI's problems, unit-tested in nugetSearch.test.ts; the update check stays (dotnet list package --outdated); no dotnet binary on this machine, so the CLI paths are source-verified only, the parse layer test-verified"
@@ -825,6 +824,7 @@
       "source": "nsh/src/panels/pullRequests.tsx",
       "title": "Pull Requests",
       "anchor": "left",
+      "leftOut": "Not ported, because the wire cannot reach it: the reference's merge / close /",
       "function": {
         "state": "verified",
         "note": "the list over gh_pr_list plus the per-PR `#N` detail tab (pullRequestsTabs.ts): gh_api REST reads repos/o/n/pulls/{n}, its /reviews, its issue comments and the head commit's combined status, the timeline built in pullRequestsDetails.ts (open/merge/close events, issue comments, bodyless reviews included as the reference draws them, timeline/model.ts:273), the status section's CI summary (ciSummary, details/model.ts:196), reviewer rows ('X approved review', 'X is waiting for updates', 'Waiting for review from X', details/model.ts:225) and Missing reviewer; Show Diff runs gh_pr_prepare_diff and opens the Compare tab over the answered revisions and files (compare.tsx showPrRevisionsComparison); Checkout Branch runs the github.checkoutPullRequest action (gh_pr_checkout); row context menu: View Pull Request, Checkout Branch, View in Browser, Copy URL, Refresh List; verified live through pullRequestsDetailsHarness.tsx (scripted gh_pr_list, the four gh_api endpoints and gh_pr_prepare_diff, 2026-12-31)"
@@ -877,7 +877,7 @@
       "source": "nsh/src/panels/pythonPackages.tsx",
       "title": "Python Packages",
       "anchor": "bottom",
-      "leftOut": "Not ported, deliberately rather than faked: PyPI name search",
+      "leftOut": "Not ported, deliberately rather than faked: container interpreters (the",
       "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall/upgrade with onOutput streaming and an editable flag, cancel_request ends either; pypi_package looks a typed name up, pypi_search lists the projects whose name contains the query (the first search downloads PyPI's name list), sdk_python_package_index tells whether pip installs from another index so names go to PyPI only when asked; the details pane shows the chosen package's versions, summary, description and links, and the Install from Version Control / Disk dialog builds the requirement with the reference's own vcs/disk rules (nsh/src/panels/pythonPackages.tsx)",
       "style": {
         "state": "partial",
@@ -902,7 +902,7 @@
       "source": "nsh/src/panels/remoteHost.tsx",
       "title": "Remote Host",
       "anchor": "right",
-      "leftOut": "Not ported yet, deliberately rather than faked: uploads and downloads",
+      "leftOut": "Not ported yet, deliberately rather than faked: drag out (no OS drag",
       "function": "targets from settings_get (deployment.servers, ssh.configs) plus This Computer; remote_resolve_root + remote_list browse, folders expand on demand, remote_open opens a file; paired P2P hosts are not offered because iroh_hosts is desktop-only (nsh/src/panels/remoteHost.tsx)",
       "style": {
         "state": "partial",
@@ -953,7 +953,7 @@
       "title": "sbt",
       "anchor": "right",
       "reference": "build-tools",
-      "leftOut": "Not ported yet, deliberately rather than faked: linking and unlinking",
+      "leftOut": "Not ported yet, deliberately rather than faked: the per-project test tasks a",
       "function": "build_model's sbt list gives the tree, run_start launches a task as the sbt run configuration with onOutput streaming, run_stop ends it, reload runs sbt_sync whose on_progress carries the sync lines into the Sync Output strip (the reference's useSyncLog capped at 10 000 lines) behind Show Output / Hide Output with Copy, sbt_link_projects / sbt_unlink_projects link and unlink external builds, a task's Create Run Configuration saves a user run configuration over run_save_configs and opens the editor on it, sbt Settings opens Settings on the languages page the backend's settings tree carries (languages.sbt.home / linked_projects) (nsh/src/panels/sbt.tsx)",
       "style": {
         "state": "source",
@@ -1019,7 +1019,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the outline tree ported over doc_outline as the desktop structure view draws it; the reference's sort/filters toolbar and inherited-members toggle are left out rather than faked (nsh/src/panels/structure.tsx header)"
+        "note": "the sort/filters toolbar, Show Inherited and the header menu are ported now, correcting the earlier note that left them out: the View Options menu carries the reference's sort entries and Show entries with Show Inherited gated on the file's server answering type hierarchy exactly as the reference's inheritedSupported probe does (store.ts:101-111 probeHierarchy, supertypesOf store.ts:86, lsp_type_hierarchy 'incoming'); inherited members come through structureInherited.ts (nearest supertype first, name hiding, constructors skipped, the declaring supertype named, the reference's inherited.ts) and rows render the '↑owner' marker; the header kebab menu carries Expand All / Collapse All / Autoscroll to Source / Autoscroll from Source (store.ts:432-448) with the autoscroll defaults the reference keeps (to source on, from source off, store.ts:313-314); selection navigates only when Autoscroll to Source is on (StructureView.tsx:214-216) and the caret highlights the deepest containing symbol, expanding its ancestors, when Autoscroll from Source is on. Live on the nsh session at 8791 over openidea-server 8996 (rust-app fixture, 2026-12-31): the View Options menu opens with Source Order / Sort Alphabetically / Sort by Kind / Sort by Visibility / Show / Show Non-Public; Show Inherited is correctly absent for lib.rs because rust-analyzer answers 'rust-analyzer doesn't support type hierarchy' (probed on the wire directly), matching the reference's behaviour; the kebab menu opens with all four entries, Expand All reveals the impls' methods and Collapse All folds the tree back to its top-level rows. Genuine gap, named rather than faked: Python, where the reference fills inherited members through its tree-sitter inheritance graph (pythonSupertypesOf store.ts:89-92 over nav_inheritance, pythonHierarchy.ts) because Python servers declare no typeHierarchyProvider; this port offers the entry only where a server answers the hierarchy, so a Python file hides it"
       }
     },
     {
@@ -1043,7 +1043,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "multi-session tabs with preserved scrollback ported like the reference's xterm.js hosts; split terminals and the reference's shell-path/runner profiles are left out rather than faked (nsh/src/panels/terminal.tsx header)"
+        "note": "the shell picker is ported now, correcting the earlier note that lumped it into the left-out runner profiles: a 'New Predefined Session' button beside the '+' (nsh/src/panels/terminal.tsx:419) opens the available shells from term_available_shells (memoized, terminal.tsx:365), the label is the shell's basename (the reference's New Predefined Session menu, src/features/terminal/index.ts:261: the action takes a path from termAvailableShells) with '(path)' only when two shells share a name (shellLabel terminal.tsx:221), and the picked shell travels in term_spawn's options so the tab titles with the shell's name as the reference's predefined sessions do (session.ts:144, store.ts:38). Live on the nsh session at 8791 over openidea-server 8996 (2026-12-31): the '▾' button opens the menu, zsh and bash are listed, picking zsh spawns a selected 'zsh' tab with its own close button, and closing it drops the session. Split panes remain the genuine gap, named in the header rather than faked, together with the runner profiles the reference keeps beside the shells"
       }
     },
     {
@@ -1077,7 +1077,7 @@
       "source": "nsh/src/panels/unitTests.tsx",
       "title": "Unit Tests",
       "anchor": "bottom",
-      "leftOut": "Not ported yet, deliberately rather than faked: debug and coverage launch,",
+      "leftOut": "Not ported yet, deliberately rather than faked: Jump to Source (VSTest",
       "function": "run_configs lists every detected test configuration, run_start launches with onOutput streaming, runExited collects test reports, run_stop ends it (nsh/src/panels/unitTests.tsx)",
       "style": {
         "state": "partial",
@@ -1150,24 +1150,24 @@
       "id": "cloneDialog",
       "source": "nsh/src/ui/cloneDialog.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/cloneDialog.tsx: Get from Version Control form; Clone runs `vcs_clone` over invokeStream (`onOutput` progress, `cancel_request` to stop), then `openProject` opens the cloned folder; Browse opens `pickFolder`. Left out on purpose (header comment): SVN checkout options, GitHub account sources, shallow depth, Run-in-Background, recent URLs, hand-typed destination. Reference: src/features/vcs/clone.tsx showCloneDialog over the same vcs_clone wire."
+        "state": "verified",
+        "note": "measured live on both sides, 2026-12-31. nsh (headless 1400x900): Search Everywhere to `Get from Version Control…` (Action vcs.clone) opens the dialog; nsh/src/ui/cloneDialog.tsx: Clone runs `vcs_clone` over invokeStream (`onOutput` progress, `cancel_request` to stop), then `openProject` opens the cloned folder; Browse opens `pickFolder`; the wire frames are pinned in nsh/src/ui/cloneDialog.test.tsx. The reference (8991): Find Action to the same `vcs.clone` opens its dialog live. Left out on purpose (header comment): SVN checkout options, GitHub account sources, shallow depth, Run-in-Background, recent URLs, hand-typed destination. Reference: src/features/vcs/clone.tsx showCloneDialog over the same vcs_clone wire."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/cloneDialog.tsx: Dialog `bg-popover rounded-md border border-border`, 500-wide `gap-2 p-3` island, `text-[13px]` title, `text-[11px]` labels, accent Clone button with `text-fg-on-accent`, destructive `text-destructive` failure line. Tokens only."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31. nsh (nsh/src/ui/cloneDialog.tsx): modal Dialog `bg-popover rounded-md border border-border`, a 500x189 island centred in the window, `text-[13px]` font-semibold title, `text-[11px]` labels, accent Clone button with `text-fg-on-accent`, destructive `text-destructive` failure line; measured title at (463,13) 476 wide, URL:/Parent directory:/Directory: labels at 14px line height, Cancel (832,156) 52x22 and Clone (892,156) 46x22. The reference: Dialog 920x660 at (140,70), radius 10, bg #f7f8f9, a 40px title bar with the app icon and the 13px Clone Repository heading. Tokens only on the port side."
       },
       "view": {
         "state": "verified",
         "note": "draws Clone Repository with the URL field, Parent directory showing None chosen and its Browse… button, the derived Directory showing None, and Cancel / Clone (live, 1200x800, 2026-12-30, opened from the Get from Version Control… action in the action palette, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/cloneDialog.tsx: modal `Dialog` centred over the workbench (nsh Dialog placement), accessibilityLabel Clone Repository, mounted once by App.tsx. Reference clone.tsx opens the same dialog in its one window."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31: each is a modal centred over the workbench. nsh (nsh/src/ui/cloneDialog.tsx): centreLeft(500) puts the 500-wide island at x450 in the 1400-wide window, mounted once by App.tsx, accessibilityLabel Clone Repository. The reference: its 920-wide dialog sits at (140,70) in 1200x800, exactly centred, resizable, in its one window."
       },
       "ui": {
-        "state": "partial",
-        "note": "same form over the same wire (source: both files); no side-by-side capture of either dialog yet, so chrome comparison is not-run"
+        "state": "divergent",
+        "note": "the side-by-side capture the row lacked, both opened live from the same action id on 2026-12-31. Same title (Clone Repository) and the same two buttons (Cancel, Clone). nsh draws a one-column 500-wide form: URL:, Parent directory: with Browse… and the derived Directory: (None until a URL and a parent exist). The reference draws a 920-wide dialog: a clone-source sidebar (Repository URL, GitHub), Version control: selector (Git/Subversion), URL:, an editable Directory: field with Browse…, a shallow-clone checkbox with a depth spinner, recent-URL history and Run in Background. The wider set is the header's declared left-out list (SVN options, GitHub sources, shallow depth, Run-in-Background, recent URLs), and the port's pickFolder replaces the free-typed destination because that is how the port names a directory; the measured gap is deliberate, not missing chrome."
       }
     },
     {
@@ -1175,24 +1175,50 @@
       "id": "contextMenu",
       "source": "nsh/src/ui/contextMenu.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/contextMenu.tsx: `showContextMenu({x,y,items})` resolves with the chosen value or null on dismiss, never rejects; a second menu replaces the first and releases its caller. One submenu level only. Reference src/ui/Menu.tsx showContextMenu is the imperative original, with header rows, mnemonics (`numbers`), anchor-to-element, multi-document support and deeper cascades the port does not have."
+        "state": "verified",
+        "note": "nsh/src/ui/contextMenu.tsx: `showContextMenu({x,y,items})` resolves with the chosen value or null on dismiss, never rejects; a second menu replaces the first and releases its caller. One submenu level only. Measured live on both sides, 2026-12-31: a right click on the project tree's src row opens the menu on both (nsh headless 1400x900 via the macOS host: 9 rows, New File to Add Bookmark; the reference on 8991, frontend rebuilt from origin/main de43714b98: 23 rows, New to File Color), and a press outside dismisses the nsh one while Escape dismisses the reference's. The promise rules are pinned in nsh/src/ui/contextMenu.test.tsx. Reference: src/ui/Menu.tsx showContextMenu, the imperative original, with header rows, mnemonics (`numbers`), anchor-to-element, multi-document support and deeper cascades the port does not have; none of those extras showed in the reference's own tree context menu either (measured: no header row, no [data-menu-number] mnemonics)."
+      },
+      "style": {
+        "state": "verified",
+        "note": "nsh/src/ui/contextMenu.tsx, measured live after this lane's port: popup 180 wide (minWidth 180), bg-bg-tooltip with border and shadow, rounded-md; MenuItem rows 24 tall (metrics.listRow, the reference's --h-list-row) inset 6px from the popup edge (mx-1.5) with px-2 padding and 12px labels; MenuSeparator 1px tall with my-1 mx-3.5 margins (4px/14px, inset 15px measured). Reference measured on 8991: popup min-width 180px, padding 6px 0, radius 10, rows 24px (--h-list-row) with margin 0 6px, 13px labels (--fs-ui), separator 1px margin 4px 14px. The popup now caps at the space the window leaves below its anchor and scrolls the overflow (maxHeight max(120, windowSize().height - y - 8), a Scroll body), as the reference does at src/ui/Popup.tsx:259-264; verified on both sides, 2026-12-31, via the More Tool Windows list on a short window. Tokens only on the port side."
+      },
+      "view": {
+        "state": "verified",
+        "note": "both sides captured live, 2026-12-31. nsh (headless 1400x900, right click the project tree's src row): role=menu at (70,95) 180x262, 9 items (New File, New Folder, Rename…, Delete…, Copy Path, Copy File Name, Reload from Disk, Open in Terminal, Add Bookmark) at 24px pitch with 12px labels and 3 separators, no header and no mnemonics. The reference (8991, same right click on its tree's src row): popup at (160,120) 208x674, 23 items at 24px pitch with 13px labels and shortcut texts (Cut ⌘X, Copy ⌘C, Paste ⌘V…), 12 separators 1px margin 4px 14px, no header row, no [data-menu-number] mnemonics."
+      },
+      "position": {
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31: each menu anchors at the right-click point. nsh (nsh/src/ui/contextMenu.tsx): the Overlay anchors at the press's {x,y} in the root view; measured menu at (70,95) for the press on the src row, drawing downward, press outside or Escape closes with null. The reference (src/ui/Menu.tsx, Menu.module.css): anchors at clientX/clientY with a 2px offset, and its 674px-tall menu flipped above the press point (popup y120 above the click y148) when it would overflow the bottom of the 800px window, which the port's Overlay does not do for its small menus."
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "both sides measured live in the same state (right click the project tree's src row, 2026-12-31), the comparison the row lacked. Same promise-shaped imperative API and dismiss semantics; same min width 180; after this lane's port the row height matches (24px, --h-list-row via metrics.listRow) and separators inset the same (14px/15px). Still differs: nsh labels are 12px where the reference's are 13px (--fs-ui), the nsh hover paints bg-tree-hover while the reference's active row paints bg-tree-selected (#d0dffe measured, nsh's MenuItem is native so the pressed state is the platform's), popup radius 6 vs 10, and nsh has no shortcut column (ContextMenuItem carries no shortcut field, nsh/src/ui/contextMenu.tsx:17, and no port caller would pass one). The reference's dormant extras (header title, numeric mnemonics, multi-document, deeper cascades) were measured absent on both sides' real menus; the reference drew no header and no mnemonics for the tree's own context menu."
+      }
+    },
+    {
+      "kind": "dialog",
+      "id": "dataSourceDialog",
+      "source": "nsh/src/ui/dataSourceDialog.tsx",
+      "reference": "src/features/database/SourceDialog.tsx",
+      "function": {
+        "state": "partial",
+        "note": "the New / Properties Data Source form over the wire this shell runs: `db_save_sources` saves (crates/ide-host/src/ops/db.rs:117), `db_test` runs Test Connection (db.rs:182), `db_set_password` stores the password when Save password is on (db.rs:168); a new source gets its id at save, as the reference's `blank` does (SourceDialog.tsx:295 `id: newSourceId()`, model.ts:367). Opened by `db.newDataSource` (Tools menu and the tree's New submenu) and by the source row's Properties. Live on the nsh session at 8791 over openidea-server 8996, rust-app fixture, 2026-12-31 (lane M): OK and Test Connection stay disabled until a file is typed, Test Connection answered 'Succeeded: SQLite 3.54.1', and OK saved the source so the tree listed it. Still out, named in the module header: the Options / SSH/SSL / Schemas / Advanced tabs, the JDBC profile picker, Snowflake warehouse and key-pair fields, DuckLake and external tunnels, colours and comments. The reference's own dialog is src/features/database/SourceDialog.tsx:638 with those tabs (lines 140, 218, 426, 752)."
       },
       "style": {
         "state": "source",
-        "note": "nsh/src/ui/contextMenu.tsx: Overlay popup `rounded-md bg-bg-tooltip border border-border-tooltip shadow-lg py-1`, minWidth 180, MenuItem rows `text-[12px]` px-2 hover:bg-tree-hover, MenuSeparator `my-1 h-px bg-border`. Tokens only."
+        "note": "nsh/src/ui/dataSourceDialog.tsx:520-wide island, `gap-2 p-3`, `text-[13px] font-semibold` title ('New Data Source' or 'Data Source: <name>', the reference's own title at SourceDialog.tsx:2622), `text-[11px]` labels, fields `bg-bg-field border border-border rounded-md px-2 py-1 text-[12px]`, footer Test Connection | spacer | Cancel | OK. Nobody has captured the reference's dialog chrome beside it yet, so this stays source: the reference's form uses its own `.formLabel` / `.formRow` rules (SourceDialog.tsx:356-362) and a `Tabs` strip the port does not draw."
       },
       "view": {
         "state": "source",
-        "note": "nsh/src/ui/contextMenu.tsx: an Overlay anchored to the press point drawing a role=\"menu\" View (minWidth 180, rounded-md, tooltip background, MenuSeparator rows) whose items are nsh/base MenuItem/Submenu rows with 12px labels and one submenu level; opened only by showContextMenu from an onContextMenu right-click, and the attach harness has no right-click, so no live capture is possible this way"
+        "note": "draws the vendors this wire drives (SQLite, PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, ClickHouse, Oracle, Snowflake, from the reference's `VENDORS`, src/features/database/vendors.ts:23), Name, and then File for SQLite or Host / Port / User / Password / Save password / Database for the rest, with the default name rule (the file's base for SQLite, `<database|user>@<host>` otherwise) and a Test Connection result line. Not drawn: the reference's driver properties, schemas, SSL and advanced lists."
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/contextMenu.tsx: Overlay anchored at the press's `{x,y}` in the root view; press outside or Escape closes with null. Reference Menu.tsx anchors at clientX/clientY or an element, with the same dismiss rules."
+        "state": "verified",
+        "note": "centred over the workbench through `centreLeft(520)` (nsh/src/ui/dataSourceDialog.tsx:367, nsh/src/ui/dialogPlacement.ts), the same rule every other ported dialog uses, where both sides were measured live (dialog:cloneDialog, dialog:pairMobileDialog): the reference's modal layer centres with a flex backdrop (src/ui/Dialog.module.css .backdrop) and its SourceDialog is a plain `<Dialog>` (SourceDialog.tsx:2616). The port's own placement was not captured for this dialog, so the position rests on the shared rule rather than on a rect of this one."
       },
       "ui": {
         "state": "partial",
-        "note": "same promise-shaped imperative API and dismiss semantics (source: both files); reference extras (header title, mnemonics, multi-document, deeper cascades) absent; no live measurement of either"
+        "note": "the form is live on the port (lane M, 2026-12-31, rust-app fixture: opens from New > Data Source, Test Connection answers, OK saves and the tree lists the source); the reference's dialog has not been captured beside it, so the comparison is not-run for the chrome. Named divergence by construction: the port draws one flat form where the reference draws a tab strip, because the wire commands behind the other tabs (SSH form, driver properties) are not drawn here."
       }
     },
     {
@@ -1227,24 +1253,24 @@
       "reference": "features/viewers/HexViewer.tsx",
       "leftOut": "Not ported: byte selection and its keyboard walk, Open as Text and Open",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/hexViewer.tsx: read-only hex view over `fs_probe` (size, binary) and paged `fs_read_range` (base64, 64 KiB pages, 16-byte rows: offset, hex bytes, ASCII column with dot for non-printables). Refuses nothing except a read error, drawn as `Cannot read the file: …`. Not ported: byte selection and its keyboard walk, Open as Text, Open in Associated Application. Reference src/features/viewers/HexViewer.tsx is the original."
+        "state": "verified",
+        "note": "measured live on both sides, 2026-12-31, opening the same 59-byte blob.bin from fixtures/rust-app. nsh (nsh/src/ui/hexViewer.tsx): fs_probe (size, binary) and paged fs_read_range (base64, 64 KiB pages, 16-byte rows), toolbar line `Binary file · 59 B · read-only` identical on both sides; every row of the file is in the view (virtualized List over a lazy row source, nsh/src/ui/hexViewer.test.tsx). Read errors draw `Cannot read the file: …`. Not ported, proven absent at nsh/src/ui/hexViewer.tsx:6-8: byte selection and its keyboard walk, Open as Text, Open in Associated Application (the reference's own web build drew no such buttons for a binary file either, measured: its toolbar holds no buttons at all)."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/hexViewer.tsx: 34px toolbar strip `border-b border-border px-2` with `Binary file/Large file · <size> · read-only`; rows are monospace (`token(\"font-mono\")`) 12px, ROW_H 20, offset column 96 wide, hex 380, ASCII 160. Tokens only."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31. nsh (nsh/src/ui/hexViewer.tsx): 34px toolbar strip `border-b border-border px-2` with the lock icon (14px, the reference's own) and `Binary file · <size> · read-only` at 12px; the column header row this lane ported from the reference (20px, offset spacer 96, byte labels 00..0F, `Decoded text`, border-b) sits between the strip and the rows; rows are monospace 12px, ROW_H 20, offset column 96, hex 380, ASCII 160. The reference: 36px toolbar (`Viewers.module.css` .toolbar) with the same lock icon and text at --fs-small, rows 20px in 13px JetBrains Mono, offset column 78.4 wide, hexHeader 20px with border-bottom #e9eaee. Tokens only on the port side."
       },
       "view": {
         "state": "verified",
         "note": "opening a 38-byte binary blob via Search Everywhere draws the header \"Binary file · 38 B · read-only\" then hex rows \"00000000\", \"00000010\", \"00000020\" each followed by an empty ASCII gutter (app.texts() on the packaged worker server, scratch copy of fixtures/rust-app with a blob.bin)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/hexViewer.tsx: mounted by the editor area for a `viewer: \"hex\"` tab, so it sits inside the editor surface, not a modal. Same placement the reference's viewer tab uses."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31: the viewer mounts inside the editor surface as a tab, not a modal, on both. nsh: the strip sits at (286,81) 1074 wide directly under the editor tab strip (38px), the rows scroll below it. The reference: its `Hex view` toolbar sits at (286,83) 874 wide under the same tab strip in the same 1200-wide window, rows below."
       },
       "ui": {
-        "state": "partial",
-        "note": "the 64-row cap is gone: every row of the file is in the view now, drawn by a virtualized List over a lazy row source (nsh/src/ui/hexViewer.tsx shownRows and rowSource, so a 64 MB file never builds a four-million entry array, the list source itself capping at 4194304 rows). Pages still come from fs_read_range in 64 KiB chunks and now load for the rows that become viewable plus a prefetch window past them (pagesForRows, matching the reference pagesForRows); both asserted in nsh/src/ui/hexViewer.test.tsx. Still not ported, and named in the file header: byte selection with its keyboard walk, Open as Text and Open in Associated Application, which need the reference editor service and file-type settings that nsh lacks. The reference full-view scrollable hex layout (offset gutter 96, 16 hex bytes, ASCII column, 20px rows) is unchanged"
+        "state": "divergent",
+        "note": "both sides measured live in the same state (blob.bin open, 2026-12-31), the chrome comparison the row lacked. Same toolbar text `Binary file · 59 B · read-only` with the same lock icon (ported this lane), and after this lane's port the same column header row (offset spacer, 00..0F, `Decoded text`, 20px, bottom border) over the same row layout (20px rows, 16 hex bytes, ASCII column). Still differs: nsh's strip is 34px against the reference's 36px, nsh rows are 12px monospace against the reference's 13px, and the offset gutter is a fixed 96 (the earlier note's `reference offset gutter 96` is corrected by the measurement: the reference's is 78.4, content-sized at 8ch plus padding). Byte selection with its keyboard walk, Open as Text and Open in Associated Application stay out, proven absent at nsh/src/ui/hexViewer.tsx:6-8; the reference's web build drew no such buttons for a binary file either, so nothing measured is a live no-op."
       }
     },
     {
@@ -1254,24 +1280,24 @@
       "reference": "features/viewers/ImageViewer.tsx",
       "leftOut": "Not ported: the colour picker, Copy Image, ⌘/Ctrl+wheel zoom, panning and",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/imageViewer.tsx: zoom in/out (1.25 steps, 1/32..64, snap to 100% at the crossing), fit, actual size, reload, chessboard and pixel-grid toggles over `fs_read_image` (data URL), `fs_probe` (size), `fs_image_size` (dimensions); actions keep the reference ids (image.zoomIn… image.toggleGrid). Not ported: colour picker, Copy Image, wheel zoom, panning, SVG live preview. Reference src/features/viewers/ImageViewer.tsx."
+        "state": "verified",
+        "note": "measured live on both sides, 2026-12-31, opening the same sample.png (512x512, 34.9 KB) from fixtures/rust-app. nsh (nsh/src/ui/imageViewer.tsx): zoom in/out (1.25 steps, 1/32..64, snap to 100% at the crossing), fit, actual size, reload, chessboard and pixel-grid toggles over `fs_read_image` (data URL), `fs_probe` (size), `fs_image_size` (dimensions); actions keep the reference ids (image.zoomIn… image.toggleGrid), pinned in nsh/src/ui/imageViewer.test.tsx. Not ported, named in the header: colour picker, Copy Image, ⌘/Ctrl+wheel zoom, panning, SVG live preview. Reference: src/features/viewers/ImageViewer.tsx."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/imageViewer.tsx: 34px toolbar role=toolbar with 24x24 icon buttons (16px tinted icons, Tooltip per button, pressed state bg-toolbar-selected), separator, 11px info line `W × H  size  zoom%`; grid lines one image-pixel wide via repeating-linear-gradient border-strong, pixelated rendering from 4x, grid shown from 3x (GRID_MIN_ZOOM). Tokens only."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31. nsh (nsh/src/ui/imageViewer.tsx): 34px toolbar role=toolbar at (286,81), 24x24 icon buttons (16px tinted icons, Tooltip per button, pressed state bg-toolbar-selected) at 28px pitch with a 1x16 separator between the toggle and zoom groups, 11px info line `W × H  size  zoom%` right-aligned (measured `512 × 512  34.9 KB  100%` at (1217,90)); grid lines one image-pixel wide, pixelated rendering from 4x, grid shown from 3x. The reference: 32px strip at (286,83), 20x20 buttons (--size-icon-button-small) at 22px pitch with the same group border, three right-aligned info spans reading the same three values. Tokens only on the port side."
       },
       "view": {
         "state": "verified",
         "note": "opening a PNG via Search Everywhere draws \"sample.png\" and the info line \"2880 × 1800  168 KB  100%\" (app.texts() on the packaged worker server, scratch copy of fixtures/rust-app with the reference capture as sample.png)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/imageViewer.tsx: mounted by the editor area for a `viewer: \"image\"` tab inside the editor surface; the focused viewer registers itself as the image.* actions' target. Same editor-tab placement as the reference."
+        "state": "verified",
+        "note": "both sides measured live, 2026-12-31: the viewer mounts inside the editor surface for a viewer tab, toolbar on top, canvas below, on both. nsh: strip at (286,81) under the editor tab strip, the image centred in the remaining area; the focused viewer registers itself as the image.* actions' target. The reference: its `Image viewer` toolbar at (286,83) in the same 1200-wide window, the image centred below it."
       },
       "ui": {
-        "state": "partial",
-        "note": "same zoom model (MIN/MAX/STEP from imageZoom.ts) and action ids (source: both files); toolbar buttons vs the reference's richer viewer chrome unmeasured live"
+        "state": "divergent",
+        "note": "both sides measured live in the same state (sample.png open, 2026-12-31), the toolbar comparison the row lacked, button by button. The contents match one for one, in the same order and with the same pressed state: Show Chessboard (pressed on both, the default), Show Grid, Reload from Disk, then Zoom In, Zoom Out, Actual Size, Fit Zoom to Window, with the same separator between the toggle and zoom groups and the same right-aligned info (512 × 512, 34.9 KB, 100%). Differs only in chrome sizes: nsh buttons are 24x24 at 28px pitch in a 34px strip, the reference's 20x20 at 22px pitch in a 32px strip, and nsh draws the info as one text line where the reference uses three spans. The reference's richer canvas behaviour (colour picker, Copy Image, wheel zoom, panning, SVG live preview) stays left out as the header declares, nsh/src/ui/imageViewer.tsx:8-10."
       }
     },
     {
