@@ -874,7 +874,7 @@
       "title": "Python Console",
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain",
-      "function": "the project interpreter runs the reference's console.py driver through run_start, code goes through run_stdin, output streams on the onOutput channel of the shared socket; run_stop and the runExited event reset the buttons (nsh/src/panels/pythonConsole.tsx)",
+      "function": "the project interpreter runs the reference's console.py driver through run_start, code goes through run_stdin, output streams on the onOutput channel of the shared socket and arrives as ANSI-styled spans split into lines with links (AnsiStream over src/ui/ansi.ts, findOutputLinks from src/platform/outputLinks.ts:312-465 at de43714b98); run_stop and the runExited event reset the buttons; the input box keeps the last 200 commands per project (the reference's MAX_HISTORY and loadHistory/saveHistory, src/features/python-console/store.ts:44-73) browsed with ArrowUp and ArrowDown (src/features/python-console/ConsoleView.tsx:379-390)",
       "style": {
         "state": "partial",
         "note": "theme classes only (text-danger, text-fg-muted, border-border, bg-bg-control, bg-bg-editor, bg-bg-field), rows and header from metrics.ts, console output in --font-mono on bg-bg-editor; one raw width (240px input) (nsh/src/panels/pythonConsole.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:802-851, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -889,7 +889,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "send/stop loop and streamed output ported; ANSI colour (output is plain text), variable explorer and the reference's per-cell history are left out rather than faked (nsh/src/panels/pythonConsole.tsx header)"
+        "note": "send/stop loop, streamed output and the variable explorer are ported; ANSI colour (styled spans per line, uncoloured stderr in the theme's ansi-red as the reference's channel does, src/features/python-console/store.ts:252) and the per-cell history (ArrowUp/ArrowDown, persisted per project) are ported now; URLs and printed file paths in the output open as the reference's openFileTarget does (src/features/python-console/outputLinks.ts:181-206); the Django console environment, running the editor's selection and input() answer lines while code runs are left out rather than faked (nsh/src/panels/pythonConsole.tsx header); the colour, links and history are read from source, not yet live-measured side by side"
       }
     },
     {
@@ -949,7 +949,7 @@
       "title": "Run",
       "anchor": "bottom",
       "leftOut": "Not ported yet, deliberately rather than faked: stdin input, PTY",
-      "function": "pick a configuration, start it, read its console: run_start streams OutputChunks on its onOutput channel over the shared socket, the exit arrives as a final system chunk and the runExited event resets the buttons; restart is stop plus start (nsh/src/panels/run.tsx)",
+      "function": "pick a configuration, start it, read its console: run_start streams OutputChunks on its onOutput channel over the shared socket, the exit arrives as a final system chunk and the runExited event resets the buttons; stdin typed into the console's input row goes through run_stdin and is echoed in green (the reference's sendStdin, src/features/run/store.ts:2682-2695 at de43714b98); console lines carry the ANSI styles the process printed (AnsiStream over src/ui/ansi.ts) and clickable links found by the ported findOutputLinks (src/platform/outputLinks.ts:312-465), opened against the run's cwd as the reference's openTarget does (src/features/run/navigate.ts:371-401)",
       "style": {
         "state": "partial",
         "note": "theme classes only (bg-success, bg-danger, bg-bg-tree-hover, text-fg, bg-bg-field, border-border, bg-bg-control, text-danger), rows and header from metrics.ts, console in --font-mono on bg-bg-editor; raw values only in the progress and spacer heights (nsh/src/panels/run.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:802-851, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -964,7 +964,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "core run loop ported from src/features/run; stdin input, PTY configurations and the reference's console hyperlinks/filters are left out rather than faked (nsh/src/panels/run.tsx header)"
+        "note": "core run loop ported from src/features/run; stdin input row (run_stdin, echoed green, only while the run lives), ANSI-coloured lines and the console hyperlinks (URLs, file URLs, path:line:col suffixes, Python tracebacks, JVM frames) are ported now with tests (nsh/src/ui/outputLinks.test.ts, 34 cases from the reference's links.test.ts); PTY configurations rendered as a terminal and external-tool output filters are left out rather than faked (nsh/src/panels/run.tsx header); the input row and link rendering are read from source and covered by unit tests, not yet live-measured side by side"
       }
     },
     {
@@ -1074,7 +1074,7 @@
       "title": "TODO",
       "anchor": "bottom",
       "leftOut": "Not ported yet, deliberately rather than faked: the Scope Based and Changes",
-      "function": "the project's TODO/FIXME/HACK/XXX items grouped by file over search_start, with the reference's two on-demand scopes: Project (default) and Current File ({ kind: files, paths: [path] } scope), matches filtered by the same comment-marker rules as itemsFromMatches (nsh/src/panels/todo.tsx)",
+      "function": "the project's TODO/FIXME/HACK/XXX items grouped by file over search_start, with the reference's four tabs: Project (default), Current File ({ kind: files, paths: [path] } scope), Scope Based over the builtin custom scopes and Changes over the changed files, matches filtered by the same comment-marker rules as itemsFromMatches (nsh/src/panels/todo.tsx; labels match src/features/todo/TodoView.tsx:1 at de43714b98)",
       "style": {
         "state": "partial",
         "note": "theme classes only (text-info, text-danger, text-warning, text-fg-icon, border-border, bg-bg-field, bg-bg-hover, bg-bg-selected), rows and header from metrics.ts, item texts in --font-mono; raw widths only in the scope picker and icon column (nsh/src/panels/todo.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:802-851, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1089,7 +1089,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "file-grouped TODO list with Project/Current File scopes ported from src/features/todo; Scope Based and Changes scopes are left out rather than faked (nsh/src/panels/todo.tsx header)"
+        "note": "file-grouped TODO list with Project/Current File scopes ported from src/features/todo; Scope Based and Changes tabs are ported too (commit 485ba66276, TODO_TABS with scopeChoice and changedPathsOf in nsh/src/panels/todo.tsx:120-185), verified in the tree against the reference's labels (Project, Current File, Scope Based, Changes, src/features/todo/TodoView.tsx:1) and drawn live per the view cell's earlier measurement; live rescans on file events are left out rather than faked; the tabs' scan behaviour itself is source-verified, not yet live-measured side by side"
       }
     },
     {
