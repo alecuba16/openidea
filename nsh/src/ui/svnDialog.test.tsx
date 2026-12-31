@@ -16,7 +16,7 @@ import {
   EXPORT_DEPTH_OPTIONS,
   SWITCH_DEPTH_OPTIONS,
   branchChoiceOptions,
-  exportRevisionError,
+  svnRevisionError,
   repositoryUrlError,
   revisionError,
   switchUrlError,
@@ -120,13 +120,13 @@ test("the export depth rows are the reference's SVN_DEPTH_OPTIONS labels", () =>
 });
 
 test("the export revision rule takes a date, unlike the update dialog's", () => {
-  expect(exportRevisionError("")).toBeNull();
-  expect(exportRevisionError("HEAD")).toBeNull();
-  expect(exportRevisionError(" 42 ")).toBeNull();
-  expect(exportRevisionError("{2026-12-29}")).toBeNull();
-  expect(exportRevisionError("{2026-12-29T10:30Z}")).toBeNull();
-  expect(exportRevisionError("r42")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
-  expect(exportRevisionError("yesterday")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
+  expect(svnRevisionError("")).toBeNull();
+  expect(svnRevisionError("HEAD")).toBeNull();
+  expect(svnRevisionError(" 42 ")).toBeNull();
+  expect(svnRevisionError("{2026-12-29}")).toBeNull();
+  expect(svnRevisionError("{2026-12-29T10:30Z}")).toBeNull();
+  expect(svnRevisionError("r42")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
+  expect(svnRevisionError("yesterday")).toBe("Enter HEAD, a numeric revision, or {YYYY-MM-DD}");
 });
 
 test("the switch URL rule matches the reference: a scheme then something", () => {
@@ -300,6 +300,22 @@ test("svn.switchUrl fills the picker from svn_branch_layout and sends the wire's
   expect(args.revision).toBeNull();
   expect(args.depth).toBeNull();
   expect(args.ignoreAncestry).toBe(true);
+});
+
+test("the switch dialog takes the reference's date revision form, as its export dialog does", async () => {
+  const app = await harness();
+  await app.press("label:Run svn.switchUrl");
+  await app.waitFor("text:Switch Working Copy URL");
+  await app.clear("label:To URL");
+  await app.type("label:To URL", "https://svn.example.org/repo/branches/feat");
+  await app.clear("label:Revision");
+  await app.type("label:Revision", "{2026-12-29}");
+  await app.submit("label:Revision");
+  await app.press("label:Switch");
+  // The reference's validateSvnRevision accepts the date form, so the wire is asked.
+  const frame = await sentFrame(app, "svn_switch_url");
+  const args = JSON.parse(frame.slice("cmd svn_switch_url ".length)) as { revision: string | null };
+  expect(args.revision).toBe("{2026-12-29}");
 });
 
 test("svn.switchUrl refuses an invalid URL without asking the wire", async () => {

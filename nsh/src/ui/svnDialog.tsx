@@ -15,9 +15,9 @@
  * `promptText` is an AlertDialog with no checkbox, so the Lock and Unlock
  * dialogs are their own forms here, keeping the reference's own checkbox
  * rows ("Steal existing locks", the force flag) instead of dropping them.
- * The switch dialog differs from its reference only in the revision rule,
- * which here is the update dialog's (HEAD or a number, no `{date}` form);
- * the export dialog keeps the reference's own rule, which takes one.
+ * The switch and export dialogs share the reference's `validateSvnRevision`
+ * rule, which takes HEAD, a number or a `{YYYY-MM-DD}` date; the update
+ * dialog keeps its own, HEAD or a number, as the reference's does.
  * Its destination row is the reference's picker (`open({directory:true})`),
  * this wave's `pickFolder` (`ui/folderPicker.tsx`): the wired default, with
  * a setter the tests use to script the pick instead of driving the browser.
@@ -129,8 +129,8 @@ export function revisionError(revision: string): string | null {
   return "Enter HEAD or a numeric revision";
 }
 
-/** The revision the export dialog accepts: the reference's `validateSvnRevision`. */
-export function exportRevisionError(value: string): string | null {
+/** The reference's `validateSvnRevision`, which the switch and export dialogs both apply. */
+export function svnRevisionError(value: string): string | null {
   const rev = value.trim();
   if (!rev) return null;
   if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
@@ -410,7 +410,7 @@ async function submitSwitch(): Promise<void> {
     failure.set(urlError);
     return;
   }
-  const revError = revisionError(form.revision);
+  const revError = svnRevisionError(form.revision);
   if (revError) {
     failure.set(revError);
     return;
@@ -502,7 +502,7 @@ async function submitExport(): Promise<void> {
     failure.set("Select a destination directory");
     return;
   }
-  const revError = exportRevisionError(form.revision);
+  const revError = svnRevisionError(form.revision);
   if (revError) {
     failure.set(revError);
     return;
