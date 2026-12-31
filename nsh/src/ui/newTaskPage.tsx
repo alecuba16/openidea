@@ -281,7 +281,7 @@ export function NewTaskPage() {
                   <Image src={iconFor("agents")} style={{ width: 14, height: 14 }} />
                 </Chip>
                 <Chip label="Model" hint="Model" onPress={() => void chooseModel()}>
-                  <If when={!!agentChoices.model()} else={<Text class="text-[12px] text-fg-faint">Model</Text>}>
+                  <If when={!!agentChoices.model()} else={<Text class="text-[12px] text-fg">Model</Text>}>
                     <Text class="text-[12px] text-fg-secondary">{agentChoices.model()}</Text>
                   </If>
                 </Chip>
@@ -332,12 +332,12 @@ export function NewTaskPage() {
           {/* The reference's where row: `padding: 0 8px`, gap 4, its 14px project glyph. */}
           <View class="flex-row items-center" style={{ paddingLeft: 8, paddingRight: 8, gap: 4 }}>
             <View class="flex-row items-center" style={{ height: 24, paddingLeft: 4, paddingRight: 4, gap: 6 }}>
-              <Image src={iconFor("folder")} style={{ width: 14, height: 14, tintColor: token("fg-muted") }} />
-              <Text class="text-[12px] text-fg-secondary truncate">{projectLabel()}</Text>
+              <Image src={iconFor("folder")} style={{ width: 14, height: 14, tintColor: token("fg-subtle") }} />
+              <Text class="text-[12px] text-fg-subtle truncate">{projectLabel()}</Text>
             </View>
             <If when={!!head()}>
               <Chip label="Isolation" hint="Isolation" onPress={() => void chooseIsolation()} ghost>
-                <Text class="text-[12px] text-fg-secondary">
+                <Text class="text-[12px] text-fg-subtle">
                   {agentChoices.isolation() === "worktree" ? "Worktree" : "Local"}
                 </Text>
               </Chip>
@@ -349,11 +349,11 @@ export function NewTaskPage() {
               >
                 {/* The reference's `.branchTrigger`: its glyph, `from`, the name, `--space-1` apart. */}
                 <View class="flex-row items-center" style={{ gap: 4 }}>
-                  <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-secondary") }} />
+                  <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-subtle") }} />
                   <If when={agentChoices.isolation() === "worktree"}>
                     <Text class="text-[12px] text-fg-faint">from</Text>
                   </If>
-                  <Text class="text-[12px] text-fg-secondary truncate">{branchText() ?? "Branch"}</Text>
+                  <Text class="text-[12px] text-fg-subtle truncate">{branchText() ?? "Branch"}</Text>
                 </View>
               </Chip>
             </If>

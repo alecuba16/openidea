@@ -357,22 +357,22 @@ function Toolbar(props: { session: Session }) {
   const cells = () => snap()?.cells ?? [];
   const hasCode = () => cells().some((c) => c.cellType === "code");
   return (
-    <View class="flex-row items-center gap-2 border-b border-border px-2" style={{ height: 34 }} role="toolbar">
+    <View class="flex-row items-center gap-1 border-b border-border px-2 py-1" style={{ minHeight: 36 }} role="toolbar">
       <Button
         accessibilityLabel="Run Cell"
         disabled={session.running() || !hasCode()}
         onPress={() => runFocusedCell()}
-        class="px-2 py-0.5 rounded-md bg-accent"
+        class="h-6 px-2.5 rounded-md bg-accent"
       >
-        <Text class="text-[11px] text-fg-on-accent">Run Cell</Text>
+        <Text class="text-[13px] text-fg-on-accent">Run Cell</Text>
       </Button>
       <Button
         accessibilityLabel="Run All"
         disabled={session.running() || !hasCode()}
         onPress={() => runFocusedAll()}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Run All</Text>
+        <Text class="text-[13px] text-fg">Run All</Text>
       </Button>
       <Button
         accessibilityLabel="Interrupt Kernel"
@@ -381,9 +381,9 @@ function Toolbar(props: { session: Session }) {
           const id = snap()?.id;
           if (id) void call(invoke("notebook_interrupt", { id })).catch(() => {});
         }}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Interrupt Kernel</Text>
+        <Text class="text-[13px] text-fg">Interrupt Kernel</Text>
       </Button>
       <Button
         accessibilityLabel="Restart Kernel"
@@ -396,9 +396,9 @@ function Toolbar(props: { session: Session }) {
             (e) => session.failure.set(e instanceof Error ? e.message : String(e)),
           );
         }}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Restart Kernel</Text>
+        <Text class="text-[13px] text-fg">Restart Kernel</Text>
       </Button>
       <Select
         items={interpreterOptions()}
@@ -409,7 +409,7 @@ function Toolbar(props: { session: Session }) {
         onChange={(e) => python.set(e.value)}
         class="bg-bg-field border border-border rounded-md px-2"
       />
-      <Text class="text-[11px] text-fg-secondary" accessibilityLabel="Kernel state">
+      <Text class="text-[13px] text-fg-secondary" accessibilityLabel="Kernel state">
         {session.running() ? "busy" : session.kernel()}
       </Text>
       <View class="flex-1" />
@@ -424,9 +424,9 @@ function Toolbar(props: { session: Session }) {
             (e) => session.failure.set(e instanceof Error ? e.message : String(e)),
           );
         }}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Undo</Text>
+        <Text class="text-[13px] text-fg">Undo</Text>
       </Button>
       <Button
         accessibilityLabel="Redo"
@@ -439,9 +439,9 @@ function Toolbar(props: { session: Session }) {
             (e) => session.failure.set(e instanceof Error ? e.message : String(e)),
           );
         }}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Redo</Text>
+        <Text class="text-[13px] text-fg">Redo</Text>
       </Button>
       <Button
         accessibilityLabel="Save"
@@ -454,16 +454,16 @@ function Toolbar(props: { session: Session }) {
             (e) => session.failure.set(e instanceof Error ? e.message : String(e)),
           );
         }}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Save</Text>
+        <Text class="text-[13px] text-fg">Save</Text>
       </Button>
       <Button
         accessibilityLabel="Reload Notebook from Disk"
         onPress={() => session.reloadOpen.set(true)}
-        class="px-2 py-0.5 rounded-md bg-bg-control"
+        class="h-6 px-2.5 rounded-md bg-bg-control"
       >
-        <Text class="text-[11px] text-fg">Reload Notebook from Disk</Text>
+        <Text class="text-[13px] text-fg">Reload Notebook from Disk</Text>
       </Button>
     </View>
   );
@@ -497,9 +497,9 @@ function CellView(props: { session: Session; cell: Cell }) {
               cell_type: cell.cellType === "code" ? "markdown" : "code",
             })
           }
-          class="px-2 py-0.5 rounded-md bg-bg-control"
+          class="h-6 px-2.5 rounded-md bg-bg-control"
         >
-          <Text class="text-[11px] text-fg">{cell.cellType === "code" ? "To Markdown" : "To Code"}</Text>
+          <Text class="text-[13px] text-fg">{cell.cellType === "code" ? "To Markdown" : "To Code"}</Text>
         </Button>
         {cell.cellType === "code" ? (
           <Button
@@ -509,17 +509,17 @@ function CellView(props: { session: Session; cell: Cell }) {
               session.selected.set(cell.id);
               void execute(session, [cell.id]);
             }}
-            class="px-2 py-0.5 rounded-md bg-bg-control"
+            class="h-6 px-2.5 rounded-md bg-bg-control"
           >
-            <Text class="text-[11px] text-fg">{session.running() ? "…" : "Run"}</Text>
+            <Text class="text-[13px] text-fg">{session.running() ? "…" : "Run"}</Text>
           </Button>
         ) : null}
         <Button
           accessibilityLabel={`Delete cell ${cell.id}`}
           onPress={() => void edit(session, { type: "deleteCell", cell: cell.id })}
-          class="px-2 py-0.5 rounded-md bg-bg-control"
+          class="h-6 px-2.5 rounded-md bg-bg-control"
         >
-          <Text class="text-[11px] text-fg">Delete</Text>
+          <Text class="text-[13px] text-fg">Delete</Text>
         </Button>
       </View>
       <View class="px-2 pb-1">
@@ -612,7 +612,7 @@ export function NotebookEditor(props: { path: string }) {
                 onPress={() => void edit(session, { type: "insertCell", after: null, cellType: "code" })}
                 class="mt-2 px-2 py-0.5 rounded-md bg-bg-control"
               >
-                <Text class="text-[11px] text-fg">Add Code Cell</Text>
+                <Text class="text-[13px] text-fg">Add Code Cell</Text>
               </Button>
             </View>
           </If>
@@ -630,9 +630,9 @@ export function NotebookEditor(props: { path: string }) {
                   cellType: "code",
                 })
               }
-              class="px-2 py-0.5 rounded-md bg-bg-control"
+              class="h-6 px-2.5 rounded-md bg-bg-control"
             >
-              <Text class="text-[11px] text-fg">Add Code Cell</Text>
+              <Text class="text-[13px] text-fg">Add Code Cell</Text>
             </Button>
             <Button
               accessibilityLabel="Add Markdown Cell"
@@ -644,9 +644,9 @@ export function NotebookEditor(props: { path: string }) {
                   cellType: "markdown",
                 })
               }
-              class="px-2 py-0.5 rounded-md bg-bg-control"
+              class="h-6 px-2.5 rounded-md bg-bg-control"
             >
-              <Text class="text-[11px] text-fg">Add Markdown Cell</Text>
+              <Text class="text-[13px] text-fg">Add Markdown Cell</Text>
             </Button>
           </View>
         </View>
@@ -670,7 +670,7 @@ export function NotebookEditor(props: { path: string }) {
             onPress={() => session.reloadOpen.set(false)}
             class="px-2 py-1 rounded-md bg-bg-control"
           >
-            <Text class="text-[11px] text-fg">Cancel</Text>
+            <Text class="text-[13px] text-fg">Cancel</Text>
           </Button>
           <Button
             accessibilityLabel="Discard Changes and Reload"
@@ -680,7 +680,7 @@ export function NotebookEditor(props: { path: string }) {
             }}
             class="px-2 py-1 rounded-md bg-accent"
           >
-            <Text class="text-[11px] text-fg-on-accent">Discard Changes and Reload</Text>
+            <Text class="text-[13px] text-fg-on-accent">Discard Changes and Reload</Text>
           </Button>
         </View>
       </Dialog>

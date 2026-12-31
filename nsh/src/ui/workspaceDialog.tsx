@@ -155,8 +155,8 @@ function ProjectRow(props: { path: string; busy: boolean }) {
     <View class="flex-row items-center gap-2 rounded-sm px-2 py-1">
       <Image src={iconFor("folder")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
       <View class="flex-1">
-        <Text class="text-[12px] text-fg">{pathBasename(props.path)}</Text>
-        <Text class="text-[11px] text-fg-secondary truncate">{props.path}</Text>
+        <Text class="text-[13px] text-fg">{pathBasename(props.path)}</Text>
+        <Text class="text-[13px] text-fg-muted truncate">{props.path}</Text>
       </View>
       <View
         role="button"
@@ -188,12 +188,12 @@ function DiscoveryView(props: { current: Discovery }) {
   return (
     <View class="flex-1 gap-2" style={{ maxHeight: 260 }}>
       <View class="flex-row items-baseline justify-between">
-        <Text class="text-[12px] text-fg">Projects found</Text>
+        <Text class="text-[13px] font-semibold text-fg">Projects found</Text>
         <Button accessibilityLabel="Back" onPress={() => discovery.set(null)} class="h-7 rounded-md bg-bg-control px-4">
           <Text class="text-[13px] text-fg">Back</Text>
         </Button>
       </View>
-      <Text class="text-[11px] text-fg-secondary">Choose the projects to link to this workspace.</Text>
+      <Text class="text-[13px] text-fg-muted">Choose the projects to link to this workspace.</Text>
       <Scroll class="flex-1">
         <View class="gap-0.5">
           <Each of={props.current.found.projects} key={(p) => p.path}>
@@ -208,12 +208,12 @@ function DiscoveryView(props: { current: Discovery }) {
                     onChange={(e: { checked: boolean }) => toggle(found().path, e.checked)}
                   />
                   <View class="flex-1">
-                    <Text class="text-[12px] text-fg">{found().relative_path}</Text>
+                    <Text class="text-[13px] text-fg">{found().relative_path}</Text>
                     <If when={linked()}>
-                      <Text class="text-[11px] text-fg-secondary">Already linked</Text>
+                      <Text class="text-[13px] text-fg-muted">Already linked</Text>
                     </If>
                     <If when={!linked()}>
-                      <Text class="text-[11px] text-fg-secondary">{pathBasename(found().root)}</Text>
+                      <Text class="text-[13px] text-fg-muted">{pathBasename(found().root)}</Text>
                     </If>
                   </View>
                 </View>
@@ -223,7 +223,7 @@ function DiscoveryView(props: { current: Discovery }) {
         </View>
       </Scroll>
       <If when={props.current.found.truncated}>
-        <Text class="text-[11px] text-fg-secondary">
+        <Text class="text-[13px] text-fg-muted">
           Search stopped at the entry limit. More projects may exist; choose a smaller folder to search again.
         </Text>
       </If>
@@ -258,14 +258,14 @@ export function WorkspaceDialog() {
       class="bg-popover rounded-md border border-border"
       style={{ width: 640, height: 476, ...centreMargin(640, 476) }}
     >
-      <View class="gap-2 p-3" style={{ width: 620, height: 456 }}>
+      <View class="gap-4 p-5" style={{ width: 620, height: 456 }}>
         <Text class="text-[13px] font-semibold text-fg">New Workspace</Text>
         <If when={!!current()} else={<View class="flex-1" />}>
           <DiscoveryView current={current()!} />
         </If>
         <If when={!current()}>
           <View class="gap-1">
-            <Text class="text-[11px] text-fg-secondary">Name</Text>
+            <Text class="text-[13px] text-fg">Name</Text>
             <Input
               value={draft().name}
               accessibilityLabel="Workspace name"
@@ -275,7 +275,7 @@ export function WorkspaceDialog() {
             />
           </View>
           <View class="gap-1">
-            <Text class="text-[11px] text-fg-secondary">Location</Text>
+            <Text class="text-[13px] text-fg">Location</Text>
             <View class="flex-row items-center gap-2">
               <Input
                 value={draft().path}
@@ -304,24 +304,24 @@ export function WorkspaceDialog() {
             </View>
           </View>
           <View class="flex-row items-baseline justify-between">
-            <Text class="text-[11px] text-fg-secondary">Linked projects</Text>
+            <Text class="text-[13px] font-semibold text-fg">Linked projects</Text>
             <Button
               accessibilityLabel="Add Projects"
               disabled={busy()}
               onPress={() => void scanProjects()}
-              class="h-6 rounded-md bg-bg-control px-2.5"
+              class="h-6 rounded-md bg-bg-control px-3"
             >
               <Image src={iconFor("plus")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
-              <Text class="text-[12px] text-fg">Add Projects…</Text>
+              <Text class="text-[13px] text-fg">Add Projects…</Text>
             </Button>
           </View>
-          <Scroll class="flex-1">
-            <View class="gap-0.5">
+          <Scroll class="flex-1 rounded-sm border border-border">
+            <View class="gap-0.5 p-1">
               <Each of={draft().projects} key={(p) => p}>
                 {(path: () => string) => <ProjectRow path={path()} busy={busy()} />}
               </Each>
               <If when={draft().projects.length === 0}>
-                <Text class="text-[11px] text-fg-secondary">Add the projects you want to work on together.</Text>
+                <Text class="text-[13px] text-fg-muted">Add the projects you want to work on together.</Text>
               </If>
             </View>
           </Scroll>
@@ -345,15 +345,15 @@ export function WorkspaceDialog() {
               <Text class="text-[13px] text-fg">Add</Text>
             </Button>
           </View>
-          <Text class="text-[11px] text-fg-secondary">
+          <Text class="text-[13px] text-fg-muted">
             Project folders stay in place. Removing a project here keeps its files.
           </Text>
           <If when={scanning()}>
-            <Text class="text-[11px] text-fg-secondary">Searching for projects…</Text>
+            <Text class="text-[13px] text-fg-muted">Searching for projects…</Text>
           </If>
         </If>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[13px] text-destructive">{failure()}</Text>
         </If>
         <If when={!current()}>
           <View class="flex-row gap-2 justify-end">

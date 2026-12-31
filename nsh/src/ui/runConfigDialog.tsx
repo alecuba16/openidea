@@ -76,7 +76,7 @@ async function saveRunConfigs(list: readonly RunConfig[], removedDetected: reado
 function Field(props: { label: string; children: JSX.Element }) {
   return (
     <View class="gap-0.5">
-      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      <Text class="text-[13px] text-fg-secondary">{props.label}</Text>
       {props.children}
     </View>
   );
@@ -150,10 +150,10 @@ export function RunConfigDialog() {
       }}
       accessibilityLabel="Run configurations"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 720, height: 520, ...centreMargin(720, 520) }}
+      style={{ width: 860, height: 618, ...centreMargin(860, 618) }}
     >
-      <View class="flex-row gap-3 p-3" style={{ width: 700, height: 500 }}>
-        <View class="gap-1" style={{ width: 240 }}>
+      <View class="flex-row gap-3 p-3" style={{ width: 840, height: 598 }}>
+        <View class="gap-1" style={{ width: 257 }}>
           <View class="flex-row gap-0.5">
             <View
               role="button"
@@ -209,14 +209,14 @@ export function RunConfigDialog() {
                     onPress={() => select(c().id)}
                     class={c().id === selectedId() ? "rounded-sm bg-accent-soft px-2 py-1" : "rounded-sm px-2 py-1"}
                   >
-                    <Text class="text-[12px] text-fg truncate">{`${c().name}${c().detected ? " (detected)" : ""}`}</Text>
+                    <Text class="text-[13px] text-fg truncate">{`${c().name}${c().detected ? " (detected)" : ""}`}</Text>
                   </Button>
                 )}
               </Each>
             </View>
           </Scroll>
         </View>
-        <View class="gap-1" style={{ width: 440 }}>
+        <View class="flex-1 gap-1">
           <If
             when={!!selected()}
             else={<Text class="text-[12px] text-fg-secondary">Select a configuration to edit</Text>}

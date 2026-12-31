@@ -544,7 +544,7 @@ async function submitExport(): Promise<void> {
 function Row(props: { label: string; children: JSX.Element }) {
   return (
     <View class="gap-0.5">
-      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      <Text class="text-[13px] text-fg">{props.label}</Text>
       {props.children}
     </View>
   );
@@ -552,17 +552,17 @@ function Row(props: { label: string; children: JSX.Element }) {
 
 function Buttons(props: { ok: string; okLabel: string; onSubmit: () => void }) {
   return (
-    <View class="flex-row gap-2 justify-end">
-      <Button accessibilityLabel="Cancel" disabled={busy()} onPress={close} class="px-2 py-1 rounded-md bg-bg-control">
-        <Text class="text-[11px] text-fg">Cancel</Text>
+    <View class="flex-row gap-3 justify-end">
+      <Button accessibilityLabel="Cancel" disabled={busy()} onPress={close} class="h-7 rounded-md bg-bg-control px-4">
+        <Text class="text-[13px] text-fg">Cancel</Text>
       </Button>
       <Button
         accessibilityLabel={props.okLabel}
         disabled={busy()}
         onPress={props.onSubmit}
-        class="px-2 py-1 rounded-md bg-accent"
+        class="h-7 rounded-md bg-accent px-4"
       >
-        <Text class="text-[11px] text-fg-on-accent">{props.ok}</Text>
+        <Text class="text-[13px] text-fg-on-accent">{props.ok}</Text>
       </Button>
     </View>
   );
@@ -577,7 +577,7 @@ const body = () => {
   if (current === "lock") {
     const form = lockForm();
     return (
-      <View class="gap-2 p-3" style={{ width: 440 }}>
+      <View class="gap-2 p-3.5" style={{ width: 440 }}>
         <Text class="text-[13px] font-semibold text-fg">Lock Files</Text>
         <Text class="text-[11px] text-fg-secondary truncate">{form.path}</Text>
         <Row label="Lock comment:">
@@ -601,10 +601,10 @@ const body = () => {
               if (!busy()) lockForm.set({ ...form, steal: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Steal existing locks</Text>
+          <Text class="text-[13px] text-fg">Steal existing locks</Text>
         </View>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Locking…" : "Lock"} okLabel="Lock" onSubmit={() => void submitLock()} />
       </View>
@@ -613,7 +613,7 @@ const body = () => {
   if (current === "unlock") {
     const form = unlockForm();
     return (
-      <View class="gap-2 p-3" style={{ width: 440 }}>
+      <View class="gap-2 p-3.5" style={{ width: 440 }}>
         <Text class="text-[13px] font-semibold text-fg">Unlock File</Text>
         <Text class="text-[11px] text-fg-secondary truncate">{form.path}</Text>
         <View class="flex-row items-center gap-2">
@@ -625,10 +625,10 @@ const body = () => {
               if (!busy()) unlockForm.set({ ...form, force: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Break existing locks owned by other users (--force)</Text>
+          <Text class="text-[13px] text-fg">Break existing locks owned by other users (--force)</Text>
         </View>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Unlocking…" : "Unlock"} okLabel="Unlock" onSubmit={() => void submitUnlock()} />
       </View>
@@ -637,7 +637,7 @@ const body = () => {
   if (current === "relocate") {
     const form = relocateForm();
     return (
-      <View class="gap-2 p-3" style={{ width: 480 }}>
+      <View class="gap-2 p-3.5" style={{ width: 480 }}>
         <Text class="text-[13px] font-semibold text-fg">Relocate Working Copy</Text>
         <Row label="New URL of the working copy:">
           <Input
@@ -648,7 +648,7 @@ const body = () => {
           />
         </Row>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Relocating…" : "Relocate"} okLabel="Relocate" onSubmit={() => void submitRelocate()} />
       </View>
@@ -657,7 +657,7 @@ const body = () => {
   if (current === "update") {
     const form = updateForm();
     return (
-      <View class="gap-2 p-3" style={{ width: 500 }}>
+      <View class="gap-2 p-3.5" style={{ width: 500 }}>
         <Text class="text-[13px] font-semibold text-fg">Update Directory</Text>
         <Text class="text-[11px] text-fg-secondary truncate">{form.path}</Text>
         <View class="flex-row gap-2">
@@ -694,7 +694,7 @@ const body = () => {
               if (!busy()) updateForm.set({ ...form, setDepth: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Update depth permanently (--set-depth)</Text>
+          <Text class="text-[13px] text-fg">Update depth permanently (--set-depth)</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <Checkbox
@@ -705,15 +705,15 @@ const body = () => {
               if (!busy()) updateForm.set({ ...form, ignoreExternals: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Ignore externals</Text>
+          <Text class="text-[13px] text-fg">Ignore externals</Text>
         </View>
         <If when={updateLog().length > 0}>
           <Scroll style={{ maxHeight: 140 }}>
-            <Text class="text-[11px] text-fg-secondary">{updateLog().join("\n")}</Text>
+            <Text class="text-[13px] text-fg-secondary">{updateLog().join("\n")}</Text>
           </Scroll>
         </If>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Updating…" : "Update"} okLabel="Update" onSubmit={() => void submitUpdate()} />
       </View>
@@ -723,7 +723,7 @@ const body = () => {
     const form = switchForm();
     const choices = branchChoiceOptions(branchLayout());
     return (
-      <View class="gap-2 p-3" style={{ width: 540 }}>
+      <View class="gap-2 p-3.5" style={{ width: 540 }}>
         <Text class="text-[13px] font-semibold text-fg">Switch Working Copy URL</Text>
         <If when={choices.length > 0}>
           <Row label="Known Branches">
@@ -779,10 +779,10 @@ const body = () => {
               if (!busy()) switchForm.set({ ...form, ignoreAncestry: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Ignore ancestry</Text>
+          <Text class="text-[13px] text-fg">Ignore ancestry</Text>
         </View>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Switching…" : "Switch"} okLabel="Switch" onSubmit={() => void submitSwitch()} />
       </View>
@@ -791,7 +791,7 @@ const body = () => {
   if (current === "export") {
     const form = exportForm();
     return (
-      <View class="gap-2 p-3" style={{ width: 540 }}>
+      <View class="gap-2 p-3.5" style={{ width: 540 }}>
         <Text class="text-[13px] font-semibold text-fg">Export from Subversion</Text>
         <Row label="From URL / Path">
           <Input
@@ -820,7 +820,7 @@ const body = () => {
             onPress={() => void browseExportDestination()}
             class="px-2 py-1 rounded-md bg-bg-control"
           >
-            <Text class="text-[11px] text-fg">Browse…</Text>
+            <Text class="text-[13px] text-fg">Browse…</Text>
           </Button>
         </View>
         <View class="flex-row gap-2">
@@ -858,7 +858,7 @@ const body = () => {
               if (!busy()) exportForm.set({ ...form, ignoreExternals: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Ignore externals</Text>
+          <Text class="text-[13px] text-fg">Ignore externals</Text>
         </View>
         <View class="flex-row items-center gap-2">
           <Checkbox
@@ -869,15 +869,15 @@ const body = () => {
               if (!busy()) exportForm.set({ ...form, overwrite: e.checked });
             }}
           />
-          <Text class="text-[11px] text-fg">Overwrite existing files</Text>
+          <Text class="text-[13px] text-fg">Overwrite existing files</Text>
         </View>
         <If when={exportLog().length > 0}>
           <Scroll style={{ maxHeight: 140 }}>
-            <Text class="text-[11px] text-fg-secondary">{exportLog().join("\n")}</Text>
+            <Text class="text-[13px] text-fg-secondary">{exportLog().join("\n")}</Text>
           </Scroll>
         </If>
         <If when={!!failure()}>
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </If>
         <Buttons ok={busy() ? "Exporting…" : "Export"} okLabel="Export" onSubmit={() => void submitExport()} />
       </View>
