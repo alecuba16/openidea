@@ -32,6 +32,14 @@ test("findTabTitle is the reference's describeQuery over a project-wide query", 
   expect(findTabTitle(query("inventory"))).toBe("'inventory' in Project");
 });
 
+test("findTabTitle adds the mask parenthetical and the context note the query carries", () => {
+  expect(findTabTitle(query("inventory", { include: ["*.rs"] }))).toBe("'inventory' in Project (*.rs)");
+  expect(findTabTitle(query("inventory", { context: "inComments" }))).toBe("'inventory' in Project, inComments");
+  expect(findTabTitle(query("inventory", { include: ["*.rs", "*.toml"], context: "exceptComments" }))).toBe(
+    "'inventory' in Project (*.rs, *.toml), exceptComments",
+  );
+});
+
 test("a new search replaces the selected tab unless it is pinned", () => {
   const tabs = createFindTabs();
   tabs.openTab(1, search(), query("first"));

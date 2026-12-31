@@ -6,10 +6,19 @@
  * calls go through `gh_api` (which runs `gh api` in the project's repository),
  * after `gh_availability` has said the project is on GitHub and signed in.
  *
- * Not ported, and not faked: "re-run failed jobs" and the per-job re-run
- * (GitHub serves them, but only the run-level `rerun` is wired here), the 15 s
- * poll while a run is active (manual Refresh only, per this port's rule), and
- * opening a run in the browser (the reference's `openInBrowser` action).
+ * Ported with this wave: the per-job re-run (`github.actions.rerunJob`, POST
+ * `actions/jobs/<id>/rerun`, the reference's `store.ts:119`), and the failed-jobs
+ * re-run's own gate (the reference's `canRerunFailed`: a finished run whose
+ * conclusion failed, not merely a finished one).
+ *
+ * A claim this header used to carry, that the reference shows "the run's
+ * annotation list", was false: `src/features/github/actions/` at the
+ * reference commit has no annotation surface at all, so nothing was ported
+ * for it.
+ *
+ * Not ported, and not faked: the 15 s poll while a run is active (manual
+ * Refresh only, per this port's rule), and opening a run in the browser (the
+ * reference's `openInBrowser` action).
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
@@ -232,6 +241,8 @@ async function loadJobLog(jobId: number) {
 
 const isActive = (s: { status: string | null }) => s.status !== null && s.status !== "completed";
 const FAILED = new Set(["failure", "cancelled", "timed_out", "startup_failure"]);
+/** GitHub offers "Re-run failed jobs" for a finished run that failed or was cancelled, the reference's `canRerunFailed`. */
+const canRerunFailed = (run: WorkflowRun) => !isActive(run) && FAILED.has(run.conclusion ?? "");
 
 /** The mark and colour of a run or job's state, like the reference's `statusIcon`. */
 function statusMark(s: { status: string | null; conclusion: string | null }): { mark: string; color: string } {
@@ -302,12 +313,31 @@ async function rerunRun() {
 /** Re-runs only the failed jobs, the reference's `github.actions.rerunFailedJobs`. */
 async function rerunFailed() {
   const run = selectedRun();
-  if (!run || isActive(run) || rerunning()) return;
+  if (!run || !canRerunFailed(run) || rerunning()) return;
   rerunning.set(true);
   rerunNote.set("");
   try {
     await rest<unknown>("POST", `${repoPath()}/actions/runs/${run.id}/rerun-failed-jobs`);
     rerunNote.set(`Re-run of #${run.run_number}'s failed jobs requested`);
+    await refreshRuns();
+  } catch (e) {
+    rerunNote.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    rerunning.set(false);
+  }
+}
+
+/** Re-runs the selected job, the reference's `github.actions.rerunJob` (`store.ts:119`). */
+async function rerunOneJob() {
+  const job = selectedJob();
+  if (!job || isActive(job) || rerunning()) return;
+  rerunning.set(true);
+  rerunNote.set("");
+  try {
+    await rest<unknown>("POST", `${repoPath()}/actions/jobs/${job.id}/rerun`);
+    rerunNote.set(`Re-run of ${job.name} requested`);
+    const run = selectedRun();
+    if (run) await loadJobs(run.id);
     await refreshRuns();
   } catch (e) {
     rerunNote.set(e instanceof Error ? e.message : String(e));
@@ -546,20 +576,28 @@ function GithubActionsPanel() {
           <Text class="text-[11px] text-fg-secondary">This branch</Text>
         </Button>
         <Button
-          accessibilityLabel="Re-run failed jobs of the selected run"
-          disabled={!selectedRun() || (selectedRun() !== null && isActive(selectedRun()!)) || rerunning()}
+          accessibilityLabel="Re-run Failed Jobs"
+          disabled={!selectedRun() || (selectedRun() !== null && !canRerunFailed(selectedRun()!)) || rerunning()}
           onPress={() => void rerunFailed()}
           class="px-2 rounded-md hover:bg-bg-hover"
         >
           <Text class="text-[11px] text-fg-secondary">Re-run failed</Text>
         </Button>
         <Button
-          accessibilityLabel="Re-run all jobs of the selected run"
+          accessibilityLabel="Re-run All Jobs"
           disabled={!selectedRun() || (selectedRun() !== null && isActive(selectedRun()!)) || rerunning()}
           onPress={() => void rerunRun()}
           class="px-2 rounded-md hover:bg-bg-hover"
         >
           <Text class="text-[11px] text-fg-secondary">Re-run</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Re-run Job"
+          disabled={!selectedJob() || (selectedJob() !== null && isActive(selectedJob()!)) || rerunning()}
+          onPress={() => void rerunOneJob()}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Re-run job</Text>
         </Button>
         <View class="flex-1" />
         <If when={!!rerunNote()}>

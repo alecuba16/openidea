@@ -21,6 +21,7 @@ import { notify } from "../platform/notifications";
 import { openFile, openDocument } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { pathBookmarks, togglePathBookmark } from "./bookmarks";
 import { runAction } from "../platform/actions";
 import { metrics } from "../ui/metrics";
 import { fileIconFor, folderIcon } from "../workbench/icons";
@@ -447,7 +448,16 @@ function reload(path: string) {
   void load(path);
 }
 
-type RowPick = "new-file" | "new-dir" | "rename" | "delete" | "copy-path" | "copy-name" | "refresh" | "open-terminal";
+type RowPick =
+  | "new-file"
+  | "new-dir"
+  | "rename"
+  | "delete"
+  | "copy-path"
+  | "copy-name"
+  | "refresh"
+  | "open-terminal"
+  | "bookmark";
 
 /** One row's context menu, as the reference's project view has, reduced to the commands the shell can run. */
 function showRowMenu(entry: FileEntry, at: { x: number; y: number }) {
@@ -464,6 +474,12 @@ function showRowMenu(entry: FileEntry, at: { x: number; y: number }) {
     { kind: "separator" },
     { value: "refresh", label: "Reload from Disk" },
     { value: "open-terminal", label: "Open in Terminal" },
+    { kind: "separator" },
+    /* The reference's Bookmarks › Toggle Bookmark menu group (`search.bookmarks.files`), its label following the row's own state. */
+    {
+      value: "bookmark",
+      label: pathBookmarkAt(entry) ? "Remove Bookmark" : "Add Bookmark",
+    },
   ];
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
@@ -475,7 +491,13 @@ function showRowMenu(entry: FileEntry, at: { x: number; y: number }) {
     else if (picked === "copy-name") void Clipboard.writeText(entry.name);
     else if (picked === "refresh") reload(dir ? entry.path : folderOf(entry));
     else if (picked === "open-terminal") openInTerminal(dir ? entry.path : folderOf(entry));
+    else if (picked === "bookmark") void togglePathBookmark([{ path: entry.path, dir }]);
   });
+}
+
+/** Whether the row is a path bookmark already, for the menu entry's own label. */
+function pathBookmarkAt(entry: FileEntry): boolean {
+  return pathBookmarks().some((p) => p.path === entry.path && p.dir === isDir(entry));
 }
 
 /** Opens the Terminal window on the folder: the panel spawns where this says. */

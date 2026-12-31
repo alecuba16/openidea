@@ -7,19 +7,17 @@
  * socket through `invokeStream` and cancels with `cancel_request` (the panel
  * allocates the `RequestId` itself, as the desktop app does).
  *
- * Not ported yet, deliberately rather than faked: the search context filter,
- * a UI this port has not built, no part of which is simulated here. The file
- * mask is ported, following the reference's `buildQuery`: a "File mask"
- * checkbox enables an input whose non-empty value rides the query's `include`
- * as its one trimmed entry, and the "Include ignored files" checkbox rides the
- * query's own `includeExcluded`. The mask's companions in the reference's
- * header are left out where this port has no honest ground: recent masks (its
- * store keeps them in localStorage over a project root, this port has no
- * per-project Storage key to reuse) and the project mask suggestions
- * (`index_file_extensions`, which this panel's backend does not answer). The
- * results live in the header strip's per-search tabs, as the
- * reference's Find window keeps them; the composer (pattern, options, mask,
- * replacement) is the window's own, and a tab holds the query that ran.
+ * The search context filter is ported, the reference's funnel menu
+ * (`Search Context`, `SEARCH_CONTEXTS` in `src/platform/search.ts`): its own
+ * menu beside the mask, whose chosen entry rides the query's `context`, the
+ * backend's own `SearchQuery.context` (`crates/ide-search/src/lib.rs`), so a
+ * search can ask for matches only in comments or string literals, or outside
+ * them. The mask's companions are ported in `findMasks.ts`: recent masks (the
+ * reference keeps them in localStorage under
+ * `openidea.search.fileMasks.v1`, reused here over nsh's `Storage`) offered
+ * with the project mask suggestions (`index_file_extensions`, which this
+ * panel's backend answers, `crates/ide-host/src/ops/nav.rs`), picked from a
+ * menu at the mask's field and remembered when a search runs.
  *
  * Replace All goes through `replace_in_files` with `all_in_scope`, which
  * re-searches the scope on the backend and replaces every match in it, so the
@@ -34,6 +32,15 @@ import { metrics } from "../ui/metrics";
 import { buildFindTree, type Node } from "./findTree";
 import { TabStrip } from "./panelTabs";
 import { createFindTabs, type FindQuery, type SearchSummary } from "./findTabs";
+import {
+  SEARCH_CONTEXTS,
+  latestMask,
+  loadRecentMasks,
+  maskSuggestions,
+  refreshProjectMasks,
+  rememberMask,
+  type SearchContextValue,
+} from "./findMasks";
 import {
   applyReplaceEvent,
   noProgress,
@@ -64,6 +71,8 @@ type SearchQuery = FindQuery & {
   maxMatches: number;
   skipLargeFiles: boolean;
   includeExcluded?: boolean;
+  /** The backend's context filter, `SearchQuery.context`; absent = anywhere. */
+  context?: SearchContextValue;
 };
 
 const pattern = signal("");
@@ -76,6 +85,8 @@ const maskEnabled = signal(false);
 const mask = signal("");
 /* Also search what the ignore rules leave out, the reference's `includeExcluded`. */
 const includeExcluded = signal(false);
+/* The context filter, the reference's `FindOptions.context` ("any" = anywhere). */
+const searchContext = signal<SearchContextValue>("any");
 const failure = signal("");
 const replaceMode = signal(false);
 const replacement = signal("");
@@ -159,8 +170,9 @@ function searchQuery(): SearchQuery {
     exclude: [],
     maxMatches: 0,
     skipLargeFiles: true,
-    /* The wire's optional field, as the reference's buildQuery adds it only on. */
+    /* The wire's optional fields, as the reference's buildQuery adds them only on. */
     ...(includeExcluded() ? { includeExcluded: true } : {}),
+    ...(searchContext() !== "any" ? { context: searchContext() } : {}),
   };
 }
 
@@ -181,6 +193,8 @@ async function search() {
   }
   stop();
   failure.set("");
+  /* The mask was used, so the reference's `rememberMask` keeps it first. */
+  if (maskEnabled()) await rememberMask(mask());
   const id = nextTabId++;
   const runningTab = {
     files: [],
@@ -235,6 +249,7 @@ async function replaceAll() {
   stop();
   failure.set("");
   replaceResult.set("");
+  if (maskEnabled()) await rememberMask(mask());
   replaceRunning.set(true);
   replaceProgress.set(noProgress);
   const id = nextRequestId();
@@ -290,6 +305,29 @@ function StatusLine() {
     return `${matches} in ${files}${s.limitHit ? " (limit reached)" : ""}`;
   };
   return <Text class="text-[11px] text-fg-secondary">{text()}</Text>;
+}
+
+/** The mask menu: recent masks first, then the project's file types, as the reference's `maskItems`. */
+function showMaskMenu(at: { x: number; y: number }) {
+  const items = maskSuggestions().map((m): ContextMenuItem<string> => ({ value: m, label: m, checked: m === mask() }));
+  if (!items.length) return;
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    mask.set(picked);
+    maskEnabled.set(true);
+  });
+}
+
+/** The context filter's own menu, the reference's `contextItems` over `SEARCH_CONTEXTS`. */
+function showSearchContextMenu(at: { x: number; y: number }) {
+  const items = SEARCH_CONTEXTS.map((c): ContextMenuItem<SearchContextValue> => ({
+    value: c.value,
+    label: c.label,
+    checked: c.value === searchContext(),
+  }));
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked !== null) searchContext.set(picked);
+  });
 }
 
 /*
@@ -415,6 +453,12 @@ function FindPanel() {
   effect(() => {
     cleanup(stop);
   });
+  // The mask's companions: the stored history once, the project's file types
+  // when the index has them.
+  effect(() => {
+    loadRecentMasks();
+    void refreshProjectMasks();
+  });
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -466,7 +510,12 @@ function FindPanel() {
             checked={maskEnabled()}
             class="h-4 w-4"
             accessibilityLabel="File mask"
-            onChange={(e: { checked: boolean }) => maskEnabled.set(e.checked)}
+            onChange={(e: { checked: boolean }) => {
+              const on = e.checked;
+              maskEnabled.set(on);
+              /* Enabling the mask with none set fills the latest one, as the reference's `enableMask`. */
+              if (on && !mask().trim() && latestMask()) mask.set(latestMask()!);
+            }}
           />
           <Input
             value={mask()}
@@ -477,9 +526,43 @@ function FindPanel() {
               maskEnabled.set(true);
             }}
             onSubmit={() => void search()}
+            onBlur={() => {
+              /* A committed mask is remembered on blur, as the reference's input. */
+              if (maskEnabled()) void rememberMask(mask());
+            }}
             class="w-32 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg disabled:opacity-50"
             disabled={!maskEnabled()}
           />
+          <View
+            role="button"
+            accessibilityLabel="Recent file masks"
+            tooltip={
+              <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+                <Text class="text-[11px] text-fg-secondary">Recent file masks</Text>
+              </Tooltip>
+            }
+            onPress={(e: { pagePosition: { x: number; y: number } }) => void showMaskMenu(e.pagePosition)}
+            class="px-1 rounded-md hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">▾</Text>
+          </View>
+        </View>
+        <View
+          role="button"
+          accessibilityLabel="Search Context"
+          accessibilityState={{ selected: searchContext() !== "any" }}
+          tooltip={
+            <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+              <Text class="text-[11px] text-fg-secondary">Search Context</Text>
+            </Tooltip>
+          }
+          onPress={(e: { pagePosition: { x: number; y: number } }) => showSearchContextMenu(e.pagePosition)}
+          class="px-2 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
+          style={{ height: 20 }}
+        >
+          <Text class={searchContext() === "any" ? "text-[11px] text-fg-secondary" : "text-[11px] text-accent"}>
+            {SEARCH_CONTEXTS.find((c) => c.value === searchContext())?.label ?? "Anywhere"}
+          </Text>
         </View>
         <View class="flex-row items-center gap-1">
           <Checkbox

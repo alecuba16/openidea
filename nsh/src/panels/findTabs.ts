@@ -26,6 +26,10 @@ export type FindQuery = {
   wholeWord: boolean;
   /** The backend scope; this port's searches are project-wide. */
   scope: { kind: "project" };
+  /** The masks the query carries (`include`), for the title's parenthetical. */
+  include?: readonly string[];
+  /** The search context, for the title's trailing note; absent = anywhere. */
+  context?: string;
 };
 
 /** One search's state, as the reference's `FindTab.state` slice holds it, with the results' view state per tab. */
@@ -48,13 +52,15 @@ export type FindTab = FindTabSearch & { id: number; title: string; query: FindQu
 const MAX_TABS = 8;
 
 /**
- * The tab's title, the reference's `describeQuery` (`store.ts:285`) over the
- * queries this port sends: a project scope with no file mask and no search
- * context, so the where is always "Project" and the parenthetical and the
- * context note never apply.
+ * The tab's title, the reference's `describeQuery` (`store.ts:285`): the
+ * pattern, "Project" for the where, the include masks in a parenthetical and
+ * a non-any context in a trailing note, both only when the query carries them.
  */
 export function findTabTitle(query: FindQuery): string {
-  return `'${query.pattern}' in Project`;
+  const masks = (query.include ?? []).join(", ");
+  const parenthetical = masks ? ` (${masks})` : "";
+  const context = query.context && query.context !== "any" ? `, ${query.context}` : "";
+  return `'${query.pattern}' in Project${parenthetical}${context}`;
 }
 
 /**

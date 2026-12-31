@@ -1037,11 +1037,20 @@ function tabMenu(index: number, at: { x: number; y: number }) {
       { value: "editor.closeAllTabs", label: "Close All Tabs" },
       { kind: "separator" },
       { value: "editor.pinTab", label: pinned ? "Unpin Tab" : "Pin Tab" },
+      { kind: "separator" },
+      /* The reference's `bookmarks.bookmarkOpenTabs` entry, where the reference's tab menu carries it. */
+      { value: "editor.bookmarkOpenTabs", label: "Bookmark Open Tabs…" },
     ],
   }).then(async (picked) => {
     if (!picked) return;
     if (picked === "editor.pinTab") {
       togglePinAt(index);
+      return;
+    }
+    if (picked === "editor.bookmarkOpenTabs") {
+      // Dynamic: bookmarks imports this module for the caret and open documents, so a static import would cycle.
+      const { bookmarkOpenTabs } = await import("../panels/bookmarks");
+      await bookmarkOpenTabs();
       return;
     }
     const closed =

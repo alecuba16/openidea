@@ -8,10 +8,14 @@
  * and quick filters are set, `search/issues` once the query has text. Rows with
  * a `pull_request` field are pull requests the issues endpoint returns too.
  *
- * Not ported: the context menu and New Issue, whose reference actions
- * (`github.issue.*`) are workbench actions, not backend commands. A row press
- * opens the issue in the browser: nsh's View has no double-click event, and
- * `openUrl` is the open path it does have.
+ * Ported with this wave: the row's context menu (View Issue, Create Branch
+ * from Issue…, View Issue in Browser, Copy Issue URL, Refresh List), the New
+ * Issue button (`github.issue.create` opens `${repo}/issues/new/choose`), the
+ * account badge (`gh_project_account_status` / `gh_set_project_account`) and
+ * the double-click open (`PressEvent.clickCount`, the reference's
+ * `detail !== 2` guard). What the reference's `openIssue` opens in-editor
+ * (`github.issue.show`) has no editor kind here, so View Issue opens the
+ * browser like `github.issue.openInBrowser` does.
  *
  * Search history and the last-search restore are ported, in
  * `issueSearchHistory.ts` over nsh's `Storage`, with the reference's own key
@@ -20,12 +24,12 @@
  * to hang the list on the field's own caret, so the menu at the button is the
  * honest fit, not the reference's popup.
  *
- * The header carries the reference's `IssuesHeaderTabs`: one non-closable
- * repository tab, drawn only while `gh_availability` answers `ready`, beside
- * the Refresh button. Not ported from that header: the account badge and the
- * New Issue button, both workbench actions this window has no wire for.
+ * The header carries the reference's `IssuesHeaderTabs` and
+ * `IssuesHeaderActions`: one non-closable repository tab, the account badge,
+ * the New Issue (+) button and the Refresh button, drawn only while
+ * `gh_availability` answers `ready`.
  */
-import { computed, cleanup, effect, openUrl, signal, List, Text, View } from "nsh";
+import { computed, cleanup, effect, openUrl, signal, Clipboard, List, Text, View } from "nsh";
 import { Button, Input, Tooltip } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -39,9 +43,21 @@ import {
   rememberIssueSearch,
   saveLastIssueSearch,
 } from "./issueSearchHistory";
-import { showContextMenu } from "../ui/contextMenu";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { pickOne } from "../ui/pickOne";
+import { promptText } from "../editor/promptText";
 import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
+
+/** What `gh_project_account_status` answers, the bindings' `GhProjectAccountStatus`. */
+export type GhAuthAccount = { login: string; active: boolean };
+export type GhProjectAccountStatus = {
+  ghInstalled: boolean;
+  accounts: GhAuthAccount[];
+  configuredAccount: string;
+  effectiveAccount: string | null;
+  suggestedAccount: string | null;
+};
 
 export type GhRepo = { nameWithOwner: string; url: string };
 
@@ -100,6 +116,8 @@ type StateFilter = (typeof STATE_FILTERS)[number];
 type QuickFilter = (typeof QUICK_FILTERS)[number]["id"];
 
 const availability = signal<GhAvailability | null>(null);
+/** The account badge's data, `gh_project_account_status`; null until it answers. */
+const accountStatus = signal<GhProjectAccountStatus | null>(null);
 const issues = signal<readonly IssueItem[]>([]);
 const stateFilter = signal<StateFilter>("open");
 const quickFilter = signal<QuickFilter>("none");
@@ -242,9 +260,19 @@ async function run(): Promise<void> {
       issues.set([]);
       hasMore.set(false);
       loaded.set(true);
+      accountStatus.set(null);
       return;
     }
     await loadPage(a.repo, a.login, 1, mine);
+    // The account badge rides the same gate: one answer while the list runs.
+    void (async () => {
+      try {
+        const status = await call(invoke<GhProjectAccountStatus>("gh_project_account_status", {}));
+        if (mine === seq) accountStatus.set(status);
+      } catch {
+        // The badge stays hidden; the list itself is unaffected.
+      }
+    })();
   } catch (e) {
     if (mine !== seq) return;
     failure.set(e instanceof Error ? e.message : String(e));
@@ -307,6 +335,168 @@ function openInBrowser(issue: IssueItem) {
   });
 }
 
+/** The issue's URL, the reference's `resolveIssueUrl` fallback included. */
+function issueUrl(issue: IssueItem): string | null {
+  const a = availability();
+  if (issue.html_url) return issue.html_url;
+  if (a?.kind === "ready") return `${a.repo.url}/issues/${issue.number}`;
+  return null;
+}
+
+/** `github.issue.create`: the reference opens the repo's own new-issue page. */
+function newIssue() {
+  const a = availability();
+  if (a?.kind !== "ready") return;
+  void openUrl(`${a.repo.url}/issues/new/choose`).catch(() => {});
+}
+
+async function copyIssueUrl(issue: IssueItem) {
+  const url = issueUrl(issue);
+  if (url) await Clipboard.writeText(url);
+}
+
+/** Asks the backend to switch the project's GitHub account, then re-reads the badge. */
+async function setProjectGithubAccount(account: string) {
+  try {
+    accountStatus.set(await call(invoke<GhProjectAccountStatus>("gh_set_project_account", { account })));
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/*
+ * The row's menu, the reference's `contextMenu(issue, repoKey)` with each
+ * action's own title (`github.issue.*` in `features/github/index.ts`).
+ */
+type IssuePick = "show" | "createBranch" | "openInBrowser" | "copyUrl" | "refresh";
+
+async function showIssueMenu(issue: IssueItem, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<IssuePick>> = [
+    { value: "show", label: "View Issue" },
+    { value: "createBranch", label: "Create Branch from Issue…" },
+    { value: "openInBrowser", label: "View Issue in Browser" },
+    { value: "copyUrl", label: "Copy Issue URL" },
+    { kind: "separator" },
+    { value: "refresh", label: "Refresh List" },
+  ];
+  const picked = await showContextMenu<IssuePick>({ x: at.x, y: at.y, items });
+  if (picked === null) return;
+  if (picked === "show" || picked === "openInBrowser") openInBrowser(issue);
+  else if (picked === "createBranch") void createIssueBranch(issue);
+  else if (picked === "copyUrl") void copyIssueUrl(issue);
+  else if (picked === "refresh") void run();
+}
+
+/** The reference's `issueBranchName` (`input.ts:27`): `issue-<number>-<title slug>`. */
+function issueBranchName(issue: Pick<IssueItem, "number" | "title">): string {
+  const normalized = issue.title
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+/, "");
+  const slug = [...normalized].slice(0, 48).join("").replace(/-+$/, "");
+  return [`issue-${issue.number}`, slug].filter(Boolean).join("-");
+}
+
+/*
+ * The reference's `createIssueBranch`: pick the base branch, ask for the
+ * name with the issue's own suggestion, create and check it out
+ * (`vcs_create_branch`, the wire `vcs.newBranch` runs in the desktop app).
+ */
+async function createIssueBranch(issue: IssueItem) {
+  const a = availability();
+  if (a?.kind !== "ready") return;
+  let branches: Array<{ name: string; remote: boolean; current: boolean }>;
+  try {
+    branches = await call(
+      invoke<Array<{ name: string; remote: boolean; current: boolean }>>("vcs_branches", { repo: null }),
+    );
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  const choices = branches
+    .filter((b) => !b.remote || !b.name.endsWith("/HEAD"))
+    .sort((x, y) => Number(y.current) - Number(x.current));
+  if (!choices.length) return;
+  const base = await pickOne({
+    title: "Choose Base Branch",
+    items: choices.map((b) => ({ key: b.name, label: b.name, value: b.name })),
+    empty: "No branches",
+  });
+  if (!base) return;
+  const suggested = issueBranchName(issue);
+  const name = await askBranchName(issue.number, suggested);
+  if (!name) return;
+  try {
+    await call(
+      invoke("vcs_create_branch", {
+        repo: null,
+        name,
+        start: base,
+        checkout: true,
+        overwrite: null,
+        expectedTip: null,
+        options: null,
+        shelfBatch: null,
+      }),
+    );
+    notify({ kind: "info", text: `Branch ${name} checked out` });
+  } catch (e) {
+    notify({ kind: "error", text: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/** One line of text for the branch's name, the issue's own suggestion in it. */
+async function askBranchName(issueNumber: number, defaultValue: string): Promise<string | null> {
+  const result = await promptText({
+    title: "New Branch",
+    description: `From issue #${issueNumber}`,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder: "branch name", required: true, selectTextOnFocus: true, defaultValue },
+  });
+  if (result.action !== "ok") return null;
+  return result.value?.trim() || null;
+}
+
+/*
+ * The account badge, the reference's `GithubAccountBadge`: drawn when several
+ * accounts or a project account exist, its menu offering Automatic, each
+ * account and the suggested one. With none of that the reference shows its
+ * sign-in dialog's badge, which needs `gh auth login` outside the app; this
+ * port draws nothing instead, as there is no wire for the sign-in flow.
+ */
+async function showAccountMenu(at: { x: number; y: number }) {
+  const status = accountStatus();
+  if (!status) return;
+  const suggested = !status.configuredAccount ? status.suggestedAccount : null;
+  const defaultLogin = status.accounts.find((a) => a.active)?.login ?? null;
+  const items: Array<ContextMenuItem<string>> = [
+    ...(suggested
+      ? ([
+          { value: `suggested:${suggested}`, label: `Use ${suggested} for this project` },
+          { kind: "separator" },
+        ] as Array<ContextMenuItem<string>>)
+      : []),
+    {
+      value: "",
+      label: defaultLogin ? `Automatic (${defaultLogin})` : "Automatic",
+      checked: status.configuredAccount === "",
+    },
+    ...status.accounts.map((a) => ({
+      value: a.login,
+      label: `@${a.login}`,
+      checked: status.configuredAccount === a.login,
+    })),
+  ];
+  const picked = await showContextMenu<string>({ x: at.x, y: at.y, items });
+  if (picked === null) return;
+  void setProjectGithubAccount(picked.startsWith("suggested:") ? picked.slice("suggested:".length) : picked);
+}
+
 function IssueRowView(props: { issue: IssueItem }) {
   const issue = props.issue;
   const open = issue.state === "open";
@@ -314,7 +504,14 @@ function IssueRowView(props: { issue: IssueItem }) {
   const author = issue.user?.login ?? null;
   const comments = issue.comments ?? 0;
   return (
-    <View class="px-2 py-1 rounded-sm hover:bg-bg-tree-hover" onPress={() => openInBrowser(issue)}>
+    <View
+      class="px-2 py-1 rounded-sm hover:bg-bg-tree-hover"
+      // The reference opens on a double click only (`detail !== 2` returns).
+      onPress={(e) => {
+        if (e.clickCount === 2) openInBrowser(issue);
+      }}
+      onContextMenu={(e) => showIssueMenu(issue, e.pagePosition)}
+    >
       <View class="flex-row items-center gap-2">
         <Text class={`text-[11px] ${open ? "text-success" : "text-danger"}`}>{open ? "●" : "✕"}</Text>
         <Text class="flex-1 text-[12px] text-fg truncate">{issue.title}</Text>
@@ -500,12 +697,52 @@ function IssuesHeaderTabs() {
   );
 }
 
+/**
+ * The account badge, the reference's `GithubAccountBadge`: `@login` when several
+ * accounts or a project account exist, opening the account menu; nothing
+ * otherwise.
+ */
+function AccountBadge() {
+  const status = () => accountStatus();
+  const activeLogin = () => login() ?? status()?.effectiveAccount ?? "";
+  const visible = () =>
+    availability()?.kind === "ready" &&
+    !!status() &&
+    activeLogin() !== "" &&
+    ((status()?.accounts.length ?? 0) > 1 || !!status()?.configuredAccount);
+  return (
+    <If when={visible()} else={null}>
+      <View
+        role="button"
+        accessibilityLabel="GitHub account"
+        tooltip={
+          <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+            <Text class="text-[11px] text-fg-tooltip">{`GitHub account: @${activeLogin()}`}</Text>
+          </Tooltip>
+        }
+        onPress={(e: { pagePosition: { x: number; y: number } }) => showAccountMenu(e.pagePosition)}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover items-center"
+      >
+        <Text class="text-[11px] text-fg-secondary">{`@${activeLogin()}`}</Text>
+      </View>
+    </If>
+  );
+}
+
 export const panel: Panel = {
   id: "githubIssues",
   render: () => <IssuesPanel />,
   header: () => (
     <>
       <IssuesHeaderTabs />
+      <AccountBadge />
+      <Button
+        accessibilityLabel="New Issue on GitHub…"
+        onPress={() => newIssue()}
+        class="h-6 rounded-md px-2 hover:bg-bg-hover"
+      >
+        <Text class="text-[11px] text-fg-secondary">+</Text>
+      </Button>
       <Button
         accessibilityLabel="Refresh issues"
         onPress={() => void run()}
