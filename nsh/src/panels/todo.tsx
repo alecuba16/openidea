@@ -1,16 +1,17 @@
 /**
  * The TODO tool window: the project's TODO/FIXME/HACK/XXX items, grouped by file.
  *
- * Ported from `src/features/todo`, with its two on-demand scopes: Project (the
+ * Ported from `src/features/todo`, with its four tabs: Project (the
  * default) and Current File, which scans only the open document through the
  * same `search_start` with a `{ kind: "files", paths: [path] }` scope, as the
- * reference's `todoSearchScope` builds it for the tab. Matches are filtered by
- * the same comment-marker rules as `itemsFromMatches`.
+ * reference's `todoSearchScope` builds it for the tab; Scope Based over the
+ * reference's builtin custom scopes; and Changes over the commit's changed
+ * files, as the reference's `changedPathsOf` collects them. Matches are
+ * filtered by the same comment-marker rules as `itemsFromMatches`.
  *
- * Not ported yet, deliberately rather than faked: the Scope Based and Changes
- * tabs (each needs the custom-scope or VCS wiring this port has not built)
- * and the live rescans on file events. The panel scans on demand, with the
- * reference's default patterns and settings.
+ * Not ported yet, deliberately rather than faked: the live rescans on file
+ * events. The panel scans on demand, with the reference's default patterns
+ * and settings.
  */
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Button, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";

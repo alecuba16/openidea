@@ -13,6 +13,7 @@ const tab = (id: number, name: string, running = false, over: Partial<RunTab> = 
   name,
   running,
   lines: [],
+  cwd: null,
   reports: [],
   isTest: false,
   ...over,

@@ -7,6 +7,8 @@
  * the next tab. Created per panel instance, as `usagesTabs` is.
  */
 import { signal, computed } from "nsh";
+import type { OutputLink } from "../ui/outputLinks";
+import type { Span } from "../ui/ansi";
 
 /** The backend's `RunInfo`, as `run_start` answers it. */
 export type RunInfo = {
@@ -18,8 +20,15 @@ export type RunInfo = {
   pty: boolean;
 };
 
-/** One console line, coloured by the stream it came from. */
-export type Line = { key: number; kind: "stdout" | "stderr" | "system"; text: string };
+/** One console line, coloured by the stream it came from and the ANSI styles the process printed. */
+export type Line = {
+  key: number;
+  kind: "stdout" | "stderr" | "system";
+  text: string;
+  spans: readonly Span[];
+  /** Clickable locations found in the text; system lines carry none. */
+  links?: readonly OutputLink[];
+};
 
 /** The reference's run session, minus what this port's wire answers: config and version history. */
 export type RunTab = {
@@ -27,6 +36,8 @@ export type RunTab = {
   name: string;
   running: boolean;
   lines: readonly Line[];
+  /** The run configuration's `cwd`, which the console's printed relative paths resolve against. */
+  cwd: string | null;
   /** The JUnit reports a finished test run left, as `run_test_reports` parsed them. */
   reports: readonly unknown[];
   isTest: boolean;

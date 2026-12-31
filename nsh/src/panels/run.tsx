@@ -7,18 +7,25 @@
  * final `system` chunk (the exit line) and as the `runExited` event, which
  * resets the buttons.
  *
- * Not ported yet, deliberately rather than faked: stdin input, PTY
- * configurations rendered as a terminal, rerun, and build output routing.
- * `run_stdin` exists on the backend but this console has no input line, so a
- * program that waits on stdin shows its prompt and nothing more until stopped.
- * Configurations themselves are edited in `RunConfigDialog` (the header's Edit
- * button), not here. The console's sessions are the header strip's tabs, one
- * per run, as the reference's Run window keeps them.
+ * Not ported yet, deliberately rather than faked: PTY configurations
+ * rendered as a terminal, rerun, and build output routing. Stdin input is
+ * the input row at the console's end: Enter sends the line through
+ * `run_stdin`, echoed in green as IDEA does (the reference's `sendStdin`,
+ * store.ts:2682-2695), while the run lives (`acceptsInput`, store.ts:2670).
+ * Console lines carry the ANSI styles the process printed and their links
+ * (`findOutputLinks`), resolved and opened as the reference's `openTarget`
+ * does. Configurations themselves are edited in `RunConfigDialog` (the
+ * header's Edit button), not here. The console's sessions are the header
+ * strip's tabs, one per run, as the reference's Run window keeps them.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
-import { Button, Select, Tree, type TreeEntry } from "nsh/base";
+import { Button, Input, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, onEvent, status } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { AnsiStream, appendSpans, spanStyle, spanText, type Span } from "../ui/ansi";
+import { segmentSpans } from "../ui/spanSegments";
+import { findOutputLinks, type OutputLink } from "../ui/outputLinks";
+import { openOutputLink, runDirectory } from "../ui/runNavigate";
 import { TabStrip } from "./panelTabs";
 import { createRunTabs, type Line } from "./runTabs";
 import { classStatus, groupByClass, testResultItems, type TestCaseReport } from "./runTree";
@@ -59,21 +66,52 @@ const tabs = createRunTabs();
 let nextKey = 1;
 
 /** Partial line per stream per run, kept until its closing newline arrives. */
-const pending = new Map<number, Map<OutputChunk["kind"], string>>();
+const pending = new Map<number, Map<OutputChunk["kind"], Span[]>>();
+/** One ANSI parser per stream per run, keeping each style across chunks. */
+const streams = new Map<number, Map<OutputChunk["kind"], AnsiStream>>();
 const MAX_LINES = 4000;
 
 const items = computed(() => configs().map((config) => ({ value: config.id, title: config.name })));
 const selected = computed(() => configs().find((config) => config.id === selectedId()) ?? null);
 
-/** Splits a chunk into complete lines, buffering the unterminated tail of run `id`. */
+/** The run's stream parser, one per kind, as the reference's per-session pair. */
+function streamOf(id: number, kind: OutputChunk["kind"]): AnsiStream {
+  let byKind = streams.get(id);
+  if (!byKind) streams.set(id, (byKind = new Map()));
+  let s = byKind.get(kind);
+  if (!s) byKind.set(kind, (s = new AnsiStream()));
+  return s;
+}
+
+/** A line's links, found once per line as it completes. */
+function lineLinks(text: string): readonly OutputLink[] {
+  // System chunks (the exit line) carry no links, as the reference's line.kind gate does.
+  return findOutputLinks(text);
+}
+
+/** Splits a chunk into complete styled lines, buffering the unterminated tail of run `id`. */
 function append(id: number, kind: OutputChunk["kind"], text: string) {
-  let rest = (pending.get(id)?.get(kind) ?? "") + text;
+  let rest = appendSpans(pending.get(id)?.get(kind) ?? [], streamOf(id, kind).parse(text));
   const done: Line[] = [];
-  let at = rest.indexOf("\n");
-  while (at !== -1) {
-    done.push({ key: nextKey++, kind, text: rest.slice(0, at) });
-    rest = rest.slice(at + 1);
-    at = rest.indexOf("\n");
+  for (;;) {
+    const at = rest.findIndex((s) => s.text.includes("\n"));
+    if (at < 0) break;
+    let before = rest.slice(0, at);
+    const split = rest[at]!;
+    const nl = split.text.indexOf("\n");
+    if (nl > 0) before = appendSpans(before, [{ ...split, text: split.text.slice(0, nl) }]);
+    const after = nl + 1 < split.text.length ? [{ ...split, text: split.text.slice(nl + 1) }] : [];
+    const spans = before;
+    const lineText = spanText(spans);
+    done.push({
+      key: nextKey++,
+      kind,
+      text: lineText,
+      spans,
+      // System chunks (the exit line) carry no links, as the reference's line.kind gate does.
+      ...(kind !== "system" ? { links: lineLinks(lineText) } : {}),
+    });
+    rest = [...after, ...rest.slice(at + 1)];
   }
   let byKind = pending.get(id);
   if (!byKind) pending.set(id, (byKind = new Map()));
@@ -122,24 +160,37 @@ async function start(config: RunConfig | null): Promise<StartOutcome> {
    */
   const PROVISIONAL = -1;
   const early: Line[] = [];
-  const earlyTail = new Map<OutputChunk["kind"], string>();
+  const earlyTail = new Map<OutputChunk["kind"], Span[]>();
   let runId: number | null = null;
   const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
     const c = chunk as OutputChunk;
     if (typeof c?.text !== "string" || !c.text) return;
+    const kind = c.kind ?? "stdout";
     const id = runId ?? PROVISIONAL;
     if (id !== PROVISIONAL) {
-      append(id, c.kind ?? "stdout", c.text);
+      append(id, kind, c.text);
       return;
     }
-    let rest = (earlyTail.get(c.kind ?? "stdout") ?? "") + c.text;
-    let at = rest.indexOf("\n");
-    while (at !== -1) {
-      early.push({ key: nextKey++, kind: c.kind ?? "stdout", text: rest.slice(0, at) });
-      rest = rest.slice(at + 1);
-      at = rest.indexOf("\n");
+    let rest = appendSpans(earlyTail.get(kind) ?? [], streamOf(PROVISIONAL, kind).parse(c.text));
+    for (;;) {
+      const at = rest.findIndex((s) => s.text.includes("\n"));
+      if (at < 0) break;
+      let before = rest.slice(0, at);
+      const split = rest[at]!;
+      const nl = split.text.indexOf("\n");
+      if (nl > 0) before = appendSpans(before, [{ ...split, text: split.text.slice(0, nl) }]);
+      const after = nl + 1 < split.text.length ? [{ ...split, text: split.text.slice(nl + 1) }] : [];
+      const lineText = spanText(before);
+      early.push({
+        key: nextKey++,
+        kind,
+        text: lineText,
+        spans: before,
+        ...(kind !== "system" ? { links: lineLinks(lineText) } : {}),
+      });
+      rest = [...after, ...rest.slice(at + 1)];
     }
-    earlyTail.set(c.kind ?? "stdout", rest);
+    earlyTail.set(kind, rest);
   });
   if (result.status === "error") {
     failure.set(result.error.message);
@@ -151,11 +202,40 @@ async function start(config: RunConfig | null): Promise<StartOutcome> {
     name: result.data.name || config.name,
     running: true,
     lines: early,
+    cwd: (config.cwd as string | null) ?? null,
     reports: [],
     isTest: !!config.isTest,
   });
-  for (const [kind, tail] of earlyTail) if (tail) pending.get(runId)?.set(kind, tail);
+  for (const [kind, tail] of earlyTail) if (tail.length) pending.get(runId)?.set(kind, tail);
+  /* The provisional stream's carried style and any tail move with the output. */
+  const provisional = streams.get(PROVISIONAL);
+  if (provisional) {
+    const real = streams.get(runId) ?? new Map();
+    streams.set(runId, real);
+    for (const [kind, s] of provisional) real.set(kind, s);
+    streams.delete(PROVISIONAL);
+  }
+  const tailKinds = pending.get(PROVISIONAL);
+  if (tailKinds) {
+    const real = pending.get(runId) ?? new Map();
+    pending.set(runId, real);
+    for (const [kind, tail] of tailKinds) if (tail.length && !real.has(kind)) real.set(kind, tail);
+    pending.delete(PROVISIONAL);
+  }
   return "started";
+}
+
+/** Typed input of the console's session, as the reference's `ConsoleInput` (ConsoleView.tsx:581-590). */
+const consoleInput = signal("");
+
+/** Sends `line` to the running session's stdin, echoed in green as IDEA does (`sendStdin`, store.ts:2682-2695). */
+async function sendStdin(run: number, line: string) {
+  append(run, "stdout", `\x1b[32m${line}\x1b[39m\n`);
+  try {
+    await call(invoke("run_stdin", { id: run, data: `${line}\n` }));
+  } catch (e) {
+    append(run, "system", `Cannot write to stdin: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
 }
 
 /** Stops one session, as the reference's `stopSession`: the backend's `run_stop`. */
@@ -289,13 +369,35 @@ function ResultRowView(props: { row: TreeEntry }) {
   );
 }
 
-function LineView(props: { line: Line }) {
+function LineView(props: { line: Line; cwd: string }) {
   const line = props.line;
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
+  const segments = segmentSpans(line.spans, line.links ?? []);
   return (
     <View class="px-1" style={{ minHeight: metrics.row }}>
       <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
-        {line.text || " "}
+        {segments.length ? (
+          <Each of={segments} key="index">
+            {(seg) =>
+              seg().link ? (
+                <Text
+                  class="text-[12px] text-link underline"
+                  style={{ fontFamily: "var(--font-mono)", ...spanStyle(seg().style) }}
+                  accessibilityLabel={`Console link: ${seg().text}`}
+                  onPress={() => void openOutputLink(seg().link!, props.cwd)}
+                >
+                  {seg().text}
+                </Text>
+              ) : (
+                <Text class="text-[12px]" style={{ fontFamily: "var(--font-mono)", ...spanStyle(seg().style) }}>
+                  {seg().text}
+                </Text>
+              )
+            }
+          </Each>
+        ) : (
+          " "
+        )}
       </Text>
     </View>
   );
@@ -350,6 +452,8 @@ function RunTabs() {
 async function closeRunTab(id: number) {
   if (tabs.liveOf(id)) await stopSession(id);
   tabs.closeTab(id);
+  pending.delete(id);
+  streams.delete(id);
 }
 
 function RunPanel() {
@@ -366,11 +470,14 @@ function RunPanel() {
       if (!tab) return;
       tabs.patchTab(e.run, { running: false });
       pending.delete(e.run);
+      streams.delete(e.run);
       if (tab.isTest) void collectReports(e.run);
     });
     return off;
   });
   const active = tabs.activeTab;
+  // The directory the run started in, which its console's printed relative paths resolve against.
+  const cwd = runDirectory(active()?.cwd ?? null);
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -435,8 +542,28 @@ function RunPanel() {
         accessibilityLabel="Run console"
         empty={<EmptyConsole />}
       >
-        {(line) => <LineView line={line()} />}
+        {(line) => <LineView line={line()} cwd={cwd} />}
       </List>
+      {/* The pending input row, as the reference's `pendingInput`: only while
+          the run lives, so a stopped console offers nothing to type into. */}
+      <If when={!!active()?.running}>
+        <View class="border-t border-border px-2 py-1">
+          <Input
+            value={consoleInput()}
+            accessibilityLabel="Console input"
+            placeholder=""
+            autoFocus
+            submitBehavior="submit"
+            onChange={(e) => consoleInput.set(e.value)}
+            onSubmit={(e) => {
+              const line = e.text;
+              consoleInput.set("");
+              if (line) void sendStdin(active()?.id ?? -1, line);
+            }}
+            class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+          />
+        </View>
+      </If>
     </View>
   );
 }

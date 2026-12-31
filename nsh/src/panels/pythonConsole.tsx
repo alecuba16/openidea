@@ -8,16 +8,31 @@
  * `project_current`, `sdk_python_effective`, `run_start`, `run_stdin`,
  * `run_stop`, and the `runExited` event.
  *
- * Not ported, deliberately rather than faked: ANSI colour (output is plain
- * text), the Django console environment (`findManage`, `fs_read_text`), running
- * the editor's selection, input() answer lines while code runs (the input box
- * always queues code), interpreter retry from Settings (there is no Settings
- * here), and the Show Variables toggle (the pane is always drawn).
+ * Output arrives as ANSI-styled spans through the shared `AnsiStream`, split
+ * into lines that keep their colour and their links, as the reference's
+ * `outputLinks.ts` does (`splitOutputLines`). Links open files in the editor
+ * at their printed line and URLs outside the app, resolved against the
+ * project root as the reference's `openFileTarget` does. The input box keeps
+ * the last 200 commands per project (`MAX_HISTORY`, `loadHistory`,
+ * `saveHistory` in the reference's `store.ts:44-73`), browsed with ArrowUp
+ * and ArrowDown when the caret is on the line's edge, as the reference's
+ * `ConsoleView.tsx:379-390` does.
+ *
+ * Not ported, deliberately rather than faked: the Django console environment
+ * (`findManage`, `fs_read_text`), running the editor's selection, input()
+ * answer lines while code runs (the input box always queues code),
+ * interpreter retry from Settings (there is no Settings here), and the Show
+ * Variables toggle (the pane is always drawn).
  */
-import { cleanup, effect, signal, List, Text, View } from "nsh";
+import { Storage, cleanup, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { AnsiStream, appendSpans, spanStyle, type Span } from "../ui/ansi";
+import { segmentSpans } from "../ui/spanSegments";
+import { findOutputLinks, type OutputLink } from "../ui/outputLinks";
+import { openOutputLink } from "../ui/runNavigate";
+import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -50,7 +65,13 @@ const RS = "\x1e";
 /** The stdin line that asks the driver to run `code`, as the reference's `protocol.ts`. */
 const request = (code: string) => `${JSON.stringify({ code })}\n`;
 
-type Line = { key: number; kind: "out" | "err" | "echo" | "note"; text: string };
+type Line = {
+  key: number;
+  kind: "out" | "err" | "echo" | "note";
+  text: string;
+  spans: readonly Span[];
+  links: readonly OutputLink[];
+};
 
 const MAX_LINES = 4000;
 let nextKey = 1;
@@ -70,23 +91,56 @@ const queue: string[] = [];
 /** Stdout not yet shown: text before a complete driver message, as `stdoutParser` keeps. */
 let pendingOut = "";
 
+/** The console's two ANSI streams, recreated on every start so no style carries across a Restart, as the reference's per-session pair (store.ts:246-247). */
+let outStream = new AnsiStream();
+let errStream = new AnsiStream();
+
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function append(kind: Line["kind"], text: string) {
-  if (!text) return;
+  appendSpansOutput(kind, outStream.parse(text));
+}
+
+/** Splits parsed spans into lines, each keeping its ANSI style and links. */
+function appendSpansOutput(kind: Line["kind"], spans: readonly Span[]) {
+  if (!spans.length) return;
+  let rest = spans;
   const done: Line[] = [];
-  let rest = text;
-  let at = rest.indexOf("\n");
-  while (at !== -1) {
-    done.push({ key: nextKey++, kind, text: rest.slice(0, at) });
-    rest = rest.slice(at + 1);
-    at = rest.indexOf("\n");
+  for (;;) {
+    const at = rest.findIndex((s) => s.text.includes("\n"));
+    if (at < 0) break;
+    let before = rest.slice(0, at);
+    const split = rest[at]!;
+    const nl = split.text.indexOf("\n");
+    if (nl > 0) before = appendSpans(before, [{ ...split, text: split.text.slice(0, nl) }]);
+    const after = nl + 1 < split.text.length ? [{ ...split, text: split.text.slice(nl + 1) }] : [];
+    done.push({ key: nextKey++, kind, spans: before, text: spanTextOf(before), links: [] });
+    rest = [...after, ...rest.slice(at + 1)];
   }
-  if (rest) done.push({ key: nextKey++, kind, text: rest });
+  if (rest.length) done.push({ key: nextKey++, kind, spans: rest, text: spanTextOf(rest), links: [] });
   lines.update((all) => {
-    const next = [...all, ...done];
-    return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+    let next = [...all, ...done];
+    // The widest ring MAX_LINES keeps, as the reference's `tail` caps its output.
+    next = next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+    // Links are found once per line, at the end of the slice a settled console keeps.
+    return next.map((line) => (line.links.length ? line : { ...line, links: linksForLine(line) }));
   });
+}
+
+const spanTextOf = (spans: readonly Span[]): string => spans.map((s) => s.text).join("");
+
+/** The line's links, cached as the reference's `linksForLine` (outputLinks.ts:22-31). */
+const lineLinkCache = new Map<string, readonly OutputLink[]>();
+function linksForLine(line: Line): readonly OutputLink[] {
+  const cached = lineLinkCache.get(line.text);
+  if (cached !== undefined) return cached;
+  if (lineLinkCache.size >= 2000) lineLinkCache.delete(lineLinkCache.keys().next().value ?? "");
+  // URLs and printed file paths; JVM-class targets need the Run feature's project index.
+  const links = findOutputLinks(line.text).filter(
+    (l) => l.kind === "url" || (l.kind === "file" && l.target.resolve === "path"),
+  );
+  lineLinkCache.set(line.text, links);
+  return links;
 }
 
 function note(text: string) {
@@ -185,10 +239,12 @@ async function startConsole() {
       if (typeof chunk?.text !== "string") return;
       if (chunk.kind === "stdout") {
         const { text, messages } = parseStdout(chunk.text);
-        append("out", text);
+        appendSpansOutput("out", outStream.parse(text));
         messages.forEach(onMessage);
       } else if (chunk.kind === "stderr") {
-        append("err", chunk.text);
+        // Uncoloured stderr takes the theme's error colour, as the reference's channel does (store.ts:252).
+        const spans = errStream.parse(chunk.text).map((s) => (s.fg ? s : { ...s, fg: "var(--ansi-red)" }));
+        appendSpansOutput("err", spans);
       }
       // "system" chunks echo the command line, which is the driver's source here.
     });
@@ -227,15 +283,65 @@ function restartConsole() {
   stopConsole();
   lines.set([]);
   pendingOut = "";
+  outStream = new AnsiStream();
+  errStream = new AnsiStream();
   void startConsole();
 }
 
 const clearOutput = () => lines.set([]);
 
+/** How many commands the history keeps, as the reference's `MAX_HISTORY` (store.ts:45). */
+const MAX_HISTORY = 200;
+/** Storage key of a project's console history, as the reference's `historyKey`: separators and trailing slashes normalised. */
+const historyKey = () => {
+  const root = projectRoot();
+  if (!root) return null;
+  const normalized = root.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  return `pythonConsole.history.v1:${normalized}`;
+};
+
+const history = signal<readonly string[]>([]);
+/** Where history browsing stands; null is the draft, as the reference's `browse` ref. */
+let browseAt: number | null = null;
+
+/** Reads the saved commands of this project once, as the reference's `loadHistory` (store.ts:54-63). */
+function loadHistory(): void {
+  void (async () => {
+    const key = historyKey();
+    if (!key) {
+      history.set([]);
+      return;
+    }
+    try {
+      const raw: unknown = JSON.parse((await Storage.getItem(key)) ?? "[]");
+      history.set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(-MAX_HISTORY) : []);
+    } catch {
+      history.set([]);
+    }
+  })();
+}
+
+/** Remembers `code` in the history, as the reference's `execute` dedupes and caps it (store.ts:287-292). */
+async function rememberCode(code: string): Promise<void> {
+  const all = history();
+  if (all[all.length - 1] === code) return;
+  const updated = [...all, code].slice(-MAX_HISTORY);
+  history.set(updated);
+  browseAt = null;
+  const key = historyKey();
+  if (!key) return;
+  try {
+    await Storage.setItem(key, JSON.stringify(updated));
+  } catch {
+    /* storage unavailable; the in-memory list still serves this session */
+  }
+}
+
 /** Runs the input box's text now, or after the statement in progress. */
 function submit(text: string) {
   const code = text.trim();
   if (!code) return;
+  void rememberCode(code);
   queue.push(code);
   draft.set("");
   if (status() === "stopped") void startConsole();
@@ -251,10 +357,32 @@ function LineView(props: { line: Line }) {
         : props.line.kind === "note"
           ? "text-fg-muted"
           : "text-fg";
+  const segments = segmentSpans(props.line.spans, props.line.links);
   return (
     <View class="px-2" style={{ minHeight: metrics.row }}>
       <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
-        {props.line.text || " "}
+        {segments.length ? (
+          <Each of={segments} key="index">
+            {(seg) =>
+              seg().link ? (
+                <Text
+                  class="text-[12px] text-link underline"
+                  style={{ fontFamily: "var(--font-mono)", ...spanStyle(seg().style) }}
+                  accessibilityLabel={`Console link: ${seg().text}`}
+                  onPress={() => void openOutputLink(seg().link!, projectRoot() ?? "/")}
+                >
+                  {seg().text}
+                </Text>
+              ) : (
+                <Text class="text-[12px]" style={{ fontFamily: "var(--font-mono)", ...spanStyle(seg().style) }}>
+                  {seg().text}
+                </Text>
+              )
+            }
+          </Each>
+        ) : (
+          " "
+        )}
       </Text>
     </View>
   );
@@ -307,6 +435,7 @@ function NoInterpreter() {
 
 function PythonConsolePanel() {
   effect(() => {
+    loadHistory();
     void startConsole();
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
@@ -381,8 +510,25 @@ function ConsoleBody(props: { busy: boolean }) {
               value={draft()}
               accessibilityLabel="Python Console input"
               placeholder={props.busy ? "Waiting for the console…" : ">>>"}
-              onChange={(e) => draft.set(e.value)}
+              onChange={(e) => {
+                draft.set(e.value);
+                browseAt = null;
+              }}
               onSubmit={() => submit(draft())}
+              onKeyPress={(e) => {
+                /* ArrowUp / ArrowDown walk the history when no line break sits
+                 * between the caret and the edge the arrow leaves from, as the
+                 * reference's keydown (ConsoleView.tsx:379-390); the draft is
+                 * where browsing starts, and ArrowDown past the newest returns to it. */
+                if (props.busy) return;
+                const up = e.key === "ArrowUp";
+                const down = e.key === "ArrowDown";
+                if ((!up && !down) || !history().length) return;
+                const at = browseAt ?? history().length;
+                const next = Math.max(0, Math.min(history().length, at + (up ? -1 : 1)));
+                browseAt = next;
+                draft.set(history()[next] ?? "");
+              }}
               class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
             />
           </View>
