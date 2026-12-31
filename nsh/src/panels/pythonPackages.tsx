@@ -1,22 +1,21 @@
 /**
  * The Python Packages tool window, ported from `src/features/python-packages`:
- * the project interpreter's packages (`sdk_python_packages`), with pip install and
- * uninstall (`sdk_python_pip`, output streamed on `onOutput`) and a PyPI lookup
- * of a typed name (`pypi_package`).
+ * the project interpreter's packages (`sdk_python_packages`), with pip install,
+ * upgrade and uninstall (`sdk_python_pip`, output streamed on `onOutput`) and a
+ * PyPI lookup of a typed name (`pypi_package`). After the list lands a second
+ * `sdk_python_packages` asks the index for outdated packages, so an installed
+ * row with a newer release offers `Upgrade to <latest>`, as the reference's
+ * `usePythonPackages` does.
  *
  * Backend commands used (verified in `ide-host/src/ops/` and `bindings.ts`):
  * `sdk_python_effective`, `sdk_python_packages`, `sdk_python_pip`,
  * `pypi_package`, `cancel_request`.
  *
- * Not ported, deliberately rather than faked: the outdated-versions check
- * (`sdk_python_packages` with `outdated: true`, which asks the index on its
- * own), PyPI name search (`pypi_search`), the package index check
- * (`sdk_python_package_index`), container interpreters, a details pane with
- * versions and description, install from VCS or disk, editable installs,
- * markdown rendering of a description, project links, and context menus. The
- * row's buttons do install and uninstall only: `sdk_python_pip` takes an
- * `upgrade` flag and it is sent as `false`, so an installed package cannot be
- * upgraded from here.
+ * Not ported, deliberately rather than faked: PyPI name search
+ * (`pypi_search`), the package index check (`sdk_python_package_index`),
+ * container interpreters, a details pane with versions and description,
+ * install from VCS or disk, editable installs, markdown rendering of a
+ * description, project links, and context menus.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
@@ -40,7 +39,7 @@ type PypiPackage = {
 
 type Row =
   | { kind: "section"; key: string; label: string }
-  | { kind: "installed"; key: string; name: string; version: string }
+  | { kind: "installed"; key: string; name: string; version: string; latest: string | null }
   | { kind: "pypi"; key: string; name: string; latest: string | null; summary: string | null };
 
 /** How pip and PyPI compare names (PEP 503). */
@@ -51,6 +50,20 @@ const isPackageName = (text: string) => text.length <= 128 && /^[A-Za-z0-9]([A-Z
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The newest release by name, as the reference's `newer` map; a missing latest falls back to the version. */
+export function newerMap(outdated: readonly PythonPackage[]): Map<string, string> {
+  return new Map(outdated.map((p) => [p.name, p.latestVersion ?? p.version]));
+}
+
+/** The release an installed package can upgrade to, as the reference's `listRows`: newer only. */
+export function rowLatest(
+  p: { name: string; version: string },
+  newer: ReadonlyMap<string, string> | null,
+): string | null {
+  const latest = newer?.get(p.name);
+  return latest && latest !== p.version ? latest : null;
+}
+
 const python = signal<string | null>(null);
 const resolved = signal(false);
 const failure = signal("");
@@ -60,6 +73,12 @@ const loading = signal(false);
 const pypiFound = signal<PypiPackage | null>(null);
 const pypiLoading = signal(false);
 const pypiError = signal("");
+/** Newer releases by name, null while the check runs or after it failed. */
+const newer = signal<ReadonlyMap<string, string> | null>(null);
+/** The check failed: no upgrade offers, the panel says so instead of failing. */
+const checkFailed = signal(false);
+let checkSeq = 0;
+let checkRequest: number | null = null;
 /** The interpreter runs and the console use for the active file; None: the project root here. */
 async function loadInterpreter() {
   failure.set("");
@@ -82,14 +101,21 @@ async function loadInterpreter() {
 async function loadPackages(interpreter: string) {
   const mine = nextRequestId();
   listSeq = mine;
+  // A new list supersedes the check that followed the old one.
+  checkSeq = mine;
+  cancelCheck();
   loading.set(true);
   failure.set("");
+  newer.set(null);
+  checkFailed.set(false);
   try {
     const packages = await call(
       invoke<PythonPackage[]>("sdk_python_packages", { python: interpreter, outdated: false, request: mine }),
     );
     if (mine !== listSeq) return;
     installed.set(packages);
+    // The list shows first: the check asks the package index, which can take a while.
+    void checkNewer(interpreter);
   } catch (e) {
     if (mine !== listSeq) return;
     installed.set([]);
@@ -100,6 +126,32 @@ async function loadPackages(interpreter: string) {
       resolved.set(true);
     }
   }
+}
+
+/** Asks the index for outdated packages; a failed check hides upgrades, it does not fail the panel. */
+async function checkNewer(interpreter: string) {
+  const mine = nextRequestId();
+  checkSeq = mine;
+  checkRequest = mine;
+  try {
+    const outdated = await call(
+      invoke<PythonPackage[]>("sdk_python_packages", { python: interpreter, outdated: true, request: mine }),
+    );
+    if (mine !== checkSeq) return;
+    newer.set(newerMap(outdated));
+  } catch {
+    if (mine !== checkSeq) return;
+    newer.set(null);
+    checkFailed.set(true);
+  } finally {
+    if (mine === checkSeq) checkRequest = null;
+  }
+}
+
+/** Cancels the outdated check, as `cancelJob` cancels the pip run. */
+function cancelCheck() {
+  if (checkRequest === null) return;
+  void call(invoke("cancel_request", { id: checkRequest })).catch(() => {});
 }
 
 /** The PyPI project named exactly `name`, as the reference's `usePypi`. */
@@ -130,11 +182,18 @@ const searched = computed(() => {
 const rows = computed<Row[]>(() => {
   const q = normalize(query().trim());
   const out: Row[] = [];
+  const versions = newer();
   const matching = installed().filter((p) => !q || normalize(p.name).includes(q));
   if (matching.length) {
     out.push({ kind: "section", key: "section:installed", label: "Installed" });
     for (const p of matching)
-      out.push({ kind: "installed", key: `installed:${p.name}`, name: p.name, version: p.version });
+      out.push({
+        kind: "installed",
+        key: `installed:${p.name}`,
+        name: p.name,
+        version: p.version,
+        latest: rowLatest(p, versions),
+      });
   }
   const found = pypiFound();
   if (found && !installed().some((p) => normalize(p.name) === normalize(found.name))) {
@@ -150,13 +209,13 @@ const rows = computed<Row[]>(() => {
   return out;
 });
 
-type Job = { op: "install" | "uninstall"; target: string };
+type Job = { op: "install" | "uninstall" | "upgrade"; target: string };
 const job = signal<Job | null>(null);
 const log = signal<readonly string[]>([]);
 const jobError = signal("");
 let jobRequest: number | null = null;
 
-/** Installs or removes a package, its pip output streaming into the log. */
+/** Installs, upgrades or removes a package, its pip output streaming into the log. */
 async function run(op: Job["op"], requirement: string) {
   const interpreter = python();
   if (!interpreter || job()) return;
@@ -171,7 +230,7 @@ async function run(op: Job["op"], requirement: string) {
       python: interpreter,
       requirement,
       uninstall: op === "uninstall",
-      upgrade: false,
+      upgrade: op === "upgrade",
       editable: false,
       request: jobRequest,
     },
@@ -210,6 +269,16 @@ function RowView(props: { row: Row }) {
       <View class="flex-1" />
       <If when={row.kind === "pypi" && !!row.summary}>
         <Text class="text-[11px] text-fg-muted truncate">{row.kind === "pypi" ? (row.summary ?? "") : ""}</Text>
+      </If>
+      <If when={row.kind === "installed" && !!row.latest}>
+        <Button
+          accessibilityLabel={`Upgrade ${row.name} to ${row.kind === "installed" ? (row.latest ?? "") : ""}`}
+          disabled={!!job()}
+          onPress={() => row.kind === "installed" && void run("upgrade", row.name)}
+          class="h-5 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg">Upgrade to {row.kind === "installed" ? (row.latest ?? "") : ""}</Text>
+        </Button>
       </If>
       <Button
         accessibilityLabel={row.kind === "installed" ? `Uninstall ${row.name}` : `Install ${row.name}`}
@@ -297,6 +366,18 @@ function PackagesBody(props: { name: string | null }) {
           </Text>
         </View>
       </If>
+      <If when={newer() === null && !checkFailed() && installed().length > 0 && !loading()}>
+        <View class="px-2" style={{ minHeight: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary truncate">Checking for newer versions…</Text>
+        </View>
+      </If>
+      <If when={checkFailed()}>
+        <View class="px-2" style={{ minHeight: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary truncate">
+            Could not check for newer versions of the packages.
+          </Text>
+        </View>
+      </If>
       <List
         each={rows()}
         keyExtractor={(row) => row.key}
@@ -319,7 +400,8 @@ function PackagesBody(props: { name: string | null }) {
       <If when={!!job()}>
         <View class="flex-row items-center gap-2 px-2 border-t border-border" style={{ height: metrics.row }}>
           <Text class="text-[11px] text-fg-secondary truncate">
-            {job()?.op === "uninstall" ? "Uninstalling" : "Installing"} {job()?.target}…
+            {job()?.op === "uninstall" ? "Uninstalling" : job()?.op === "upgrade" ? "Upgrading" : "Installing"}{" "}
+            {job()?.target}…
           </Text>
           <View class="flex-1" />
           <Button accessibilityLabel="Cancel" onPress={cancelJob} class="h-5 rounded-md bg-bg-control px-2">
