@@ -5,22 +5,32 @@
  * (`src/features/run/unitTests.ts`) is .NET-only and builds its tree from
  * `run_dotnet_discover_tests`; a run configuration with `isTest` is the
  * family's shared core, and `cargo test` in the rust fixture is one, so this
- * port lists test configurations across kinds instead of .NET only.
+ * port lists test configurations across kinds instead of .NET only, and a
+ * .NET project also gets the reference's discovery tree (namespace › class ›
+ * test › case) under its own node, with the last run's status on a test the
+ * reports named. Double-pressing a discovered node starts the project's own
+ * configuration: the server takes no per-test filter, so one node runs the
+ * whole project, as the reference's adapter-less runs do.
  *
- * Not ported yet, deliberately rather than faked: the .NET discovery tree
- * (project › namespace › class › test › case, per-run statuses, the output
- * pane split), debug and coverage launch, Jump to Source, and result
- * attachments from `run_test_reports`. A .NET project gets its discovery error
- * shown rather than a tree, because `run_dotnet_discover_tests` is registered
- * on the server (domain `run_commands`) but its test report never reaches this
- * console: no `runExited` payload carries per-test results.
+ * Not ported yet, deliberately rather than faked: debug and coverage launch,
+ * Jump to Source, the output pane split, and result attachments from
+ * `run_test_reports` beyond each test's own status.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry } from "nsh/base";
-import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { classStatus, groupByClass, testResultItems, type TestCaseReport } from "./runTree";
+import {
+  discoveryProjects,
+  discoveryTree,
+  rowItem,
+  rowStatuses,
+  type DiscoveryProject,
+  type DotnetTestDiscovery,
+  type StatusOf,
+} from "./dotnetDiscovery";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -35,6 +45,8 @@ type RunConfig = {
   isTest: boolean;
   debugAdapter: string | null;
   allowParallel?: boolean;
+  /** The configuration type's own fields, as detection writes them (flat on the wire). */
+  params?: Record<string, unknown>;
 } & Record<string, unknown>;
 
 type RunInfo = { id: number; configId: string; name: string; pid: number | null; running: boolean; pty: boolean };
@@ -54,6 +66,24 @@ const lastStarted = signal<RunConfig | null>(null);
 /** The finished run's JUnit reports, as `run_test_reports` parsed them. */
 const reports = signal<readonly TestCaseReport[]>([]);
 const reportsRun = signal<number | null>(null);
+/** Each .NET project's discovery answer, kept while others are discovered again. */
+const discoveries = signal<ReadonlyMap<string, DotnetTestDiscovery>>(new Map());
+
+/** The projects to discover, the reference's filter over the loaded configurations. */
+const projects = computed(() => discoveryProjects(configs()));
+
+/**
+ * The last status a report gave a test: `Class.Method` for the test, its case
+ * name for a case. The discovery tree asks for each row it draws.
+ */
+const statusOf: StatusOf = (className, method, testCase) => {
+  for (const r of reports()) {
+    if (r.className !== className) continue;
+    if (r.name === method && testCase == null) return r.status;
+    if (r.name === testCase || (!testCase && r.name !== method && r.name.startsWith(`${method}(`))) return r.status;
+  }
+  return null;
+};
 
 let nextKey = 1;
 /** Partial line per stream, kept until its closing newline arrives. */
@@ -97,8 +127,54 @@ async function loadConfigs() {
   try {
     const list = await call(invoke<RunConfig[]>("run_configs"));
     configs.set(list);
+    void discover();
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Discovery requests in flight, so a reload cancels what it replaces. */
+let discoveryRequests: number[] = [];
+/** Bumped by each discovery start: a stale answer cannot overwrite a newer one. */
+let discoveryGeneration = 0;
+
+async function cancelDiscovery() {
+  discoveryGeneration++;
+  for (const request of discoveryRequests) void call(invoke<null>("cancel_request", { id: request })).catch(() => {});
+  discoveryRequests = [];
+}
+
+/**
+ * Lists every .NET test project's tests, one `run_dotnet_discover_tests` per
+ * project, as the reference's discovery loop does; a project's answer is kept
+ * while the next one is asked. Projects build one at a time in the reference
+ * (they share referenced projects' outputs), so the calls go one by one.
+ */
+async function discover(refresh = false) {
+  await cancelDiscovery();
+  const current = ++discoveryGeneration;
+  for (const project of projects()) {
+    const request = nextRequestId();
+    discoveryRequests.push(request);
+    let found: DotnetTestDiscovery;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- projects build one at a time: they share referenced projects' outputs
+      found = await call(
+        invoke<DotnetTestDiscovery>("run_dotnet_discover_tests", {
+          project: project.project,
+          framework: project.framework,
+          refresh,
+          request,
+        }),
+      );
+    } catch (e) {
+      if (current !== discoveryGeneration) return;
+      found = { targetPath: "", error: e instanceof Error ? e.message : String(e), tests: [] };
+    } finally {
+      discoveryRequests = discoveryRequests.filter((r) => r !== request);
+    }
+    if (current !== discoveryGeneration) return;
+    discoveries.update((all) => new Map(all).set(project.project, found));
   }
 }
 
@@ -199,7 +275,7 @@ function LineView(props: { line: Line }) {
 
 /*
  * A configuration row's menu, as the reference's unit-test tree has, reduced
- * to this panel's own start (no discovery tree or coverage launch here).
+ * to this panel's own start (no coverage or debug launch here).
  */
 function showConfigMenu(config: RunConfig, at: { x: number; y: number }) {
   const busy = !!running();
@@ -264,6 +340,72 @@ function ResultRowView(props: { row: TreeEntry }) {
   );
 }
 
+/** A configuration's `project` param, `""` when it has none. */
+function projectParam(config: RunConfig): string {
+  const project = config.params?.project;
+  return typeof project === "string" ? project : "";
+}
+
+/** The discovery tree of every project whose answer landed, each under the panel. */
+const discoveryRows = computed(() =>
+  projects()
+    .filter((p) => discoveries().has(p.project))
+    .map((p) => discoveryTree(p, discoveries().get(p.project)!, statusOf)),
+);
+const discoveryItems = computed(() => discoveryRows().map(rowItem));
+
+/** Every discovered row's status by id, so a row draws its dot. */
+const discoveryStatuses = computed(() => {
+  const map = new Map<string, string | null>();
+  for (const row of discoveryRows()) for (const [id, status] of rowStatuses(row)) map.set(id, status);
+  return map;
+});
+
+/** The ids open by default: a project, its namespaces and its classes; a test's cases fold. */
+const discoveryDefaults = computed(() => {
+  const open: string[] = [];
+  for (const row of discoveryRows()) {
+    open.push(row.item.id);
+    for (const child of row.children) {
+      open.push(child.item.id);
+      for (const grandchild of child.children) open.push(grandchild.item.id);
+    }
+  }
+  return open;
+});
+/** Defaults the user collapsed, and non-defaults the user opened. */
+const discoveryCollapsed = signal<ReadonlySet<string>>(new Set());
+const discoveryOpened = signal<ReadonlySet<string>>(new Set());
+const discoveryExpanded = computed(() => [
+  ...discoveryDefaults().filter((id) => !discoveryCollapsed().has(id)),
+  ...[...discoveryOpened()].filter((id) => !discoveryDefaults().includes(id)),
+]);
+
+/** Follows the tree's own expansion change, keeping the two sets in step. */
+function discoveryExpandedChange(expanded: readonly string[]) {
+  const prev = discoveryExpanded();
+  const collapsed = new Set(discoveryCollapsed());
+  const opened = new Set(discoveryOpened());
+  for (const id of prev)
+    if (!expanded.includes(id)) {
+      collapsed.add(id);
+      opened.delete(id);
+    }
+  for (const id of expanded)
+    if (!prev.includes(id)) {
+      opened.add(id);
+      collapsed.delete(id);
+    }
+  discoveryCollapsed.set(collapsed);
+  discoveryOpened.set(opened);
+}
+
+/** The discovery row a double-press starts its project's configuration for, if any. */
+function projectOfRow(id: string): DiscoveryProject | null {
+  for (const p of projects()) if (id.startsWith(`d:${p.project}:`)) return p;
+  return null;
+}
+
 function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
   return (
     <View>
@@ -273,27 +415,66 @@ function GroupView(props: { kind: string; configs: readonly RunConfig[] }) {
       {props.configs.length ? (
         <Each of={props.configs} key={(config) => config.id}>
           {(config) => (
-            <View
-              class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
-              style={{ height: metrics.row, paddingLeft: 20 }}
-              onPress={(e) => {
-                if (e.clickCount === 2) void start(config());
-              }}
-              onContextMenu={(e) => showConfigMenu(config(), e.pagePosition)}
-            >
-              <Text class="text-[12px] text-fg truncate flex-1">{config().name}</Text>
-              <Button
-                accessibilityLabel={`Run ${config().name}`}
-                disabled={!!running()}
-                onPress={() => void start(config())}
-                class="px-2 py-0.5 rounded-md bg-accent"
+            <View>
+              <View
+                class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+                style={{ height: metrics.row, paddingLeft: 20 }}
+                onPress={(e) => {
+                  if (e.clickCount === 2) void start(config());
+                }}
+                onContextMenu={(e) => showConfigMenu(config(), e.pagePosition)}
               >
-                <Text class="text-[11px] text-fg-on-accent">Run</Text>
-              </Button>
+                <Text class="text-[12px] text-fg truncate flex-1">{config().name}</Text>
+                <Button
+                  accessibilityLabel={`Run ${config().name}`}
+                  disabled={!!running()}
+                  onPress={() => void start(config())}
+                  class="px-2 py-0.5 rounded-md bg-accent"
+                >
+                  <Text class="text-[11px] text-fg-on-accent">Run</Text>
+                </Button>
+              </View>
+              {/* A .NET project's discovered tests, under its own configuration row. */}
+              <If when={config().kind === "dotnet-test" && discoveries().has(projectParam(config()))}>
+                <Tree
+                  style={{ maxHeight: 240 }}
+                  items={discoveryItems().filter(
+                    (t) => t.id === `d:${projectParam(config())}:root` || t.id === `d:${projectParam(config())}:error`,
+                  )}
+                  expanded={discoveryExpanded()}
+                  onExpandedChange={(e) => discoveryExpandedChange(e.expanded)}
+                  accessibilityLabel="Discovered tests"
+                  itemClass="rounded-md hover:bg-bg-hover"
+                  onAction={(e) => {
+                    // The server takes no per-test filter, so any node runs its project's configuration.
+                    const project = projectOfRow(e.id);
+                    if (project) void start(project.config as RunConfig);
+                  }}
+                  renderItem={(row) => <DiscoveryRowView row={row} />}
+                />
+              </If>
             </View>
           )}
         </Each>
       ) : null}
+    </View>
+  );
+}
+
+const DISCOVERY_ERROR_COLOR = "text-danger";
+
+/** A discovered row: its status dot, its label, an error row in danger red. */
+function DiscoveryRowView(props: { row: TreeEntry }) {
+  const status = discoveryStatuses().get(props.row.id) ?? null;
+  const pad = { paddingLeft: 4 + 12 * props.row.depth };
+  return (
+    <View class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row, ...pad }}>
+      <If when={!!status}>
+        <View class={`w-2 h-2 rounded-full ${STATUS_COLOR[status!]}`} />
+      </If>
+      <Text class={`text-[12px] truncate ${props.row.id.endsWith(":error") ? DISCOVERY_ERROR_COLOR : "text-fg"}`}>
+        {props.row.label}
+      </Text>
     </View>
   );
 }
