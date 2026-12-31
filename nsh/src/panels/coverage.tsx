@@ -285,15 +285,15 @@ function RowView(props: { row: TreeEntry }) {
               ›
             </Text>
           </If>
-          <Text class="text-[12px] text-fg truncate" style={{ maxWidth: 200 }}>
+          <Text class="text-[13px] text-fg truncate" style={{ maxWidth: 200 }}>
             {node().name}
           </Text>
           <CoverageBar value={percent(node().linesCovered, node().linesTotal)} />
-          <Text class="text-[11px] text-fg-secondary" style={{ width: 92 }}>
+          <Text class="text-[13px] text-fg-secondary" style={{ width: 92 }}>
             {`${percent(node().linesCovered, node().linesTotal)}% (${node().linesCovered}/${node().linesTotal})`}
           </Text>
           <If when={node().branchesTotal > 0}>
-            <Text class="text-[10px] text-fg-secondary" style={{ width: 70 }}>
+            <Text class="text-[12px] text-fg-secondary" style={{ width: 70 }}>
               {`br ${percent(node().branchesCovered, node().branchesTotal)}%`}
             </Text>
           </If>
@@ -311,7 +311,7 @@ function Summary() {
     const branches = s.hasBranches && t.branchTotal > 0 ? `, branches ${percent(t.branchCovered, t.branchTotal)}%` : "";
     return `${s.runner}: ${percent(t.covered, t.total)}% of ${t.total} lines${branches}`;
   };
-  return <Text class="text-[11px] text-fg-secondary truncate">{text()}</Text>;
+  return <Text class="text-[12px] text-fg-muted truncate">{text()}</Text>;
 }
 
 function EmptyCoverage() {
@@ -321,7 +321,7 @@ function EmptyCoverage() {
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }

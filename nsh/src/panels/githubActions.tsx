@@ -45,6 +45,7 @@ type WorkflowRun = {
   head_sha: string;
   html_url: string;
   created_at: string;
+  pull_requests?: Array<{ number: number }>;
 };
 
 type WorkflowJob = {
@@ -272,6 +273,20 @@ function prettyDate(date: string, now = Date.now()): string {
   return days === 1 ? "yesterday" : `${days}d ago`;
 }
 
+/** The run's detail line, the reference's `runDetail`: workflow, number, event, ref and date. */
+function runDetailText(run: WorkflowRun): string {
+  const pr = run.pull_requests?.[0];
+  return [
+    `${run.name ?? ""} #${run.run_number}`,
+    run.event,
+    pr ? `#${pr.number}` : run.head_branch,
+    run.head_sha.slice(0, 7),
+    prettyDate(run.created_at),
+  ]
+    .filter(Boolean)
+    .join(" \u00b7 ");
+}
+
 /** A job log without the runner's per-line timestamps and `##[group]` markers. */
 function logLines(text: string): string[] {
   const timestamp = /^\uFEFF?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
@@ -374,20 +389,10 @@ function RunRow(props: { run: WorkflowRun }) {
         <Text class={`text-[11px] ${mark().color}`} style={{ width: 14 }}>
           {mark().mark}
         </Text>
-        <Text class="text-[12px] text-fg truncate">{run.display_title}</Text>
+        <Text class="text-[13px] text-fg truncate flex-1">{run.display_title}</Text>
       </View>
       <View class="flex-row items-center gap-2 px-2 pb-1" style={{ paddingLeft: 24 }}>
-        <Text class="text-[10px] text-fg-secondary truncate" style={{ width: 110 }}>
-          {run.name ?? ""}
-        </Text>
-        <Text class="text-[10px] text-fg-secondary" style={{ width: 44 }}>{`#${run.run_number}`}</Text>
-        <Text class="text-[10px] text-fg-secondary truncate" style={{ width: 120 }}>
-          {run.head_branch ?? ""}
-        </Text>
-        <Text class="text-[10px] text-fg-secondary">{run.event}</Text>
-        <Text class="text-[10px] text-fg-secondary" style={{ width: 80 }}>
-          {prettyDate(run.created_at)}
-        </Text>
+        <Text class="text-[13px] text-fg-subtle truncate flex-1">{runDetailText(run)}</Text>
       </View>
     </View>
   );
@@ -409,8 +414,8 @@ function JobRow(props: { job: WorkflowJob }) {
       <Text class={`text-[11px] ${mark().color}`} style={{ width: 14 }}>
         {mark().mark}
       </Text>
-      <Text class="flex-1 text-[12px] text-fg truncate">{job.name}</Text>
-      <Text class="text-[10px] text-fg-secondary" style={{ width: 70 }}>
+      <Text class="flex-1 text-[13px] text-fg truncate">{job.name}</Text>
+      <Text class="text-[13px] text-fg-subtle" style={{ width: 80 }}>
         {duration(job.started_at, job.completed_at)}
       </Text>
     </View>
@@ -426,7 +431,7 @@ function EmptyRuns() {
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }
@@ -457,7 +462,7 @@ function LogView() {
         accessibilityLabel="Job log"
         empty={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">
+            <Text class="text-[13px] text-fg-muted text-center">
               {loadingLog() ? "" : "The log is available once the job finishes"}
             </Text>
           </View>
@@ -465,7 +470,7 @@ function LogView() {
       >
         {(line) => (
           <View class="px-1" style={{ minHeight: metrics.row }}>
-            <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+            <Text class="text-[13px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
               {line() || " "}
             </Text>
           </View>
@@ -482,7 +487,7 @@ function JobsView() {
         when={selectedRun()}
         else={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">Select a run to see its jobs</Text>
+            <Text class="text-[13px] text-fg-muted text-center">Select a run to see its jobs</Text>
           </View>
         }
       >

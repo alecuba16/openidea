@@ -528,7 +528,7 @@ function RowView(props: { row: TreeEntry }) {
         else if (n?.kind === "list") showListMenu(n.list, n.id === defaultList(), n.count, e.pagePosition);
       }}
     >
-      <Text class="text-[10px] text-fg-secondary" style={{ width: 12 }}>
+      <Text class="text-[11px] text-fg-strong" style={{ width: 12 }}>
         {bookmark()?.mnemonic ?? ""}
       </Text>
       <If when={props.row.folder}>
@@ -539,8 +539,8 @@ function RowView(props: { row: TreeEntry }) {
           const n = node() as Extract<TreeNode, { kind: "list" }>;
           return (
             <>
-              <Text class="text-[12px] font-medium text-fg truncate">{n.list.name}</Text>
-              <Text class="text-[11px] text-fg-secondary">
+              <Text class="text-[13px] font-semibold text-fg truncate">{n.list.name}</Text>
+              <Text class="text-[13px] text-fg-subtle">
                 {`${n.count}${n.id === defaultList() ? " · default" : ""}`}
               </Text>
             </>
@@ -552,8 +552,8 @@ function RowView(props: { row: TreeEntry }) {
           const n = node() as Extract<TreeNode, { kind: "file" | "folder" }>;
           return (
             <>
-              <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
-              <Text class="flex-1 text-[11px] text-fg-secondary truncate">{n.dir}</Text>
+              <Text class="text-[13px] text-fg truncate">{props.row.label}</Text>
+              <Text class="flex-1 text-[13px] text-fg-subtle truncate">{n.dir}</Text>
             </>
           );
         }}
@@ -563,11 +563,11 @@ function RowView(props: { row: TreeEntry }) {
           const n = node() as Extract<TreeNode, { kind: "mark" }>;
           return (
             <>
-              <Text class="text-[12px] font-medium text-fg truncate">{n.name}</Text>
-              <Text class="text-[11px] text-fg-secondary" style={{ width: 30 }}>
+              <Text class="text-[13px] font-medium text-fg truncate">{n.name}</Text>
+              <Text class="text-[13px] text-fg-subtle" style={{ width: 30 }}>
                 {String(n.bookmark.line + 1)}
               </Text>
-              <Text class="flex-1 text-[11px] text-fg-secondary truncate">{label()}</Text>
+              <Text class="flex-1 text-[13px] text-fg-subtle truncate">{label()}</Text>
               <Button
                 accessibilityLabel="Remove bookmark"
                 onPress={() => {
@@ -590,7 +590,7 @@ function EmptyBookmarks() {
   const text = () => (loaded() ? "No bookmarks in this project" : "Reading bookmarks…");
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted">{text()}</Text>
     </View>
   );
 }

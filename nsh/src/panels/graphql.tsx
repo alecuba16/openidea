@@ -82,8 +82,8 @@ function RowView(props: { row: SchemaRow }) {
       >
         {row.kind === "config" ? "cfg" : "sdl"}
       </Text>
-      <Text class="flex-1 text-[12px] text-fg truncate">{row.relPath}</Text>
-      <Text class="text-[11px] text-fg-secondary truncate" style={{ maxWidth: 320 }}>
+      <Text class="flex-1 text-[13px] text-fg truncate">{row.relPath}</Text>
+      <Text class="text-[13px] text-fg-subtle truncate" style={{ maxWidth: 320 }}>
         {counts()}
       </Text>
     </View>
@@ -95,7 +95,7 @@ function EmptyGraphql() {
     failure() ? failure() : scanning() ? "Discovering schemas…" : "No GraphQL schema or config files in the project";
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }

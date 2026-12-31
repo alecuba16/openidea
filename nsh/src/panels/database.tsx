@@ -837,8 +837,8 @@ function SchemaRow(props: { node: () => Node; row: TreeEntry }) {
   const textClass = isMessage
     ? isError
       ? "text-[12px] text-danger"
-      : "text-[12px] text-fg-muted"
-    : "text-[12px] text-fg";
+      : "text-[13px] text-fg-muted"
+    : "text-[13px] text-fg";
   const isConnected = () =>
     node().kind === "source" &&
     [...connected()].some((t) => splitTarget(t).id === (node() as Extract<Node, { kind: "source" }>).source.id);
@@ -861,7 +861,7 @@ function SchemaRow(props: { node: () => Node; row: TreeEntry }) {
       </If>
       <View class="flex-1" />
       <If when={!!detail(node())}>
-        <Text class="text-[11px] text-fg-secondary truncate">{detail(node()) ?? ""}</Text>
+        <Text class="text-[13px] text-fg-muted truncate">{detail(node()) ?? ""}</Text>
       </If>
     </View>
   );
@@ -901,11 +901,11 @@ function DatabaseTree() {
       empty={
         loaded() ? (
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">No data sources</Text>
+            <Text class="text-[13px] text-fg-muted text-center">No data sources</Text>
           </View>
         ) : (
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary">Loading…</Text>
+            <Text class="text-[13px] text-fg-muted">Loading…</Text>
           </View>
         )
       }
@@ -1104,7 +1104,7 @@ function TablePageView() {
         when={!!data}
         else={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">Loading…</Text>
+            <Text class="text-[13px] text-fg-muted">Loading…</Text>
           </View>
         }
       >
@@ -1161,7 +1161,7 @@ function DatabasePanel() {
         when={!!page()}
         else={
           <View class="flex-1">
-            <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+            <View class="flex-row items-center gap-0.5 px-2 py-0.5" style={{ minHeight: 32 }}>
               <View
                 role="button"
                 accessibilityLabel="New"
@@ -1171,20 +1171,25 @@ function DatabasePanel() {
                     <Text class="text-[11px] text-fg-secondary">New</Text>
                   </Tooltip>
                 }
-                class="flex-row items-center justify-center rounded-md bg-bg-control hover:bg-bg-hover"
-                style={{ height: 24, minWidth: 24 }}
+                class="flex-row items-center justify-center rounded-md hover:bg-bg-hover"
+                style={{ height: 20, minWidth: 20 }}
               >
                 <Text class="text-[13px] text-fg">+</Text>
               </View>
-              <Button onPress={() => void refresh()} class="h-6 rounded-md bg-bg-control px-2">
-                <Text class="text-[11px] text-fg">Refresh</Text>
+              <Button
+                onPress={() => void refresh()}
+                class="rounded-sm hover:bg-bg-hover px-[3px]"
+                style={{ height: 20 }}
+              >
+                <Text class="text-[12px] font-medium text-fg">Refresh</Text>
               </Button>
               <Button
                 disabled={!activeConnected()}
                 onPress={() => void disconnect()}
-                class="h-6 rounded-md bg-bg-control px-2"
+                class="rounded-sm hover:bg-bg-hover px-[3px] disabled:opacity-40"
+                style={{ height: 20 }}
               >
-                <Text class="text-[11px] text-fg">Disconnect</Text>
+                <Text class="text-[12px] font-medium text-fg">Disconnect</Text>
               </Button>
               <View class="flex-1" />
               <If when={!!failure()}>
