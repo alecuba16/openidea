@@ -27,7 +27,7 @@
  * The header's repository tab is `pullRequestsTabs.ts`, which also holds the
  * per-PR tab strip state.
  */
-import { computed, effect, openUrl, signal, untracked, List, Text, View } from "nsh";
+import { Clipboard, computed, effect, openUrl, signal, untracked, List, Text, View } from "nsh";
 import { Button, Link } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { runAction } from "../platform/actions";
@@ -205,7 +205,7 @@ function rowMenu(pr: PullRequestSummary, at: { x: number; y: number }) {
 /** Puts `text` on the clipboard, the shell's own path for a copy action. */
 async function copyText(text: string) {
   try {
-    await call(invoke("clipboard_write", { text }));
+    await Clipboard.writeText(text);
   } catch {
     notify({ kind: "warn", text: "Cannot copy: no clipboard" });
   }

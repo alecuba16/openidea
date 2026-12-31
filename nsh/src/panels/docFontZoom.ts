@@ -2,8 +2,8 @@
  * The Documentation tool window's font zoom, ported from the reference's
  * `src/editor/lsp/fontZoom.ts`: the same bounds (MIN -6, MAX 36), the same
  * persistence (a single entry, absent at 0), the same reset on a step of 0.
- * The wheel trigger is the reference's own gate: `editor.wheelZoom` in the
- * settings tree (default off, "Change font size with Ctrl/Command+Mouse
+ * The wheel trigger is the reference's own gate: `editor.general.wheelZoom` in
+ * the settings tree (default off, "Change font size with Ctrl/Command+Mouse
  * Wheel"), read through `settings_get` as the other panels read their keys.
  */
 import { signal } from "nsh";
@@ -59,14 +59,26 @@ export function stepDocumentationFontZoom(delta: number): void {
   documentationFontZoom.set(next);
 }
 
-/** Reads `editor.wheelZoom` from the project settings tree, the reference's gate on the wheel zoom. */
+/**
+ * Reads the wheel-zoom gate out of a settings tree: `editor.general.wheelZoom`,
+ * the reference's own path (`src/platform/editorSettings.ts:196`, the wire's
+ * `EditorGeneralSettings.wheel_zoom`, crates/ide-core/src/editor_settings.rs:14).
+ */
+export function wheelZoomFrom(tree: unknown): boolean {
+  const editor = field(field(tree, "editor"), "general");
+  return field(editor, "wheelZoom") === true;
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** Reads the wheel-zoom gate from the project settings tree, the reference's gate on the wheel zoom. */
 export async function loadWheelZoomPreference(): Promise<boolean> {
   wheelZoomEnabled.set(false);
   try {
     const tree = await call(invoke<Record<string, unknown>>("settings_get", { scope: "project" }));
-    const editor =
-      typeof tree.editor === "object" && tree.editor !== null ? (tree.editor as Record<string, unknown>) : {};
-    wheelZoomEnabled.set(editor.wheelZoom === true);
+    wheelZoomEnabled.set(wheelZoomFrom(tree));
   } catch {
     // No answer (no project, socket opening): the default stands, off.
   }

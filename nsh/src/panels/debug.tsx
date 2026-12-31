@@ -19,9 +19,10 @@
  * in localStorage, so a restart starts with none; so do the watches, which
  * the reference persists with its breakpoints.
  */
-import { effect, signal, computed, List, Text, View } from "nsh";
+import { effect, signal, computed, Clipboard, List, Text, View } from "nsh";
 import { Button, Input, Select, Tree } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
+import { notify } from "../platform/notifications";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { promptText } from "../editor/promptText";
 import { projectRoot } from "./project";
@@ -1059,14 +1060,22 @@ function variableReferenceOf(path: string): number | null {
   return variableAtPath(path)?.variablesReference ?? null;
 }
 
-/** One watch row's menu, the reference's own rows: remove, move, evaluate again. */
+/**
+ * One watch row's menu: the reference's Copy Value and Copy Name
+ * (`VariablesView.tsx:622-624`, its row menu carries no Copy Expression), then
+ * this port's remove and move rows.
+ */
 async function watchMenu(expression: string, position: { x: number; y: number }) {
   const all = watches();
   const index = all.indexOf(expression);
+  const answer = watchResults().get(expression);
   const picked = await showContextMenu({
     x: position.x,
     y: position.y,
     items: [
+      { label: "Copy Value", value: "copyValue", disabled: answer === undefined },
+      { label: "Copy Name", value: "copyName" },
+      { kind: "separator" },
       { label: "Remove Watch", value: "remove" },
       { label: "Remove All Watches", value: "removeAll" },
       { label: "Move Watch Up", value: "up", disabled: index <= 0 },
@@ -1074,7 +1083,9 @@ async function watchMenu(expression: string, position: { x: number; y: number })
     ],
   });
   if (!picked) return;
-  if (picked === "remove") removeWatch(expression);
+  if (picked === "copyValue") void copyWatchText(answer?.value ?? "");
+  else if (picked === "copyName") void copyWatchText(expression);
+  else if (picked === "remove") removeWatch(expression);
   else if (picked === "removeAll")
     watches.update(() => {
       watchResults.set(new Map());
@@ -1082,6 +1093,15 @@ async function watchMenu(expression: string, position: { x: number; y: number })
     });
   else if (picked === "up") moveWatch(expression, -1);
   else if (picked === "down") moveWatch(expression, 1);
+}
+
+/** Puts a watch row's value or name on the clipboard, the reference's `copyValue` / `writeClipboardText`. */
+async function copyWatchText(text: string) {
+  try {
+    await Clipboard.writeText(text);
+  } catch {
+    notify({ kind: "warn", text: "Cannot copy: no clipboard" });
+  }
 }
 
 /**

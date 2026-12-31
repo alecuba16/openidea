@@ -77,3 +77,20 @@ test("the watch row's context menu moves the watch up and down", async () => {
   expect(a.shows("id:watch-first")).toBe(true);
   expect(a.shows("id:watch-second")).toBe(true);
 });
+
+test("the watch row's menu copies its value and its name, the reference's Copy Value and Copy Name", async () => {
+  const a = await app();
+  await a.press("label:Answer value");
+  await a.type("label:Evaluate expression", "count");
+  await a.press("label:Add to Watches");
+  await a.waitFor("text:42");
+  await a.rightClick("id:watch-count");
+  await a.waitFor("text:Copy Value");
+  expect(a.shows("text:Copy Name")).toBe(true);
+  await a.press("text:Copy Value");
+  expect(a.clipboard()).toBe("42");
+  await a.rightClick("id:watch-count");
+  await a.waitFor("text:Copy Name");
+  await a.press("text:Copy Name");
+  expect(a.clipboard()).toBe("count");
+});
