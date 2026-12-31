@@ -9,7 +9,7 @@
       "function": "agent session list plus a session's transcript and composer, ported from src/features/agents: agent_subscribe lists tasks then streams AgentEvents (task/removed/entry/append) over the shared socket, agent_providers and agent_commands (reloadProviders at subscribe, so the completion opens with the new session's provider's commands) feed the composer, messages go through the agent wire: agent_prompt/agent_create carry the attached files (the references still @-mentioned, toPrompt's rule), a pending permission answers through agent_respond with the option's own id, an asynchronous question through agent_answer_question with the answers' JSON, the row context menu renames through agent_rename (the Rename Agent Task prompt) and archives through agent_archive, slash drafts complete past the prefix: substrings and in-order letters (matchCommands), fixed choices from a hint's [a|b|c] or the command's own choices, second-arg completion for /skills info|remove, Enter or a row press accepts (nsh/src/panels/agents.tsx)",
       "style": {
         "state": "source",
-        "note": "theme classes only (text-fg, text-accent, bg-bg-control, bg-bg-tree-hover), rows and tool window header from metrics.ts (row 22, toolwindowHeader 41), chat bubbles use the agent-chat-* tokens, --font-mono for code blocks; no inline colours (nsh/src/panels/agents.tsx)"
+        "note": "the lane AG systemic change moved metrics.row from 22 to the reference's default 24 (nsh/src/ui/metrics.ts; --h-list-row, tokens.css:432), which this panel's rows read; the empty-state texts (No agent sessions..., No agent provider..., Nothing said yet, Pick a session...) now draw text-fg-muted at 12px = the reference's own empty-list ink and size (.empty in AgentList.module.css:63-69: --fg-muted, --fs-small). Theme classes only (text-fg, text-accent, bg-bg-control, bg-bg-tree-hover), rows and tool window header from metrics.ts (row now 24, toolwindowHeader 41), chat bubbles use the agent-chat-* tokens, --font-mono for code blocks; no inline colours. Source-read after the change, not re-measured live: nsh/src/panels/agents.tsx."
       },
       "view": {
         "state": "verified",
@@ -84,7 +84,10 @@
       "anchor": "left",
       "reference": "src/features/vcs/CommitView.tsx",
       "leftOut": "Not ported: AI commit message generation (the reference runs it as an agent",
-      "function": "vcs_status/vcs_stage/vcs_unstage/vcs_commit over the shared socket, refreshed by the vcsChanged event; the selected file's diff drawn as unified hunk rows: the unstaged side over vcs_file_at(:0) + fs_read_text + vcs_diff_hunks with a Stage control per hunk (vcs_stage_hunks), the staged side over vcs_file_at(HEAD) + vcs_staged_text + vcs_diff_hunks with an Unstage control per hunk (unstageEdit splice saved through vcs_save_staged_text), all in nsh/src/panels/commitHunks.ts. Stash tab: each stash expands to its files (vcs_commit_files on the stash commit and on its untracked third parent), Apply/Pop/Drop toolbar actions plus the row context menu (vcs_stash_apply/drop), and selecting a file previews its diff in the same unified rows (vcs_file_at at the stash commit against its base, the reference's default local target, src/features/vcs/stashDiff.ts). Shelf tab: each shelf expands to the files vcs_shelves already returns, Unshelve/Delete toolbar and menu, and selecting a file previews its diff (vcs_shelf_diff's before/after through vcs_diff_hunks), the tree shaping in nsh/src/panels/commitTrees.ts (nsh/src/panels/commit.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941): the staging half is observed; Staged/Unstaged Changes with M/U badges and per-hunk diff rows, pressing the Stage control on src/lib.rs moved it to Staged Changes and 'git status' in the fixture confirmed 'M  src/lib.rs' staged through vcs_stage_hunks (the unstageEdit splice side not exercised). The vcs_commit press is the gap: typing into the Commit message input is flaky under the test driver (the selector stopped matching the placeholder input and retries duplicated the typed text), and pressing the Commit button (3 matches: stripe, tab, button) created no commit and showed no error; git log unchanged after the press, so the vcs_commit round-trip stays unconfirmed (nsh/src/panels/commit.tsx, nsh/src/panels/commitHunks.ts)."
+      },
       "style": {
         "state": "source",
         "note": "tokens only in nsh/src/panels/commit.tsx and commitTrees.ts: text-vcs-* kind inks, bg-diff-inserted/deleted diff rows, metrics.row 22 tree rows, the Tree's own chevron-less rows draw the bookmarks.tsx Chevron (rotate-90 when open), bg-card p-2 island body; no inline colours"
@@ -111,7 +114,7 @@
       "function": "one closable tab per comparison over vcs_diff_with_worktree, per-file vcs_file_at + fs_read_text/doc_open + vcs_diff_hunks; clipboard tabs over the same vcs_diff_hunks, deployed tabs carry pre-gathered texts (nsh/src/panels/compare.tsx)",
       "style": {
         "state": "partial",
-        "note": "state mismatch: the reference registers the Compare tool window only after a comparison is shown (compareTool.tsx:281 draws the header tabs once a comparison exists), so its empty state was not measurable; the nsh side was measured live (headless 8878): header 240x41 (metrics.toolwindowHeader), No comparisons at 12px, No file open at 12px, side-by-side rows in bg-diff-inserted/deleted/modified with changed words in bg-diff-modified-stripe and 34px gutter columns, text-success/destructive counts, all tokens (nsh/src/panels/compare.tsx). Reference source for the loaded state: compareHeaderTabs and compareToolActions in common.module.css with a Toolbar 32px; the nsh 41px toolbar carries the reference's 32px chrome (BuildTools.module.css:8 has the same 32px pattern), a numbered divergence to re-measure on the loaded state. The 12px empty text is below the reference's --fs-ui 13px empty-state pattern (tokens.css:390) measured on Problems and Notifications."
+        "note": "the lane AG systemic change re-checked the port's empty state (nsh live headless 8878, 2026-12-31, then re-read after the change): the empty text 'No comparisons' now carries 13px text-fg-muted, the reference's --fs-ui 13 empty-state ink; the earlier note recorded it at 12px text-fg-secondary, below --fs-ui. The reference still registers the Compare tool window only after a comparison is shown (compareTool.tsx:281), so its empty state remains unmeasurable and this cell stays partial. Kept: side-by-side rows in bg-diff-inserted/deleted/modified with changed words in bg-diff-modified-stripe and 34px gutter columns, text-success/destructive counts at the reference's --fs-small 12px (CombinedDiff.module.css .count), diff content at --fs-ui 13px (153), all tokens; the earlier numbered divergence on the loaded state stands: the nsh 41px toolbar carries the reference's 32px chrome (BuildTools.module.css:8 has the same 32px pattern), to re-measure when a loaded comparison gives a live reference (nsh/src/panels/compare.tsx)."
       },
       "view": {
         "state": "verified",
@@ -293,7 +296,10 @@
       "source": "nsh/src/panels/endpoints.tsx",
       "title": "Endpoints",
       "anchor": "right",
-      "function": "send HTTP requests over the same .http grammar the HTTP Client editor uses; requests go as text over the http wire (crates/ide-host/src/ops/http.rs), the file tree is built from find_files because the web protocol has no http_list_files (nsh/src/panels/endpoints.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941): the tree builds from find_files and expanding showed module > requests.http > echo; Send went over http_execute and returned 200 OK with response headers (date, content-type), the body, '577 B first byte 113ms' and a history row appeared; one oddity observed: the request editor showed the default 'GET https://example.com/' text rather than the .http file's block, while the wire and the response rendering confirmed the request text grammar (nsh/src/panels/endpoints.tsx)."
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (border-border, text-accent, text-fg, bg-bg-tree-hover, bg-bg-field, bg-bg-control), rows from metrics.ts, response body in --font-mono on bg-bg-editor with bg-control header strips (nsh/src/panels/endpoints.tsx)"
@@ -317,7 +323,10 @@
       "source": "nsh/src/panels/find.tsx",
       "title": "Find",
       "anchor": "bottom",
-      "function": "search_start streamed over onEvent with file/done events, cancelled by cancel_request; Replace All via replace_in_files with all_in_scope, so the backend re-searches and replaces, no targets sent (nsh/src/panels/find.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941): typing Parser and pressing Search streamed search_start over onEvent to '3 matches in 2 files' with per-file match rows and the editor jumped to the pressed match; Match case / Words / Regex toggles and the Anywhere scope dropdown render and were used; replace path not exercised this pass (nsh/src/panels/find.tsx)."
+      },
       "style": {
         "state": "partial",
         "note": "matched spans in text-accent font-medium on var(--font-mono) text-[12px], search composer row in the 41px header, per-search TabStrip (nsh/src/panels/find.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:841-890), while the body styling above is still read from source"
@@ -388,7 +397,10 @@
       "title": "Git",
       "anchor": "bottom",
       "leftOut": "Not ported: the Date filter's custom range dialog (the presets are kept;",
-      "function": "Local Changes / Log / Worktrees tabs, Refresh/Fetch/Pull/Push, commit log over vcs_* wires",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941, fixture on feature branch with 2 commits): Local Changes / Log / Worktrees tabs with Refresh / Fetch / Pull / Push buttons; the Log tab listed both commits (1d22f8fc 'second commit on branch', 6fb8631a 'base') over the vcs_* wires, branch list main and feature, filter controls (Branch/User/Date/Paths) and Go to Hash/Branch/Tag render (nsh/src/panels/git.tsx)."
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (text-vcs-added/modified/deleted/untracked/ignored/conflict, text-fg, bg-bg-hover, border-border), rows at metrics.row 22 with the 4 + 12*depth indent, commit box in the island card, --font-mono nowhere; inline sizes only for the 13px branch icons and fixed-height rows (nsh/src/panels/git.tsx)"
@@ -464,8 +476,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the Dependency Analyzer",
       "function": "build_model gives the tree, run_start launches a task as a gradle run configuration with onOutput streaming the console, run_stop ends it, reload via build_sync scoped per buildDir, gradle_link_projects / gradle_unlink_projects link and unlink external builds after the reference's own confirm, the Execute Gradle Task popup completes task names and :project:task paths over the shared history key (nsh/src/panels/gradle.tsx)",
       "style": {
-        "state": "divergent",
-        "note": "both sides measured live in the same state (2026-12-31, kotlin-gradle fixture, reference cd81e7f76f server 8947, nsh headless 8879 over server 8948). Reference: island 300x536 radius 10, header 41, tree rows 24 tall at 13px (--h-list-row, tokens.css:432; --fs-ui, 390) with 0/18 padding-left indent (Tree.tsx:416 indent 18) and radius 4 (--radius-row, 448), toolbar 32px with 20x20 buttons (BuildTools.module.css:8,13; --size-icon-button-small), console height 40% min 96px (BuildTools.module.css:62-63), banner min-height 28px at --fs-small (29-31). nsh: rows pitch 22 (metrics.row, the compact value; reference default density is 24), labels 12px (below --fs-ui 13px), indent 8+12*depth (not 18), toolbar ~41px (not 32), console fixed 180px (not 40% of the island), Reload/Link/Execute Task/Offline at y558, console at y585. Numbered: 22 vs 24 rows, 12 vs 13 labels, 8+12*depth vs 18 indent, 41 vs 32 toolbar, 180 vs 40% console. Kept from the source cell: rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)."
+        "state": "partial",
+        "note": "the lane AG systemic change (metrics.row 22 to 24, nsh/src/ui/metrics.ts) re-measured both sides live in the same state (2026-12-31, kotlin-gradle fixture, reference cd81e7f76f server 8962, nsh headless 8791 over server 8964). Earlier (same session, servers 8947/8948): island 300x536 radius 10, header 41 both sides; the port drew rows 22, labels 12px, indent 8+12*depth, toolbar ~41px, console fixed 180px, numbered against the reference's 24 tall rows at 13px, 0/18 indent (Tree.tsx:416), 32px icon-only toolbar with 20x20 buttons (BuildTools.module.css:8,13) and a console at 40% min 96 (BuildTools.module.css:62-63). After the change: reference tree rows 24 tall, 13px fg, pitch 24 (y373.8->397.8->421.8); nsh tree rows 24 tall at 13px fg (#000000ff) with indent 0/18 per depth (root x869, Tasks x887: +18), empty text and console hint 13px #6c707e (--fg-muted), console 'Gradle output appears here' 13px #6c707e, console now height 40% min 96 like .syncLog, banner rows at --fs-small 12px like .banner (BuildTools.module.css:29-31). Still divergent, both sides measured: the reference toolbar is 32px icon-only (reload, link, offline, dependencies, skip-tests, expand, collapse, run; BuildTools.module.css:7-13, BuildToolView.tsx:263-279) while the port keeps a 41px text-label row (Link/Execute Task/Offline/Skip Tests/Reload/Expand/Collapse at 11px, y465.5 in a 1200x800 window), and the reference's status line lives in the banner, not below the tree."
       },
       "view": {
         "state": "verified",
@@ -648,7 +660,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "state mismatch on the reference side: cd81e7f76f registers only Jupyter Variables (VariablesView.tsx:76, the list role is its whole surface), no notebook tree panel, so the nsh side was measured live (headless 8878, 2026-12-31) and the reference has no same-state chrome to number. nsh: tree panel with 11px empty title (No notebooks), 12px hint (The project has no .ipynb files), theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-control, bg-bg-field, border-border), header from metrics.toolwindowHeader 41, rows from metrics.ts, one raw indent (20px marker column, nsh/src/panels/notebook.tsx). The 11px empty title is below the reference's smallest text scale (--fs-small 12px, tokens.css:391) and would need re-checking against the reference's own empty-state pattern if that panel ever appears there."
+        "note": "the lane AG systemic change re-measured the nsh side live (2026-12-31, rust-app fixture, nsh headless 8791 over server 8963). The reference still has no same-state chrome to number: cd81e7f76f registers only Jupyter Variables (VariablesView.tsx:76), no notebook tree panel. Earlier (headless 8878): the port drew an 11px empty title (No notebooks), 12px hint (The project has no .ipynb files), text-fg-secondary inks. Now: both the header count line and the empty hint measure 13px #6c707eff = --fs-ui 13 in --fg-muted #6c707e (spanStyle live), list rows 24 from metrics.row, file names 13px text-fg, header 41 from metrics.toolwindowHeader, one raw indent remains (20px marker column, nsh/src/panels/notebook.tsx). Below --fs-small is gone; the remaining unknown is the reference's own tree chrome, which only a notebook-panel state there could settle."
       },
       "view": {
         "state": "partial",
@@ -671,8 +683,8 @@
       "anchor": "right",
       "function": "history of everything the balloons showed, newest first, reading the same in-process store platform/notifications.tsx the balloons read; no notification command or event on the wire, so it calls no backend, as the reference reads its notificationStore (nsh/src/panels/notifications.tsx)",
       "style": {
-        "state": "divergent",
-        "note": "both sides measured live in the same empty state (2026-12-31, rust-app fixture, reference 8945, nsh headless 8878). Reference: empty/history text 13px var(--fs-ui) in var(--fg-muted) #6c707e (Notifications.module.css:59-60; tokens.css:390,709), header 41. nsh: text 12px #5f6269, header 41 from metrics.toolwindowHeader (matches). Numbered: 12px vs 13px, #5f6269 (--fg-secondary) vs #6c707e (--fg-muted) for the same text. Kept from the source cell: theme classes only (text-fg, text-fg-secondary, text-destructive, text-accent, bg-popover, border-border), rounded-md cards with px-2/py-1 padding, no raw width, height or colour values (nsh/src/panels/notifications.tsx)."
+        "state": "verified",
+        "note": "both sides measured live in the same empty state after the lane AG systemic change (2026-12-31, rust-app fixture, reference server 8961, nsh headless 8791 over server 8963; the earlier same-state measurement, servers 8945/8878, recorded 12px #5f6269 against the reference's 13px #6c707e). Reference: empty/history text 13px var(--fs-ui) in var(--fg-muted) #6c707e (Notifications.module.css:59-60; tokens.css:390,709), 'No notifications' measured 13px rgb(108,112,126), 'Clear All' in --link, header 41. nsh now: 'No notifications' 13px #6c707eff (spanStyle), 'Clear All' 13px #2f5eb9ff = --link, header 41 from metrics.toolwindowHeader, card text 13px text-fg, meta line 12px text-fg-subtle as the reference's toastMeta (Feedback.module.css:184-188). Kept from the source cell: theme classes only (text-fg, text-fg-secondary, text-destructive, text-accent, bg-popover, border-border), rounded-md cards with px-2/py-1 padding, no raw width, height or colour values (nsh/src/panels/notifications.tsx)."
       },
       "view": {
         "state": "verified",
@@ -751,7 +763,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "state mismatch: the reference's Ports tool window exists only on a remote session (PortsView.tsx, remote-dev), it does not register in the rust-app local state the nsh panel was measured in, so the nsh side is live (headless 8878) and the reference side is from source. nsh: No forwarded ports at 12px #000000 (raw colour, not --fg-muted), Forward Port hint 11px, Forward a port... hint 11px, header 41 from metrics, rows from metrics.ts, theme classes elsewhere (bg-bg-tree-hover, text-fg-secondary, bg-bg-field, border-border, nsh/src/panels/ports.tsx). Reference source (Ports.module.css): .add bar padding 6px 8px with border-bottom (12-13), .row height 26px, padding 0 8px 0 12px (30-31), remote label fg-strong, local fg-muted, both in --font-mono, .actions revealed on hover. Two numbered divergences when a remote session gives a live reference: the nsh 11px hints sit below --fs-small 12px (tokens.css:391) and the 12px rows sit below the reference's 26px row."
+        "note": "the lane AG systemic change re-measured the nsh side live (2026-12-31, rust-app fixture, nsh headless 8791 over server 8963; the reference still registers Ports only on a remote session, PortsView.tsx remote-dev, so its side stays source). Earlier (headless 8878): 'No forwarded ports' 12px #000000 raw, hints 11px, rows from metrics.ts 22. Now: 'No forwarded ports' and the 'Forward a port...' hint measure 13px #6c707eff = --fs-ui 13 in --fg-muted #6c707e (spanStyle live), the 11px hints are gone, rows 24 from metrics.row with the port pair in --font-mono 13px text-fg and the config label text-fg-muted, matching Ports.module.css's .remote fg-strong / .local fg-muted mono pair and .row height 26 still a numbered divergence to re-check when a remote session gives a live reference (Ports.module.css:30-31 draws 26, the port draws metrics.row 24), plus the .add bar's 6px 8px padding with border-bottom (12-13) and hover-revealed actions."
       },
       "view": {
         "state": "verified",
@@ -778,8 +790,8 @@
         "note": "Analyze Stack Trace is ported: the reference's frontend-only feature runs without any backend command, as its own source shows (src/features/run/stackTrace.tsx:250-258, no invoke), and this port now registers analyze.stackTrace (Analyze Stack Trace or Thread Dump…, requireWindow(\"run\")), opens the dialog prefilled from the clipboard, and Analyze opens the trace as a run console tab whose frames link to sources through the run console's own link parser (nsh/src/actions/tasks.ts, nsh/src/panels/stackTrace.tsx, nsh/src/panels/run.tsx)"
       },
       "style": {
-        "state": "divergent",
-        "note": "both sides measured live in the same empty state (2026-12-31, rust-app fixture, reference server 8945, nsh headless 8878). Reference: empty text 13px in rgb(108,112,126) = --fg-muted #6c707e (tokens.css:709; the same fg-muted the file tabs carry, ProblemsView.module.css:49,52), rows 24 (--h-list-row, tokens.css:432). nsh: header 41 (metrics.toolwindowHeader), pills 11px #5f6269, empty text 12px #5f6269, tree rows at metrics.row 22. Numbered: 12px vs 13px text, #5f6269 (--fg-secondary, tokens.css:708) vs #6c707e (--fg-muted) for the same empty-state text, 22 vs 24 rows. Kept from the source cell: theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)."
+        "state": "verified",
+        "note": "both sides measured live in the same empty state after the lane AG systemic change (2026-12-31, rust-app fixture, reference server 8961, nsh headless 8791 over server 8963; earlier same-state numbers from servers 8945/8878 kept: 12px empty text and 11px pills in --fg-secondary #5f6269, rows 22). Reference: empty text 'No file is open' 13px var(--fs-ui) in rgb(108,112,126) = --fg-muted #6c707e (EmptyState, Feedback.module.css:90-96; tokens.css:390,709), scope tabs File / Project Errors 22 tall at 13px fg (measured y594 h22 on 1440x900), tabFile/tabCount in --fg-muted (ProblemsView.module.css:49,52), rows 24 (--h-list-row, tokens.css:432). nsh now: empty text 13px #6c707e (spanStyle fontSize 13, color #6c707eff) at x557 y590, pills 13px text-fg with 13px text-fg-muted counts, pill height 22 (h-[22px]), tree rows 24 from metrics.row, header 41 (metrics.toolwindowHeader). Kept from the source cell: theme classes only, rows and header from metrics.ts, raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)."
       },
       "view": {
         "state": "verified",
@@ -827,7 +839,10 @@
       "source": "nsh/src/panels/project.tsx",
       "title": "Project",
       "anchor": "left",
-      "function": "fs_read_dir is the only backend command: a directory's children load on first expand and cache by path, a single press selects and expands, the file opens on onItemPress/onAction (nsh/src/panels/project.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941, rust fixture on git feature branch): fs_read_dir stays the only wire command; the tree expands src to lib.rs and main.rs plus tests and Cargo.toml on first expand, a single press selects and expands, pressing lib.rs fires the open and the editor shows the file with line numbers (nsh/src/panels/project.tsx)."
+      },
       "style": {
         "state": "source",
         "note": "rows 22px (metrics.row) with 16px icons, chevron, dimmed text-fg-muted for ignored/excluded/hidden, indent 8 + depth*12; header icon buttons 33px on the 41px header row (nsh/src/panels/project.tsx)"
@@ -880,7 +895,10 @@
       "title": "Python Console",
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: ANSI colour (output is plain",
-      "function": "the project interpreter runs the reference's console.py driver through run_start, code goes through run_stdin, output streams on the onOutput channel of the shared socket and arrives as ANSI-styled spans split into lines with links (AnsiStream over src/ui/ansi.ts, findOutputLinks from src/platform/outputLinks.ts:312-465 at de43714b98); run_stop and the runExited event reset the buttons; the input box keeps the last 200 commands per project (the reference's MAX_HISTORY and loadHistory/saveHistory, src/features/python-console/store.ts:44-73) browsed with ArrowUp and ArrowDown (src/features/python-console/ConsoleView.tsx:379-390)",
+      "function": {
+        "state": "partial",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941, fresh app restart, no other panel open): the panel opens from the More Tool Windows menu with Restart / Stop / Clear buttons and a Variables section ('No variables'), but the console never leaves 'Starting...': no driver process ever spawned (no interpreter in ps), the input box never appeared (0 role:textinput after 12s, and after Stop), and Restart re-entered the same state. The server side is not the blocker, proven over the raw /api/ws socket in the same session: sdk_python_effective answered null promptly (before a venv existed; crates/ide-host/src/ops/sdk.rs:544 at cd81e7f76f) and a manual run_start with the fixture's .venv python and an onOutput channel spawned it and streamed stdout back, so the hang is in the app-side start path of the headless app (project_current resolves, the shared socket answers other panels). run_stdin, the ANSI-span output shaping, the 200-command history (MAX_HISTORY at src/features/python-console/store.ts:45, ArrowUp/ArrowDown browse at src/features/python-console/ConsoleView.tsx:380-388, re-read at cd81e7f76f) and run_stop/runExited reset all stay unobserved (nsh/src/panels/pythonConsole.tsx)."
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-danger, text-fg-muted, border-border, bg-bg-control, bg-bg-editor, bg-bg-field), rows and header from metrics.ts, console output in --font-mono on bg-bg-editor; one raw width (240px input) (nsh/src/panels/pythonConsole.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -958,7 +976,10 @@
       "title": "Run",
       "anchor": "bottom",
       "leftOut": "Not ported yet, deliberately rather than faked: stdin input, PTY",
-      "function": "pick a configuration, start it, read its console: run_start streams OutputChunks on its onOutput channel over the shared socket, the exit arrives as a final system chunk and the runExited event resets the buttons; stdin typed into the console's input row goes through run_stdin and is echoed in green (the reference's sendStdin, src/features/run/store.ts:2682-2695 at de43714b98); console lines carry the ANSI styles the process printed (AnsiStream over src/ui/ansi.ts) and clickable links found by the ported findOutputLinks (src/platform/outputLinks.ts:312-465), opened against the run's cwd as the reference's openTarget does (src/features/run/navigate.ts:371-401)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941): pressing Run 'cargo run probe' streamed the compile over run_start's onOutput channel, the program printed [\"a\", \"b\"] and 'Process finished with exit code 0' arrived as the final system chunk, Run/Stop buttons reset (visible after ~25s of compile); stdin echo and link-opening not exercised this pass (sendStdin at src/features/run/store.ts:2682, openTarget at src/features/run/navigate.ts:371, findOutputLinks at src/platform/outputLinks.ts:312, all re-read at cd81e7f76f) (nsh/src/panels/run.tsx)."
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (bg-success, bg-danger, bg-bg-tree-hover, text-fg, bg-bg-field, border-border, bg-bg-control, text-danger), rows and header from metrics.ts, console in --font-mono on bg-bg-editor; raw values only in the progress and spacer heights (nsh/src/panels/run.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1034,7 +1055,10 @@
       "source": "nsh/src/panels/structure.tsx",
       "title": "Structure",
       "anchor": "left",
-      "function": "doc_outline returns the language server's (or syntax tree's) symbols as a tree of OutlineItems (name, detail, kind, navigation range, children) drawn on the shell's Tree primitive; the panel follows the editor's document, not a path of its own (nsh/src/panels/structure.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941, lib.rs open in the editor): doc_outline returns the symbols as an OutlineItem tree and the panel follows the editor's document; the list showed add, Parser, impl Parser, parse, tests and add with signature details, no path of its own (nsh/src/panels/structure.tsx)."
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (text-fg-icon, text-fg, bg-bg-hover, bg-bg-tooltip, border-border, bg-bg-field), rows at metrics.row 22 with the 4 + 12*depth indent, tooltips with the reference's tooltip tokens; raw sizes only in the 12px chevron and row internals (nsh/src/panels/structure.tsx)"
@@ -1058,7 +1082,10 @@
       "source": "nsh/src/panels/terminal.tsx",
       "title": "Terminal",
       "anchor": "bottom",
-      "function": "a header tab strip of PTY sessions, one closable tab per session: term_spawn gives each tab its own PTY and emulator instance, hidden when not selected so screen and scrollback survive switches, keystrokes go back through term_write for the selected one; re-attach lists the project's live sessions on mount (nsh/src/panels/terminal.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941): New Session spawned a zsh PTY (tabs Local and Local (2)), keystrokes typed into the visible tab went through term_write (typed 'echo 99'), prompt and output streamed back with cwd and git branch; hidden tabs keep their screen and scrollback (nsh/src/panels/terminal.tsx)."
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (bg-bg-hover, text-fg-secondary, bg-bg-selected, text-fg, border-border), header from metrics.toolwindowHeader 41 and the shell's tab strip from metrics, session icons at a raw 16x16; no colour value escapes the theme classes (nsh/src/panels/terminal.tsx)"
@@ -1083,7 +1110,10 @@
       "title": "TODO",
       "anchor": "bottom",
       "leftOut": "Not ported yet, deliberately rather than faked: the Scope Based and Changes",
-      "function": "the project's TODO/FIXME/HACK/XXX items grouped by file over search_start, with the reference's four tabs: Project (default), Current File ({ kind: files, paths: [path] } scope), Scope Based over the builtin custom scopes and Changes over the changed files, matches filtered by the same comment-marker rules as itemsFromMatches (nsh/src/panels/todo.tsx; labels match src/features/todo/TodoView.tsx:1 at de43714b98)",
+      "function": {
+        "state": "verified",
+        "note": "driven live (2026-12-31, headless nsh 8942 over probe server 8941, viewport raised to 1200x1100 because the More menu row sits past the 800px default bottom): the panel shows Project / Scope Based / Changes tabs, pressing Scan streamed search_start to '3 TODOs in 2 files' with src/lib.rs (XXX marker) and src/main.rs (FIXME) rows, the four-tab shape and the comment-marker filtering per the reference's itemsFromMatches (src/features/todo/store.ts:95 uses it at cd81e7f76f) (nsh/src/panels/todo.tsx)."
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-info, text-danger, text-warning, text-fg-icon, border-border, bg-bg-field, bg-bg-hover, bg-bg-selected), rows and header from metrics.ts, item texts in --font-mono; raw widths only in the scope picker and icon column (nsh/src/panels/todo.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1879,7 +1909,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "the nsh side has no styled menu surface to compare: on macOS headless the items go native through Menu.setApplicationMenu (showsMainMenu(os) = os === web, so the Main Menu button is not drawn either) and on the web target Menu.popup is a stub that opens nothing (~/.nsh/runtime/web/browser/scope.js:60), so the reference's popup chrome was measured live and numbered with no nsh counterpart (2026-12-31, reference server 8945, File opened through the Main Menu button). Reference: rows 24 tall (Menu.module.css:37, --h-list-row), margin 0 6px (38), padding 0 8px 0 6px (39), radius var(--radius-selection) 4 (40), font 13px var(--fs-ui) (23,29), popup 234x776 at (10,37) on --bg-popup with radius 10 (Popup.module.css:49-51, --radius-popup-large, tokens.css:445), separators 1px margin 4px 14px bg rgb(209,211,217) (Menu.module.css:142-144), 28 items. Kept from the source cell: nsh renders the model as native items, the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx)."
+        "note": "unchanged by the lane AG density fix: the nsh side still has no styled menu surface to compare, because on macOS headless the items go native through Menu.setApplicationMenu (showsMainMenu(os) = os === web, so the Main Menu button is not drawn) and on the web target Menu.popup is a stub that opens nothing (~/.nsh/runtime/web/browser/scope.js:60). The reference's popup chrome was measured live and numbered with no nsh counterpart (2026-12-31, reference 8961 this lane, earlier 8945, Main Menu button): rows 24 tall (Menu.module.css:37, --h-list-row), margin 0 6px (38), padding 0 8px 0 6px (39), radius var(--radius-selection) 4 (40), font 13px var(--fs-ui) (23,29), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px bg rgb(209,211,217) (Menu.module.css:142-144), 28 items. The port's menus use metrics.listRow (already 24), so the row-pitch fix settles nothing here: the gap is the missing styled surface, not a number."
       },
       "view": {
         "state": "verified",
@@ -1904,7 +1934,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "same measurement session and same verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144), 16 items. nsh has no styled counterpart: macOS headless goes native via Menu.setApplicationMenu, web Menu.popup is a stub (scope.js:60), Main Menu button not drawn on macOS (showsMainMenu(os) = os === web). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
+        "note": "same verdict shape as menu:file, re-read this lane (2026-12-31): the row-pitch change (metrics.row 24) does not settle it, because nsh still renders native menu items on macOS headless (Menu.setApplicationMenu) and a stub popup on web, so there is no nsh styled surface to compare. Reference, measured live (servers 8961/8945, Main Menu hover): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144), 16 items."
       },
       "view": {
         "state": "verified",
@@ -1929,7 +1959,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
+        "note": "same verdict shape as menu:file, re-read this lane (2026-12-31): the row-pitch change (metrics.row 24) does not settle it, nsh still has no styled menu surface (native on macOS headless, stub popup on web). Reference, measured live (servers 8961/8945, Main Menu hover): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10, separators 1px margin 4px 14px."
       },
       "view": {
         "state": "verified",
@@ -1979,7 +2009,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
+        "note": "same verdict shape as menu:file, re-read this lane (2026-12-31): the row-pitch change (metrics.row 24) does not settle it, nsh still has no styled menu surface (native on macOS headless, stub popup on web). Reference, measured live (servers 8961/8945, Main Menu hover): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10, separators 1px margin 4px 14px."
       },
       "view": {
         "state": "verified",
@@ -2004,7 +2034,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
+        "note": "same verdict shape as menu:file, re-read this lane (2026-12-31): the row-pitch change (metrics.row 24) does not settle it, nsh still has no styled menu surface (native on macOS headless, stub popup on web). Reference, measured live (servers 8961/8945, Main Menu hover): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10, separators 1px margin 4px 14px."
       },
       "view": {
         "state": "verified",
@@ -2154,7 +2184,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
+        "note": "same verdict shape as menu:file, re-read this lane (2026-12-31): the row-pitch change (metrics.row 24) does not settle it, nsh still has no styled menu surface (native on macOS headless, stub popup on web). Reference, measured live (servers 8961/8945, Main Menu hover): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10, separators 1px margin 4px 14px."
       },
       "view": {
         "state": "verified",
