@@ -62,12 +62,12 @@ export function PairMobileDialog() {
       }}
       accessibilityLabel="Pair Mobile Device with This Computer"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 460, height: 320, ...centreMargin(460, 320) }}
+      style={{ width: 460, height: 353, ...centreMargin(460, 353) }}
     >
-      <View class="gap-2 p-3" style={{ width: 440, height: 300 }}>
+      <View class="gap-2 p-3" style={{ width: 440, height: 333 }}>
         <Text class="text-[13px] font-semibold text-fg">Pair Mobile Device with This Computer</Text>
         <If when={!!pairingError()}>
-          <Text class="text-[11px] text-destructive">{pairingError()}</Text>
+          <Text class="text-[12px] text-destructive py-2">{pairingError()}</Text>
         </If>
         <Text class="text-[12px] text-fg-secondary">
           The phone works with this computer's projects, agents, databases and repositories.
@@ -76,23 +76,23 @@ export function PairMobileDialog() {
         <Scroll class="flex-1">
           <View class="gap-0.5">
             <If when={!!deviceError()}>
-              <Text class="text-[11px] text-destructive">{deviceError()}</Text>
+              <Text class="text-[12px] text-destructive py-2">{deviceError()}</Text>
             </If>
             <Each of={deviceNames()} key={(name: string) => name}>
               {(name: () => string) => <Text class="text-[12px] text-fg">{name()}</Text>}
             </Each>
           </View>
         </Scroll>
-        <View class="flex-row gap-2 justify-end">
+        <View class="flex-row gap-3 justify-end">
           <Button
             accessibilityLabel="Try Again"
             onPress={() => void refresh()}
-            class="px-2 py-1 rounded-md bg-bg-control"
+            class="h-7 rounded-md bg-bg-control px-4"
           >
-            <Text class="text-[11px] text-fg">Try Again</Text>
+            <Text class="text-[13px] text-fg">Try Again</Text>
           </Button>
-          <Button accessibilityLabel="Close" onPress={() => open.set(false)} class="px-2 py-1 rounded-md bg-bg-control">
-            <Text class="text-[11px] text-fg">Close</Text>
+          <Button accessibilityLabel="Close" onPress={() => open.set(false)} class="h-7 rounded-md bg-bg-control px-4">
+            <Text class="text-[13px] text-fg">Close</Text>
           </Button>
         </View>
       </View>

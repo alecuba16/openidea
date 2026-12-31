@@ -14,10 +14,11 @@
  * Mount next to the other dialogs (App.tsx); `openWorkspaceDialog` is what
  * the `workspace.create` action calls.
  */
-import { signal, Text, View, Scroll } from "nsh";
-import { Button, Checkbox, Dialog, Input } from "nsh/base";
+import { signal, Text, View, Scroll, Image, token } from "nsh";
+import { Button, Checkbox, Dialog, Input, Tooltip } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
 import { notify } from "../platform/notifications";
+import { iconFor } from "../workbench/icons";
 import {
   addProject,
   applyDiscovery,
@@ -135,22 +136,31 @@ async function create(): Promise<void> {
   }
 }
 
-/** One linked project row, with its Remove button, as the reference lists them. */
+/** One linked project row, with its Remove icon button, as the reference lists them. */
 function ProjectRow(props: { path: string; busy: boolean }) {
+  const remove = () => draft.set({ ...draft(), projects: draft().projects.filter((p) => p !== props.path) });
   return (
     <View class="flex-row items-center gap-2 rounded-sm px-2 py-1">
+      <Image src={iconFor("folder")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
       <View class="flex-1">
         <Text class="text-[12px] text-fg">{pathBasename(props.path)}</Text>
         <Text class="text-[11px] text-fg-secondary truncate">{props.path}</Text>
       </View>
-      <Button
+      <View
+        role="button"
         accessibilityLabel={`Remove ${pathBasename(props.path)}`}
-        disabled={props.busy}
-        onPress={() => draft.set({ ...draft(), projects: draft().projects.filter((p) => p !== props.path) })}
-        class="px-2 py-1 rounded-md bg-bg-control"
+        accessibilityState={{ disabled: props.busy }}
+        onPress={props.busy ? undefined : remove}
+        tooltip={
+          <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+            <Text class="text-[11px] text-fg-tooltip">{`Remove ${pathBasename(props.path)}`}</Text>
+          </Tooltip>
+        }
+        class="flex items-center justify-center rounded-sm hover:bg-bg-hover"
+        style={{ width: 24, height: 24 }}
       >
-        <Text class="text-[11px] text-fg">Remove</Text>
-      </Button>
+        <Image src={iconFor("close")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+      </View>
     </View>
   );
 }
@@ -167,12 +177,8 @@ function DiscoveryView(props: { current: Discovery }) {
     <View class="flex-1 gap-2" style={{ maxHeight: 260 }}>
       <View class="flex-row items-baseline justify-between">
         <Text class="text-[12px] text-fg">Projects found</Text>
-        <Button
-          accessibilityLabel="Back"
-          onPress={() => discovery.set(null)}
-          class="px-2 py-1 rounded-md bg-bg-control"
-        >
-          <Text class="text-[11px] text-fg">Back</Text>
+        <Button accessibilityLabel="Back" onPress={() => discovery.set(null)} class="h-7 rounded-md bg-bg-control px-4">
+          <Text class="text-[13px] text-fg">Back</Text>
         </Button>
       </View>
       <Text class="text-[11px] text-fg-secondary">Choose the projects to link to this workspace.</Text>
@@ -218,9 +224,9 @@ function DiscoveryView(props: { current: Discovery }) {
             draft.set(next.draft);
             discovery.set(next.discovery);
           }}
-          class="px-2 py-1 rounded-md bg-accent"
+          class="h-7 rounded-md bg-accent px-4"
         >
-          <Text class="text-[11px] text-fg-on-accent">Add Selected</Text>
+          <Text class="text-[13px] text-fg-on-accent">Add Selected</Text>
         </Button>
       </View>
     </View>
@@ -238,9 +244,9 @@ export function WorkspaceDialog() {
       }}
       accessibilityLabel="New Workspace"
       class="bg-popover rounded-md border border-border"
-      style={{ width: 640, height: 520, ...centreMargin(640, 520) }}
+      style={{ width: 640, height: 476, ...centreMargin(640, 476) }}
     >
-      <View class="gap-2 p-3" style={{ width: 620, height: 500 }}>
+      <View class="gap-2 p-3" style={{ width: 620, height: 456 }}>
         <Text class="text-[13px] font-semibold text-fg">New Workspace</Text>
         <If when={!!current()} else={<View class="flex-1" />}>
           <DiscoveryView current={current()!} />
@@ -266,14 +272,21 @@ export function WorkspaceDialog() {
                 onChange={(e: { value: string }) => draft.set({ ...draft(), path: e.value })}
                 class="flex-1"
               />
-              <Button
+              <View
+                role="button"
                 accessibilityLabel="Choose workspace location"
-                disabled={busy()}
-                onPress={() => void browseLocation()}
-                class="px-2 py-1 rounded-md bg-bg-control"
+                accessibilityState={{ disabled: busy() }}
+                onPress={busy() ? undefined : () => void browseLocation()}
+                tooltip={
+                  <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+                    <Text class="text-[11px] text-fg-tooltip">Choose workspace location</Text>
+                  </Tooltip>
+                }
+                class="flex items-center justify-center rounded-sm hover:bg-bg-hover"
+                style={{ width: 24, height: 24 }}
               >
-                <Text class="text-[11px] text-fg">Browse…</Text>
-              </Button>
+                <Image src={iconFor("folder")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+              </View>
             </View>
           </View>
           <View class="flex-row items-baseline justify-between">
@@ -282,9 +295,10 @@ export function WorkspaceDialog() {
               accessibilityLabel="Add Projects"
               disabled={busy()}
               onPress={() => void scanProjects()}
-              class="px-2 py-1 rounded-md bg-bg-control"
+              class="h-6 rounded-md bg-bg-control px-2.5"
             >
-              <Text class="text-[11px] text-fg">Add Projects…</Text>
+              <Image src={iconFor("plus")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+              <Text class="text-[12px] text-fg">Add Projects…</Text>
             </Button>
           </View>
           <Scroll class="flex-1">
@@ -311,9 +325,9 @@ export function WorkspaceDialog() {
               accessibilityLabel="Add"
               disabled={busy() || !draft().adding.trim()}
               onPress={() => draft.set(addProject(draft()))}
-              class="px-2 py-1 rounded-md bg-bg-control"
+              class="h-7 rounded-md bg-bg-control px-4"
             >
-              <Text class="text-[11px] text-fg">Add</Text>
+              <Text class="text-[13px] text-fg">Add</Text>
             </Button>
           </View>
           <Text class="text-[11px] text-fg-secondary">
@@ -332,17 +346,17 @@ export function WorkspaceDialog() {
               accessibilityLabel="Cancel"
               disabled={saving()}
               onPress={() => open.set(false)}
-              class="px-2 py-1 rounded-md bg-bg-control"
+              class="h-7 rounded-md bg-bg-control px-4"
             >
-              <Text class="text-[11px] text-fg">Cancel</Text>
+              <Text class="text-[13px] text-fg">Cancel</Text>
             </Button>
             <Button
               accessibilityLabel="Create workspace"
               disabled={busy() || !draft().name.trim() || !draft().path.trim()}
               onPress={() => void create()}
-              class="px-2 py-1 rounded-md bg-accent"
+              class="h-7 rounded-md bg-accent px-4"
             >
-              <Text class="text-[11px] text-fg-on-accent">Create</Text>
+              <Text class="text-[13px] text-fg-on-accent">Create</Text>
             </Button>
           </View>
         </If>

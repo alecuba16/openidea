@@ -1501,19 +1501,17 @@ function HoverPopup() {
         placement="top"
         offset={4}
         margin={8}
-        class="bg-popover rounded-md border border-border px-3 py-2"
-        style={{ maxWidth: 360 }}
+        class="bg-popover rounded-md border border-border"
+        style={{ maxWidth: 580, paddingTop: 10, paddingBottom: 10, paddingLeft: 14, paddingRight: 14 }}
         onCancel={close}
         onPressOutside={close}
       >
         <View class="gap-1">
           <Each of={shown()?.diagnostics ?? []}>
-            {(message) => <Text class="text-[12px] text-fg">{message()}</Text>}
+            {(message) => <Text class="text-[13px] text-fg-strong">{message()}</Text>}
           </Each>
           <If when={!!shown()?.text}>
-            <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
-              {shown()?.text ?? ""}
-            </Text>
+            <Text class="text-[13px] text-fg-strong">{shown()?.text ?? ""}</Text>
           </If>
         </View>
       </Overlay>

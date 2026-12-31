@@ -301,7 +301,7 @@ function SettingsBody(props: { width?: number; height?: number }) {
       class="flex-1 flex-row gap-2 p-3"
       style={props.width ? { width: props.width, height: props.height } : undefined}
     >
-      <View class="gap-1" style={{ width: 190 }}>
+      <View class="gap-1" style={{ width: 220 }}>
         <Select
           value={scope()}
           accessibilityLabel="Settings scope"

@@ -13,11 +13,12 @@
  * overrides the detection, as the reference does; untouched detected configs
  * are never written.
  */
-import { computed, signal, type JSX, Text, Scroll, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { computed, signal, type JSX, Text, Scroll, View, Image, token } from "nsh";
+import { Button, Dialog, Input, Tooltip } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
+import { iconFor } from "../workbench/icons";
 import { argsText, copyName, envText, newConfig, parseArgs, parseEnv, savePayload } from "../editor/runConfigEdit";
 import { configs as runConfigs, reloadConfigs } from "../panels/run";
 
@@ -144,24 +145,51 @@ export function RunConfigDialog() {
     >
       <View class="flex-row gap-3 p-3" style={{ width: 700, height: 500 }}>
         <View class="gap-1" style={{ width: 240 }}>
-          <View class="flex-row gap-1">
-            <Button accessibilityLabel="Add configuration" onPress={add} class="px-2 py-1 rounded-md bg-bg-control">
-              <Text class="text-[11px] text-fg">Add</Text>
-            </Button>
-            <Button
-              accessibilityLabel="Copy configuration"
-              onPress={duplicate}
-              class="px-2 py-1 rounded-md bg-bg-control"
+          <View class="flex-row gap-0.5">
+            <View
+              role="button"
+              accessibilityLabel="Add New Configuration"
+              onPress={add}
+              tooltip={
+                <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+                  <Text class="text-[11px] text-fg-tooltip">Add New Configuration</Text>
+                </Tooltip>
+              }
+              class="flex items-center justify-center rounded-sm hover:bg-bg-hover"
+              style={{ width: 20, height: 20 }}
             >
-              <Text class="text-[11px] text-fg">Copy</Text>
-            </Button>
-            <Button
-              accessibilityLabel="Remove configuration"
-              onPress={remove}
-              class="px-2 py-1 rounded-md bg-bg-control"
+              <Image src={iconFor("plus")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+            </View>
+            <View
+              role="button"
+              accessibilityLabel="Copy Configuration"
+              accessibilityState={{ disabled: !selected() }}
+              onPress={selected() ? duplicate : undefined}
+              tooltip={
+                <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+                  <Text class="text-[11px] text-fg-tooltip">Copy Configuration</Text>
+                </Tooltip>
+              }
+              class="flex items-center justify-center rounded-sm hover:bg-bg-hover"
+              style={{ width: 20, height: 20 }}
             >
-              <Text class="text-[11px] text-danger">Remove</Text>
-            </Button>
+              <Image src={iconFor("copy")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
+            </View>
+            <View
+              role="button"
+              accessibilityLabel="Remove Configuration"
+              accessibilityState={{ disabled: !selected() }}
+              onPress={selected() ? remove : undefined}
+              tooltip={
+                <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+                  <Text class="text-[11px] text-fg-tooltip">Remove Configuration</Text>
+                </Tooltip>
+              }
+              class="flex items-center justify-center rounded-sm hover:bg-bg-hover"
+              style={{ width: 20, height: 20 }}
+            >
+              <Image src={iconFor("trash")} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
+            </View>
           </View>
           <Scroll class="flex-1">
             <View class="gap-0.5">
@@ -246,21 +274,21 @@ export function RunConfigDialog() {
             <Text class="text-[11px] text-destructive">{failure()}</Text>
           </If>
           <View class="flex-1" />
-          <View class="flex-row gap-2 justify-end">
+          <View class="flex-row gap-3 justify-end">
             <Button
               accessibilityLabel="Cancel"
               onPress={() => open.set(false)}
-              class="px-2 py-1 rounded-md bg-bg-control"
+              class="h-7 rounded-md bg-bg-control px-4"
             >
-              <Text class="text-[11px] text-fg">Cancel</Text>
+              <Text class="text-[13px] text-fg">Cancel</Text>
             </Button>
             <Button
               accessibilityLabel="Save run configurations"
               disabled={saving()}
               onPress={() => void save()}
-              class="px-2 py-1 rounded-md bg-accent"
+              class="h-7 rounded-md bg-accent px-4"
             >
-              <Text class="text-[11px] text-fg-on-accent">Save</Text>
+              <Text class="text-[13px] text-fg-on-accent">Save</Text>
             </Button>
           </View>
         </View>
