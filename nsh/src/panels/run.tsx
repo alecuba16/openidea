@@ -437,7 +437,7 @@ function LineView(props: { line: Line; cwd: string }) {
 function EmptyConsole() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">
+      <Text class="text-[13px] text-fg-subtle">
         {configs().length ? "Run a configuration to see its output" : "No run configurations found"}
       </Text>
     </View>

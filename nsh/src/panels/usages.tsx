@@ -224,8 +224,8 @@ function RowView(props: { row: TreeEntry }) {
   if (id() === SUMMARY_ID) {
     return (
       <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth }}>
-        <Text class="text-[12px] font-medium text-fg">Found usages</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(locations().length)}</Text>
+        <Text class="text-[13px] text-fg">Found usages</Text>
+        <Text class="text-[13px] text-fg-subtle">{String(locations().length)}</Text>
       </View>
     );
   }
@@ -237,8 +237,8 @@ function RowView(props: { row: TreeEntry }) {
         style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
         onContextMenu={(e) => showUsageMenu(g.path, e.pagePosition)}
       >
-        <Text class="text-[12px] font-medium text-fg truncate">{fileName(g.path)}</Text>
-        <Text class="text-[11px] text-fg-secondary">{String(g.usages.length)}</Text>
+        <Text class="text-[13px] text-fg-emphasis truncate">{fileName(g.path)}</Text>
+        <Text class="text-[13px] text-fg-subtle">{String(g.usages.length)}</Text>
       </View>
     );
   }
@@ -251,10 +251,10 @@ function RowView(props: { row: TreeEntry }) {
       onPress={() => e && void openUsage(e.u)}
       onContextMenu={(ev) => e && showUsageMenu(id(), ev.pagePosition)}
     >
-      <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
+      <Text class="text-[13px] text-fg-subtle" style={{ width: 44 }}>
         {`${at().line + 1}:${at().col + 1}`}
       </Text>
-      <Text class="flex-1 text-[12px] text-fg truncate">{e ? fileName(e.path) : ""}</Text>
+      <Text class="flex-1 text-[13px] text-fg truncate">{e ? fileName(e.path) : ""}</Text>
     </View>
   );
 }
@@ -268,7 +268,7 @@ function EmptyUsages() {
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }

@@ -385,8 +385,8 @@ function RowView(props: { row: TreeEntry }) {
           const r = row() as Extract<Row, { kind: "file" }>;
           return (
             <>
-              <Text class="text-[12px] font-medium text-fg truncate">{props.row.label}</Text>
-              <Text class="text-[11px] text-fg-secondary">{String(r.file.items.length)}</Text>
+              <Text class="text-[13px] text-fg-emphasis truncate">{props.row.label}</Text>
+              <Text class="text-[13px] text-fg-subtle">{String(r.file.items.length)}</Text>
             </>
           );
         }}
@@ -397,16 +397,16 @@ function RowView(props: { row: TreeEntry }) {
           const item = r.item;
           return (
             <>
-              <Text class="text-[11px] text-fg-secondary" style={{ width: 34 }}>
+              <Text class="text-[13px] text-fg-subtle" style={{ width: 34 }}>
                 {String(item.line + 1)}
               </Text>
               <Text
-                class={`text-[12px] font-medium ${KEYWORD_COLOR[item.keyword] ?? "text-info"}`}
+                class={`text-[13px] font-semibold ${KEYWORD_COLOR[item.keyword] ?? "text-info"}`}
                 style={{ fontFamily: "var(--font-mono)" }}
               >
                 {item.text.slice(0, item.keyword.length)}
               </Text>
-              <Text class="flex-1 text-[12px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
+              <Text class="flex-1 text-[13px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
                 {item.text.slice(item.keyword.length)}
               </Text>
             </>
@@ -430,7 +430,7 @@ function EmptyTodo() {
   };
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted">{text()}</Text>
     </View>
   );
 }

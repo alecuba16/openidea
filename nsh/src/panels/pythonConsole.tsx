@@ -435,8 +435,8 @@ function VariablesPane() {
 function NoInterpreter() {
   return (
     <View class="flex-1 items-center justify-center gap-2 px-4">
-      <Text class="text-[12px] font-semibold text-fg">No Python interpreter</Text>
-      <Text class="text-[12px] text-fg-secondary text-center">
+      <Text class="text-[13px] text-fg">No Python interpreter</Text>
+      <Text class="text-[13px] text-fg-muted text-center">
         Select an interpreter for this project to use the Python Console.
       </Text>
       {/* The reference's two actions (`ConsoleView.tsx:42-48`): its interpreter

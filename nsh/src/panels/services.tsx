@@ -538,7 +538,7 @@ function RowView(props: { row: Row }) {
 function EmptyTree() {
   return (
     <View class="flex-1 items-center justify-center px-4 gap-1">
-      <Text class="text-[12px] text-fg-secondary text-center">No Docker connections</Text>
+      <Text class="text-[13px] text-fg-muted text-center">No Docker connections</Text>
       <Text class="text-[11px] text-fg-muted text-center">
         Add one with the desktop app; this port has no connection dialog.
       </Text>
