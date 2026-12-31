@@ -57,6 +57,7 @@ import { NewTaskPage } from "../ui/newTaskPage";
 import { HexViewer } from "../ui/hexViewer";
 import { ImageViewer } from "../ui/imageViewer";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
+import { applyTextChanges, patchDocument, type DocPatchedEvent } from "./docPatch";
 import { fileIconFor, iconFor } from "../workbench/icons";
 import { showContextMenu } from "../ui/contextMenu";
 import { runAction } from "../platform/actions";
@@ -380,6 +381,42 @@ export function editorHasFocus(): boolean {
 /** Replaces one open document, for callers that hold `doc` and update it in place. */
 export function setOpenDocument(doc: DocumentInfo) {
   openDocuments.update((docs) => docs.map((d) => (d.id === doc.id ? doc : d)));
+}
+
+/**
+ * Applies the backend's own document edits, its `docPatched` events: a patch
+ * whose base is the view's version lands in the open document's text, a base
+ * the view has left behind is answered by a re-read of the server's buffer,
+ * so the view cannot diverge from what the server holds. The baseline a save
+ * diffs against moves with the patch, so the next save still replaces the
+ * text the backend actually has.
+ */
+export function installDocPatch(): () => void {
+  return onEvent("docPatched", (raw) => {
+    const event = raw as DocPatchedEvent;
+    const current = openDocuments().find((d) => d.id === event.doc);
+    if (!current || isPageTab(current) || isViewerDocument(current)) return;
+    // Typing here marks a document dirty without pushing it or moving its
+    // version, so a matching base does not prove the patch was made against
+    // this text; a dirty view re-reads instead of risking a corrupted apply.
+    const outcome = current.dirty ? { kind: "reread" as const } : patchDocument(current, event);
+    if (outcome.kind === "apply") {
+      setOpenDocument(outcome.doc);
+      if (openDocument()?.id === current.id) backendText = applyTextChanges(backendText, event.changes);
+      return;
+    }
+    void call(invoke<DocumentInfo>("doc_snapshot", { doc: event.doc }))
+      .then((snap) => {
+        const stale = openDocuments().find((d) => d.id === event.doc);
+        if (!stale) return;
+        setOpenDocument({ ...stale, text: snap.text, version: snap.version, dirty: snap.dirty });
+        if (openDocument()?.id === stale.id) backendText = snap.text;
+      })
+      .catch(() => {
+        // A failed re-read leaves the view as it was; a later save's stale
+        // base is rejected by the backend rather than corrupting it.
+      });
+  });
 }
 
 /**
@@ -1327,6 +1364,12 @@ export function EditorArea() {
         if (current) setOpenDocument({ ...current, encoding: event.encoding, lineEnding: event.lineEnding });
       }),
     );
+  });
+  effect(() => {
+    // The backend's own edits (a refactoring, a formatter, the property
+    // editor's argument write) reach the open documents' text; without this
+    // only a re-open showed them.
+    cleanup(installDocPatch());
   });
   effect(() => {
     // The focused document's own attributes fill the status bar's document

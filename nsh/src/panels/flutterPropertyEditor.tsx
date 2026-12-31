@@ -6,17 +6,21 @@
  *
  * The arguments are real server data (`lsp_editable_arguments`, the Dart
  * server's `dart/textDocument/editableArguments`); a change goes back with
- * `lsp_edit_argument` and reaches the document as the server's
- * `workspace/applyEdit`, undoable like any other edit. The caret has no change
- * event in this shell, so the panel polls it as the Documentation panel does,
- * and asks only once the server has every edit this shell made (the editor
- * view runs ahead of the backend buffer while the user types).
+ * `lsp_edit_argument`, and the server's `workspace/applyEdit` reaches the
+ * open document's text as the editor's `docPatched` subscription applies the
+ * patch in place, so the buffer stays undoable like any other edit. The caret
+ * has no change event in this shell, so the panel polls it as the
+ * Documentation panel does, and asks only once the server has every edit
+ * this shell made (the editor view runs ahead of the backend buffer while
+ * the user types).
  *
- * Not ported, deliberately rather than faked: applying the server's edit to
- * the editor's own text (a `doc_open` re-read replaces the editor's view; a
- * real apply-edit path needs the shell's editor integration), the 300 ms caret
- * debounce (a poll that re-asks on an unchanged line serves the same end),
- * and the `workspaceEdit` event that would push edits other windows make.
+ * Not ported, deliberately rather than faked: the 300 ms caret debounce (a
+ * poll that re-asks on an unchanged line serves the same end), the full OT
+ * pipeline of the reference's DocSync (a patch over a base the view has left
+ * behind re-reads the server's buffer instead of transforming local edits
+ * over it, so typing during a server edit can be dropped by the re-read),
+ * and the `workspaceEdit` event that would push edits other windows make
+ * into this one's buffers as a grouped transaction.
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Input, Select } from "nsh/base";
