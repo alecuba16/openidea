@@ -1208,7 +1208,7 @@
       },
       "ui": {
         "state": "divergent",
-        "note": "the reference asks the OS; nsh browses the file system itself in a 560x480 in-app dialog (source: folderPicker.tsx header). Same contract for the caller (absolute path or nothing), different surface"
+        "note": "the reference asks the OS (open({directory: true}) in src/workbench/shellActions.ts:32); nsh 0.11.1's Picker is no substitute, since pickFiles and pickFolder hand back file bytes with paths relative to the picked folder (PickedFile.relativePath, from the folder's own name) and never the absolute directory the callers need, and pickFolder reads at most 100 files so a large folder rejects outright (nsh's platform/.nsh/types/nsh/index.d.ts:445), so this port browses the file system itself over fs_read_dir in a 560x480 in-app dialog. Same contract for the caller (absolute path or nothing), different surface; the header's earlier claim that Picker only picks files and images was wrong and is corrected"
       }
     },
     {
@@ -1493,8 +1493,8 @@
         "note": "nsh/src/ui/svnDialog.tsx: modal Dialogs centred over the workbench, mounted next to the other dialogs by App.tsx; the svn.* actions in actions/code.ts call the openers, and a dialog refuses (opener returns false) when no document is open."
       },
       "ui": {
-        "state": "divergent",
-        "note": "one open document instead of the reference's focusedPaths selection, promptText replaced by own checkbox-bearing forms, switch revision rule without {date} (source: svnDialog.tsx header). No live measurement"
+        "state": "partial",
+        "note": "the Switch dialog now applies the reference's validateSvnRevision rule, which takes HEAD, a number or a {YYYY-MM-DD} date, shared with the Export dialog and renamed svnRevisionError after the reference's helper, while the Update dialog keeps its own HEAD-or-number rule as the reference's does (nsh/src/ui/svnDialog.test.tsx, 23 tests, the date form proven against the driver the way the reference's switch is); the header's claim that the switch dialog differed in its revision rule is corrected; the remaining gaps, named in the header: one open document instead of the reference's focusedPaths selection (this shell has no multi-path selection registry), the checkbox-bearing forms here that the reference builds out of promptText, and the export destination being this port's pickFolder rather than the OS directory chooser"
       }
     },
     {
