@@ -12,15 +12,20 @@
  * `outcomeUpdates`: "Connected" when the target was not connected before the
  * run, the statement with its prompt, then either the error or IDEA's summary.
  *
- * Not ported, deliberately rather than faked: following the active SQL editor
- * (the shell's editor registry does not know the language of an open file),
- * result tabs and grids (the `database` panel owns the query box and its
- * grid; this window is the log), query parameters, manual-commit control and
- * rollback lines, in-editor results, pinning, and Copy / Save of the log.
+ * The window follows the active SQL editor, as the reference's does: the
+ * focused document's language names a console when `db_consoles` lists its
+ * path, a pick from the Select overrides the follow until the focus moves to
+ * a listed console again, and any other focus keeps what is shown.
+ *
+ * Not ported, deliberately rather than faked: result tabs and grids (the
+ * `database` panel owns the query box and its grid; this window is the log),
+ * query parameters, manual-commit control and rollback lines, in-editor
+ * results, pinning, and Copy / Save of the log.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input, Select, Tree, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import { focusedDocument, type DocumentInfo } from "../editor/tabs";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -81,6 +86,8 @@ const MAX_ROWS = 500;
 const sources = signal<DataSource[]>([]);
 const consoles = signal<ConsoleEntry[]>([]);
 const selectedPath = signal<string | null>(null);
+/** The console picked from the Select, which the follow clears on its next move. */
+const manualPath = signal<string | null>(null);
 const query = signal("");
 const running = signal(false);
 const failure = signal("");
@@ -127,6 +134,42 @@ function outcomeSummary(o: StatementOutcome): string {
 /** `main>`: the prompt shown before a statement (the reference's `promptOf`). */
 function promptOf(id: string): string {
   return sources().find((s) => s.id === id)?.name || id;
+}
+
+/** The language id of SQL files and consoles, the reference's `SQL_LANGUAGE`. */
+const SQL_LANGUAGE = "sql";
+
+/** The console a focused document names, as the reference's `sqlPath` picks it: a SQL document the consoles list, else nothing. */
+function sqlConsole(doc: DocumentInfo | null, entries: readonly ConsoleEntry[]): string | null {
+  if (!doc || doc.language !== SQL_LANGUAGE) return null;
+  return entries.some((c) => c.path === doc.path) ? doc.path : null;
+}
+
+/**
+ * What a focus move does to the panel's choice, the reference's subscription
+ * body (`prev.editor === path ? prev : { editor: path, manual: null }`): a
+ * console the focus names wins and clears a manual pick, and any other focus
+ * changes nothing, so a pick stands until another console is focused.
+ */
+export function followedConsole(
+  doc: DocumentInfo | null,
+  entries: readonly ConsoleEntry[],
+  state: { lastFollowed: string | null; manual: string | null; selected: string | null },
+): { lastFollowed: string | null; manual: string | null; selected: string | null } {
+  const path = sqlConsole(doc, entries);
+  if (!path || path === state.lastFollowed) return state;
+  return { lastFollowed: path, manual: null, selected: path };
+}
+
+/** The Select's own hand: a pick becomes the shown console and the manual pick. */
+export function pickConsole(path: string) {
+  manualPath.set(path);
+  selectedPath.set(path);
+}
+
+/** The console the window shows, for the harness's readout of the follow. */
+export function selectedConsole(): string | null {
+  return selectedPath();
 }
 
 function stamp(t: number): string {
@@ -383,6 +426,23 @@ async function runConsole() {
 
 const consoleItems = computed(() => consoles().map((c) => ({ value: c.path, title: c.label })));
 
+// The follow: the focused SQL document names the console, as the reference's
+// registry subscription switches its client; `followedConsole` is the rule,
+// and only a move to another console clears a manual pick.
+let lastFollowed: string | null = null;
+effect(() => {
+  const next = followedConsole(focusedDocument(), consoles(), {
+    lastFollowed,
+    manual: manualPath(),
+    selected: selectedPath(),
+  });
+  if (next.lastFollowed !== lastFollowed) {
+    lastFollowed = next.lastFollowed;
+    manualPath.set(next.manual);
+    selectedPath.set(next.selected);
+  }
+});
+
 function LineView(props: { line: OutputLine }) {
   const line = props.line;
   const color = line.kind === "error" ? "text-danger" : line.kind === "statement" ? "text-fg" : "text-fg-secondary";
@@ -439,8 +499,11 @@ function DatabaseOutputPanel() {
           items={consoleItems()}
           value={selectedPath()}
           placeholder="No SQL client"
+          accessibilityLabel="SQL client"
           disabled={!consoleItems().length}
-          onChange={(e) => selectedPath.set(e.value)}
+          onChange={(e) => {
+            if (e.value) pickConsole(e.value);
+          }}
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
         />
         <If
