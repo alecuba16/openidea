@@ -424,6 +424,45 @@ export function installDocPatch(): () => void {
   });
 }
 
+/** `bindings.ts`' `FileMove`: a path the edit renamed, from and to. */
+type FileMove = { from: string; to: string };
+
+/** The wire's `workspaceEditApplied` event. */
+type WorkspaceEditAppliedEvent = { id: number; paths: string[]; moves: FileMove[] };
+
+/** Whether `path` is `root` or inside it, as the reference's `isSameOrInside`. */
+function isSameOrInside(path: string, root: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
+/** The new path of `path` under `moves`, or itself when none moved it. */
+export function movedPath(path: string, moves: readonly FileMove[]): string {
+  for (const move of moves) if (isSameOrInside(path, move.from)) return `${move.to}${path.slice(move.from.length)}`;
+  return path;
+}
+
+/**
+ * Follows the moves of a workspace edit the backend applied, as the reference's
+ * `editorsFollowAppliedMoves` (fileMoves.ts:90) does on `workspaceEditApplied`:
+ * tabs open on a moved file reopen at its new path, before the file watcher
+ * reports the old one gone and closes them. The buffer keeps its id, so only
+ * the tab's path moves; nothing else about the document changes.
+ */
+export function installWorkspaceEditMoves(): () => void {
+  return onEvent("workspaceEditApplied", (raw) => {
+    const event = raw as WorkspaceEditAppliedEvent;
+    if (!Array.isArray(event?.moves) || !event.moves.length) return;
+    openDocuments.update((docs) =>
+      docs.map((d) => {
+        const next = movedPath(d.path, event.moves);
+        return next === d.path ? d : { ...d, path: next };
+      }),
+    );
+    const focused = openDocument();
+    if (focused) backendText = focused.text;
+  });
+}
+
 /**
  * Updates the backend's authoritative text after an edit this module made on
  * its behalf, so the next save diffs against what the backend holds.
@@ -1410,6 +1449,12 @@ export function EditorArea() {
     // editor's argument write) reach the open documents' text; without this
     // only a re-open showed them.
     cleanup(installDocPatch());
+  });
+  effect(() => {
+    // A workspace edit that moved or renamed files takes the open tabs with
+    // it, as the reference's `workspaceEditApplied` handling does, before the
+    // watcher reports the old paths gone.
+    cleanup(installWorkspaceEditMoves());
   });
   effect(() => {
     // The focused document's own attributes fill the status bar's document

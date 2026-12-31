@@ -3,23 +3,30 @@
  *
  * Sessions come from `debug_sessions` (this window's live sessions, adopted
  * also while `debug_start` is in flight, whose events arrive before its id):
- * toolbar start/stop, Threads & Frames, Variables of the selected frame
- * (`debug_scopes` then `debug_variables` of the first non-expensive scope),
- * and the Console fed by the `debug` IdeEvent. A start goes through the same
- * launch builder the desktop uses for a run configuration's adapter
+ * toolbar start/stop plus Rerun (the reference's `debug.rerun`, which repeats
+ * the launch of the root session's configuration), Threads & Frames, Variables
+ * of the selected frame (`debug_scopes` then `debug_variables` of the first
+ * non-expensive scope), and the Console fed by the `debug` IdeEvent, its
+ * output styled through the shared `AnsiStream` (one parser per session and
+ * category, as the reference's `ansiStreams`, state.ts:273) with the
+ * reference's category inks (`cat-stderr` danger, `console`/`system`
+ * fg-subtle, `result` fg-emphasis). A start goes through the same launch
+ * builder the desktop uses for a run configuration's adapter
  * (`src/features/debugger/launch.ts`'s cargo/js/node/generic line, minus
- * the settings the nsh shell does not hold).
+ * the settings the nsh shell does not hold). Breakpoints and watches are
+ * persisted per project root through the shell's `Storage`, as the
+ * reference's `localStorage` maps are (`breakpoints/store.ts`'s
+ * `openidea.debugger.breakpoints:<root>`, state.ts's
+ * `openidea.debugger.watches:<root>`), and pushed to the backend on load.
  *
  * Not ported yet, deliberately rather than faked: the execution point's
- * line highlight and inline values (the reference's syntax-tree walk),
- * memory/disassembly/streams/exception filter panes, session rerun,
- * child-session re-parenting beyond display, a browser launch's own session
- * hiding behind its page's tab, and ANSI styling of console output (plain
- * text only). Breakpoints live in this window's store for the session, not
- * in localStorage, so a restart starts with none; so do the watches, which
- * the reference persists with its breakpoints.
+ * inline values after identifiers (the reference's syntax-tree walk; the
+ * line background itself is ported through `EditorDecoration.lineClass`),
+ * memory/disassembly/streams/exception filter panes, child-session
+ * re-parenting beyond display, a browser launch's own session hiding behind
+ * its page's tab, and the expression input for non-attached adapters.
  */
-import { effect, signal, computed, Clipboard, List, Text, View } from "nsh";
+import { effect, signal, computed, Clipboard, List, Storage, Text, View } from "nsh";
 import { Button, Input, Select, Tree } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -28,6 +35,7 @@ import { promptText } from "../editor/promptText";
 import { projectRoot } from "./project";
 import { executionPoint } from "../editor/executionPoint";
 import { metrics } from "../ui/metrics";
+import { AnsiStream, appendSpans, spanStyle, type Span } from "../ui/ansi";
 import { pathOf, variableItems, type DebugVariable } from "./debugTree";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import {
@@ -57,6 +65,8 @@ type RunConfig = {
   isTest: boolean;
   debugAdapter: string | null;
 } & Record<string, unknown>;
+
+export type { RunConfig };
 
 type LaunchConfig = {
   name: string;
@@ -119,7 +129,7 @@ type DebugEventPayload =
 
 type DebugIdeEvent = { type: "debug"; session: number; event: DebugEventPayload };
 
-type ConsoleLine = { key: number; text: string };
+type ConsoleLine = { key: number; text: string; category: string; spans: readonly Span[] };
 
 const sessions = signal<readonly Session[]>([]);
 const active = signal<number | null>(null);
@@ -163,11 +173,44 @@ const expressionInput = signal("");
 /** The last Evaluate answer, shown as a row above the watches, as the reference's `lastEval`. */
 const lastEval = signal<{ expression: string; value: string; error: string | null } | null>(null);
 
+/** The reference's own keys (state.ts:1741): per project, with the shared pre-project one. */
+const SHARED_WATCH_KEY = "openidea.debugger.watches";
+const watchKey = (root: string) => `${SHARED_WATCH_KEY}:${root}`;
+/** The project whose watches are loaded; without one they aren't stored. */
+let watchRoot: string | null = null;
+
+function persistWatches() {
+  const root = watchRoot ?? projectRoot();
+  if (root == null) return;
+  void Storage.setItem(watchKey(root), JSON.stringify(watches())).catch(() => {
+    // Storage full or unavailable: the watches last for the session only.
+  });
+}
+
+async function storedWatches(key: string): Promise<string[] | null> {
+  try {
+    const stored = await Storage.getItem(key);
+    const raw = stored == null ? null : (JSON.parse(stored) as unknown);
+    return Array.isArray(raw) ? raw.filter((w): w is string => typeof w === "string") : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The watches of the project at `root`, as the reference's `loadWatches` (state.ts:1768). */
+async function loadWatches(root: string | null) {
+  watchRoot = root;
+  const own = root == null ? [] : await storedWatches(watchKey(root));
+  watches.set(own ?? (await storedWatches(SHARED_WATCH_KEY)) ?? []);
+  if (own == null) persistWatches();
+}
+
 /** Adds `expression` to the watches, as the reference's `addWatch` does (no duplicate). */
 function addWatch(expression: string) {
   const e = expression.trim();
   if (!e) return;
   watches.update((all) => (all.includes(e) ? all : [...all, e]));
+  persistWatches();
 }
 
 /** Removes the watch `expression`, as the reference's `removeWatch`. */
@@ -178,6 +221,7 @@ function removeWatch(expression: string) {
     map.delete(expression);
     return map;
   });
+  persistWatches();
 }
 
 /** IDEA's Move Watch Up (-1) / Down (1), as the reference's `moveWatch` swaps with its neighbour. */
@@ -188,6 +232,7 @@ function moveWatch(expression: string, delta: -1 | 1) {
   if (from < 0 || to < 0 || to >= all.length) return;
   all.splice(to, 0, ...all.splice(from, 1));
   watches.set(all);
+  persistWatches();
 }
 
 /**
@@ -231,22 +276,62 @@ const running = computed(() => sessions().some((s) => s.status !== "terminated")
 const activeSession = computed(() => sessions().find((s) => s.id === active()) ?? null);
 const liveSessions = computed(() => sessions().filter((s) => s.status !== "terminated"));
 const paused = computed(() => activeSession()?.status === "paused");
+/** The reference's `debugCanRerun`: the active session's root has a launch to repeat. */
+const canRerun = computed(() => {
+  const s = activeSession();
+  if (!s) return false;
+  const root = rootOf(s.id);
+  return !!root && launches().has(root.id);
+});
 const selectedConfig = computed(() => debugConfigs().find((c) => c.id === selectedConfigId()) ?? null);
 
-function appendConsole(text: string) {
-  appendSessionConsole(active(), text);
+function appendConsole(text: string, category = "system") {
+  appendSessionConsole(active(), text, category);
 }
 
 /** The lines the console of one session holds, the reference's `console` map. */
 const sessionConsoles = signal<ReadonlyMap<number, readonly ConsoleLine[]>>(new Map());
-const pendingBySession = new Map<number, string>();
+const pendingBySession = new Map<number, Span[]>();
+/** One ANSI parser per session and category, as the reference's `ansiStreams` (state.ts:273). */
+const ansiStreams = new Map<number, Map<string, AnsiStream>>();
 
-function appendSessionConsole(sessionId: number | null, text: string) {
+function ansiStreamOf(sessionId: number, category: string): AnsiStream {
+  let byCategory = ansiStreams.get(sessionId);
+  if (!byCategory) ansiStreams.set(sessionId, (byCategory = new Map()));
+  let stream = byCategory.get(category);
+  if (!stream) byCategory.set(category, (stream = new AnsiStream()));
+  return stream;
+}
+
+/** The category's text colour, the reference's `cat-*` rules (DebugToolWindow.module.css:386-402). */
+const categoryClass = (category: string) =>
+  category === "stderr"
+    ? "text-danger"
+    : category === "important"
+      ? "text-accent"
+      : category === "result"
+        ? "text-fg"
+        : "text-fg-secondary";
+
+function appendSessionConsole(sessionId: number | null, text: string, category = "console") {
   if (sessionId == null || !text) return;
-  const pending = (pendingBySession.get(sessionId) ?? "") + text;
-  const pieces = pending.split("\n");
-  pendingBySession.set(sessionId, pieces.pop() ?? "");
-  const done: ConsoleLine[] = pieces.map((t) => ({ key: nextKey++, text: t }));
+  const spans = appendSpans(pendingBySession.get(sessionId) ?? [], ansiStreamOf(sessionId, category).parse(text));
+  const pieces: Span[][] = [[]];
+  for (const span of spans) {
+    const split = span.text.split("\n");
+    for (let i = 0; i < split.length; i++) {
+      if (i > 0) pieces.push([]);
+      if (split[i]) pieces[pieces.length - 1]!.push({ ...span, text: split[i]! });
+    }
+  }
+  // The final piece is the pending tail, kept for the chunk that completes its line.
+  pendingBySession.set(sessionId, pieces.pop() ?? []);
+  const done: ConsoleLine[] = pieces.map((line) => ({
+    key: nextKey++,
+    text: line.map((s) => s.text).join(""),
+    category,
+    spans: line,
+  }));
   if (!done.length) return;
   sessionConsoles.update((all) => {
     const held = all.get(sessionId) ?? [];
@@ -512,16 +597,53 @@ async function launchAndAdopt(launch: LaunchConfig): Promise<void> {
   try {
     const id = await call(invoke<number>("debug_start", { config: launch }));
     adopt(id, { name: launch.name, adapter: launch.adapter });
+    launches.set(new Map(launches()).set(id, launch));
     active.set(id);
     appendConsole(`Starting debugger for ${launch.name}…\n`);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     failure.set(message);
-    appendConsole(`${message}\n`);
+    appendConsole(`${message}\n`, "stderr");
   } finally {
     pendingStarts = Math.max(0, pendingStarts - 1);
     starting.set(false);
   }
+}
+
+/** Each session's own launch, as the reference's `Session.launch` holds it for a rerun. */
+const launches = signal<ReadonlyMap<number, LaunchConfig>>(new Map());
+
+/** The root session of `id`, as the reference's `rootOf` walks the parents. */
+function rootOf(id: number): Session | null {
+  let cur = sessions().find((s) => s.id === id) ?? null;
+  while (cur?.parent != null) {
+    const parent = sessions().find((s) => s.id === cur!.parent);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur;
+}
+
+/**
+ * The reference's `debug.rerun` (actions.ts:1084): repeats the root session's
+ * launch, stopping it first if it is live, and adopts the new session.
+ */
+export async function rerun(): Promise<void> {
+  const s = activeSession();
+  if (!s) return;
+  const root = rootOf(s.id);
+  const launch = root ? launches().get(root.id) : null;
+  if (!root || !launch) return;
+  if (root.status !== "terminated" && root.status !== "stopping") {
+    setSession(root.id, { status: "stopping" });
+    try {
+      await call(invoke("debug_stop", { session: root.id }));
+    } catch {
+      // The session may have ended on its own; the rerun still starts.
+    }
+  }
+  starting.set(false);
+  await launchAndAdopt(launch);
 }
 
 async function stop() {
@@ -887,9 +1009,19 @@ function Toolbar() {
       <If
         when={!running()}
         else={
-          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
-            <Text class="text-[11px] text-danger">Stop</Text>
-          </Button>
+          <View class="flex-row items-center gap-1">
+            <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
+              <Text class="text-[11px] text-danger">Stop</Text>
+            </Button>
+            <Button
+              accessibilityLabel="Rerun"
+              disabled={!canRerun()}
+              onPress={() => void rerun()}
+              class="px-2 py-1 rounded-md bg-bg-control"
+            >
+              <Text class="text-[11px] text-fg">Rerun</Text>
+            </Button>
+          </View>
         }
       >
         <Button
@@ -900,6 +1032,11 @@ function Toolbar() {
         >
           <Text class="text-[11px] text-fg-on-accent">{starting() ? "Starting…" : "Debug"}</Text>
         </Button>
+        <If when={canRerun()}>
+          <Button accessibilityLabel="Rerun" onPress={() => void rerun()} class="px-2 py-1 rounded-md bg-bg-control">
+            <Text class="text-[11px] text-fg">Rerun</Text>
+          </Button>
+        </If>
       </If>
       <If when={paused()}>
         <View class="flex-row items-center gap-1">
@@ -1322,9 +1459,21 @@ function Console() {
       >
         {(l) => (
           <View class="px-1" style={{ minHeight: metrics.row }}>
-            <Text class="text-[12px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
-              {l().text || " "}
-            </Text>
+            {l().spans.length ? (
+              <Text class={`text-[12px] ${categoryClass(l().category)}`} style={{ fontFamily: "var(--font-mono)" }}>
+                <Each of={l().spans} key="index">
+                  {(span) => (
+                    <Text class="text-[12px]" style={{ fontFamily: "var(--font-mono)", ...spanStyle(span()) }}>
+                      {span().text}
+                    </Text>
+                  )}
+                </Each>
+              </Text>
+            ) : (
+              <Text class={`text-[12px] ${categoryClass(l().category)}`} style={{ fontFamily: "var(--font-mono)" }}>
+                {l().text || " "}
+              </Text>
+            )}
           </View>
         )}
       </List>
@@ -1390,7 +1539,7 @@ function DebugPanel() {
           setSession(e.session, { status: "running", frames: [], selectedFrame: null, stoppedThread: null });
           break;
         case "output":
-          appendSessionConsole(e.session, payload.output);
+          appendSessionConsole(e.session, payload.output, payload.category);
           break;
         case "thread":
           if (sessions().find((s) => s.id === e.session)?.status === "paused") void loadThreads(e.session);
@@ -1404,6 +1553,10 @@ function DebugPanel() {
       }
     });
     return off;
+  });
+  effect(() => {
+    const root = projectRoot();
+    void loadWatches(root);
   });
   return (
     <View class="flex-1">

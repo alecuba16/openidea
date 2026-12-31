@@ -9,23 +9,25 @@
  * `lsp_edit_argument`, and the server's `workspace/applyEdit` reaches the
  * open document's text as the editor's `docPatched` subscription applies the
  * patch in place, so the buffer stays undoable like any other edit. The caret
- * has no change event in this shell, so the panel polls it as the
- * Documentation panel does, and asks only once the server has every edit
- * this shell made (the editor view runs ahead of the backend buffer while
- * the user types).
+ * is the reactive `caret` signal the editor feeds, subscribed as the
+ * structure view does and debounced as the reference does
+ * (`FlutterPropertyEditor.tsx:20` `DEBOUNCE_MS`, DevTools waits 600 ms);
+ * the panel asks only once the server has every edit this shell made (the
+ * editor view runs ahead of the backend buffer while the user types). A
+ * workspace edit that moves files takes the open tabs with it, as the
+ * reference's `workspaceEditApplied` handling does (nsh/src/editor/EditorArea.tsx
+ * installWorkspaceEditMoves).
  *
- * Not ported, deliberately rather than faked: the 300 ms caret debounce (a
- * poll that re-asks on an unchanged line serves the same end), the full OT
- * pipeline of the reference's DocSync (a patch over a base the view has left
- * behind re-reads the server's buffer instead of transforming local edits
- * over it, so typing during a server edit can be dropped by the re-read),
- * and the `workspaceEdit` event that would push edits other windows make
- * into this one's buffers as a grouped transaction.
+ * Not ported, deliberately rather than faked: the full OT pipeline of the
+ * reference's DocSync (a patch over a base the view has left behind re-reads
+ * the server's buffer instead of transforming local edits over it, so typing
+ * during a server edit can be dropped by the re-read).
  */
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { Input, Select } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
-import { caretPosition, openDocument } from "../editor/EditorArea";
+import { openDocument } from "../editor/EditorArea";
+import { caret as caretSignal } from "../workbench/statusBar";
 import type { Panel } from "./types";
 
 let loadSeq = 0;
@@ -55,8 +57,8 @@ type Argument = {
 /** What `lsp_editable_arguments` answers for the call at a position. */
 type EditableArguments = { name: string | null; documentation: string | null; arguments: Argument[] };
 
-/** How often the caret is re-read while the panel is open. */
-const POLL_MS = 700;
+/** Caret moves settle before the server is asked (DevTools waits 600 ms). */
+const DEBOUNCE_MS = 300;
 
 const answer = signal<{ key: string; args: EditableArguments | null } | null>(null);
 const loading = signal(false);
@@ -134,7 +136,7 @@ async function editArgument(pos: Pos, a: Argument, value: ArgumentValue | null) 
 }
 
 /** Reads the arguments at the caret, after this shell's edits reached the backend. */
-async function load() {
+async function load(at: Pos) {
   const doc = openDocument();
   const dart = doc?.language === "dart";
   if (!doc || !dart) {
@@ -143,7 +145,7 @@ async function load() {
   }
   const seq = nextRequestId();
   loadSeq = seq;
-  const caret = await caretPosition();
+  const caret = at;
   const line = caret.line;
   const lineText = doc.text.split("\n")[line] ?? "";
   const key = `${doc.id}:${line}:${caret.col}:${lineText}`;
@@ -238,11 +240,18 @@ function PropertyEditorPanel() {
   effect(() => {
     void openDocument();
     failure.set("");
-    void load();
+    const at = caretSignal();
+    void load(at ?? { line: 0, col: 0 });
   });
+  // Caret moves settle before the server is asked, as the reference's effect
+  // does; an edit or a move replaces the pending ask.
   effect(() => {
-    const timer = setInterval(() => void load(), POLL_MS);
-    cleanup(() => clearInterval(timer));
+    const at = caretSignal();
+    const doc = openDocument();
+    void doc;
+    if (!at) return;
+    const timer = setTimeout(() => void load({ line: at.line, col: at.col }), DEBOUNCE_MS);
+    cleanup(() => clearTimeout(timer));
   });
 
   const args = () => answer()?.args ?? null;

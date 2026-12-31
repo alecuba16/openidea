@@ -1,17 +1,26 @@
 /**
  * The project's breakpoint lists: the temporary toggle, the plain toggle and
- * the consumption a breakpoint stop does, as the reference's store tests them.
+ * the consumption a breakpoint stop does, as the reference's store tests them,
+ * and the per-root persistence the reference's `localStorage` map is.
  */
+import { Storage } from "nsh";
 import { expect, test } from "nsh/test";
+import { projectRoot } from "./projectRoot";
 import {
+  breakpoints,
+  breakpointsForTests,
   breakpointsOf,
   consumeTemporary,
   setFile,
   toBackend,
   toggleAt,
   toggleTemporaryAt,
+  writeBreakpoints,
   type BreakpointMap,
 } from "./breakpoints";
+
+/** The reference's own key prefix, as the store builds its `localStorage` keys. */
+const KEY = (root: string) => `openidea.debugger.breakpoints:${root}`;
 
 const empty: BreakpointMap = {};
 
@@ -56,4 +65,43 @@ test("the wire form carries the line and enabled flag the backend takes", () => 
     logMessage: null,
     enabled: false,
   });
+});
+
+test("a write persists the project's breakpoints under the reference's key", async () => {
+  const root = "/tmp/bp-persist";
+  projectRoot.set(root);
+  await Storage.removeItem(breakpointsForTests.storageKey());
+  breakpoints.set({});
+  await writeBreakpoints(toggleAt({}, "/p/a.py", 6), "/p/a.py").catch(() => {
+    // The scripted backend is absent here; the write still persists.
+  });
+  const raw = await Storage.getItem(breakpointsForTests.storageKey());
+  expect(JSON.parse(raw ?? "{}")).toEqual({
+    files: { "/p/a.py": [{ line: 6, enabled: true }] },
+  });
+});
+
+test("a load reads them back, spending nothing and sorting by line", async () => {
+  const root = "/tmp/bp-persist-load";
+  await Storage.setItem(
+    KEY(root),
+    JSON.stringify({
+      files: {
+        "/p/a.py": [
+          { line: 10, enabled: false, condition: "x > 1" },
+          { line: 2 },
+          { line: 7, logMessage: "hit {x}" },
+          { line: "not a line", enabled: true },
+          "not an entry",
+        ],
+      },
+    }),
+  );
+  breakpoints.set({});
+  await breakpointsForTests.loadBreakpoints(root);
+  expect(breakpointsOf(breakpoints(), "/p/a.py")).toEqual([
+    { line: 2, enabled: true, temporary: false },
+    { line: 7, enabled: true, temporary: false, logMessage: "hit {x}" },
+    { line: 10, enabled: false, temporary: false, condition: "x > 1" },
+  ]);
 });

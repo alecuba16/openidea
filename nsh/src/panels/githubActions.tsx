@@ -54,6 +54,7 @@ type WorkflowJob = {
   conclusion: string | null;
   started_at: string | null;
   completed_at: string | null;
+  html_url: string;
 };
 
 const availability = signal<GhAvailability | null>(null);
@@ -342,10 +343,11 @@ async function rerunOneJob() {
   }
 }
 
-/** Opens the selected run's page, the reference's `openSelectedInBrowser` (`store.ts:124`). */
+/** Opens the selected job's or run's page, the reference's `openSelectedInBrowser` (`store.ts:124`). */
 function openSelectedInBrowser() {
   const run = selectedRun();
-  if (run) void openUrl(run.html_url);
+  const url = selectedJob()?.html_url ?? run?.html_url;
+  if (url) void openUrl(url);
 }
 
 /*

@@ -5,14 +5,15 @@
  * `debug_set_breakpoints` for the file that changed. The store lives here, not
  * in the Debug panel, so the editor can read it without importing the panel.
  *
- * Persistence is left out on purpose: the reference keeps the list in
- * localStorage per project root so it survives a restart, while this port's
- * backend answers `debug_replace_breakpoints` for a whole window and
- * `debug_breakpoint_states`. A restart starts empty, which is stated in
- * docs/parity-status.md rather than hidden.
+ * Breakpoints persist per project root through the shell's `Storage`, as the
+ * reference's `localStorage` map does (`openidea.debugger.breakpoints:<root>`),
+ * and load pushes the whole map to the backend through
+ * `debug_replace_breakpoints`, the op the reference's `loadBreakpoints` ends
+ * with, so a restart starts where the last one left off.
  */
-import { signal } from "nsh";
+import { effect, signal, Storage } from "nsh";
 import { call, invoke } from "../platform/ipc";
+import { projectRoot } from "./projectRoot";
 
 export type BreakpointEntry = {
   /** Line, 0-based as the editor's lines are. */
@@ -166,6 +167,7 @@ async function syncFile(path: string, list: readonly BreakpointEntry[]) {
 /** Applies `next` to the store and syncs the file it changed. */
 export async function writeBreakpoints(next: BreakpointMap, path: string) {
   breakpoints.set(next);
+  persistBreakpoints();
   await syncFile(path, breakpointsOf(next, path));
 }
 
@@ -179,3 +181,103 @@ export function toBackend(b: BreakpointEntry) {
     enabled: b.enabled,
   };
 }
+
+// --- persistence -------------------------------------------------------------
+
+/** The reference's own key prefix (`STORAGE_PREFIX`, store.ts:41). */
+const STORAGE_PREFIX = "openidea.debugger.breakpoints:";
+
+/** The persisted shape, kept to what this store holds: the files' lists. */
+type Persisted = { files?: Record<string, unknown> };
+
+/** The project's own storage key, as the reference's `localStorage` one is. */
+function storageKey(): string {
+  return STORAGE_PREFIX + (projectRoot() ?? "");
+}
+
+/** Whether the stored breakpoints were loaded for this root already. */
+let loadedRoot: string | null | undefined;
+
+function persistBreakpoints() {
+  const root = projectRoot();
+  if (root == null) return;
+  const files: Record<
+    string,
+    { line: number; enabled: boolean; condition?: string; hitCondition?: string; logMessage?: string }[]
+  > = {};
+  for (const [path, list] of Object.entries(breakpoints())) {
+    const kept = list.filter((b) => !b.temporary);
+    if (kept.length)
+      files[path] = kept.map((b) => ({
+        line: b.line,
+        enabled: b.enabled,
+        ...(b.condition ? { condition: b.condition } : {}),
+        ...(b.hitCondition ? { hitCondition: b.hitCondition } : {}),
+        ...(b.logMessage ? { logMessage: b.logMessage } : {}),
+      }));
+  }
+  void Storage.setItem(STORAGE_PREFIX + root, JSON.stringify({ files })).catch(() => {
+    // Storage full or unavailable: the breakpoints last for the session only.
+  });
+}
+
+/** The reference's own `sanitize`, kept to the fields this store holds. */
+function sanitizeList(raw: unknown): BreakpointEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return sortByLine(
+    raw
+      .filter((b): b is Record<string, unknown> => !!b && typeof b === "object" && Number.isInteger(b.line))
+      .map((b) => ({
+        line: b.line as number,
+        enabled: b.enabled !== false,
+        temporary: false,
+        ...(typeof b.condition === "string" && b.condition ? { condition: b.condition } : {}),
+        ...(typeof b.hitCondition === "string" && b.hitCondition ? { hitCondition: b.hitCondition } : {}),
+        ...(typeof b.logMessage === "string" && b.logMessage ? { logMessage: b.logMessage } : {}),
+      })),
+  );
+}
+
+/**
+ * Loads the project's stored breakpoints and pushes the whole map to the
+ * backend, as the reference's `loadBreakpoints` does: `debug_replace_breakpoints`
+ * followed by a per-file sync. Runs once per project root; the effect on
+ * `projectRoot` calls it, and a test may pass the root to read it directly.
+ */
+async function loadBreakpoints(rootArg?: string) {
+  const root = rootArg ?? projectRoot();
+  if (loadedRoot === root) return;
+  loadedRoot = root;
+  let files: Record<string, BreakpointEntry[]> = {};
+  if (root != null) {
+    try {
+      const raw = await Storage.getItem(STORAGE_PREFIX + root);
+      const data = raw ? (JSON.parse(raw) as Persisted) : {};
+      const lists = Object.entries(data.files ?? {})
+        .map(([path, list]) => [path, sanitizeList(list)] as const)
+        .filter(([, list]) => list.length);
+      files = Object.fromEntries(lists);
+    } catch {
+      files = {};
+    }
+  }
+  if (!Object.keys(files).length) return;
+  breakpoints.set(files);
+  try {
+    await call(invoke<null>("debug_replace_breakpoints", { files }));
+  } catch {
+    // The backend keeps its own list; the store still shows the stored one.
+  }
+  await Promise.all(Object.keys(files).map((path) => syncFile(path, breakpointsOf(breakpoints(), path)))).catch(() => {
+    // Without a backend the store still holds the stored list; the states
+    // stay empty as they do when the server is unreachable.
+  });
+}
+
+/** The persistence block, for tests that drive it without a backend. */
+export const breakpointsForTests = { storageKey, loadBreakpoints, persistBreakpoints };
+
+effect(() => {
+  void projectRoot();
+  void loadBreakpoints();
+});
