@@ -6,14 +6,16 @@
  * wire-verified core: Profiles, then each top-level project with Lifecycle
  * (the basic phases), Plugins and their goals, Dependencies (transitive ones
  * only after a sync; occurrences Maven omitted are not nodes) and the run
- * configurations `run_configs` lists for the project. Double-pressing a phase
- * or a goal starts it as a `maven` run configuration through `run_start`,
+ * configurations `run_configs` lists for the project. The toolbar carries
+ * the reference's Offline / Skip Tests toggles, persisted under
+ * `openidea.buildTools:<root>` and shaping the launched arguments.
+ * Double-pressing a phase or a goal starts it as a `maven` run
+ * configuration through `run_start`,
  * whose `onOutput` channel streams the console over the shared socket;
  * `run_stop` ends it.
  *
- * Not ported yet, deliberately rather than faked: profile toggles and the
- * offline / Skip Tests options (they only shape the `-P`/`-o`/`-DskipTests`
- * arguments), Reload / `build_sync`, the Dependency Analyzer, Edit Starters,
+ * Not ported yet, deliberately rather than faked: profile toggles (they only
+ * shape the `-P` argument), the Dependency Analyzer, Edit Starters,
  * dependency completion, goto / managed declarations, the Execute Goal popup
  * and build-file change banners. The other `maven_*` commands are editor
  * features of the desktop app, not this window.
@@ -21,7 +23,15 @@
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import {
+  loadBuildToolSettings,
+  mavenArgs,
+  mavenOptions,
+  toggleMavenOffline,
+  toggleMavenSkipTests,
+} from "./buildToolSettings";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { projectRoot } from "./projectRoot";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -156,7 +166,10 @@ function resolveGoal(token: string, project: MavenProject): string {
 
 /** The run configuration a phase or goal starts (the desktop's `mavenGoalConfig`). */
 function goalConfig(project: MavenProject, goals: string[]): RunConfig {
-  const args = goals.map((goal) => resolveGoal(goal, project));
+  const args = mavenArgs(
+    goals.map((goal) => resolveGoal(goal, project)),
+    mavenOptions(),
+  );
   return {
     id: `maven:goal:${project.pom}:${goals.join(" ")}`,
     name: `${project.displayName} [${goals.join(",")}]`,
@@ -166,7 +179,8 @@ function goalConfig(project: MavenProject, goals: string[]): RunConfig {
     cwd: project.dir || null,
     env: {},
     detected: false,
-    isTest: goals.some((g) => TEST_GOALS.test(g)),
+    // As for the reference: a run with Skip Tests on is not a test run.
+    isTest: !mavenOptions().skipTests && !args.includes("-DskipTests") && goals.some((g) => TEST_GOALS.test(g)),
     debugAdapter: null,
   };
 }
@@ -430,7 +444,10 @@ function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) 
 
 function MavenPanel() {
   effect(() => {
+    // The settings key carries the root, so a project switch reads the new one's.
+    void projectRoot();
     load();
+    void loadBuildToolSettings();
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
       if (running()?.id !== e.run) return;
@@ -479,10 +496,26 @@ function MavenPanel() {
           {running() ? running()?.name : "Double-press a phase, goal or run configuration to run it"}
         </Text>
         {/*
-         * The reference's build toolbar, reduced to what this port can run:
-         * Reload (`build_sync`) and expand/collapse all. Profile toggles and
-         * Offline need their settings flags; Analyze Dependencies is its own view.
+         * The reference's build toolbar: Reload (`build_sync`), the Offline /
+         * Skip Tests toggles and expand/collapse all. Profile toggles and
+         * Analyze Dependencies are their own views.
          */}
+        <Button
+          accessibilityLabel="Toggle Offline Mode"
+          accessibilityState={{ pressed: mavenOptions().offline }}
+          onPress={() => toggleMavenOffline()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Offline</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Toggle 'Skip Tests' Mode"
+          accessibilityState={{ pressed: mavenOptions().skipTests }}
+          onPress={() => toggleMavenSkipTests()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Skip Tests</Text>
+        </Button>
         <Button
           accessibilityLabel="Reload Maven projects"
           disabled={syncing() || !model()}

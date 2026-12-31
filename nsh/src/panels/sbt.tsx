@@ -14,9 +14,10 @@
  * Not ported yet, deliberately rather than faked: linking and unlinking
  * external builds (`sbt_link_projects` / `sbt_unlink_projects` need a folder
  * picker and a linked-builds surface), the sync output history (only the last
- * progress line shows), expand / collapse all, settings, the context menu and
- * its Create Run Configuration… entry, and the per-project test tasks a sync
- * reports (`SbtProject.testTasks`).
+ * progress line shows), settings, the context menu and its Create Run
+ * Configuration… entry, and the per-project test tasks a sync reports
+ * (`SbtProject.testTasks`). sbt has no offline / skip-tests toggles in the
+ * reference, so none are faked here.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
@@ -193,6 +194,21 @@ async function sync() {
   syncing.set(false);
   if (result.status === "error") failure.set(result.error.message);
   else builds.set(result.data.sbt ?? []);
+}
+
+/** Expands or collapses every expandable node, as the reference's tree actions do. */
+function setAllExpanded(value: boolean) {
+  const next: Record<string, boolean> = {};
+  if (value) walkAll(roots(), (node) => (next[node.key] = true));
+  expanded.set(next);
+}
+
+function walkAll(nodes: Node[] | null, visit: (node: Node) => void) {
+  for (const node of nodes ?? []) {
+    visit(node);
+    const kids = children(node);
+    if (kids) walkAll(kids, visit);
+  }
 }
 
 function load() {
@@ -379,6 +395,22 @@ function SbtPanel() {
           class="px-2 py-1 rounded-md bg-bg-control"
         >
           <Text class="text-[11px] text-fg">{syncing() ? "Syncing…" : "Reload"}</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Expand All"
+          disabled={!builds()?.length}
+          onPress={() => setAllExpanded(true)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Expand</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Collapse All"
+          disabled={!builds()?.length}
+          onPress={() => setAllExpanded(false)}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
         </Button>
         <Text class="text-[11px] text-fg-secondary truncate flex-1">
           {running() ? running()?.name : syncLine() || "Double-press a task or run configuration to run it"}

@@ -6,14 +6,15 @@
  * wire-verified core: each build's root project with Tasks (grouped as IDEA
  * groups them, `other` last; the root also lists the main build's other
  * projects' bare task names), the run configurations `run_configs` lists for
- * the build, and the subprojects. Double-pressing a task starts it as a
+ * the build, and the subprojects. The toolbar carries the reference's
+ * Offline / Skip Tests toggles, persisted under `openidea.buildTools:<root>`
+ * and shaping the launched arguments. Double-pressing a task starts it as a
  * `gradle` run configuration through `run_start`, whose `onOutput` channel
  * streams the console over the shared socket; `run_stop` ends it.
  *
- * Not ported yet, deliberately rather than faked: Reload / `build_sync`, the
- * Offline / Skip Tests toggles (they only shape `--offline` / `-x test`), the
- * Dependency Analyzer (`gradle_dependencies` is its per-configuration report,
- * and `resolvableConfigurations` only exists after a sync), the Execute Task
+ * Not ported yet, deliberately rather than faked: the Dependency Analyzer
+ * (`gradle_dependencies` is its per-configuration report, and
+ * `resolvableConfigurations` only exists after a sync), the Execute Task
  * popup, linked-build management and the build-file change banner. The other
  * `gradle_*` commands are editor or settings features of the desktop app, not
  * this window.
@@ -21,7 +22,17 @@
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import {
+  gradleArgs,
+  gradleHasTestTask,
+  gradleOptions,
+  loadBuildToolSettings,
+  toggleGradleOffline,
+  toggleGradleSkipTests,
+  withGradleOptions,
+} from "./buildToolSettings";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { projectRoot } from "./projectRoot";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -157,7 +168,8 @@ function isTestTask(build: GradleModel, task: string): boolean {
 
 /** The run configuration a task starts (the desktop's `gradleTaskConfig`). */
 function taskConfig(build: GradleModel, project: GradleProject, tasks: string[]): RunConfig {
-  const args = tasks.map((task) => (task.startsWith(":") ? task : taskPath(project, task)));
+  const prefixed = tasks.map((task) => (task.startsWith(":") ? task : taskPath(project, task)));
+  const args = gradleArgs(prefixed, build, gradleOptions());
   return {
     id: `gradle:task:${JSON.stringify([build.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${tasks.join(",")}]`,
@@ -167,7 +179,8 @@ function taskConfig(build: GradleModel, project: GradleProject, tasks: string[])
     cwd: build.dir || null,
     env: {},
     detected: false,
-    isTest: args.some((task) => isTestTask(build, task)),
+    // As for the reference: a run with Skip Tests on is not a test run.
+    isTest: !gradleOptions().skipTests && args.some((task) => isTestTask(build, task)),
     debugAdapter: null,
   };
 }
@@ -195,8 +208,10 @@ async function start(config: RunConfig) {
   failure.set("");
   lines.set([]);
   pending.clear();
-  lastStarted.set(config);
-  const result = await invokeStream<RunInfo>("run_start", { config, request: null }, "onOutput", (chunk) => {
+  // The toggles apply to a saved configuration too (the reference's `withGradleOptions`).
+  const launched = withGradleOptions(config, gradleOptions(), gradleHasTestTask(builds()));
+  lastStarted.set(launched);
+  const result = await invokeStream<RunInfo>("run_start", { config: launched, request: null }, "onOutput", (chunk) => {
     const c = chunk as OutputChunk;
     if (typeof c?.text === "string") append(c.kind ?? "stdout", c.text);
   });
@@ -384,7 +399,10 @@ function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) 
 
 function GradlePanel() {
   effect(() => {
+    // The settings key carries the root, so a project switch reads the new one's.
+    void projectRoot();
     load();
+    void loadBuildToolSettings();
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
       if (running()?.id !== e.run) return;
@@ -440,10 +458,26 @@ function GradlePanel() {
           {running() ? running()?.name : "Double-press a task or run configuration to run it"}
         </Text>
         {/*
-         * The reference's build toolbar, reduced to what this port can run:
-         * Reload (`build_sync`) and expand/collapse all. Offline and Skip
-         * Tests need their settings flags; Analyze Dependencies is its own view.
+         * The reference's build toolbar: Reload (`build_sync`), the Offline /
+         * Skip Tests toggles and expand/collapse all. Analyze Dependencies is
+         * its own view.
          */}
+        <Button
+          accessibilityLabel="Toggle Offline Mode"
+          accessibilityState={{ pressed: gradleOptions().offline }}
+          onPress={() => toggleGradleOffline()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Offline</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Toggle 'Skip Tests' Mode"
+          accessibilityState={{ pressed: gradleOptions().skipTests }}
+          onPress={() => toggleGradleSkipTests()}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Skip Tests</Text>
+        </Button>
         <Button
           accessibilityLabel="Reload Gradle projects"
           disabled={syncing() || !builds().length}
