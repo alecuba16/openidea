@@ -1,15 +1,20 @@
 /**
  * The Compare tool window: one closable tab per comparison, as the reference's
  * `compareTool.tsx` keeps them. A tab is a revision against the working tree
- * (`vcs_diff_with_worktree(repo, rev)`), titled after what is compared; the
- * reference also compares two revisions and swapped sides, which this port's
- * backend surface has not built, so a worktree comparison is the one tab kind.
+ * (`vcs_diff_with_worktree(repo, rev)`) or one revision against another
+ * (`vcs_diff_revisions(repo, from, to)`), titled after what is compared.
  *
  * `vcs_diff_with_worktree(repo, rev)` returns the files that differ between a
  * revision and what is on disk right now, which is what the reference's Compare
  * window shows when it is opened from the log (`showWorktreeComparison`). The
  * revision to compare comes from the Git window's log or this panel's own
  * selector, which stays for a comparison without one.
+ *
+ * The two-revision tab is the reference's Compare Versions (`showCompareVersions`):
+ * the panel offers both revisions, prefilled with the selected commit's first
+ * parent and the commit itself, as the reference stands the parent beside the
+ * commit. The list comes from `vcs_diff_revisions`, and opening a file reads
+ * each side at its own revision through `vcs_file_at`.
  *
  * A second tab kind compares the clipboard against a file (or the editor's
  * selection of it), as the reference's `diff.compareWithClipboard` opens: the
@@ -25,10 +30,10 @@
  *
  * Ported: the header's closable comparison tabs with the reference's titles,
  * choosing a revision, the list of changed files with their change kind,
- * the counts, opening a file, the clipboard comparison, and the deployed
- * comparison. Not ported yet: the side-by-side text diff beyond the two rows
- * this port already draws, and the swapped/two-revision comparison, both of
- * which need the diff surface this port has not built.
+ * the counts, opening a file, the two-revision comparison, the clipboard
+ * comparison, and the deployed comparison. Not ported yet: the side-by-side
+ * text diff beyond the two rows this port already draws, and the swapped
+ * sides the reference's diff surface turns, which these rows cannot express.
  */
 import { computed, effect, signal, Image, List, Text, token, View } from "nsh";
 import { Button, Input, Tab, Tabs } from "nsh/base";
@@ -37,7 +42,7 @@ import { openDocument } from "../editor/EditorArea";
 import { showToolWindowById } from "../workbench/Workbench";
 import { iconFor } from "../workbench/icons";
 import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
-import { comparisonTitle, nextActiveAfterClose } from "./compareTabs";
+import { comparisonTitle, nextActiveAfterClose, prefillRevisions, revisionLabel, revisionsTitle } from "./compareTabs";
 import { CLIPBOARD_LABEL, clipboardFileText, clipboardRightLabel, gatherClipboardComparison } from "./clipboardDiff";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -50,7 +55,7 @@ type ChangedFile = {
   oldPath: string | null;
 };
 
-type Commit = { id: string; shortId: string; author: string; summary: string };
+type Commit = { id: string; shortId: string; author: string; summary: string; parents?: readonly string[] };
 
 const KIND_BADGE: Record<ChangeKind, string> = {
   added: "A",
@@ -63,6 +68,10 @@ const KIND_BADGE: Record<ChangeKind, string> = {
 };
 
 const revision = signal("");
+
+/** The two revisions a two-revision comparison runs between, as the reference's Compare Versions fields. */
+const fromRevision = signal("");
+const toRevision = signal("");
 
 /** The latest commits, offered as the comparison base. */
 const recent = signal<readonly Commit[]>([]);
@@ -79,6 +88,16 @@ type ComparisonTab = {
   clipboard: ClipboardTab | null;
   /** The deployed comparison this tab is, or null for a revision one. */
   deployed: DeployedTab | null;
+  /** The two revisions this tab compares, or null for a worktree one. */
+  revisions: RevisionsTab | null;
+};
+
+/** The two-revision tab's own state: both revisions and their labels. */
+export type RevisionsTab = {
+  fromRev: string;
+  fromLabel: string;
+  toRev: string;
+  toLabel: string;
 };
 
 /** The clipboard tab's own state: the two sides' texts, already gathered. */
@@ -134,11 +153,62 @@ export function showWorktreeComparison(rev: string, label: string) {
   const id = nextTabId++;
   tabs.update((list) => [
     ...list,
-    { id, title: comparisonTitle(label), rev, files: [], error: "", loading: true, clipboard: null, deployed: null },
+    {
+      id,
+      title: comparisonTitle(label),
+      rev,
+      files: [],
+      error: "",
+      loading: true,
+      clipboard: null,
+      deployed: null,
+      revisions: null,
+    },
   ]);
   activateComparison(id);
   showCompareWindow();
   void loadComparison(id);
+}
+
+/**
+ * Opens the two-revision comparison of `commit` as a tab, as the reference's
+ * Compare Versions (`showCompareVersions`) does: the commit's first parent
+ * against the commit, and loads its file list.
+ */
+export function showParentComparison(commit: Commit) {
+  const { from, to } = prefillRevisions(commit);
+  if (!from) return;
+  // The title carries the parent's short id, which the log knows; the slice
+  // stands in for a parent the panel has not seen.
+  const parent = recent().find((c) => c.id === from);
+  showRevisionsComparison(from, parent?.shortId ?? revisionLabel(from), to, commit.shortId);
+}
+
+/**
+ * Opens the comparison of two revisions as a tab, as the reference's
+ * `showCompareRevisions` does, and loads its file list over
+ * `vcs_diff_revisions`.
+ */
+export function showRevisionsComparison(from: string, fromLabel: string, to: string, toLabel: string) {
+  const id = nextTabId++;
+  const revisions: RevisionsTab = { fromRev: from, fromLabel, toRev: to, toLabel };
+  tabs.update((list) => [
+    ...list,
+    {
+      id,
+      title: revisionsTitle(fromLabel, toLabel),
+      rev: "",
+      files: [],
+      error: "",
+      loading: true,
+      clipboard: null,
+      deployed: null,
+      revisions,
+    },
+  ]);
+  activateComparison(id);
+  showCompareWindow();
+  void loadRevisionsComparison(id);
 }
 
 /**
@@ -162,7 +232,7 @@ export async function showClipboardComparison(arg?: unknown): Promise<"noFile" |
   const clip: ClipboardTab = { path, selection, clipboard, fileText };
   tabs.update((list) => [
     ...list,
-    { id, title, rev: "", files: [], error, loading: false, clipboard: clip, deployed: null },
+    { id, title, rev: "", files: [], error, loading: false, clipboard: clip, deployed: null, revisions: null },
   ]);
   activateComparison(id);
   showCompareWindow();
@@ -191,7 +261,17 @@ export function showDeployedComparison(preview: {
   };
   tabs.update((list) => [
     ...list,
-    { id, title: preview.title, rev: "", files: [], error: "", loading: false, clipboard: null, deployed: tab },
+    {
+      id,
+      title: preview.title,
+      rev: "",
+      files: [],
+      error: "",
+      loading: false,
+      clipboard: null,
+      deployed: tab,
+      revisions: null,
+    },
   ]);
   activateComparison(id);
   showCompareWindow();
@@ -210,7 +290,9 @@ export function activateComparison(id: number) {
   // A clipboard tab carries its texts already; only a revision tab loads a list.
   if (tab?.clipboard && !tab.error) void loadClipboardDiff(tab.clipboard);
   else if (tab?.deployed && !tab.error) void loadDeployedDiff(tab.deployed);
-  else if (tab && !tab.clipboard && !tab.deployed && !tab.loading && !tab.files.length && !tab.error)
+  else if (tab?.revisions) {
+    if (!tab.loading && !tab.files.length && !tab.error) void loadRevisionsComparison(id);
+  } else if (tab && !tab.clipboard && !tab.deployed && !tab.loading && !tab.files.length && !tab.error)
     void loadComparison(id);
 }
 
@@ -243,6 +325,21 @@ async function loadComparison(id: number) {
   }
 }
 
+/** Loads the two-revision comparison's file list, as the worktree one loads its own. */
+async function loadRevisionsComparison(id: number) {
+  const tab = tabs().find((t) => t.id === id);
+  if (!tab?.revisions) return;
+  updateTab(id, { loading: true, error: "" });
+  try {
+    const files = await call(
+      invoke<ChangedFile[]>("vcs_diff_revisions", { repo: null, from: tab.revisions.fromRev, to: tab.revisions.toRev }),
+    );
+    updateTab(id, { files, loading: false });
+  } catch (e) {
+    updateTab(id, { files: [], error: e instanceof Error ? e.message : String(e), loading: false });
+  }
+}
+
 /** Closes every comparison, as the reference's project switch resets the tool. */
 export function resetComparisons() {
   tabs.set([]);
@@ -269,10 +366,11 @@ const activeSorted = computed(() => {
 });
 
 /**
- * Two texts to diff for one file: the revision's side from `vcs_diff_text` at
- * that revision, the working tree's from the backend's own read, and the hunks
- * `vcs_diff_hunks` computes between them. The backend does the diffing, so the
- * view only lays the answer out.
+ * Two texts to diff for one file: the worktree comparison reads the revision's
+ * side from `vcs_file_at` and the working tree's from the backend's own read; a
+ * two-revision comparison reads each side at its own revision. The hunks
+ * `vcs_diff_hunks` computes between them, and the backend does the diffing, so
+ * the view only lays the answer out.
  */
 async function openDiff(file: ChangedFile) {
   openPath.set(file.path);
@@ -286,8 +384,12 @@ async function openDiff(file: ChangedFile) {
     // and the project root is not the repository root when one sits inside the
     // other. `find_files` is the same call Go to File relies on.
     const abs = await absPath(file.path);
-    const oldText = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: null }))) ?? "";
-    const current = await workingText(abs, file.path);
+    const revs = activeTab()?.revisions ?? null;
+    const oldRev = revs?.fromRev ?? null;
+    const oldText = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: oldRev }))) ?? "";
+    const current = revs
+      ? ((await call(invoke<string | null>("vcs_file_at", { path: abs, rev: revs.toRev }))) ?? "")
+      : await workingText(abs, file.path);
     const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText, newText: current }));
     const currentLines = current.split("\n");
     diffRowsState.set(diffRows(hunks, currentLines, oldText.split("\n")));
@@ -435,6 +537,21 @@ async function compare() {
   revision.set("");
 }
 
+/** Compares the typed revision pair, as the reference's Compare Versions fields do. */
+function compareTwoRevisions() {
+  const from = fromRevision().trim();
+  const to = toRevision().trim();
+  if (!from || !to) return;
+  // The same pair opens one tab, as the worktree kind reuses its revision.
+  const existing = tabs().find((t) => t.revisions?.fromRev === from && t.revisions?.toRev === to);
+  if (existing) {
+    activateComparison(existing.id);
+    void loadRevisionsComparison(existing.id);
+    return;
+  }
+  showRevisionsComparison(from, from, to, to);
+}
+
 function RowView(props: { file: ChangedFile }) {
   const name = () => props.file.path.split("/").pop() ?? props.file.path;
   const dir = () => props.file.path.slice(0, Math.max(0, props.file.path.length - name().length - 1));
@@ -466,7 +583,7 @@ function EmptyCompare() {
     if (!tab()) return "Enter a revision to compare with the working tree";
     if (tab()!.loading) return "Comparing…";
     if (tab()!.error) return tab()!.error;
-    return "No differences against the working tree";
+    return tab()!.revisions ? "No differences between the two revisions" : "No differences against the working tree";
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
@@ -626,6 +743,50 @@ function ComparePanel() {
           <Text class="text-[11px] text-fg">Compare</Text>
         </Button>
       </View>
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+        <Input
+          value={fromRevision()}
+          placeholder="From revision"
+          accessibilityLabel="From revision"
+          onChange={(e) => fromRevision.set(e.value)}
+          onSubmit={() => void compareTwoRevisions()}
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+        />
+        <Input
+          value={toRevision()}
+          placeholder="To revision"
+          accessibilityLabel="To revision"
+          onChange={(e) => toRevision.set(e.value)}
+          onSubmit={() => void compareTwoRevisions()}
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+        />
+        <Button
+          accessibilityLabel="Compare two revisions"
+          disabled={!fromRevision().trim() || !toRevision().trim()}
+          onPress={() => void compareTwoRevisions()}
+          class="px-2 rounded-md bg-bg-field"
+        >
+          <Text class="text-[11px] text-fg">Compare</Text>
+        </Button>
+      </View>
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+        <Each of={recent().slice(0, 2)} key={(commit) => `with-parent-${commit.id}`}>
+          {(commit) =>
+            commit().parents?.length ? (
+              <Button
+                accessibilityLabel={`Compare ${commit().shortId} with its parent`}
+                onPress={() => showParentComparison(commit())}
+                class="px-2 rounded-md hover:bg-bg-hover"
+              >
+                <Text class="text-[11px] text-fg-secondary">{`${commit().shortId}↵`}</Text>
+              </Button>
+            ) : (
+              <></>
+            )
+          }
+        </Each>
+        <View class="flex-1" />
+      </View>
       <If when={!!activeTab()}>
         <If when={!activeTab()?.clipboard}>
           <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -694,6 +855,7 @@ export const panel: Panel = {
           const tab = activeTab();
           if (tab?.clipboard) void loadClipboardDiff(tab.clipboard);
           else if (tab?.deployed) void loadDeployedDiff(tab.deployed);
+          else if (tab?.revisions) void loadRevisionsComparison(tab.id);
           else if (tab) void loadComparison(tab.id);
         }}
         class="h-6 rounded-md px-2 hover:bg-bg-hover"

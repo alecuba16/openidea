@@ -3,11 +3,26 @@
  * the tab that stays active after a close, as the reference's `closeTab` picks.
  */
 import { expect, test } from "nsh/test";
-import { comparisonTitle, nextActiveAfterClose } from "./compareTabs";
+import { comparisonTitle, nextActiveAfterClose, prefillRevisions, revisionsTitle } from "./compareTabs";
 
 test("a worktree comparison's title names what is compared, as the reference's caption", () => {
   expect(comparisonTitle("main")).toBe("Changes between main and Local Working Tree");
   expect(comparisonTitle("1a2b3c")).toBe("Changes between 1a2b3c and Local Working Tree");
+});
+
+test("a two-revision comparison's title names both, as the reference's caption", () => {
+  expect(revisionsTitle("main", "feature")).toBe("Changes between main and feature");
+  expect(revisionsTitle("1a2b3c", "4d5e6f")).toBe("Changes between 1a2b3c and 4d5e6f");
+});
+
+test("prefill picks the commit's first parent and the commit itself, as Compare Versions does", () => {
+  const newer = { id: "4d5e6f", shortId: "4d5e6f", parents: ["1a2b3c"] };
+  expect(prefillRevisions(newer)).toEqual({ from: "1a2b3c", to: "4d5e6f" });
+});
+
+test("prefill falls back to the commit alone when it has no parent known", () => {
+  const root = { id: "1a2b3c", shortId: "1a2b3c", parents: [] };
+  expect(prefillRevisions(root)).toEqual({ from: "", to: "1a2b3c" });
 });
 
 test("closing the active tab activates the last remaining one", () => {
