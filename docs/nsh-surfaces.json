@@ -6,14 +6,14 @@
       "source": "nsh/src/panels/agents.tsx",
       "title": "Agents",
       "anchor": "right",
-      "function": "agent session list plus a session's transcript and composer, ported from src/features/agents: agent_subscribe lists tasks then streams AgentEvents (task/removed/entry/append) over the shared socket, messages go through the agent wire (nsh/src/panels/agents.tsx)",
+      "function": "agent session list plus a session's transcript and composer, ported from src/features/agents: agent_subscribe lists tasks then streams AgentEvents (task/removed/entry/append) over the shared socket, agent_providers and agent_commands (reloadProviders at subscribe, so the completion opens with the new session's provider's commands) feed the composer, messages go through the agent wire: agent_prompt/agent_create carry the attached files (the references still @-mentioned, toPrompt's rule), a pending permission answers through agent_respond with the option's own id, an asynchronous question through agent_answer_question with the answers' JSON, the row context menu renames through agent_rename (the Rename Agent Task prompt) and archives through agent_archive, slash drafts complete past the prefix: substrings and in-order letters (matchCommands), fixed choices from a hint's [a|b|c] or the command's own choices, second-arg completion for /skills info|remove, Enter or a row press accepts (nsh/src/panels/agents.tsx)",
       "style": {
         "state": "source",
         "note": "theme classes only (text-fg, text-accent, bg-bg-control, bg-bg-tree-hover), rows and tool window header from metrics.ts (row 22, toolwindowHeader 41), chat bubbles use the agent-chat-* tokens, --font-mono for code blocks; no inline colours (nsh/src/panels/agents.tsx)"
       },
       "view": {
         "state": "verified",
-        "note": "draws: Pick a session, or send a message to start one; Agent, Model, Send (live, 1200x800, 2026-12-30)"
+        "note": "draws, live on the scripted server (nsh/agentsComposerHarness.tsx, headless, 1200x800, 2026-12-31, nsh/src/panels/agentsComposer.test.tsx): the session row opens on one press, the pending permission card (Codex wants to run a command / cargo build / Allow Once / Decline), the question card (Which database? with its Postgres checkbox, Submit/Skip), Attach File's picked path as a chip (src/main.rs) whose message carries @src/main.rs and the files array, and /tr completing /triage then /skills completing list; the composer reads Pick a session, or send a message to start one with no session open"
       },
       "position": {
         "state": "verified",
@@ -21,7 +21,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "nsh measured live (1200x800, 2026-12-31): opened from the right stripe, the empty state reads Pick a session, or send a message to start one, the composer row carries Agent, Model and Send, and an Archived toggle sits above the list. The reference side of the comparison is the wave31 capture (ref-agents.png), not re-measured side by side this pass. Left out, not faked: the reference's attachment picking, slash-command autocomplete outside the command prefix and session rename (nsh/src/panels/agents.tsx header)"
+        "note": "nsh measured live through the driven harness (headless, 1200x800, 2026-12-31): the reference's three depth-gap items are ported: attachment picking through the Add Context menu's Attach File over the in-app browser (pickFiles; the reference's native picker is not claimed, nsh 0.11.1's pickFolder returns relative paths), session rename through the row context menu's Rename (agent_rename), and slash-command autocomplete beyond the prefix (matchCommands' substrings and in-order letters, commandArgSuggestions' hint/choices args). The reference side of the comparison is the wave31 capture (ref-agents.png), not re-measured side by side this pass. Left out, not faked: image attachments and previews, queued and steering messages, subagent transcripts, forks and rollbacks, batch/parallel comparison, swarm views, mode and thought pickers, ! shell commands, entry editing, unread badges, recovery of interrupted turns, the settings, MCP, skills, memory and automations pages, and @ project-index picking (Attach File is the in-app browser instead) (nsh/src/panels/agents.tsx header)"
       }
     },
     {
@@ -81,14 +81,14 @@
       "anchor": "left",
       "reference": "src/features/vcs/CommitView.tsx",
       "leftOut": "Not ported: AI commit message generation, hooks UI, partial-line staging,",
-      "function": "vcs_status/vcs_stage/vcs_unstage/vcs_commit over the shared socket, refreshed by the vcsChanged event; the selected file's diff drawn as unified hunk rows: the unstaged side over vcs_file_at(:0) + fs_read_text + vcs_diff_hunks with a Stage control per hunk (vcs_stage_hunks), the staged side over vcs_file_at(HEAD) + vcs_staged_text + vcs_diff_hunks with an Unstage control per hunk (unstageEdit splice saved through vcs_save_staged_text), all in nsh/src/panels/commitHunks.ts; Stash tab over vcs_stashes with vcs_stash_apply/drop, Shelf tab over vcs_shelves with vcs_unshelve (nsh/src/panels/commit.tsx)",
+      "function": "vcs_status/vcs_stage/vcs_unstage/vcs_commit over the shared socket, refreshed by the vcsChanged event; the selected file's diff drawn as unified hunk rows: the unstaged side over vcs_file_at(:0) + fs_read_text + vcs_diff_hunks with a Stage control per hunk (vcs_stage_hunks), the staged side over vcs_file_at(HEAD) + vcs_staged_text + vcs_diff_hunks with an Unstage control per hunk (unstageEdit splice saved through vcs_save_staged_text), all in nsh/src/panels/commitHunks.ts. Stash tab: each stash expands to its files (vcs_commit_files on the stash commit and on its untracked third parent), Apply/Pop/Drop toolbar actions plus the row context menu (vcs_stash_apply/drop), and selecting a file previews its diff in the same unified rows (vcs_file_at at the stash commit against its base, the reference's default local target, src/features/vcs/stashDiff.ts). Shelf tab: each shelf expands to the files vcs_shelves already returns, Unshelve/Delete toolbar and menu, and selecting a file previews its diff (vcs_shelf_diff's before/after through vcs_diff_hunks), the tree shaping in nsh/src/panels/commitTrees.ts (nsh/src/panels/commit.tsx)",
       "style": {
         "state": "source",
-        "note": "tokens only in nsh/src/panels/commit.tsx: text-vcs-added/modified/deleted/conflict kind inks, bg-diff-inserted/deleted, metrics.row 22 rows, bg-bg-button-primary Commit button, bg-card p-2 island body"
+        "note": "tokens only in nsh/src/panels/commit.tsx and commitTrees.ts: text-vcs-* kind inks, bg-diff-inserted/deleted diff rows, metrics.row 22 tree rows, the Tree's own chevron-less rows draw the bookmarks.tsx Chevron (rotate-90 when open), bg-card p-2 island body; no inline colours"
       },
       "view": {
         "state": "verified",
-        "note": "draws the Commit and Stash tabs, Staged Changes and Unstaged Changes, the message field, Commit and Amend, then the honest refusal 'project is not a git repository' and 'Select a changed file to see its diff' on the non-git rust-app fixture (live, 1200x800, 2026-12-30, headless against the packaged worker server)"
+        "note": "draws, live on the scratch git repo (shelfrepo with one stash and one .openidea/shelf entry, headless nsh against a packaged openidea-server on 127.0.0.1:8996, 2026-12-31): the Commit tab (Staged/Unstaged sections, message, Commit/Amend, per-hunk controls), the Shelf tab's tree (testshelf > M a.txt) whose selection draws alpha / alpha changed / beta / gamma unified rows, and the Stash tab's tree (stash@{0} > M a.txt, M b.txt) whose selection draws alpha changed / alpha changed more / beta / gamma. The non-git rust-app fixture still shows its honest refusal (wave31 cell)"
       },
       "position": {
         "state": "verified",
@@ -96,7 +96,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "header tabs Commit/Shelf/Stash match the reference's CommitTabs, and per-hunk staging/unstaging now matches the reference's diff editor chunk controls (vcs_stage_hunks with vcs_diff_hunks' indices, unstage through the staged-text splice); still out: the stash file tree, shelf file picker or patch dialog, and AI message, hooks, change lists, author/date are not ported (nsh/src/panels/commit.tsx header)"
+        "note": "nsh measured live (headless, 1200x800, scratch shelfrepo, 2026-12-31): header tabs Commit/Shelf 1/Stash 1, both bodies draw the entry-then-files tree the reference's ShelfTree (src/features/vcs/shelf.tsx:806) and StashChanges (src/features/vcs/StashChanges.tsx:116) draw, and the unified preview rows match the Commit tab's diff primitive; the reference side is source-read this pass (its 8991 window has the Commit tool window closed and fixtures/rust-app is not a git repo), not re-measured side by side. Left out, not faked: the reference's Group By Directory/Module view options, Show Diff in a New Tab, Compare with Local, the patch dialog (Create/Copy/Import patches) and unshelve-as-changelist, the combineStashAndShelf pane split, multi-root stash grouping, and AI message, hooks, author/date, partial-line staging, change lists, commit checks remain unported (nsh/src/panels/commit.tsx header)"
       }
     },
     {
@@ -670,14 +670,17 @@
       "anchor": "bottom",
       "reference": "dotnet",
       "leftOut": "Not ported, deliberately rather than faked: package search, install /",
-      "function": "the solution's projects and their packages with versions, read from disk the way the desktop's MSBuild evaluation reads it (csproj PackageReference plus lock files), because MSBuild is not a wire the web target can assume (nsh/src/panels/nuget.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "the disk-read project/package tree stays; package search, install/update and remove now run over run_start the same `dotnet package search --take 30 --format json` / `dotnet add ... package id --version v` / `dotnet remove ... package id` the desktop runs (store.ts:338 searchPackages, store.ts:352 changePackage), each change followed by a rescan of the project touched; parseSearch (nuget.tsx) flattens sources, reverses exact searches and throws the CLI's problems, unit-tested in nugetSearch.test.ts; the update check stays (dotnet list package --outdated); no dotnet binary on this machine, so the CLI paths are source-verified only, the parse layer test-verified"
+      },
       "style": {
         "state": "partial",
-        "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-warning, text-fg-muted, bg-bg-control, text-danger), rows and header from metrics.ts with the 4 + 12*depth indent; vulnerability/deprecated/outdated states come from the nuget.cssVars tokens (nsh/src/panels/nuget.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
+        "note": "tokens only in nuget.tsx (bg-bg-field Input, bg-bg-control buttons, border-border result sections, metrics.row rows); the search row follows the reference's toolbar shape (NugetView.tsx:114); read from source, not re-measured"
       },
       "view": {
-        "state": "verified",
-        "note": "draws NuGet Packages, Check Updates, Refresh and the honest refusal 'No .NET project' on the rust-app fixture (live, 1200x800, 2026-12-30, headless against the packaged worker server)"
+        "state": "partial",
+        "note": "the panel body (projects tree, Refresh, Check Updates, the honest 'No .NET project' refusal) stays verified from wave3; the new search row, results list with Install / Update buttons, Versions section and the row context menu (Update to <v>, Versions..., Remove Package) are code-complete and typechecked but not live-verified: no dotnet binary exists on this machine, and the rust-app fixture has no .NET project"
       },
       "position": {
         "state": "verified",
@@ -685,7 +688,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "read-only package list ported from the desktop dotnet feature's NuGet view; package search, install/update and the Manage NuGet Packages dialog are left out rather than faked (nsh/src/panels/nuget.tsx header)"
+        "note": "search with Install / Update per result, per-package Versions lookup, per-row Update/Remove through the context menu, one change at a time as the reference's task gate. Left out, not faked: the audit (dotnet list package --vulnerable --deprecated), central package management, sources, per-project framework/configuration selection, Include prereleases, and the project picker (this port manages the first scanned project where the reference manages the selected one); header honesty kept: unavailable surfaces stay named in the panel header comment"
       }
     },
     {
@@ -818,15 +821,15 @@
       "anchor": "left",
       "function": {
         "state": "verified",
-        "note": "lists PR rows from the GitHub wire: number, review state, branch pair, adds/dels, author, draft flag (live, 2026-12-30)"
+        "note": "the list over gh_pr_list plus the per-PR `#N` detail tab (pullRequestsTabs.ts): gh_api REST reads repos/o/n/pulls/{n}, its /reviews, its issue comments and the head commit's combined status, the timeline built in pullRequestsDetails.ts (open/merge/close events, issue comments, bodyless reviews included as the reference draws them, timeline/model.ts:273), the status section's CI summary (ciSummary, details/model.ts:196), reviewer rows ('X approved review', 'X is waiting for updates', 'Waiting for review from X', details/model.ts:225) and Missing reviewer; Show Diff runs gh_pr_prepare_diff and opens the Compare tab over the answered revisions and files (compare.tsx showPrRevisionsComparison); Checkout Branch runs the github.checkoutPullRequest action (gh_pr_checkout); row context menu: View Pull Request, Checkout Branch, View in Browser, Copy URL, Refresh List; verified live through pullRequestsDetailsHarness.tsx (scripted gh_pr_list, the four gh_api endpoints and gh_pr_prepare_diff, 2026-12-31)"
       },
       "style": {
         "state": "partial",
-        "note": "theme classes only (text-info, text-danger, text-success, text-fg-secondary, bg-bg-tree-hover, text-fg, bg-bg-hover, text-accent), rows from metrics.ts, gap-2/px-2 spacing; raw widths only in the count and branch columns (nsh/src/panels/pullRequests.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
+        "note": "tokens only in pullRequests.tsx (text-success/text-danger for adds/dels and review tones, text-warning for Missing reviewer, bg-bg-field/border-border buttons, metrics.row rows); the review status wording carries the reference's tone mapping (reviewStatus, timeline/model.ts:291); not re-measured side by side this pass, read from source"
       },
       "view": {
         "state": "verified",
-        "note": "Pull Requests opens and lists real GitHub rows (number, review state, branch, +adds/-dels, author) over gh_pr_* wire (live, 2026-12-30)"
+        "note": "draws live through pullRequestsDetailsHarness.tsx (fake WebSocket, 1000x700, platform macos, 2026-12-31): the #1 tab with its title, branch pair, '2 commits', 'ada opened ...', the open event 'opened this pull request', the issue comment with its second line split, the CHANGES_REQUESTED review 'requested changes', 'Checks in progress...', 'bob approved review', 'eve is waiting for updates', and Show Diff opening the Compare tab 'Pull Request #1' over lib.rs/added.rs rows"
       },
       "position": {
         "state": "verified",
@@ -834,7 +837,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "list with state, draft flag, author, review decision, branch pair and diff size ported over gh_pr_list, state and mine filters included; checkout/open-in-browser and the reference's review comments timeline are not in this port (nsh/src/panels/pullRequests.tsx header)"
+        "note": "ported: state/mine filters, row context menu, per-PR closable tabs, detail tab (title, state tag, branch pair, timeline, status section, Show Diff), checkout through the shell action. Left out, not faked: commenting/replying, review submission, merge/squash/rebase actions (MERGE_METHOD_LABEL, details/model.ts:136), reviewer management, labels/assignees events, commit groups in the timeline, edit title/description, and the reference's per-review diff viewer beyond the whole-PR Compare tab this shell has"
       }
     },
     {
@@ -1552,7 +1555,7 @@
       "kind": "workbench",
       "id": "statusbar",
       "source": "nsh/src/workbench/statusBar.ts",
-      "function": "a registry of 10 items (branch, breadcrumbs, position, lineEnding, encoding, indent, readOnly, servers, tasks, info) sorted by alignment and priority; 6 drew live with main.rs open and the caret set: the breadcrumb chain, connected, utf-8, rust-analyzer, LF and 1:28; a task item's press runs workbench.cancelTask, but no drawn item carried an action in this state (live, 1200x800, 2026-12-31)",
+      "function": "a registry of 10 items (branch, breadcrumbs, position, lineEnding, encoding, indent, readOnly, servers, tasks, info) sorted by alignment and priority; 7 drew live with main.rs open and the caret set (laneF re-measure, 2026-12-31): the breadcrumb chain main.rs › main, the branch feat/nsh-shell, connected, utf-8, rust-analyzer +1, LF and the position 34:2 - the branch item drew, which the earlier count of 6 missed; a task item's press runs workbench.cancelTask, but no drawn item carried an action in this state (live, 1200x800, headless attach)",
       "position": {
         "state": "verified",
         "note": "1200x32 at y768 live, matches --h-statusbar 32 (docs/nsh-surfaces.json); the reference bar is 1440x32 at y868 (reference capture)"
@@ -1567,7 +1570,7 @@
       },
       "ui": {
         "state": "divergent",
-        "note": "both sides measured live in the same state (main.rs open, caret on line 1). nsh 1200x32: 6 items drawn, main.rs (x14, breadcrumb), connected (x971), utf-8 (x1044), rust-analyzer (x1083), LF (x1171), 1:28, all plain text because none carries an action. Reference 1440x32 fresh: 6 widgets, every one a button: crumbs rust-app/src/main.rs, 1:1 (x1145.2), LF (x1205.5), UTF-8 (x1236.5), Vim (x1292.3), 4 spaces (x1331.8). How it differs: the reference's items are pressable pickers and toggles where nsh draws text (the line-ending, indent and read-only items open pickers or toggle there); the indent item 4 spaces drew on the reference but not on nsh (the wire left the document's indent unset); the reference carries a Vim toggle nsh has no equivalent for; the branch item is registered on the nsh side but never drew, and the reference showed no branch widget either in this state"
+        "note": "both sides re-measured live in the same state (main.rs open, caret set; laneF quorum check against the reference rebuilt from origin/main de43714b98, served on 8991, the served index and entry chunk byte-checked against the 02:55 dist, 2026-12-31). nsh 1200x32: 7 items drawn, all plain text because none carries an action: the breadcrumb chain main.rs › main, the branch item feat/nsh-shell, connected, utf-8, rust-analyzer +1, LF and the position 34:2. The branch item drew here, so the earlier note's 'registered on the nsh side but never drew' is wrong (or a timing artifact of its probe): nsh's bar carries a branch item the reference's statusbar does not, because the reference shows its branch in the titlebar widget. Reference 1440x32 with main.rs open: 9 leaf texts, all pressable: the crumbs rust-app (x34), src (x110.7), main.rs (x173.6), then Fetching (x980.4), 1:1 (x1149.2), LF (x1205.5), UTF-8 (x1236.5), Vim (x1292.3), 4 spaces (x1331.8), the line-ending, encoding, Vim and indent ones real buttons; the earlier note's '6 widgets' counted the crumbs as one and missed the Fetching item, though its right-side positions reproduce (LF 1205.5, UTF-8 1236.5, Vim 1292.3, 4 spaces 1331.8). How it differs: the reference's items are pressable pickers and toggles where nsh draws text (the line-ending, encoding and indent items open pickers or toggle there); the indent item 4 spaces drew on the reference but not on nsh (the wire left the document's indent unset); the reference carries a Vim toggle nsh has no equivalent for; and nsh carries a branch item the reference's bar does not"
       }
     },
     {
