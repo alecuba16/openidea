@@ -133,11 +133,8 @@ const cell = (entry, axis) => {
 };
 
 /**
- * A cell's text as a Markdown table cell can carry it. A pipe would add a column,
- * and oxfmt rewrites a `__dunder__` run as bold where CommonMark leaves an
- * intraword one alone, so a `__tests__` path would come back as `**tests**` and
- * break `format:check` on the next render. Both are escaped outside inline code
- * spans, which is where the formatter leaves the characters alone.
+ * Escapes a pipe and underscore runs outside code spans: oxfmt rewrites `__tests__` as
+ * bold, so the render would fail `format:check`. See the cell test.
  */
 const escapeCell = (text) =>
   text
