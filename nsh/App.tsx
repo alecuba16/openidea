@@ -9,7 +9,7 @@
 import { effect, mount, signal, Text, View } from "nsh";
 import { connect, invoke, status, call, onEvent } from "./src/platform/ipc";
 import { ensureBundledServer, newestRecentPath, welcomeText, within, type RecentEntry } from "./src/platform/boot";
-import { NotificationStack } from "./src/platform/notifications";
+import { NotificationStack, refreshMuted } from "./src/platform/notifications";
 import { PickDialog } from "./src/ui/pickOne";
 import { SettingsDialog } from "./src/ui/settingsDialog";
 import { RunConfigDialog } from "./src/ui/runConfigDialog";
@@ -19,6 +19,7 @@ import { WorkspaceDialog } from "./src/ui/workspaceDialog";
 import { FolderPickerDialog, FilePickerDialog, pickFiles } from "./src/ui/folderPicker";
 import { CloneDialogs } from "./src/ui/cloneDialog";
 import { SvnDialogs } from "./src/ui/svnDialog";
+import { DataSourceDialogs } from "./src/ui/dataSourceDialog";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { registerDocumentActions, registerEditorActions } from "./src/platform/actions";
 import { registerNavigateActions } from "./src/actions/navigate";
@@ -169,6 +170,10 @@ async function boot() {
     installPresentationAssistant();
     installNavigationBarSync();
     installPowerSaveSync();
+    // The notification store's muted list, kept current with the settings: the
+    // app-wide Don't Show Again writes them, this shell reads them back.
+    void refreshMuted();
+    onEvent("settingsChanged", () => void refreshMuted());
     onEvent("vcsChanged", () => void refreshBranch());
     // Bounded: a command the backend never answers (macOS holds the project read
     // behind its Documents prompt) must not keep the window on its welcome screen.
@@ -220,6 +225,7 @@ function App() {
       <FilePickerDialog />
       <CloneDialogs />
       <SvnDialogs />
+      <DataSourceDialogs />
       <ContextMenuHost />
     </View>
   );

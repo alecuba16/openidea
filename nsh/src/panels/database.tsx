@@ -7,12 +7,12 @@
  * `ide-host/src/ops/db.rs`): `db_sources`, `db_source_folders`,
  * `db_connected`, `db_connect`, `db_disconnect`, `db_databases`, `db_schemas`,
  * `db_tables`, `db_schema_objects`, `db_table_details`, `db_table_page`,
- * `db_release_result`, `db_statements`, `db_execute`, `cancel_request`.
+ * `db_release_result`, `db_statements`, `db_execute`, `cancel_request`, and
+ * the data source dialog's `db_save_sources`, `db_test`, `db_set_password`
+ * (`ui/dataSourceDialog.tsx`).
  *
- * Not ported, deliberately rather than faked: creating or editing data sources
- * (`db_save_sources`, `db_test`, the properties dialog; a project's
- * `.openidea/data-sources.toml` is the only way in), credential and host-key
- * prompts (`db_set_password`, `db_set_ssh_secret`, `db_trust_ssh_host`),
+ * Not ported, deliberately rather than faked: credential and host-key
+ * prompts (`db_set_ssh_secret`, `db_trust_ssh_host`),
  * DuckLake and JDBC approval and their attached catalogs (`db_approve_*`,
  * `db_create_ducklake`, `db_database_catalog`, `db_catalog_table_details`,
  * `db_catalog_table_page`), row editing (`db_apply_edits`: the grid is
@@ -27,13 +27,15 @@ import { computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { Tooltip } from "nsh/base";
 import { buildPlanTree, buildSchemaTree } from "./databaseTree";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import type { DbPlanNode } from "./databaseWire";
 import type { Panel } from "./types";
 
-type Driver = "sqlite" | "postgres" | "mysql" | "sqlServer" | "clickhouse" | "oracle" | "snowflake" | "jdbc";
+export type Driver = "sqlite" | "postgres" | "mysql" | "sqlServer" | "clickhouse" | "oracle" | "snowflake" | "jdbc";
 
-/** What `db_sources` returns, matching `bindings.ts`' `DataSource_Serialize`. */
+/** What `db_sources` returns, matching `bindings.ts`' `DataSource_Serialize` (the fields this panel reads; the wire sends more). */
 export type DataSource = {
   id: string;
   name: string;
@@ -41,6 +43,12 @@ export type DataSource = {
   database: string;
   /** SQLite database file (absolute, or relative to the project root). */
   file: string | null;
+  /** Connection fields the dialog edits; the backend fills the ones a source never set. */
+  host?: string;
+  port?: number | null;
+  user?: string;
+  vendor?: string;
+  savePassword?: boolean;
   options?: { singleDatabase?: boolean };
   introspection?: { allSchemas?: boolean; schemas?: string[] };
 };
@@ -213,6 +221,9 @@ async function refresh() {
     loaded.set(true);
   }
 }
+
+/** Reloads the sources and the loaded children, as the reference's `loadSources` after a save. */
+export { refresh };
 
 /** Connects `id` (fails with `permissionDenied` when the password is missing or wrong). */
 async function connect(id: string): Promise<void> {
@@ -751,6 +762,70 @@ function messageNode(row: TreeEntry): Node | null {
   return row.id.endsWith("/err") ? { kind: "message", key: row.id, text: row.label, error: true } : null;
 }
 
+/** Reloads `node` and its loaded children, as the reference's `db.refresh` does. */
+function refreshNode(node: Node) {
+  childrenOf.update((c) => {
+    const next = { ...c };
+    const walk = (key: string) => {
+      delete next[key];
+      for (const child of c[key]?.status === "ok" ? c[key]!.nodes : []) walk(child.key);
+    };
+    walk(node.key);
+    return next;
+  });
+  if (expandedKeys().has(node.key)) {
+    const known = nodesByKey().get(node.key);
+    if (known)
+      void loadChildren(known).then(
+        (nodes) => childrenOf.update((c) => ({ ...c, [node.key]: { status: "ok", nodes } })),
+        (e) => childrenOf.update((c) => ({ ...c, [node.key]: { status: "error", message: msg(e) } })),
+      );
+  }
+}
+
+/** The row context menu, as the reference's source and folder menus (treeMenu.ts:353-404). */
+function showNodeMenu(node: Node, at: { x: number; y: number }) {
+  if (node.kind === "message") return;
+  type Choice = "properties" | "refresh" | "disconnect" | "newSource" | "queryConsole" | "new";
+  const items: Array<ContextMenuItem<Choice>> = [];
+  if (node.kind === "source") {
+    const live = [...connected()].some((t) => splitTarget(t).id === node.source.id);
+    items.push({ value: "properties", label: "Properties" });
+    items.push({ kind: "separator" });
+    // The reference's New submenu parent (treeMenu.ts:372-383); `new` itself resolves to nothing.
+    items.push({
+      value: "new",
+      label: "New",
+      submenu: [
+        { value: "queryConsole", label: "Query Console" },
+        { kind: "separator" },
+        { value: "newSource", label: "Data Source" },
+      ],
+    });
+    items.push({ value: "refresh", label: "Refresh" });
+    items.push({ value: "disconnect", label: "Deactivate", disabled: !live });
+  } else {
+    items.push({ value: "refresh", label: "Refresh" });
+  }
+  void showContextMenu<Choice>({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null || picked === "new") return;
+    if (picked === "properties") {
+      if (node.kind !== "source") return;
+      void import("../ui/dataSourceDialog").then((m) => m.openDataSourceDialog(node.source));
+    } else if (picked === "refresh") {
+      refreshNode(node);
+    } else if (picked === "disconnect") {
+      selected.set(node.key);
+      void disconnect();
+    } else if (picked === "newSource") {
+      void import("../ui/dataSourceDialog").then((m) => m.openNewDataSourceDialog());
+    } else if (picked === "queryConsole") {
+      selected.set(node.key);
+      void openQueryConsole();
+    }
+  });
+}
+
 function SchemaRow(props: { node: () => Node; row: TreeEntry }) {
   const node = props.node;
   const open = () => expandedKeys().has(node().key);
@@ -774,6 +849,7 @@ function SchemaRow(props: { node: () => Node; row: TreeEntry }) {
         (selected() === node().key && !isMessage ? "bg-bg-tree-selected" : "")
       }
       style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      onContextMenu={(e) => showNodeMenu(node(), e.pagePosition)}
     >
       {canExpand ? <Chevron open={open()} /> : <View class="w-[10px]" />}
       <If when={isConnected()}>
@@ -1038,6 +1114,23 @@ function TablePageView() {
   );
 }
 
+/** The header's "+" menu, as the reference's `newMenu` (treeMenu.ts:120-131) reduced to what this shell has. */
+function showNewMenu(at: { x: number; y: number }) {
+  type Choice = "queryConsole" | "newSource";
+  void showContextMenu<Choice>({
+    x: at.x,
+    y: at.y,
+    items: [
+      { value: "queryConsole", label: "Query Console" },
+      { kind: "separator" },
+      { value: "newSource", label: "Data Source" },
+    ],
+  }).then((picked) => {
+    if (picked === "queryConsole") void openQueryConsole();
+    else if (picked === "newSource") void import("../ui/dataSourceDialog").then((m) => m.openNewDataSourceDialog());
+  });
+}
+
 function DatabasePanel() {
   effect(() => {
     void refresh();
@@ -1069,6 +1162,20 @@ function DatabasePanel() {
         else={
           <View class="flex-1">
             <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+              <View
+                role="button"
+                accessibilityLabel="New"
+                onPress={(e) => showNewMenu(e.pagePosition)}
+                tooltip={
+                  <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
+                    <Text class="text-[11px] text-fg-secondary">New</Text>
+                  </Tooltip>
+                }
+                class="flex-row items-center justify-center rounded-md bg-bg-control hover:bg-bg-hover"
+                style={{ height: 24, minWidth: 24 }}
+              >
+                <Text class="text-[13px] text-fg">+</Text>
+              </View>
               <Button onPress={() => void refresh()} class="h-6 rounded-md bg-bg-control px-2">
                 <Text class="text-[11px] text-fg">Refresh</Text>
               </Button>

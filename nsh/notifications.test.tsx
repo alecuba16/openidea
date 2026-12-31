@@ -14,11 +14,15 @@
  */
 import { expect, test } from "nsh/test";
 import {
+  canSuppress,
   clearNotifications,
   dismiss,
+  isMuted,
   notify,
   notifications,
   removeNotification,
+  suppressInProject,
+  suppressionId,
   unreadCount,
 } from "./src/platform/notifications";
 
@@ -51,4 +55,52 @@ test("history is bounded", async () => {
   for (let i = 0; i < 205; i++) notify({ text: `n${i}` });
   expect(notifications().length).toBe(200);
   expect(notifications()[0]!.text).toBe("n204");
+});
+
+/*
+ * Don't Show Again, the reference's store rules (notificationStore.ts): the
+ * key identifies a notification when it has one, else its text; a muted
+ * notification never reaches the history; errors are never offered the
+ * action. The app-wide list goes through `settings_set`, so it is covered
+ * by the served bundle; the per-project list is this shell's own state and
+ * the store rules around it are testable here.
+ */
+test("suppressionId is the key, else the text", async () => {
+  expect(suppressionId({ key: "update.available", text: "OpenIDEA 1.2 is out" })).toBe("update.available");
+  expect(suppressionId({ text: "OpenIDEA 1.2 is out" })).toBe("OpenIDEA 1.2 is out");
+});
+
+test("Don't Show Again for This Project mutes and drops the notification", async () => {
+  clearNotifications();
+  notify({ text: "a verbose thing happened" });
+  notify({ text: "another one" });
+  suppressInProject({ text: "a verbose thing happened" });
+  // The balloon of the muted one closed; its history entry stays, newest first.
+  expect(notifications().map((n) => [n.text, n.balloon])).toEqual([
+    ["another one", true],
+    ["a verbose thing happened", false],
+  ]);
+  // And the next one of the same text never arrives.
+  notify({ text: "a verbose thing happened" });
+  expect(notifications().map((n) => n.text)).toEqual(["another one", "a verbose thing happened"]);
+});
+
+test("a keyed notification mutes by its key", async () => {
+  clearNotifications();
+  notify({ key: "update.available", text: "OpenIDEA 1.2 is out" });
+  expect(isMuted({ key: "update.available" })).toBe(false);
+  suppressInProject({ key: "update.available", text: "OpenIDEA 1.2 is out" });
+  expect(isMuted({ key: "update.available" })).toBe(true);
+  // A different text under the same key is the same notification.
+  notify({ key: "update.available", text: "OpenIDEA 1.3 is out" });
+  expect(notifications().length).toBe(1);
+});
+
+test("errors never offer Don't Show Again", async () => {
+  clearNotifications();
+  notify({ kind: "error", text: "term_spawn failed" });
+  notify({ text: "an info thing" });
+  // Newest first: the info notification is index 0, the error below it.
+  expect(canSuppress(notifications()[0]!)).toBe(true);
+  expect(canSuppress(notifications()[1]!)).toBe(false);
 });

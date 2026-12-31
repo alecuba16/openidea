@@ -47,6 +47,7 @@ test("registers the task-family menu actions", () => {
     "run.editConfigs",
     "db.openConsole",
     "db.showToolWindow",
+    "db.newDataSource",
     "deployment.browseRemoteHost",
     "deployment.openInBrowser",
     "deployment.toggleAutoUpload",
@@ -69,7 +70,6 @@ test("registers the task-family menu actions", () => {
     "code.expandToLevel1",
     "code.insertLiveTemplate",
     "code.quickDocumentation",
-    "db.newDataSource",
   ];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();

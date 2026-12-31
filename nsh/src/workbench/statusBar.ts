@@ -159,8 +159,12 @@ function indentLabel() {
 const branch = signal("");
 const info = signal("");
 
-/** The caret and selection the editor reports, for the position widget. */
-const caret = signal<{ line: number; col: number; selected: number; breaks?: number } | null>(null);
+/**
+ * The caret and selection the editor reports, for the position widget.
+ * Exported read-only for panels that follow the caret, like the structure
+ * view's Autoscroll from Source.
+ */
+export const caret = signal<{ line: number; col: number; selected: number; breaks?: number } | null>(null);
 
 /** The chain of crumbs the last outline answer resolved, outermost first. */
 const crumbs = signal<string[]>([]);

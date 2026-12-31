@@ -10,18 +10,26 @@
  * does: the balloon's dismissal reads the record, it does not delete it.
  *
  * Ported: the newest-first list with level, text and time, the unread count
- * in the header, per-item dismiss, clear all, and a notification's own
- * actions. Not ported, deliberately rather than faked: notification groups
- * and their "Don't Show Again" (no settings live in this shell), a source
- * name per group, and the read-on-view of the reference (a notification is
- * read here when its balloon went away).
+ * in the header, per-item dismiss, clear all, a notification's own actions,
+ * the reference's read-on-view (a visible window marks everything read,
+ * `Notifications.tsx:148-150`), and the Don't Show Again pair
+ * (`Notifications.tsx:46-60`): Don't Show Again mutes the notification
+ * app-wide through the shared settings wire, Don't Show Again for This Project
+ * in this session's list (the reference keeps it in `localStorage`; this shell
+ * has no storage). Not ported, deliberately rather than faked:
+ * the Settings › Notifications group list itself (this shell draws no settings
+ * pages; the group a notification belongs to still drives its muting).
  */
-import { computed, List, Text, View } from "nsh";
+import { computed, effect, List, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
+  canSuppress,
   clearNotifications,
+  markAllRead,
   notifications,
   removeNotification,
+  suppressEverywhere,
+  suppressInProject,
   unreadCount,
   type Kind,
   type Notification,
@@ -49,8 +57,24 @@ function unreadLabel(): string {
   return n === 0 ? "" : n === 1 ? "1 unread" : `${n} unread`;
 }
 
+/**
+ * The notification's own actions, then the Don't Show Again pair, as the
+ * reference's `notificationActions` (Notifications.tsx:46-60): the pair mutes
+ * this notification only, and errors never offer it.
+ */
+function actionsOf(n: Notification): Array<{ label: string; run: () => void }> {
+  const own = n.actions ?? [];
+  if (!canSuppress(n)) return own;
+  return [
+    ...own,
+    { label: "Don't Show Again", run: () => void suppressEverywhere(n).catch(() => {}) },
+    { label: "Don't Show Again for This Project", run: () => suppressInProject(n) },
+  ];
+}
+
 function NotificationRow(props: { item: Notification }) {
   const n = props.item;
+  const actions = actionsOf(n);
   return (
     <View class="px-2 py-1.5">
       <View class="flex-row items-center gap-2">
@@ -67,9 +91,9 @@ function NotificationRow(props: { item: Notification }) {
         </Button>
       </View>
       <Text class="text-[12px] text-fg">{n.text}</Text>
-      {n.actions && n.actions.length > 0 ? (
+      {actions.length > 0 ? (
         <View class="flex-row flex-wrap gap-2 pt-1">
-          {n.actions.map((a) => (
+          {actions.map((a) => (
             <Button
               accessibilityLabel={a.label}
               onPress={a.run}
@@ -86,6 +110,11 @@ function NotificationRow(props: { item: Notification }) {
 
 function NotificationsPanel() {
   const empty = computed(() => notifications().length === 0);
+  // The reference's read-on-view (Notifications.tsx:148-150): the window
+  // being open marks everything read, so the unread count is the balloons'.
+  effect(() => {
+    if (notifications().length) markAllRead();
+  });
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>

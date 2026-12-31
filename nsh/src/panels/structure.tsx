@@ -11,11 +11,13 @@
  * the reference does: the window always describes what the user is looking at.
  * Its view options are the reference's too: a sort menu (source order,
  * alphabetically, by kind, by visibility), the Show Fields / Show Non-Public
- * filters and a query that narrows the rows as you type.
+ * filters, a query that narrows the rows as you type, Show Inherited, and the
+ * header menu's Expand All / Collapse All / Autoscroll to Source / Autoscroll
+ * from Source.
  */
 import { effect, signal, computed, Clipboard, Text, View } from "nsh";
 import { Input, Tooltip, Tree, type TreeEntry, type TreeItem } from "nsh/base";
-import { call, invoke } from "../platform/ipc";
+import { call, invoke, nextRequestId } from "../platform/ipc";
 import { openDocument, revealLine } from "../editor/EditorArea";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
@@ -26,12 +28,17 @@ import {
   narrowOutline,
   sortOutline,
   type OutlineItem,
+  type Pos,
   type SortMode,
 } from "./structureView";
+import { inheritedMembers, typesIn, typeKey, type InheritedMember } from "./structureInherited";
+import type { HierarchyItem } from "./hierarchy";
+import { openFile } from "../editor/EditorArea";
+import { caret } from "../workbench/statusBar";
 import type { Panel } from "./types";
 
 /** A visible row: one symbol and its stable tree id. */
-type Row = { item: OutlineItem; id: string };
+type Row = { item: OutlineItem; id: string; depth: number; inheritedFrom?: { owner: string; path: string } };
 
 const outline = signal<readonly OutlineItem[]>([]);
 const failure = signal("");
@@ -39,7 +46,17 @@ const loading = signal(false);
 const sortMode = signal<SortMode>("source");
 const showFields = signal(true);
 const showNonPublic = signal(true);
+const showInherited = signal(false);
 const query = signal("");
+
+/** Show Inherited: each type's inherited members by `typeKey`, as the reference's `inherited` state. */
+const inherited = signal<ReadonlyMap<string, readonly InheritedMember[]> | null>(null);
+/** Whether the file's server answers type hierarchy, so Show Inherited is offered at all. */
+const inheritedSupported = signal(false);
+/** Which file the inherited members were read for. */
+let inheritedPath: string | null = null;
+/** The load in flight, so a document switch drops a late answer. */
+let inheritedSeq = 0;
 
 /** One letter per symbol kind, as the reference's outline marks them. */
 const SYMBOL_GLYPH: Record<string, string> = {
@@ -69,24 +86,67 @@ const glyph = (kind: string) => SYMBOL_GLYPH[kind] ?? "•";
 /** Stable id for the collapse set: kind, name and where it starts. */
 const idOf = (item: OutlineItem) => `${item.kind}:${item.name}:${item.selection_range.start.line}`;
 
-/** The outline after the view options: the reference applies filter, then sort. */
+/** Appends each type's inherited members after its own ones, as `withInherited` (outline.ts:26-52). */
+const inheritedOfItem = new WeakMap<OutlineItem, InheritedMember>();
+function withInherited(
+  items: readonly OutlineItem[],
+  map: ReadonlyMap<string, readonly InheritedMember[]> | null,
+): OutlineItem[] {
+  if (!map?.size) return items as OutlineItem[];
+  return items.map((item) => {
+    const children = withInherited(item.children, map);
+    const extra = map.get(typeKey(item));
+    if (!extra?.length) return children === item.children ? item : { ...item, children };
+    const seen = new Set<string>();
+    const added = extra.flatMap((m) => {
+      const id = `${m.owner}:${m.item.kind}:${m.item.name}`;
+      if (seen.has(id)) return [];
+      seen.add(id);
+      const copy = { ...m.item, children: [] };
+      inheritedOfItem.set(copy, m);
+      return [copy];
+    });
+    return { ...item, children: [...children, ...added] };
+  });
+}
+
+/** The outline after the view options: the reference applies filter, then sort, then the inherited members. */
 const shown = computed(() => {
   let items = applyViewFilter(outline(), { fields: showFields(), nonPublic: showNonPublic() });
+  items = withInherited(items, inherited());
   items = narrowOutline(items, query());
   return sortOutline(items, sortMode());
 });
 
-function flattenIds(items: readonly OutlineItem[], into: Row[]) {
+function flattenIds(items: readonly OutlineItem[], into: Row[], depth = 0) {
   for (const item of items) {
     const id = idOf(item);
-    into.push({ item, id });
-    if (item.children.length) flattenIds(item.children, into);
+    const member = inheritedOfItem.get(item);
+    into.push(
+      member ? { item, id, depth, inheritedFrom: { owner: member.owner, path: member.path } } : { item, id, depth },
+    );
+    if (item.children.length) flattenIds(item.children, into, depth + 1);
   }
   return into;
 }
 
 /** Every shown symbol by tree id, for the row renderer's lookups. */
 const byId = computed(() => new Map(flattenIds(shown(), []).map((r) => [r.id, r.item])));
+
+/** Every shown inherited member by tree id, so its row names its owner and its press opens the declaring file. */
+const inheritedRowById = computed(() => {
+  const out = new Map<string, { owner: string; path: string; line: number }>();
+  for (const r of flattenIds(shown(), []))
+    if (r.inheritedFrom)
+      out.set(r.id, {
+        owner: r.inheritedFrom.owner,
+        path: r.inheritedFrom.path,
+        line: r.item.selection_range.start.line,
+      });
+  return out;
+});
+
+const inheritedRowOf = (id: string) => inheritedRowById().get(id) ?? null;
 
 /** Every symbol's stable id, for the reveal and expansion sets. */
 const shownIds = computed(() => flattenIds(shown(), []).map((r) => r.id));
@@ -95,6 +155,46 @@ const shownIds = computed(() => flattenIds(shown(), []).map((r) => r.id));
 const collapsed = signal<ReadonlySet<string>>(new Set());
 const expanded = computed(() => shownIds().filter((id) => !collapsed().has(id)));
 
+/** The reference's autoscroll pair (store.ts:292-295, 313-314): to source on, from source off. */
+const autoscrollToSource = signal(true);
+const autoscrollFromSource = signal(false);
+
+/** The reference's `toSource`: press a row, the editor moves (StructureView.tsx:128-146). */
+function toSource(rowId: string) {
+  const member = inheritedRowOf(rowId);
+  if (member) {
+    // The declaring file is another document, so open it and then reveal the line.
+    void openFile(member.path).then(() => revealLine(member.line));
+    return;
+  }
+  const symbol = byId().get(rowId);
+  if (symbol) revealLine(symbol.selection_range.start.line);
+}
+
+/** The reference's `fromSource`: the cursor moves, the tree reveals and selects the symbol that holds it. */
+function fromSource(line: number) {
+  const rows = flattenIds(shown(), []);
+  // The innermost symbol containing the line: the deepest row whose range holds it.
+  let holder: Row | null = null;
+  for (const r of rows) {
+    if (r.item.selection_range.start.line <= line && line <= r.item.selection_range.end.line)
+      if (!holder || r.depth > holder.depth) holder = r;
+  }
+  if (!holder) return;
+  // Expand every ancestor of the holder, leaving the rest as they are.
+  const ancestors = new Set<string>();
+  let depth = holder.depth;
+  for (let i = rows.indexOf(holder) - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    if (r.depth < depth) {
+      ancestors.add(r.id);
+      depth = r.depth;
+    }
+  }
+  collapsed.set(new Set([...collapsed()].filter((id) => !ancestors.has(id))));
+  selected.set(holder.id);
+}
+
 /** The tree's selected symbol, owned here as the keyboard moves. */
 const selected = signal<string | null>(null);
 
@@ -102,6 +202,7 @@ async function load() {
   const doc = openDocument();
   if (!doc) {
     outline.set([]);
+    inherited.set(null);
     return;
   }
   loading.set(true);
@@ -113,6 +214,103 @@ async function load() {
     outline.set([]);
   } finally {
     loading.set(false);
+  }
+  void loadInherited();
+}
+
+/** The supertypes of the type at `pos` in `path`, through the wire both sides share. */
+async function supertypesOf(path: string, pos: Pos): Promise<HierarchyItem[]> {
+  if (path === (openDocument()?.path ?? "")) {
+    const doc = openDocument();
+    if (!doc) return [];
+    return await call(
+      invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+        request: nextRequestId(),
+        doc: doc.id,
+        pos,
+        direction: "incoming",
+      }),
+    );
+  }
+  // The reference's `withDoc`: open the file, ask, close it again.
+  const info = await call(invoke<{ id: number }>("doc_open", { path }));
+  try {
+    return await call(
+      invoke<HierarchyItem[]>("lsp_type_hierarchy", {
+        request: nextRequestId(),
+        doc: info.id,
+        pos,
+        direction: "incoming",
+      }),
+    );
+  } finally {
+    void call(invoke("doc_close", { doc: info.id })).catch(() => {});
+  }
+}
+
+/** The outline of a supertype's file, the same `withDoc` way. */
+async function outlineOf(path: string): Promise<OutlineItem[]> {
+  if (path === (openDocument()?.path ?? "")) {
+    const doc = openDocument();
+    if (!doc) return [];
+    return await call(invoke<OutlineItem[]>("doc_outline", { doc: doc.id }));
+  }
+  const info = await call(invoke<{ id: number }>("doc_open", { path }));
+  try {
+    return await call(invoke<OutlineItem[]>("doc_outline", { doc: info.id }));
+  } finally {
+    void call(invoke("doc_close", { doc: info.id })).catch(() => {});
+  }
+}
+
+/**
+ * Show Inherited, as the reference's `loadInherited` (store.ts:110-141): probe
+ * the first type once, then read every type's supertypes' members. A server
+ * with no type hierarchy leaves the option out, exactly as the reference's
+ * `inheritedSupported` does.
+ */
+async function loadInherited() {
+  const doc = openDocument();
+  const my = ++inheritedSeq;
+  if (!doc) {
+    inherited.set(null);
+    inheritedSupported.set(false);
+    return;
+  }
+  if (!showInherited()) {
+    inherited.set(null);
+    return;
+  }
+  const path = doc.path;
+  const types = typesIn(outline());
+  if (!types.length) {
+    inherited.set(null);
+    inheritedSupported.set(false);
+    return;
+  }
+  try {
+    await supertypesOf(path, types[0]!.selection_range.start);
+    if (my !== inheritedSeq) return;
+    inheritedSupported.set(true);
+  } catch {
+    if (my !== inheritedSeq) return;
+    inheritedSupported.set(false);
+    inherited.set(null);
+    return;
+  }
+  if (inheritedPath !== path || inherited() === null) {
+    const entries = await Promise.all(
+      types.map(
+        async (t) =>
+          [
+            typeKey(t),
+            await inheritedMembers(path, t, { supertypes: supertypesOf, outline: outlineOf }).catch(() => []),
+          ] as const,
+      ),
+    );
+    if (my !== inheritedSeq || openDocument()?.path !== path) return;
+    inherited.set(new Map(entries.filter(([, m]) => m.length)));
+    inheritedPath = path;
   }
 }
 
@@ -139,6 +337,7 @@ function showSymbolMenu(row: TreeEntry, at: { x: number; y: number }) {
 
 function RowView(props: { row: TreeEntry }) {
   const item = () => byId().get(props.row.id);
+  const member = () => inheritedRowOf(props.row.id);
   const hasChildren = () => (item()?.children.length ?? 0) > 0;
   return (
     <View
@@ -155,6 +354,10 @@ function RowView(props: { row: TreeEntry }) {
       <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
       <If when={!!item()?.detail}>
         <Text class="text-[11px] text-fg-secondary truncate">{item()?.detail ?? ""}</Text>
+      </If>
+      <If when={!!member()}>
+        {/* The reference's inherited row: `↑owner` naming the supertype (StructureView.tsx:162). */}
+        <Text class="text-[11px] text-fg-secondary truncate">{`↑${member()!.owner}`}</Text>
       </If>
     </View>
   );
@@ -188,7 +391,7 @@ function Chevron(props: { open: boolean }) {
 
 /** The reference's View Options menu: the sort entries, then the Show ones. */
 function showOptionsMenu(at: { x: number; y: number }) {
-  type Choice = "source" | "name" | "kind" | "visibility" | "fields" | "nonPublic" | "header";
+  type Choice = "source" | "name" | "kind" | "visibility" | "fields" | "nonPublic" | "inherited" | "header";
   const items: ContextMenuItem<Choice>[] = [];
   items.push({ label: SORT_LABEL.source, value: "source", checked: sortMode() === "source" });
   items.push({ label: SORT_LABEL.name, value: "name", checked: sortMode() === "name" });
@@ -200,12 +403,17 @@ function showOptionsMenu(at: { x: number; y: number }) {
     show.push({ label: "Show Fields", value: "fields", checked: showFields() });
   if (hasVisibility(outline()) || !showNonPublic())
     show.push({ label: "Show Non-Public", value: "nonPublic", checked: showNonPublic() });
+  if (inheritedSupported() || showInherited())
+    show.push({ label: "Show Inherited", value: "inherited", checked: showInherited() });
   if (show.length) items.push({ kind: "separator" }, { label: "Show", value: "header", disabled: true }, ...show);
   void showContextMenu<Choice>({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null || picked === "header") return;
     if (picked === "fields") showFields.set(!showFields());
     else if (picked === "nonPublic") showNonPublic.set(!showNonPublic());
-    else sortMode.set(picked);
+    else if (picked === "inherited") {
+      showInherited.set(!showInherited());
+      void loadInherited();
+    } else sortMode.set(picked);
   });
 }
 
@@ -233,6 +441,28 @@ function HeaderButton(props: {
   );
 }
 
+/** The panel's kebab menu, the reference's header menu (store.ts:425-453): expand, collapse, autoscroll. */
+function showHeaderMenu(at: { x: number; y: number }) {
+  type Choice = "expand" | "collapse" | "toSource" | "fromSource";
+  const items: ContextMenuItem<Choice>[] = [
+    { label: "Expand All", value: "expand" },
+    { label: "Collapse All", value: "collapse" },
+    { kind: "separator" },
+    { label: "Autoscroll to Source", value: "toSource", checked: autoscrollToSource() },
+    { label: "Autoscroll from Source", value: "fromSource", checked: autoscrollFromSource() },
+  ];
+  void showContextMenu<Choice>({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    if (picked === "expand") collapsed.set(new Set());
+    else if (picked === "collapse")
+      collapsed.set(
+        new Set(shownIds().filter((id) => flattenIds(shown(), []).find((r) => r.id === id)?.item.children.length)),
+      );
+    else if (picked === "toSource") autoscrollToSource.set(!autoscrollToSource());
+    else if (picked === "fromSource") autoscrollFromSource.set(!autoscrollFromSource());
+  });
+}
+
 function StructureHeader() {
   const label = () =>
     sortMode() === "source" ? "Sort" : sortMode() === "name" ? "A→Z" : sortMode() === "kind" ? "Kind" : "Visibility";
@@ -242,6 +472,7 @@ function StructureHeader() {
       <Text class="text-[10px] text-fg-secondary" accessibilityLabel={`Sorted by ${SORT_LABEL[sortMode()]}`}>
         {label()}
       </Text>
+      <HeaderButton label="⋯" title="Header Menu" onPress={(e) => showHeaderMenu(e.pagePosition)} />
     </>
   );
 }
@@ -253,6 +484,14 @@ function StructurePanel() {
     const doc = openDocument();
     void doc;
     void load();
+  });
+  // The reference's Autoscroll from Source: the caret moves, the tree follows (StructureView.tsx:248, 266-271).
+  effect(() => {
+    if (!autoscrollFromSource()) return;
+    const at = caret();
+    const doc = openDocument();
+    void doc;
+    if (at) fromSource(at.line);
   });
   const toItems = (items: readonly OutlineItem[]): TreeItem[] =>
     items.map((item) => ({
@@ -286,8 +525,9 @@ function StructurePanel() {
         onExpandedChange={(e) => collapsed.set(new Set(shownIds().filter((id) => !e.expanded.includes(id))))}
         onItemPress={(e) => {
           if (e.clicks > 1) return;
-          const symbol = byId().get(e.id);
-          if (symbol) revealLine(symbol.selection_range.start.line);
+          // The reference's tree: a selection change navigates only when Autoscroll
+          // to Source is on (StructureView.tsx:214-216); an activate always does.
+          if (autoscrollToSource()) toSource(e.id);
         }}
         accessibilityLabel="Structure"
         itemClass="rounded-sm hover:bg-bg-tree-hover"

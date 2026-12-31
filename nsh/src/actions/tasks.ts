@@ -1247,6 +1247,14 @@ export function registerTaskActions(): () => void {
       },
     },
     {
+      id: "db.newDataSource",
+      title: "New Data Source…",
+      run: () => {
+        showWindow("database");
+        void import("../ui/dataSourceDialog").then((m) => m.openNewDataSourceDialog());
+      },
+    },
+    {
       id: "db.showToolWindow",
       title: "Database",
       run: () => showWindow("database"),

@@ -21,12 +21,19 @@
  * as `{ type: "channel", id, data }` frames on the connection that sent the
  * command. `platform/ipc`'s `invokeStream` runs it over the shell's own
  * socket, so the panel adds no handshake and no second window on the server.
+ *
+ * The strip's New Predefined Session menu lists the shells
+ * `term_available_shells` answers (term.rs:292), one session each, as the
+ * reference's menu does (`TerminalView.tsx:612-633`). Split panes are not
+ * ported, deliberately rather than faked: no wire command splits a terminal,
+ * and the reference's layout tree has no shell primitive here.
  */
 import { cleanup, effect, signal, type JSX, Text, View } from "nsh";
 import { Button, Tabs, Tab, Terminal, type TerminalRef } from "nsh/base";
 import { font, metrics } from "../ui/metrics";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import {
   addSession,
   reconcilePlan,
@@ -161,11 +168,11 @@ function dropPane(key: number, kill: boolean) {
   panes.delete(key);
 }
 
-async function spawn(session: TerminalSession) {
+async function spawn(session: TerminalSession, shell: string | null) {
   const pane = panes.get(session.key);
   const result = await invokeStream<TerminalInfo>(
     "term_spawn",
-    { options: { cwd: session.cwd, shell: null, args: [], env: {}, cols: 80, rows: 24 } satisfies TerminalOptions },
+    { options: { cwd: session.cwd, shell, args: [], env: {}, cols: 80, rows: 24 } satisfies TerminalOptions },
     "onOutput",
     (data) => {
       if (typeof data === "string") pane?.write(data);
@@ -184,8 +191,12 @@ async function spawn(session: TerminalSession) {
   upsert({ ...session, id: result.data.id });
 }
 
-/** Spawns a fresh session at `dir` (or the requested/project root) and selects it. */
-async function startSession(dir?: string) {
+/**
+ * Spawns a fresh session at `dir` (or the requested/project root) and selects
+ * it. `shell` (a path from `term_available_shells`) starts that shell instead
+ * of the default one, as the reference's `terminal.newPredefinedSession`.
+ */
+async function startSession(dir?: string, shell: string | null = null) {
   let cwd = dir ?? "";
   if (!cwd) {
     try {
@@ -195,13 +206,40 @@ async function startSession(dir?: string) {
       return;
     }
   }
-  const session = addSession(sessions(), { id: null, title: "Local", cwd });
+  // The reference's `shellName`: the shell's own base name as the tab's title.
+  const title = shell ? shellName(shell) : "Local";
+  const session = addSession(sessions(), { id: null, title, cwd });
   const pane = new Pane(session, "");
   panes.set(session.key, pane);
   upsert(session);
   selectedKey.set(session.key);
   pane.focus();
-  await spawn(session);
+  await spawn(session, shell);
+}
+
+/** "zsh", or "bash (/opt/homebrew/bin/bash)" when several shells share a name, as `shellItems` labels them. */
+function shellLabel(paths: readonly string[], path: string): string {
+  const name = path
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/\.exe$/i, "");
+  return paths.filter(
+    (q) =>
+      q
+        .split(/[\\/]/)
+        .pop()!
+        .replace(/\.exe$/i, "") === name,
+  ).length > 1
+    ? `${name} (${path})`
+    : name;
+}
+
+/** "zsh" from "/bin/zsh": the base name without `.exe`, as the reference's `shellName`. */
+function shellName(path: string): string {
+  return path
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/\.exe$/i, "");
 }
 
 /** Attaches `pane` to the live PTY `info`, replaying its buffered scrollback. */
@@ -322,6 +360,33 @@ function TerminalPanel() {
   );
 }
 
+/** The shells `term_available_shells` found, looked up once, as the reference's memoised `shellList`. */
+let shellList: Promise<string[]> | null = null;
+function availableShells(): Promise<string[]> {
+  shellList ??= call(invoke<string[]>("term_available_shells")).catch(() => {
+    shellList = null;
+    return [];
+  });
+  return shellList;
+}
+
+/**
+ * The strip's New Predefined Session menu, as the reference's session items
+ * (TerminalView.tsx:544-550, 612-633): the installed shells, one session each.
+ */
+async function showShellMenu(at: { x: number; y: number }) {
+  const paths = await availableShells();
+  if (!paths.length) {
+    fail("No shells found");
+    return;
+  }
+  type Choice = string;
+  const items: Array<ContextMenuItem<Choice>> = paths.map((p) => ({ value: p, label: shellLabel(paths, p) }));
+  void showContextMenu<Choice>({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked !== null) void startSession(undefined, picked);
+  });
+}
+
 /**
  * The header's session tab strip, as the reference's `TerminalTabs`: one
  * closable tab per session plus the strip's own New Session button, drawn in
@@ -344,6 +409,19 @@ export function TerminalTabs() {
         >
           <Text class="text-[13px] text-fg-secondary">+</Text>
         </Button>
+        {/* The reference's New Predefined Session menu (TerminalView.tsx:612-633):
+            the shells `term_available_shells` lists, one session each. `Button`
+            drops the press position, so this is a View button, as the git
+            header's are. */}
+        <View
+          role="button"
+          accessibilityLabel="New Predefined Session"
+          onPress={(e: { pagePosition: { x: number; y: number } }) => void showShellMenu(e.pagePosition)}
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: metrics.toolwindowHeader - 10, height: metrics.toolwindowHeader - 10 }}
+        >
+          <Text class="text-[11px] text-fg-secondary">▾</Text>
+        </View>
       </View>
     </Tabs>
   );
