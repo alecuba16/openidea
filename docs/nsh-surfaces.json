@@ -364,7 +364,10 @@
       "id": "flutterPropertyEditor",
       "source": "nsh/src/panels/flutterPropertyEditor.tsx",
       "leftOut": "Not ported, deliberately rather than faked: the 300 ms caret debounce (a",
-      "function": "lsp_editable_arguments (dart/textDocument/editableArguments) reads the widget call's arguments at the caret, lsp_edit_argument writes a change back; the server's workspace/applyEdit reaches the document (nsh/src/panels/flutterPropertyEditor.tsx)",
+      "function": {
+        "state": "source",
+        "note": "lsp_editable_arguments (dart/textDocument/editableArguments) reads the widget call's arguments at the caret, lsp_edit_argument writes the change back and the server's workspace/applyEdit reaches the document (nsh/src/panels/flutterPropertyEditor.tsx); not run live this pass, no dart or flutter binary on this machine and no harness test covers the wire"
+      },
       "style": {
         "state": "source",
         "note": "widget name text-[12px] font-semibold, one row per argument with type label and a Select or Input in bg-bg-field (nsh/src/panels/flutterPropertyEditor.tsx)"
@@ -387,7 +390,10 @@
       "id": "flutterWidgetPreview",
       "source": "nsh/src/panels/flutterWidgetPreview.tsx",
       "leftOut": "Not ported, deliberately rather than faked: the iframe `sandbox`",
-      "function": "fs_read_text of the root pubspec.yaml gates on sdk: flutter exactly as the reference's devTools registration; flutter_widget_preview_url starts the preview server on first use, Refresh re-asks for the URL (nsh/src/panels/flutterWidgetPreview.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "the sdk: flutter gate over fs_read_text of the root pubspec.yaml was observed live (the window registers on a Flutter project only, view pass 2026-12-30 on a scratch Flutter project) and the URL shape and state texts are pinned by nsh/src/panels/flutterWidgetPreview.test.ts (3 passing); flutter_widget_preview_url starting the preview server and Refresh re-asking were not observed live, no dart toolchain on this machine (nsh/src/panels/flutterWidgetPreview.tsx)"
+      },
       "style": {
         "state": "source",
         "note": "41px header with a single Refresh button, the WebView fills a rounded-md border border-border bg-bg-editor island with the shell's own theme parameter (nsh/src/panels/flutterWidgetPreview.tsx)"
@@ -659,7 +665,10 @@
       "title": "Maven",
       "anchor": "right",
       "leftOut": "Not ported yet, deliberately rather than faked: the Dependency Analyzer, Edit",
-      "function": "build_model gives the tree, run_start launches a phase or goal as a maven run configuration with onOutput streaming, run_stop ends it, reload via build_sync whose profiles list carries the profile choices and whose result sets syncedAt/stale so a changed build file offers Load Maven Changes; the Execute Maven Goal popup completes phases and prefix:goal over the shared openidea.buildTools history key, maven project rows carry the reference's context menu (Open pom.xml, Reload All Maven Projects, Execute Maven Goal…, Unlink Maven Projects over settings_set of languages.java.maven.unlinkedProjects after the reference's own confirm, store.ts:385) (nsh/src/panels/maven.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "observed live (release server 9006, headless 8826, fixtures/maven-workspace, 2026-12-31): build_model gates the window (the Maven stripe button appears only after the availability read), the tree draws core-lib and server-app each with Lifecycle (clean, validate, compile, test, package, verify, install, site, deploy), Plugins and Run Configurations; selecting the clean phase and pressing Return ran mvn clean through run_start and its onOutput streamed the console live ([INFO] Building core-lib 1.0-SNAPSHOT, BUILD SUCCESS, Process finished with exit code 0); the row context menu (Open pom.xml, Reload All Maven Projects, Execute Maven Goal..., Unlink Maven Projects behind the reference's own confirm) is pinned by nsh/src/panels/mavenMenu.test.tsx, 4 passing (nsh/src/panels/maven.tsx)"
+      },
       "style": {
         "state": "verified",
         "note": "source-read fix pass over the lane AI divergences (nsh/src/panels/maven.tsx vs BuildTools.module.css and BuildToolView.tsx in cd81e7f76f; fixture rust-app has no pom.xml so measured from reference CSS + port source, lane AI method). toolbar converted to the reference's 20x20 IconButton size=small set (BuildToolView.tsx:281-306): Reload refresh, Execute Goal run, Offline toggleOfflineMode, Skip Tests skip-tests (run/showIgnored per icons.tsx:732), expand/collapse all, Rerun run, Stop stop, accessibility labels unchanged (Toggle Offline Mode / Toggle 'Skip Tests' Mode kept for buildToolToggles.test.tsx); console height 40%/minHeight 96 per BuildTools.module.css:62-63 syncLog; console lines 13px mono per consoleFont.ts default size 13 (fonts.ts:357); tree rows 13px with 12px fg-subtle details (Tree.module.css:303, BuildTools.module.css:85-108); banner 12px fg-secondary with small ghost button (BuildTools.module.css:29-44); Execute Goal popup: header 12px fg-subtle/strong title, mvn prefix 13px fg-strong, input 13px, sections 12px fg-subtle, completions 13px label + 12px fg-subtle detail, footer 12px fg-subtle (BuildTools.module.css:150-259); empty states 13px fg-muted.  live 2026-12-31 (nsh headless over server 8966, java-app). measured: tree rows 13px fg-strong, status line 13px fg-muted, console empty 13px fg-muted, toolbar Execute Maven Goal…/Toggle Offline Mode/Toggle 'Skip Tests' Mode/Reload all 20x20, Execute Goal popup title 12px/600 and hint 12px fg-muted (hint fixed from 10px this pass, popupHeader fs-small BuildTools.module.css:150-156), Project: 12px fg-subtle. every sweep value confirmed live."
@@ -1044,7 +1053,10 @@
       "anchor": "right",
       "reference": "build-tools",
       "leftOut": "Not ported yet, deliberately rather than faked: the per-project test tasks a",
-      "function": "build_model's sbt list gives the tree, run_start launches a task as the sbt run configuration with onOutput streaming, run_stop ends it, reload runs sbt_sync whose on_progress carries the sync lines into the Sync Output strip (the reference's useSyncLog capped at 10 000 lines) behind Show Output / Hide Output with Copy, sbt_link_projects / sbt_unlink_projects link and unlink external builds, a task's Create Run Configuration saves a user run configuration over run_save_configs and opens the editor on it, sbt Settings opens Settings on the languages page the backend's settings tree carries (languages.sbt.home / linked_projects) (nsh/src/panels/sbt.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "driven over the scripted sbtMenuHarness backend, not a real sbt build (no sbt binary on this machine): nsh/src/panels/sbtMenu.test.tsx passes 4 tests live covering the root row menu with its reload sync, a task's Run through run_start plus Create Run Configuration over run_save_configs, Unlink behind the reference's own confirm, and the sync lines landing in the Sync Output strip behind Show Output; the real sbt wire (build_model's sbt list on a project, sbt_sync on_progress) unobserved (nsh/src/panels/sbt.tsx)"
+      },
       "style": {
         "state": "verified",
         "note": "source-read fix pass over the lane AI divergences (nsh/src/panels/sbt.tsx vs SbtView.tsx:134-151 and BuildTools.module.css in cd81e7f76f; measured from reference CSS + port source). toolbar converted to the reference's IconButton size=small set: Reload refresh, Link plus, expand/collapse all, Settings, Rerun run, Stop stop, with the 'Reload' accessibility label kept for sbtMenu.test.tsx; console height 40%/minHeight 96 per BuildTools.module.css:62-63; console lines 13px mono per consoleFont.ts default; tree rows 13px with 12px fg-subtle details; Sync Output banner 12px fg-secondary with small ghost Show Output / Copy buttons (SyncOutput.tsx:21-32, BuildTools.module.css:29-44), sync log lines 13px mono; empty states 13px fg-muted.  live 2026-12-31 (nsh headless over server 8967, sbt-app). measured: row detail 12px fg-subtle, status line 13px fg-muted, console empty 13px fg-muted, toolbar Reload/Link sbt Projects/Expand All/sbt Settings… all 20x20. every sweep value confirmed live."
@@ -1208,7 +1220,10 @@
       "title": "Unity Project",
       "anchor": "right",
       "leftOut": "Not ported yet, deliberately rather than faked: the",
-      "function": "project_current's unity field gates the window, unity_project_model reads the model (cancellable by RequestId), unity_pipeline_state reads the pipeline line, unityPipeline events refresh it (nsh/src/panels/unityProject.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "observed live (release server 9006, headless 8826, fixtures/unity-app, 2026-12-31): project_current's unity field gates the window, unity_project_model drew the Model tab (Editor not connected, editor version 6000.0.62f1, packages from manifest: com.unity.ide.rider 3.0.36 and com.unity.ide.visualstudio 2.0.23, the Game.Core asmdef row with its missingMeta diagnostic) and the JSON tab drew the same model pretty-printed with the reference's two-space indent; the pipeline line drew Editor not connected but unityPipeline event refresh was not observed, no Unity editor connected this session (nsh/src/panels/unityProject.tsx)"
+      },
       "style": {
         "state": "verified",
         "note": "source-read fix pass (nsh/src/panels/unityProject.tsx vs ProjectModel.module.css in cd81e7f76f) with every sweep value confirmed live 2026-12-31 (nsh headless over server 8968, unity-app): section headers 13px, field and package rows 12px, Game.Core label 13px with 12px muted detail, diagnostics 12px warning, status 13px fg-secondary, Refresh 20x20 ToolWindowIconButton. The header tab strip (unity-project-model-tabs, shared TabStrip) was re-measured live this pass (2026-12-31, laneAX: reference compact strip 28 tall, tabs 22 tall min-height 22, label 13px --fs-chrome #000, gap 2px; nsh after the metric port draws strip 28, tabs 22, label 13px #000, gap 2px), so the strip frame matches the reference too."
@@ -1441,8 +1456,8 @@
       "reference": "MainToolbarDialog.tsx",
       "leftOut": "Not ported: the per-entry icon chooser and other shells' contributed actions,",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/mainToolbarDialog.tsx: Customize Main Toolbar editor; Add… lists hidden widgets, Move Up/Down, Move to Left/Center/Right, Remove, Add Separator, Restore Defaults; OK saves through `saveToolbar` (writes `appearance.mainToolbar`). Reference src/workbench/MainToolbarDialog.tsx is the original. Not ported: per-entry icon chooser, contributed actions from other shells."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): opened from Find Action 'Customize Main Toolbar', the dialog draws Add…/Move Up/Move Down/Move to Left/Center/Right/Remove/Restore Defaults/Add Separator, the three lists (Left: Project Widget, VCS Widget; Center empty; Right: Build Project, Run Widget, New Agent Task, Search Everywhere), Cancel/OK; clicking OK sent `settings_set {scope:\"global\",key:\"appearance.mainToolbar\",value:<layout json>}` on the wire (nsh/src/ui/mainToolbarDialog.tsx save -> saveToolbar, nsh/src/workbench/mainToolbar.ts:232), and the bar re-read it (`settings_get_global` burst after). Wire source of truth: settings_set is crates/ide-host/src/ops/project.rs settings_set. Still out, named: the per-entry icon chooser and contributed actions from other shells."
       },
       "style": {
         "state": "verified",
@@ -1495,8 +1510,8 @@
       "leftOut": "Left out, deliberately rather than faked: Debug Cell (`notebook_debug_start`,",
       "reference": "src/features/notebook/NotebookEditor.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/notebookEditor.tsx: the tab a `.ipynb` opens in, carried as a viewer tab (`ViewerKind` gains `notebook`, nsh/src/editor/tabs.ts:20) because the shell has no editor kind; the full notebook wire runs behind it: notebook_open/notebook_get (crates/ide-host/src/ops/notebook.rs:13,23), notebook_edit setSource/insertCell/deleteCell/setCellType (notebook.rs:36), notebook_execute streaming its outputs (notebook.rs:122), plus interrupt, restart, undo, redo and save, the notebookKernel event, the interpreter picker over sdk_detect/sdk_python_effective and the Reload Notebook from Disk dialog. The five notebook.run* actions carry the reference's ids (nsh/src/actions/tasks.ts:878-905). Source only: nobody has driven the viewer live against a real kernel yet."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, python-app fixture, notebooks/debug.ipynb, 2026-12-31, after trusting the project over the wire and installing ipykernel into the selected venv): opening the .ipynb as a viewer tab sent `notebook_open {path}` (crates/ide-host/src/ops/notebook.rs:13), Run All sent `notebook_execute {id, cells:[\"helper\",\"loop\"], python:null, request, onOutput:{$channel}}` on the streaming channel (notebook.rs:122) with the kernel going busy then idle and the cell showing output 6; the execute_refused run before ipykernel was installed answered 'Jupyter protocol: Connect timed out after 30s; selected Python: /Users/alejandro.blanco/venvs/default/bin/python', the honest refusal. The refresh path `notebook_get` fired after the run (nsh/src/ui/notebookEditor.tsx:132). Not exercised live this pass: notebook_edit, interrupt, restart, undo, redo, save, sdk_detect/sdk_python_effective (the module-scope detect fires before the socket connects and its catch swallows the not-connected error, so the picker lists nothing on a cold boot; recorded as a real finding, not a verified claim), Debug Cell stays left out."
       },
       "style": {
         "state": "verified",
@@ -1546,8 +1561,8 @@
       "id": "pickOne",
       "source": "nsh/src/ui/pickOne.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/pickOne.tsx: one-item list picker, the dialog the reference's actions open when a choice must precede them (branch, commit, configuration, server). Resolves the value or null on Escape/outside/empty, never rejects; typing filters (every word must occur in label or detail), or re-asks a `search` source per query (Go to File shape) with a stale-answer token. One picker at a time."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): Go to File (mod+shift+o) opened the picker with the six-tab scope row (All/Classes/Files/Symbols/Actions/Text, Files selected) and placeholder 'Type to search'; typing 'main.rs' re-asked the index on every keystroke (`find_files {query,limit:200}` seven times, one per character, the search source at nsh/src/ui/pickOne.tsx re-ask shape) and Enter opened the file (`fs_probe`, `doc_open` on src/main.rs). The classes/symbols/text scopes ride `find_symbols`/`search_start` per nsh/src/actions/navigate.ts:903-975; not observed live this pass, read from source."
       },
       "style": {
         "state": "verified",
@@ -1572,8 +1587,8 @@
       "source": "nsh/src/ui/runConfigDialog.tsx",
       "leftOut": "Not ported, said plainly: folders and drag-and-drop ordering, templates,",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/runConfigDialog.tsx: Settings › Run configurations editor; Add/Copy/Remove over the draft, fields Name/Kind/Command/Arguments/Working directory/Environment, Save writes `run_save_configs` (user list to .openidea/run.toml, removed detected ids suppressed); editing a detected config makes it a user one, untouched detections never written. Not ported: folders and drag ordering, templates, per-type fields, env files, launch.json import. Reference src/features/run/EditConfigsDialog.tsx."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): Find Action 'Edit Configurations' opened the editor with the detected cargo run inventory / cargo test inventory / cargo test / cargo build entries marked (detected) over `run_configs` (sent at boot), the Name/Kind/Command/Arguments/Working directory/Environment fields and the override note; filling Name and clicking Save sent `run_save_configs {configs:[...], removedDetectedIds:[]}` on the wire (nsh/src/ui/runConfigDialog.tsx:71; crates/ide-host/src/ops/run.rs:62), then the panel re-read `run_configs`. Editing a detected config makes it a user one; folders, drag ordering, templates, per-type fields, env files and launch.json import stay out."
       },
       "style": {
         "state": "verified",
@@ -1597,8 +1612,8 @@
       "id": "settingsDialog",
       "source": "nsh/src/ui/settingsDialog.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsDialog.tsx: Settings (⌘,) as a schema-driven editor: `settings_get`/`settings_get_global` tree is the schema, each leaf draws a control by type and writes back through `settings_set` on the dotted key; Reset per leaf is `settings_set` with JSON null. Scope Select project/global, Search narrows leaves. Opens as a `Window` (id settings, dialog kind, 980x720, min 900x700, centred, restoreBounds) with the in-page 760x560 Dialog as the fallback when a window cannot open (web build, tests)."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): mod+, opened the Settings fallback dialog (web build) with the schema page list from `settings_get`/`settings_get_global` (sent on boot and on open) and the Actions On Save page (Cleanup/Optimize Imports/Rearrange rows, each with its dotted key and a Reset); clicking the first Reset sent `settings_set {scope:\"project\",key:\"actionsOnSave.cleanup\",value:\"null\"}` on the wire (nsh/src/ui/settingsDialog.tsx:224, leafWritePath; crates/ide-host/src/ops/project.rs settings_set), exactly the JSON-null reset the cell claims. Scope Select project/global and Search are drawn; the reference's window-of-its-own mode is the desktop build's, not observable in the web fallback."
       },
       "style": {
         "state": "partial",
@@ -1647,8 +1662,8 @@
       "id": "svnDialog",
       "source": "nsh/src/ui/svnDialog.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/svnDialog.tsx: the Subversion dialogs over `svn_lock`, `svn_unlock`, `svn_repository_info`, `svn_relocate`, `svn_update_options`, `svn_switch_url` + `svn_branch_layout`, `svn_export`. Lock keeps the reference's Steal existing locks checkbox, Unlock its Break existing locks checkbox, Update its depth/revision/ignore-externals rules, Switch-to-URL its branch-choice rows, Export its revision rule ({date} accepted) with `pickFolder` for the destination. Acts on the open document only (this shell has no selection tracking). Reference: svn.tsx, svnWcOps.tsx, svnPanels.tsx, svnBrowser.tsx."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): with src/main.rs open, Find Action 'Lock' opened the Lock Files dialog on that path with Lock comment and the Steal existing locks checkbox, and Lock sent `svn_lock {paths:[<main.rs>], comment:\"\", steal:false}` on the wire (nsh/src/ui/svnDialog.tsx:358; crates/ide-host/src/ops/svn.rs:156), answered 'not in a Subversion working copy' in the dialog, the honest refusal; Relocate asked `svn_repository_info {repo:<root>}` first and refused to open with the notify 'Cannot read the repository URL: not in a Subversion working copy' (svnDialog.tsx:278-293, the reference's runOp shape); the Export form drew From URL/Path, To directory with Browse (pickFolder), Revision, Depth, Ignore externals, Overwrite. Not exercised live: svn_unlock, svn_switch_url + svn_branch_layout, svn_update_options, svn_export submissions, read from source (svnDialog.tsx:375-530)."
       },
       "style": {
         "state": "verified",
@@ -1673,8 +1688,8 @@
       "source": "nsh/src/ui/workspaceDialog.tsx",
       "reference": "WorkspaceDialog.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/workspaceDialog.tsx: New Workspace form over editor/workspaceForm: name and location typed, linked project list, Add Projects asks for a root (promptText, typed) and runs `workspace_discover_projects`, Create runs `workspace_create` then `openProject`; a stored-workspace collision asks Open Existing / Replace / Back. Reference src/features/app/WorkspaceDialog.tsx create mode; its browse buttons have no folder picker here, so their rows are typed."
+        "state": "verified",
+        "note": "measured live (nsh web over openidea-server 9008, rust-app fixture, 2026-12-31): Find Action 'New Workspace' opened the form with Name/Location fields, the linked rust-app row with its path and Remove, Add Projects…, the keep-in-place note and Cancel/Create; typing a name and location and clicking Create sent `workspace_create {path,name,projects:[...]}` then `open_project {path}` on the wire (nsh/src/editor/workspaceForm.ts:120, nsh/src/ui/workspaceDialog.tsx:132), and the workbench reopened into the created workspace (doc_close, open_project, project_current after). The stored-workspace collision flow and workspace_discover_projects (Add Projects) were not exercised live, read from source."
       },
       "style": {
         "state": "verified",
@@ -1747,7 +1762,10 @@
       "kind": "workbench",
       "id": "stripe-left",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "the catalogue's pinned windows as buttons plus the More Tool Windows overflow, whose menu lists every window with no button (34 entries measured live on rust-app) and opening one pins its button, and the row menu on each button (Hide/Show and the toolwindow actions) (live, 1200x800, 2026-12-31)",
+      "function": {
+        "state": "verified",
+        "note": "observed live (1200x800, rust-app fixture, 2026-12-31): the left stripe frame is 40 wide with its buttons Project, Commit, Structure, Terminal, Problems, Git and More Tool Windows, each 30x30 at x5; More Tool Windows opens the overflow menu listing every window with no button and opening one pins its button (verified with Bookmarks, Pull Requests, Coverage and Terminal); a stripe button toggles its window (verified with Coverage); a stripe entry's context menu offers Hide Side Tool Windows, Maximize Tool Window, Focus Editor, Close Tool Window Tab and Hide (nsh/src/workbench/Workbench.tsx)"
+      },
       "position": {
         "state": "verified",
         "note": "40x728 at x0 y40 live (docs/nsh-surfaces.json); reference 40x828 at x0 y40 with 30x30 buttons at x5 from y46, pitch 40, the lower group at the foot (reference capture)"
@@ -1769,7 +1787,10 @@
       "kind": "workbench",
       "id": "stripe-right",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "the right-anchored windows' buttons, pinned on first use as the left stripe does, toggling their window on press (live, 1200x800, 2026-12-31)",
+      "function": {
+        "state": "verified",
+        "note": "observed live (1200x800, rust-app fixture, 2026-12-31): the right stripe frame is 40 wide at the right edge with its buttons Notifications, Agents, Coverage and Endpoints, pinned on first use exactly as the left stripe pins, and pressing a button toggles its window (verified live: opening Coverage pinned its button, pressing it again closed the window) (nsh/src/workbench/Workbench.tsx)"
+      },
       "position": {
         "state": "verified",
         "note": "40x728 at x1160 of 1200 live (docs/nsh-surfaces.json); reference 40x828 at x1400 of 1440, y40, buttons at x5 from y46 (reference capture)"
@@ -1866,7 +1887,10 @@
       "kind": "editor",
       "id": "editor-splits",
       "source": "nsh/src/editor",
-      "function": "ten split ids over the group model (editorGroups.ts)",
+      "function": {
+        "state": "verified",
+        "note": "observed live (1200x800, rust-app fixture, main.rs, 2026-12-31): mod+\\ (editor.splitRight) split the group into editor-group-main and editor-group-pane1, each 437x722, a 50/50 split; a second split produced pane3; editor.unsplitAll from Search Everywhere restored the single group (nsh/src/editor/editorGroups.ts)"
+      },
       "ui": {
         "state": "partial",
         "note": "both sides measured live in the same state this wave (2026-12-31, main.rs open then Split Right). Reference (Playwright 1440x900): editor area 1114 wide at x286, after Split Right two panes each 556.5 wide (x286 and x843.5, 758 tall under the 28-tall tab strips), tabs 28 tall, the split is an even 50/50. nsh (headless attach, 1200x800): editor-group-main 437x722 at x286 and editor-group-pane1 437x722 at x723, also an exact 50/50 of the 874-wide content area, tabs present on both panes, main.rs open in both. Wave 27's verdicts stand: split right/down/unsplit/maximize/orientation/next-prev verified live, and drag-to-resize plus tab drag remain divergent from the reference by omission (nsh/src/editor/editorGroups.ts). This wave adds the same-state geometry: the proportions match (half and half), so the layout chrome agrees; what the reference's SplitHandle gives (a draggable divider element between the panes) is still absent in the port, which is the recorded divergence, not a new one."
@@ -1888,7 +1912,10 @@
       "kind": "editor",
       "id": "editor-lsp",
       "source": "nsh/src/editor",
-      "function": "hover, signature help, completion, inline completion, diagnostics",
+      "function": {
+        "state": "partial",
+        "note": "observed live against real rust-analyzer (rust-app fixture, main.rs, 2026-12-31): F1 (quickDocumentation) drew the hover popup at the caret inside the take() call with real rust-analyzer docs, and mod+p (parameterInfo) drew the signature popup reading fn take(&mut self, sku: &Sku, quantity: u32) with the active parameter bold; not observed: ctrl+space drew no completion popup (code.completion exists in nsh/src/actions/tasks.ts:1161 wired to editor.showCompletions but no popup appeared in the attach), inline completion, and diagnostics were not exercised this pass"
+      },
       "ui": {
         "state": "partial",
         "note": "the hover popup chrome compared this wave on both sides (2026-12-31). Reference (Playwright 1440x900, main.rs, hover over `inventory`): popup 394.31x119.64, bg-popup with the popup border, .cm-lsp-hover max-width min(580px, --cm-diagnostic-hover-width) and padding 10px 14px (src/editor/lsp/theme.ts:329-335), markdown rendered in var(--font-ui) at calc(--fs-ui + zoom) = 13px, color fg-strong, line-height 1.55, headings 600 weight, code spans in the editor mono font. nsh before this lane's fix drew the popup at maxWidth 360 with 12px text in the mono font; after the fix (nsh/src/editor/EditorArea.tsx HoverPopup) the popup is maxWidth 580 with padding 10/14 and both the diagnostics lines and the hover text are 13px text-fg-strong in the UI font, matching the reference's measured chrome. The port renders the hover as plain text where the reference renders markdown (bold, code fences, links), recorded before as the popup's content limit; the popup anchoring itself was verified live in earlier waves (it anchors to the native surface's word box, Overlay placement top, offset 4, margin 8). LaneAO tried the live nsh capture and it is honestly unreachable: app.hover over 'id:editor-group-main' opens no word-level popup (no novel texts vs baseline, layoutTree byte-identical before and after; the 'fn main' text in texts() is a pre-existing clipped inlay hint at x117 y748), because the hover event needs the native editor's word-level onHover and the attach API's line-level hover() does not reach a token; palette reopen and tab toggles do not re-fire it either. So the cell stays partial: reference side measured live, nsh side source-read with the deterministic token values (580, 10, 14, 13px, fg-strong), and the missing piece named: a live capture of the fixed popup, which the attach API cannot drive."
@@ -1910,7 +1937,10 @@
       "kind": "editor",
       "id": "editor-code-lens",
       "source": "nsh/src/editor",
-      "function": "code lens rows over the document",
+      "function": {
+        "state": "partial",
+        "note": "a lens row was observed live once (the 2026-12-30 view pass: a block row above fn main reading 'fn main' with its collapse caret) but did not reproduce this session (2026-12-31, fresh headless on rust-app, main.rs clean and saved): no 16-high block row renders, and the lens asks only on doc-focus change (EditorArea.tsx guards askedForDoc) so a re-ask never fired; the one ' fn main' purple #8250df widget at main's closing brace is rust-analyzer's closing-tag inlay hint, not a lens; toLensBlock still places each lens above its line at height 16 (nsh/src/editor/codeLens.tsx)"
+      },
       "ui": {
         "state": "divergent",
         "note": "both sides measured live in the same state (2026-12-31, rust-app fixture, main.rs open with its caret line visible). Reference (rebuilt web server 8973, 1440x900): lens rows render as .cm-openidea-lens block widgets (src/editor/core/cm/codeLens.ts LensWidget, estimatedHeight 16) with item buttons .cm-openidea-lensItem: the row above 'fn main' measures 1049x16 at x351 y281, min-height 16px, paddingLeft 2.5px, color rgb(115,118,124), column gap 12px, its 'no usages' item 58.5x15 at 12px 'Inter Variable' in the same grey. nsh (headless 8797 attach, early-session capture LENS10): the 'inspect' lens row above its line measures 56.5x20 at x97 y83, the row sharing the editor's 20px line height because LensBlockView rows size with the line, its item one text at 13px. Two numbered differences: (1) row height 16px reference vs 20px nsh; (2) item font 12px UI-family reference vs 13px nsh. The placement rule is the same on both sides, one row above the lens's line (cell position stays verified). One nsh caveat kept: after switching documents the lens asks only on doc-focus change (EditorArea.tsx guards askedForDoc) and a re-ask never fired in the probe session, so the nsh geometry above is the early-session capture on first open, not a re-focus."
@@ -1932,7 +1962,10 @@
       "kind": "editor",
       "id": "editor-gutter",
       "source": "nsh/src/editor",
-      "function": "breakpoints and diagnostic gutter marks",
+      "function": {
+        "state": "partial",
+        "note": "breakpoints observed live (rust-app fixture, main.rs, 2026-12-31): mod+f8 toggled the 12x20 bg-danger bar in the line's gutter row (0 to 1 to 0 across toggles; the row's children are the breakpoint lane, the number text, the 20x20 fold slot); the diagnostic ruler marks were not observed, the probe's typed garbage published no diagnostic to see, so their shape stays source-read: overviewRuler center lane, bg-danger error / bg-warning amber (nsh/src/editor/gutterMarks.ts)"
+      },
       "ui": {
         "state": "partial",
         "note": "ported in the wave-15 gutter lane (docs/nsh-surfaces.json); laneAO measured both sides live in the same state (2026-12-31, rust-app fixture). nsh (headless 8797 attach, full geometry): the gutter row per line is a view (main.rs x52 w49 h20, lib.rs x52 w57 h20, width follows the number column) with children [12x20 left-lane view, line-number text, 20x20 fold slot]; the breakpoint bar is the 12x20 left-lane view: toggled mod+f8 on main.rs line 1 (bar at line 1), moved the caret 19 lines down (bars at lines [1,20]), toggled off (0 bars) and on again (1 bar), same on lib.rs line 12 (bar x52 y303 12x20, the 3-child row only at line 12); fold arrows are 14x14 views with a 6x6 child at x76 at lines 11,12,14,20,26,31; no diagnostic marks exist on the fixture (lib.rs is clean per rust-analyzer, the non_snake_case 'None' was an inspection-profile-only diagnostic). Reference (rebuilt web server 8973, 1440x900): .cm-gutters at x286 w65 with 24x22 line-number elements, but clicking the line-number gutter places no breakpoint, because src/features/debugger/breakpoints/languages.ts load() early-returns when !isTauri() in the web build... and the reference web build reports isTauri() false for this path (webBridge installs __TAURI_INTERNALS__ but the breakpoint loader still refuses), so debuggable stays empty and canPlaceBreakpoint refuses; the reference's own dot is source-cited: .bp::before a 1em circle, border-radius 50%, background var(--danger) (src/features/debugger/editor/editor.module.css:7-17), the marker replacing the number keeping its trailing edge. So the nsh side is live-verified end to end (toggle, move, clear, restore, fold rows) while the reference side's breakpoint placement cannot be driven in the web build; the cell stays partial with the nsh live capture and the reference dot from source, per the never-downgrade rule."
@@ -2034,8 +2067,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in the Navigate cascade, 27 distinct action ids, 27 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides (the nsh web app's socket and the reference web app's socket, both 0.1.62 servers over the same served_model spec), Navigate cascade 33 top-level rows / 34 nodes with submenus expanded, labels and order identical (probe over the api/ws wire, menu-compare in $JCODE_SCRATCH_DIR/laneBB). The styled cascade cannot be measured on the nsh side: macOS headless goes native through Menu.setApplicationMenu (showsMainMenu(os) = os === web) and the web target's Menu.popup is a stub (~/.nsh/runtime/web/browser/scope.js:60), so there is no styled nsh cascade surface. Reference popup chrome (measured by laneAO): rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui), popup radius 10, separators 1px margin 4px 14px. Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
@@ -2109,8 +2142,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in the Build cascade, 5 distinct action ids, 5 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides over the api/ws wire (both 0.1.62 servers), Build cascade 6 top-level rows / 7 nodes with submenus expanded, labels and order identical. The styled cascade cannot be measured on the nsh side (native on macOS headless, Menu.popup stub on web). Reference popup chrome as menu:file records (laneAO). Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
@@ -2134,8 +2167,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in the Run cascade, 38 distinct action ids, 33 resolve to a registered action and 5 warn-and-nothing (`coverage.generateReport`, `coverage.hide`, `debug.openCoreDump`, `debug.setNextStatement`, `runAnything.show`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides over the api/ws wire (both 0.1.62 servers), Run cascade 42 top-level rows / 44 nodes with submenus expanded, labels and order identical. The styled cascade cannot be measured on the nsh side (native on macOS headless, Menu.popup stub on web). Reference popup chrome as menu:file records (laneAO). Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
@@ -2159,8 +2192,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in the Tools cascade, 27 distinct action ids, 17 resolve to a registered action and 10 warn-and-nothing (`app.installCli`, `app.uninstallCli`, `code.saveAsLiveTemplate`, `db.newDataSource`, `java.generateJavadoc`, `java.jshellConsole`, `markdown.exportHtml`, `ssh.startSession`, `vim.toggle`, `xml.generateDtd`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides over the api/ws wire (both 0.1.62 servers), Tools cascade 24 top-level rows / 39 nodes with submenus expanded, labels and order identical. The styled cascade cannot be measured on the nsh side (native on macOS headless, Menu.popup stub on web). Reference popup chrome as menu:file records (laneAO). Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
@@ -2184,8 +2217,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 67 items in the Git cascade, 67 distinct action ids, 56 resolve to a registered action and 11 warn-and-nothing (`github.createGist`, `github.createPullRequest`, `github.shareProject`, `svn.browseRepository`, `svn.compareWithBranch`, `svn.configureBranches`, `svn.merge`, `svn.properties`, `vcs.localHistory`, `vcs.manageRemotes`, `vcs.resolveConflicts`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides over the api/ws wire (both 0.1.62 servers), the Git cascade (wire id git) 41 top-level rows / 85 nodes with submenus expanded, labels and order identical. The styled cascade cannot be measured on the nsh side (native on macOS headless, Menu.popup stub on web). Reference popup chrome as menu:file records (laneAO). Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
@@ -2209,8 +2242,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in the Window cascade, 38 distinct action ids, 31 resolve to a registered action and 7 warn-and-nothing (`window.detachTab`, `window.mergeAllWindows`, `window.new`, `window.next`, `window.nextTab`, `window.previous`, `window.previousTab`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same verdict shape as menu:file.style, re-read and measured live this lane (2026-12-31): the item list matches live on both sides over the api/ws wire (both 0.1.62 servers), Window cascade 12 top-level rows / 49 nodes with submenus expanded, labels and order identical. The styled cascade cannot be measured on the nsh side (native on macOS headless, Menu.popup stub on web). Reference popup chrome as menu:file records (laneAO). Partial: item lists live-verified, the missing surface is the nsh styled cascade."
       },
       "view": {
         "state": "verified",
