@@ -8,10 +8,14 @@
  *
  * The reference asks the OS (`open({directory: true})` in
  * `src/workbench/shellActions.ts:32`, `pickFiles` in
- * `src/features/app/windows.ts:356`); nsh 0.11.1 has no such native picker
- * (`Picker` only picks files and images, and returns bytes, not paths), so this
- * port browses the file system itself over `fs_read_dir`, which lists any
- * absolute path measured (`crates/ide-host/src/ops/fs.rs:281`, honest `No such
+ * `src/features/app/windows.ts:356`); nsh 0.11.1's `Picker` is no substitute:
+ * `pickFiles` and `pickFolder` hand back the files' bytes with paths relative
+ * to the picked folder (`PickedFile.relativePath`, from the folder's own name),
+ * never the absolute directory a caller here needs, and `pickFolder` reads at
+ * most 100 files, so a big folder rejects outright (nsh's
+ * `platform/.nsh/types/nsh/index.d.ts:445`). This port therefore browses the
+ * file system itself over `fs_read_dir`, which lists any absolute path
+ * measured (`crates/ide-host/src/ops/fs.rs:281`, honest `No such
  * file or directory`). The folder rows are directories only with the
  * reference's `hidden` option as a checkbox; the file rows list directories
  * and files together, directories first, narrowed to the caller's extensions
