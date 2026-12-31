@@ -15,7 +15,13 @@ export const metrics = {
   /** `--stripe-outer-padding` / `--stripe-inner-padding`. */
   stripePad: 5,
   stripeIcon: 20,
-  tabStrip: 38,
+  tabStrip: 40,
+  /** `--h-tab` (tokens.css:430): the tab itself, 28 tall inside the 40 strip. */
+  tab: 28,
+  /** `--radius-tab` (tokens.css): the reference's tab corner, 6px. */
+  radiusTab: 6,
+  /** `--h-field` (tokens.css:441): the find bar's rows, 28 tall. */
+  field: 28,
   toolwindowHeader: 41,
   /** `--titlebar-tool-button`: the title bar's own buttons, the gear among them. */
   titlebarButton: 30,
@@ -28,10 +34,14 @@ export const metrics = {
   /** `.chevron` in the reference's TitleBar: `--toolbar-dropdown-chevron-gap` 2 + 16px glyph. */
   toolbarChevron: 24,
   row: 22,
+  /** `--h-control` (tokens.css:521): the reference's small `Button` height. */
+  control: 24,
   /** `--h-list-row`: menu and popup rows, the reference's `MenuList` item height. */
   listRow: 24,
   radius: 8,
   radiusControl: 4,
+  /** `--radius-popup-large` (tokens.css:445): the reference's `Popup` surface, so the context menu's own popup. */
+  radiusPopup: 10,
   /** The reference's `--island-gap`. */
   islandGap: 6,
   /** `--island-edge`: IDEA paints each island inside its bounds (borderWidth / 2). */

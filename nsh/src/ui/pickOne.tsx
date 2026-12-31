@@ -20,15 +20,28 @@
  * A picker whose list is a server query (`search`) asks again as the query
  * changes rather than filtering rows it was handed, which is what Go to File
  * and the symbol pickers need: the index ranks the matches, so narrowing here
- * would only hide that ranking.
+ * would only hide that ranking. A picker with `scopes` draws the reference's
+ * scope tab row (its Search Everywhere tabs) and re-asks the current query in
+ * the scope the user picked.
  */
 import { cleanup, computed, keymap, signal, Text, View, Overlay, windowSize } from "nsh";
 import { Input } from "nsh/base";
 
 /** How wide the overlay is drawn; its height follows the rows it has. */
-const WIDTH = 460;
+const WIDTH = 700;
 /** Above the middle: a picker whose height grows should not cross the centre. */
 const HEIGHT = 420;
+/** The reference's scope tab height (measured 26 live, 13px labels). */
+const SCOPE_TAB_HEIGHT = 26;
+
+/** One scope a picker can search, as the reference's Search Everywhere tabs. */
+export type PickScope = {
+  /** Stable key, the tab's identity while the picker is open. */
+  id: string;
+  label: string;
+  /** Rows for a query in this scope; without it the scope is not offered. */
+  search: (query: string) => Promise<Array<PickItem<unknown>>>;
+};
 
 export type PickItem<T> = {
   /** Stable key for the list. */
@@ -49,6 +62,10 @@ type Pending<T> = {
   cursor: number;
   /** Asks the source for the rows of a query, for a list too big to hold. */
   search?: (query: string) => Promise<Array<PickItem<T>>>;
+  /** The scopes this picker can search, as the reference's tab row; absent for a plain one-of-many choice. */
+  scopes?: Array<PickScope>;
+  /** Which of `scopes` is selected; the first when the picker opens. */
+  scope: string | null;
   /** A search is in flight: the rows drawn are the previous query's. */
   busy?: boolean;
   /** Empty-state text, for a list that turns out to have nothing in it. */
@@ -69,21 +86,33 @@ const pending = signal<Pending<unknown> | null>(null);
  * Resolves with the chosen value, or `null` when the picker is dismissed
  * (Escape, a press outside, or an empty list); it never rejects, so a caller can
  * write `const picked = await pickOne(...); if (!picked) return;` without a try.
+ *
+ * `scopes`, when the caller has several things to search, draws the reference's
+ * scope tab row over the field (its Search Everywhere labels); a tab switches
+ * the search to its own source and re-asks the query. A picker without scopes is
+ * the plain one-of-many choice the reference opens for a branch or a commit.
  */
 export function pickOne<T>(options: {
   title: string;
   items: Array<PickItem<T>>;
   search?: (query: string) => Promise<Array<PickItem<T>>>;
+  scopes?: Array<PickScope>;
+  /** Which of `scopes` opens selected; the first when absent. */
+  initialScope?: string;
   empty?: string;
 }): Promise<T | null> {
   const previous = pending();
+  const scopes = options.scopes && options.scopes.length > 0 ? options.scopes : undefined;
+  const first = scopes?.find((s) => s.id === options.initialScope) ?? scopes?.[0];
   const next = new Promise<T | null>((resolve) => {
     pending.set({
       title: options.title,
       items: options.items,
       query: "",
       cursor: 0,
-      search: options.search,
+      search: scopes ? (query) => searchInScope(scopes, first!.id, query) : options.search,
+      scopes,
+      scope: scopes ? first!.id : null,
       empty: options.empty ?? "Nothing to choose from",
       resolve: (picked) => resolve(picked as T | null),
     });
@@ -92,6 +121,27 @@ export function pickOne<T>(options: {
   // never waits for an overlay that is no longer on screen.
   if (previous) queueMicrotask(() => previous.resolve(null));
   return next;
+}
+
+/** The rows of `query` in the scope `id`, narrowed to its own source. */
+function searchInScope(scopes: Array<PickScope>, id: string, query: string): Promise<Array<PickItem<unknown>>> {
+  const scope = scopes.find((s) => s.id === id);
+  return scope ? scope.search(query) : Promise.resolve([]);
+}
+
+/** Switches the picker to another scope: the query keeps its rows from the new scope. */
+function selectScope(id: string) {
+  const current = pending();
+  if (!current?.scopes || current.scope === id) return;
+  pending.set({
+    ...current,
+    scope: id,
+    search: (query) => searchInScope(current.scopes!, id, query),
+    items: [],
+    cursor: 0,
+    busy: true,
+  });
+  void searchFor(current.query);
 }
 
 function close(picked: unknown) {
@@ -195,11 +245,39 @@ export function PickDialog() {
           class="gap-2 rounded-md bg-popover border border-border px-2 py-2"
           style={{ width: WIDTH, maxHeight: HEIGHT }}
         >
-          <Text class="text-[12px] font-medium text-fg">{view()?.title ?? ""}</Text>
+          {/* The scope tab row, only for a picker with several sources, as the
+              reference's Search Everywhere draws its tabs over the field; a
+              plain choice keeps its title, which is the reference's own dialog
+              title line for those. */}
+          <If when={!!view()?.scopes}>
+            <View role="tablist" accessibilityLabel="Search scope" class="flex-row gap-1">
+              <Each of={view()?.scopes ?? []}>
+                {(scope: () => PickScope) => (
+                  <View
+                    role="tab"
+                    accessibilityLabel={scope().label}
+                    accessibilityState={{ selected: view()?.scope === scope().id }}
+                    onPress={() => selectScope(scope().id)}
+                    class={
+                      view()?.scope === scope().id
+                        ? "items-center justify-center rounded-md bg-bg-stripe-selected px-2"
+                        : "items-center justify-center rounded-md px-2 hover:bg-bg-tree-hover"
+                    }
+                    style={{ height: SCOPE_TAB_HEIGHT }}
+                  >
+                    <Text class="text-[13px] text-fg">{scope().label}</Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+          <If when={!view()?.scopes}>
+            <Text class="text-[12px] font-medium text-fg">{view()?.title ?? ""}</Text>
+          </If>
           <Input
             autoFocus
             value={view()?.query ?? ""}
-            placeholder="Type to filter"
+            placeholder="Type to search"
             accessibilityLabel={view()?.title ?? "Choose"}
             submitBehavior="submit"
             onChange={(e: { value: string }) => {

@@ -10,9 +10,12 @@
  * a trigger; its rows are `nsh/base`'s `MenuItem`s, so disabled, checked and
  * keyboard behaviour come native. One submenu level, where the reference's
  * deeper cascades have no nsh equivalent yet. The row chrome matches the
- * reference's measured popup: 24px rows (`--h-list-row`), a 6px inset rounded
- * selection and separators inset 14px from the popup edge
- * (`Menu.module.css`: `.item` margin `0 6px`, `.separator` margin `4px 14px`).
+ * reference's measured popup: 24px rows (`--h-list-row`) with a 6px inset
+ * rounded selection and separators inset 14px from the popup edge, 13px
+ * labels (`--fs-ui`) whose active row paints `bg-tree-selected` and the
+ * 10px popup radius the reference's `Popup` surface draws
+ * (`Menu.module.css`: `.item` margin `0 6px`, `.active` background
+ * `--bg-tree-selected`, `Popup.module.css`: `--radius-popup-large`).
  */
 import { computed, signal, Overlay, Scroll, Text, View, windowSize } from "nsh";
 import { MenuItem, MenuSeparator, Submenu } from "nsh/base";
@@ -92,23 +95,23 @@ function ItemRow(props: { item: ContextMenuChoice<unknown> }) {
           disabled={row().disabled}
           checked={row().checked ?? null}
           onSelect={() => close(row().value)}
-          class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 hover:bg-bg-tree-hover"
+          class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 active:bg-bg-tree-selected hover:bg-bg-tree-selected"
           style={{ height: metrics.listRow }}
           indicator={<View style={{ width: 12, height: 12 }} />}
         >
-          <Text class="text-[12px] text-fg disabled:text-fg-secondary">{row().label}</Text>
+          <Text class="text-[13px] text-fg disabled:text-fg-secondary">{row().label}</Text>
         </MenuItem>
       }
     >
       <Submenu
         trigger={
           <MenuItem
-            class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 hover:bg-bg-tree-hover"
+            class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 active:bg-bg-tree-selected hover:bg-bg-tree-selected"
             style={{ height: metrics.listRow }}
             indicator={<View style={{ width: 12, height: 12 }} />}
           >
-            <Text class="text-[12px] text-fg">{row().label}</Text>
-            <Text class="text-[12px] text-fg-secondary">›</Text>
+            <Text class="text-[13px] text-fg">{row().label}</Text>
+            <Text class="text-[13px] text-fg-secondary">›</Text>
           </MenuItem>
         }
       >
@@ -137,8 +140,8 @@ export function ContextMenuHost() {
       >
         <View
           role="menu"
-          class="rounded-md bg-bg-tooltip border border-border-tooltip shadow-lg py-1"
-          style={{ minWidth: 180, maxHeight: maxHeight() }}
+          class="bg-bg-tooltip border border-border-tooltip shadow-lg py-1"
+          style={{ minWidth: 180, maxHeight: maxHeight(), borderRadius: metrics.radiusPopup }}
         >
           <Scroll class="max-h-full" focusable={false}>
             <Each of={view()?.items ?? []}>

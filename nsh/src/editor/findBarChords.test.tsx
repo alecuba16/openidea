@@ -18,10 +18,11 @@ test("mod+f opens the bar in find mode and mod+r in replace mode", async () => {
   await app.waitFor("label:Find in file");
   expect(app.texts()).not.toContain("Replace all");
 
-  // Close, then replace: the same bar now draws the replace row too.
+  // Close, then replace: the same bar now draws the replace row too, and
+  // announces it: the bar's label names the mode it is in.
   await app.keyboard.press("Escape");
   expect(app.layout("label:Find in file")).toBeNull();
   await app.keyboard.press("mod+r");
-  await app.waitFor("label:Find in file");
-  expect(app.texts()).toContain("Replace all");
+  await app.waitFor("label:Replace in file");
+  expect(app.texts()).toContain("Replace All");
 });

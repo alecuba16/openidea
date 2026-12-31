@@ -699,8 +699,8 @@ function BackgroundTab(props: { paneId: PaneId; index: number }) {
   return (
     <View class="flex-row items-center gap-1 shrink-0">
       <View
-        class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
-        style={{ height: metrics.tabStrip - 6 }}
+        class="flex-row items-center gap-1 shrink-0 hover:bg-bg-hover selected:bg-bg-stripe-selected"
+        style={{ height: metrics.tab, paddingLeft: 8, paddingRight: 18, borderRadius: metrics.radiusTab }}
         role="tab"
         accessibilityLabel={doc()?.page ? name() : doc()?.path}
         onPress={() => activateEditorPane(props.paneId)}
@@ -709,7 +709,7 @@ function BackgroundTab(props: { paneId: PaneId; index: number }) {
         }}
       >
         <Image src={doc()?.page ? iconFor("agents") : fileIconFor(name())} style={{ width: 14, height: 14 }} />
-        <Text class="text-[12px] text-fg-secondary">{name()}</Text>
+        <Text class="text-[13px] text-fg-secondary selected:text-fg">{name()}</Text>
         <If when={doc()?.dirty}>
           <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
         </If>
@@ -998,8 +998,8 @@ function Tab(props: { index: number }) {
   return (
     <View class="flex-row items-center gap-1 shrink-0">
       <View
-        class="flex-row items-center gap-1 px-2 rounded-md hover:bg-bg-hover selected:bg-bg-stripe-selected"
-        style={{ height: metrics.tabStrip - 6 }}
+        class="flex-row items-center gap-1 shrink-0 hover:bg-bg-hover selected:bg-bg-stripe-selected"
+        style={{ height: metrics.tab, paddingLeft: 8, paddingRight: 18, borderRadius: metrics.radiusTab }}
         role="tab"
         accessibilityLabel={doc()?.page ? name() : doc()?.path}
         accessibilityState={{ selected: focused() }}
@@ -1010,7 +1010,7 @@ function Tab(props: { index: number }) {
         onContextMenu={(e) => void tabMenu(props.index, e.pagePosition)}
       >
         <Image src={doc()?.page ? iconFor("agents") : fileIconFor(name())} style={{ width: 14, height: 14 }} />
-        <Text class="text-[12px] text-fg-secondary selected:text-fg">{name()}</Text>
+        <Text class="text-[13px] text-fg-secondary selected:text-fg">{name()}</Text>
         <If when={doc()?.dirty}>
           <View class="rounded-full bg-accent" style={{ width: 6, height: 6 }} />
         </If>
@@ -1154,6 +1154,12 @@ function ActivePaneBody() {
     <If when={!!doc()} else={<EmptyEditor status={status()} />}>
       <View class="flex-1">
         <TabStrip />
+        {/* The find bar, in flow under the strip as the reference lays it
+            (`.findContainer`), so opening it pushes the buffer down instead of
+            floating over the text. */}
+        <If when={!doc()?.page && !doc()?.viewer}>
+          <FindBar />
+        </If>
         {/* A page tab draws its page instead of a text editor: no buffer, no
             caret, no diagnostics. */}
         <If when={!!doc()?.page}>
@@ -1177,11 +1183,6 @@ function ActivePaneBody() {
               editorArea.set(node);
             }}
           >
-            {/* Floats over the buffer's top-right, as the reference's does, so
-                opening it does not move the text the user is reading. */}
-            <View class="absolute top-1 right-1 z-10">
-              <FindBar />
-            </View>
             <Editor
               ref={(node) => {
                 editor.set(node);
