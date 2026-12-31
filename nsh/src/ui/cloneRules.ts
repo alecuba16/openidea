@@ -1,6 +1,6 @@
 /**
  * The pure rules of the clone dialog, ported from the reference's
- * `src/features/vcs/clone.tsx:49-89` (`cloneDirName`, `joinPath`,
+ * `src/features/vcs/clone.tsx:50-89` (`cloneDirName`, `joinPath`,
  * `validateClone`) and its `model.ts:207` (`progressFraction`), with the
  * parent remembering of `cloneParent.ts` over nsh's `Storage` instead of
  * the browser's `localStorage`. Kept free of nsh imports beyond `Storage`
@@ -10,6 +10,12 @@ import { Storage } from "nsh";
 
 /** The folder projects were last cloned into, as the reference's `cloneParent.ts`. */
 const PARENT_KEY = "openidea.vcs.cloneParent";
+
+/** The URLs clones ran from, as the reference's `clone.tsx:46` (`RECENT_URLS_KEY`). */
+const RECENT_URLS_KEY = "openidea.vcs.cloneRecentUrls";
+
+/** The reference's `MAX_RECENT_URLS` (`clone.tsx:47`): 10 URLs at most. */
+const MAX_RECENT_URLS = 10;
 
 /** Folder name git would pick for `url` (`https://h/o/repo.git` -> `repo`, `git@h:o/r` -> `r`). */
 export function cloneDirName(url: string): string {
@@ -61,6 +67,14 @@ export function progressFraction(line: string): number | null {
   return n >= 0 && n <= 100 ? n / 100 : null;
 }
 
+/** A valid `git clone --depth` value, or null while the field is invalid, the reference's `parseCloneDepth` (`clone.tsx:109`). */
+export function parseCloneDepth(value: string): number | null {
+  const text = value.trim();
+  if (!/^\d+$/.test(text)) return null;
+  const depth = Number(text);
+  return Number.isSafeInteger(depth) && depth > 0 && depth <= 4_294_967_295 ? depth : null;
+}
+
 /** The folder the last clone was started from, "" until one has run. */
 export async function rememberedParent(): Promise<string> {
   try {
@@ -76,5 +90,26 @@ export async function rememberParent(path: string): Promise<void> {
     await Storage.setItem(PARENT_KEY, path);
   } catch {
     // remembering the folder is a convenience only
+  }
+}
+
+/** The URLs clones ran from, newest first, as the reference's `readRecentUrls` (`clone.tsx:116`). */
+export async function readRecentUrls(): Promise<string[]> {
+  try {
+    const value = JSON.parse((await Storage.getItem(RECENT_URLS_KEY)) ?? "[]") as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is string => typeof item === "string").slice(0, MAX_RECENT_URLS);
+  } catch {
+    return [];
+  }
+}
+
+/** Puts `url` at the head of the recent URLs, as the reference's `rememberUrl` (`clone.tsx:127`). */
+export async function rememberUrl(url: string): Promise<void> {
+  try {
+    const urls = [url, ...(await readRecentUrls()).filter((item) => item !== url)].slice(0, MAX_RECENT_URLS);
+    await Storage.setItem(RECENT_URLS_KEY, JSON.stringify(urls));
+  } catch {
+    // URL history is a convenience only
   }
 }

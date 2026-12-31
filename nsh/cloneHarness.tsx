@@ -24,6 +24,8 @@ const answers: Record<
 > = {
   vcs_clone: { data: null, lines: ["Cloning into 'other'...", "done"] },
   cancel_request: {},
+  vcs_clone_background: {},
+  gh_account_repos: { data: { kind: "notLoggedIn" } },
   open_project: { data: { root: "/work/other", name: "other", displayName: null } },
   // The panels that mount with the dialog ask these at boot.
   lsp_servers: { data: [] },
@@ -36,7 +38,8 @@ let hung: Frame | null = null;
 /** What each command was sent with, drawn as `cmd <name> <args>` rows. */
 const rows = signal<{ id: number; text: string }[]>([]);
 function record(cmd: string | undefined, args: Record<string, unknown> | undefined) {
-  if (!cmd?.startsWith("vcs_") && cmd !== "cancel_request" && cmd !== "open_project") return;
+  if (!cmd?.startsWith("vcs_") && cmd !== "cancel_request" && cmd !== "open_project" && cmd !== "gh_account_repos")
+    return;
   const id = rows().length;
   rows.set([...rows(), { id, text: `cmd ${cmd} ${JSON.stringify(args ?? {})}` }]);
 }
@@ -168,6 +171,31 @@ function Harness() {
         class="px-2 py-1 rounded-md bg-bg-control"
       >
         <Text class="text-[12px] text-fg">cloneProject</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Ready the gh account"
+        onPress={() => {
+          answers.gh_account_repos = {
+            data: {
+              kind: "ready",
+              login: "me",
+              repos: [{ nameWithOwner: "me/app", cloneUrl: "https://github.com/me/app.git" }],
+            },
+          };
+        }}
+        class="px-2 py-1 rounded-md bg-bg-control"
+      >
+        <Text class="text-[12px] text-fg">ghready</Text>
+      </Button>
+      <Button
+        accessibilityLabel="Run vcs.clone with an svn URL"
+        onPress={() => {
+          projectRoot.set("/work/repo");
+          void runAction("vcs.clone", "svn://svn.example.org/repo/trunk");
+        }}
+        class="px-2 py-1 rounded-md bg-bg-control"
+      >
+        <Text class="text-[12px] text-fg">svn</Text>
       </Button>
       <Button
         accessibilityLabel="Fail the clone"
