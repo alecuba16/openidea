@@ -171,6 +171,7 @@ test("the chords nsh gives the editor ask for the key back", () => {
     "code.moveStatementDown",
     "code.moveElementLeft",
     "code.moveElementRight",
+    "find.replaceInFile",
     "editor.nextTab",
     "editor.prevTab",
     "toolwindow.resizeLeft",

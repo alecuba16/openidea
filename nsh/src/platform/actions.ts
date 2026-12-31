@@ -22,6 +22,9 @@ export type Action = {
 
 const actions = new Map<string, Action>();
 const running = signal<string[]>([]);
+// Bumped on every registration, so a computed reading `registeredActions()`
+// sees a register that landed after the computed first ran.
+const registryVersion = signal(0);
 
 /**
  * Saves one dirty tab for Save All: the focused one through the editor's own
@@ -51,8 +54,12 @@ async function saveDirtyTab(doc: DocumentInfo, focused: number | null) {
 
 export function registerAction(action: Action): () => void {
   actions.set(action.id, action);
+  registryVersion.update((n) => n + 1);
   return () => {
-    if (actions.get(action.id) === action) actions.delete(action.id);
+    if (actions.get(action.id) === action) {
+      actions.delete(action.id);
+      registryVersion.update((n) => n + 1);
+    }
   };
 }
 
@@ -78,6 +85,8 @@ export function onActionExecuted(listener: (id: string) => void): () => void {
 
 /** Every registered action, in registration order, for the Find Action picker. */
 export function registeredActions(): Action[] {
+  // The read is the point: it makes callers re-run when a register lands.
+  registryVersion();
   return [...actions.values()];
 }
 

@@ -57,8 +57,10 @@ const bindings: Binding[] = [
   { id: "navigate.customRegion", keys: ["mod+alt+."] },
 
   // Find
+  // The editor owns mod+r as its own key, so the replace chord asks for it back,
+  // the same class as the other mod+<letter> chords that must fire from the editor.
   { id: "find.inFile", keys: ["mod+f"] },
-  { id: "find.replaceInFile", keys: ["mod+r"] },
+  { id: "find.replaceInFile", keys: ["mod+r"], always: true },
   { id: "find.inPath", keys: ["mod+shift+f"] },
   { id: "find.replaceInPath", keys: ["mod+shift+r"] },
   { id: "find.usages", keys: ["alt+f7"] },
