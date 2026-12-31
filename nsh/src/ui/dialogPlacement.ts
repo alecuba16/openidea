@@ -26,9 +26,10 @@ export function centreMargin(width: number, height: number): { marginLeft: numbe
 
 /**
  * Horizontally centred, with the card's own height: a dialog whose card grows
- * with its content (the clone form, and the svn prompts) has no height to
- * subtract, so only the left margin is set and the reference's flex backdrop's
- * vertical centring is left to the card's own flow.
+ * with its content (the data source dialog) has no height to subtract, so only
+ * the left margin is set and the reference's flex backdrop's vertical centring
+ * is left to the card's own flow (a dialog that needs it measures its card and
+ * uses `centreMargin`, as the svn dialogs do).
  */
 export function centreLeft(width: number): { marginLeft: number } {
   const size = windowSize();

@@ -29,8 +29,9 @@ import { Input } from "nsh/base";
 
 /** How wide the overlay is drawn; its height follows the rows it has. */
 const WIDTH = 700;
-/** Above the middle: a picker whose height grows should not cross the centre. */
-const HEIGHT = 420;
+/** The reference's top anchor: 10vh of the backdrop's `.top` plus the dialog's
+ * own 9vh margin (SearchEverywhere.module.css `.dialog`), measured y152 at 800. */
+const TOP_VH = 19;
 /** The reference's scope tab height (measured 26 live, 13px labels). */
 const SCOPE_TAB_HEIGHT = 26;
 
@@ -214,12 +215,19 @@ function pickCursor() {
 export function PickDialog() {
   const view = () => pending();
   // An Overlay without an anchor lays out at the root's top-left, so the picker
-  // anchors itself at the window's middle and hangs from there: a picker belongs
-  // to the window, not to a control, and the reference centres it too.
-  const centre = () => {
+  // anchors itself where the reference's Search Everywhere dialog sits: centred
+  // across, and its top at 10vh + 9vh of the window's height, the reference's own
+  // `.top` backdrop padding plus the dialog's margin-top.
+  const anchor = () => {
     const size = windowSize();
-    return { x: Math.max(0, (size.width - WIDTH) / 2), y: Math.max(0, (size.height - HEIGHT) / 2) };
+    return { x: Math.max(0, (size.width - WIDTH) / 2), y: Math.max(0, (size.height * TOP_VH) / 100) };
   };
+  // The room the picker has: down to the window's bottom, as the reference's
+  // `min(var(--se-max-height), 80vh)` keeps its own list inside the window.
+  const pickerMaxHeight = computed(() => {
+    const size = windowSize();
+    return Math.max(120, size.height - (size.height * TOP_VH) / 100 - 24);
+  });
   // Rows narrowed by the query, and kept in step by the cursor's own clamp so a
   // query that shrinks the list never leaves the highlight past its end.
   const rows = computed(() => {
@@ -235,7 +243,7 @@ export function PickDialog() {
   return (
     <If when={!!view()}>
       <Overlay
-        anchor={centre()}
+        anchor={anchor()}
         placement="bottom"
         align="start"
         onPressOutside={() => close(null)}
@@ -243,7 +251,7 @@ export function PickDialog() {
       >
         <View
           class="gap-2 rounded-md bg-popover border border-border px-2 py-2"
-          style={{ width: WIDTH, maxHeight: HEIGHT }}
+          style={{ width: WIDTH, maxHeight: pickerMaxHeight() }}
         >
           {/* The scope tab row, only for a picker with several sources, as the
               reference's Search Everywhere draws its tabs over the field; a

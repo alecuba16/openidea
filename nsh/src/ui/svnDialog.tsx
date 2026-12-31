@@ -25,9 +25,9 @@
  * Mount next to the other dialogs (App.tsx); the `svn.*` actions in
  * `actions/code.ts` call `openSvnLockDialog` and the other openers.
  */
-import { signal, Text, View, Scroll, type JSX } from "nsh";
+import { signal, Text, View, Scroll, windowSize, type JSX } from "nsh";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
-import { centreLeft } from "./dialogPlacement";
+import { centreMargin } from "./dialogPlacement";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { openDocument } from "../editor/EditorArea";
@@ -210,6 +210,9 @@ const branchLayout = signal<SvnBranchLayout | null>(null);
 const updateLog = signal<string[]>([]);
 const busy = signal(false);
 const failure = signal("");
+/** The card's measured height, so a content-grown dialog can centre vertically;
+ * the reference's flex backdrop centres its own cards this way. */
+const cardHeight = signal(0);
 
 // The export dialog's destination picker: the reference's
 // `open({directory:true})` titled "Select Export Destination Directory", this
@@ -885,6 +888,16 @@ const body = () => {
 
 /** All the svn dialogs; mounted once, reading the `page` signal inside JSX. */
 export function SvnDialogs() {
+  // The card's margin: horizontally always centred, vertically once the card's
+  // own content has been laid out and its height measured, which is the
+  // reference's flex backdrop centring (Dialog.module.css `.backdrop`) for a
+  // card with no fixed height. Until the first measure the card sits at the
+  // top, as a flex box shows its first frame before the margin is applied.
+  const margin = () => {
+    const width = svnDialogWidth(page());
+    const height = cardHeight();
+    return height ? centreMargin(width, height) : { marginLeft: Math.max(0, (windowSize().width - width) / 2) };
+  };
   return (
     <Dialog
       open={page() !== null}
@@ -893,9 +906,13 @@ export function SvnDialogs() {
       }}
       accessibilityLabel="Subversion"
       class="bg-popover rounded-md border border-border"
-      style={{ ...centreLeft(svnDialogWidth(page())) }}
+      style={margin()}
     >
-      {body()}
+      <View
+        onLayout={(e: { bounds: { size: { width: number; height: number } } }) => cardHeight.set(e.bounds.size.height)}
+      >
+        {body()}
+      </View>
     </Dialog>
   );
 }
