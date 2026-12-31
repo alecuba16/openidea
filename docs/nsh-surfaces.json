@@ -141,8 +141,8 @@
         "note": "theme classes only (bg-bg-hover, bg-accent, text-fg-icon, bg-bg-field, border-border), Tree rows at metrics.row 22 with the reference's 4 + 12*depth indent, header at metrics.toolwindowHeader 41; raw widths only inside the coverage bar (nsh/src/panels/coverage.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
-        "state": "source",
-        "note": "the toolbar grows the reference's own toggle, Hide Coverage while the stripes draw and Show Coverage after (the reference's coverage.hide label, src/features/coverage/index.ts), and the gutter stripes reach the editor of the focused file through the coverage accessor EditorArea passes (nsh/src/panels/coverage.tsx:366)"
+        "state": "partial",
+        "note": "measured live before this wave: draws Coverage, Import and an empty state: 'Import a coverage report to see it here' (live, 1200x800, 2026-12-30, rust-app fixture) This wave adds, from source and unit tests rather than a live pass: the toolbar grows the reference's own toggle, Hide Coverage while the stripes draw and Show Coverage after (the reference's coverage.hide label, src/features/coverage/index.ts), and the gutter stripes reach the editor of the focused file through the coverage accessor EditorArea passes (nsh/src/panels/coverage.tsx:366) So the cell is partial: the earlier drawing was seen live, the new controls are read from the code and their unit tests until someone drives them in the running app."
       },
       "position": {
         "state": "verified",
@@ -540,8 +540,8 @@
         "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-field, text-danger, text-destructive, bg-bg-selected), rows and header from metrics.ts, gap-2/px-2 spacing; raw widths only in the severity icon column (nsh/src/panels/inspection.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
-        "state": "source",
-        "note": "the profile picker sits between Stop and the progress line, shows the profile in effect (Default, Project Default, or a custom profile's name), and a run's file events drop problems whose inspection the profile turns off before the tree sees them (nsh/src/panels/inspection.tsx:234)"
+        "state": "partial",
+        "note": "measured live before this wave: Inspection Results opens; empty until a run reports problems (live, 2026-12-30) This wave adds, from source and unit tests rather than a live pass: the profile picker sits between Stop and the progress line, shows the profile in effect (Default, Project Default, or a custom profile's name), and a run's file events drop problems whose inspection the profile turns off before the tree sees them (nsh/src/panels/inspection.tsx:234) So the cell is partial: the earlier drawing was seen live, the new controls are read from the code and their unit tests until someone drives them in the running app."
       },
       "position": {
         "state": "verified",
@@ -645,8 +645,8 @@
         "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, text-fg-muted, bg-bg-control, bg-bg-field, border-border), rows and header from metrics.ts, cell sources in --font-mono; one raw indent (20px marker column) (nsh/src/panels/notebook.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "the panel keeps its read-most cell list (the header says so) but the flow the header used to call not ported is reachable now: opening a .ipynb from the editor's own flow shows the full notebook editor with toolbar Run Cell / Run All / Interrupt Kernel / Restart Kernel / Undo / Redo / Save / Reload Notebook from Disk, code/markdown cell types, and Add Code Cell buttons below the last cell (nsh/src/panels/notebook.tsx header, nsh/src/ui/notebookEditor.tsx:360-380)"
+        "state": "partial",
+        "note": "measured live before this wave: draws Notebook and the empty state 'No notebooks' / 'The project has no .ipynb files' (live, 1200x800, 2026-12-30, rust-app fixture) This wave adds, from source and unit tests rather than a live pass: the panel keeps its read-most cell list (the header says so) but the flow the header used to call not ported is reachable now: opening a .ipynb from the editor's own flow shows the full notebook editor with toolbar Run Cell / Run All / Interrupt Kernel / Restart Kernel / Undo / Redo / Save / Reload Notebook from Disk, code/markdown cell types, and Add Code Cell buttons below the last cell (nsh/src/panels/notebook.tsx header, nsh/src/ui/notebookEditor.tsx:360-380) So the cell is partial: the earlier drawing was seen live, the new controls are read from the code and their unit tests until someone drives them in the running app."
       },
       "position": {
         "state": "partial",
@@ -776,8 +776,8 @@
         "note": "theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, tree rows at metrics.row 22; raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "the row menu keeps Show Quick Fixes, Jump to Source, Copy Problem Description and this port's Copy Problem with Location, and after the separator offers Disable Inspection with the inspection's own name and the Change Severity submenu with the current level checked; the settings re-read on every settingsChanged so a write from either panel shows immediately (nsh/src/panels/problems.tsx:227-259)"
+        "state": "partial",
+        "note": "measured live before this wave: draws: Project Errors header, No file is open, Collapse, Expand (live, 1200x800, 2026-12-30) This wave adds, from source and unit tests rather than a live pass: the row menu keeps Show Quick Fixes, Jump to Source, Copy Problem Description and this port's Copy Problem with Location, and after the separator offers Disable Inspection with the inspection's own name and the Change Severity submenu with the current level checked; the settings re-read on every settingsChanged so a write from either panel shows immediately (nsh/src/panels/problems.tsx:227-259) So the cell is partial: the earlier drawing was seen live, the new controls are read from the code and their unit tests until someone drives them in the running app."
       },
       "position": {
         "state": "verified",
