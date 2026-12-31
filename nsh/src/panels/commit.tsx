@@ -8,8 +8,13 @@
  * Ported from the desktop app's Commit window (`src/features/vcs/CommitView.tsx`
  * with the staging area on): changed files with a stage/unstage control per
  * row, the message editor, the Commit button, an Amend toggle, and the
- * unified diff of the selected file (`vcs_diff_text` with the file's side).
- * The backend's `vcsChanged` event refreshes the status; no polling.
+ * unified diff of the selected file with a Stage control per hunk
+ * (`vcs_diff_hunks` over the index's and the working tree's texts, staged
+ * through `vcs_stage_hunks`) and an Unstage control per staged hunk
+ * (`vcs_staged_text` spliced through `commitHunks.ts`, saved through
+ * `vcs_save_staged_text`), as the reference's diff editor stages and
+ * unstages one chunk at a time. The backend's `vcsChanged` event refreshes
+ * the status; no polling.
  *
  * The stash tabs' bodies are the reference's `StashesPanel` and `ShelfPanel`
  * reduced to what the backend answers: the stash list with its per-row actions
@@ -32,6 +37,7 @@ import { promptText } from "../editor/promptText";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { stashLabel, stashTabs, type CommitTab } from "./commitTabs";
+import { unifiedLines, unstageEdit, type DiffHunk, type UnifiedLine } from "./commitHunks";
 import type { Panel } from "./types";
 
 type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
@@ -71,7 +77,11 @@ type Row =
 
 const files = signal<FileStatus[]>([]);
 const selected = signal<string | null>(null);
-const diff = signal("");
+/** The selected file's staged side: its unified lines and the hunks they came from. */
+const stagedLines = signal<readonly UnifiedLine[]>([]);
+const stagedHunks = signal<readonly DiffHunk[]>([]);
+/** The selected file's unstaged side, laid the same way. */
+const unstagedLines = signal<readonly UnifiedLine[]>([]);
 const diffBusy = signal(false);
 const message = signal("");
 const amend = signal(false);
@@ -115,26 +125,66 @@ async function refresh() {
   try {
     files.set(await call(invoke<FileStatus[]>("vcs_status")));
     if (selected() && !files().some((f) => f.path === selected())) selected.set(null);
+    // The first change is already selected when the panel opens, as the
+    // reference's commit view opens its diff on arrival.
+    if (!selected()) {
+      const first = files().find((f) => !f.dir && (f.staged || f.unstaged));
+      if (first) selected.set(first.path);
+    }
+    await loadDiff();
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   }
 }
 
+/** The staged text the backend reports, `vcs_staged_text`'s answer. */
+type StagedText = { text: string; version: string };
+
 async function loadDiff() {
   const path = selected();
-  diff.set("");
+  stagedLines.set([]);
+  stagedHunks.set([]);
+  unstagedLines.set([]);
   if (!path) return;
-  const file = files().find((f) => f.path === path);
-  // A partially staged file still has unstaged changes: show those, else the staged side.
-  const staged = file ? !!file.staged && !file.unstaged : false;
+  const file = files().find((f) => f.path === path && !f.dir);
+  if (!file) return;
   diffBusy.set(true);
   try {
-    diff.set(await call(invoke<string>("vcs_diff_text", { path, staged })));
+    if (file.staged) await loadStagedSide(path);
+    if (file.unstaged) await loadUnstagedSide(path);
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   } finally {
     diffBusy.set(false);
   }
+}
+
+/** The staged side: the hunks between `HEAD`'s text and the staged text. */
+async function loadStagedSide(path: string) {
+  let head = "";
+  try {
+    head = (await call(invoke<string | null>("vcs_file_at", { path, rev: "HEAD" }))) ?? "";
+  } catch {
+    // Before the first commit there is no HEAD: everything staged reads as new.
+  }
+  const staged = await call(invoke<StagedText | null>("vcs_staged_text", { path }));
+  if (!staged) return;
+  const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: head, newText: staged.text }));
+  stagedHunks.set(hunks);
+  stagedLines.set(unifiedLines(hunks, staged.text.split("\n"), head.split("\n")));
+}
+
+/** The unstaged side: the hunks between the index's text and the working tree's. */
+async function loadUnstagedSide(path: string) {
+  let index = "";
+  try {
+    index = (await call(invoke<string | null>("vcs_file_at", { path, rev: ":0" }))) ?? "";
+  } catch {
+    // An untracked file has no index entry: the whole working file reads as new.
+  }
+  const work = await call(invoke<string>("fs_read_text", { path }));
+  const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: index, newText: work }));
+  unstagedLines.set(unifiedLines(hunks, work.split("\n"), index.split("\n")));
 }
 
 async function stage(file: FileStatus) {
@@ -149,6 +199,31 @@ async function stage(file: FileStatus) {
 async function unstage(file: FileStatus) {
   try {
     await call(invoke("vcs_unstage", { paths: [file.path] }));
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Stages one hunk of the selected file, as the reference's diff `stageChunk` does. */
+async function stageHunk(path: string, hunk: number) {
+  try {
+    await call(invoke("vcs_stage_hunks", { path, hunks: [hunk] }));
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Unstages one hunk: puts its old text back into the staged text and saves it. */
+async function unstageHunk(path: string, hunk: number) {
+  try {
+    const staged = await call(invoke<StagedText | null>("vcs_staged_text", { path }));
+    const entry = staged ? stagedHunks()[hunk] : null;
+    if (!staged || !entry) return;
+    const edit = unstageEdit(staged.text, entry);
+    const text = staged.text.slice(0, edit.from) + edit.insert + staged.text.slice(edit.to);
+    await call(invoke("vcs_save_staged_text", { path, version: staged.version, text }));
     await refresh();
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
@@ -231,17 +306,69 @@ function RowView(props: { row: Row }) {
   );
 }
 
+/** One drawn diff line: the line's text, with the hunk control on its first line. */
+function DiffRow(props: { line: UnifiedLine; side: "staged" | "unstaged" }) {
+  const line = () => props.line;
+  const path = () => selected() ?? "";
+  const bg = () => (line().kind === "add" ? "bg-diff-inserted" : line().kind === "del" ? "bg-diff-deleted" : "");
+  const control = () => {
+    const lineHunk = line().hunk;
+    if (!line().first || lineHunk === null) return null;
+    const hunk = lineHunk;
+    if (props.side === "unstaged") {
+      return (
+        <Button
+          testID={`stage-hunk-${hunk + 1}`}
+          accessibilityLabel={`Stage hunk ${hunk + 1}`}
+          onPress={() => void stageHunk(path(), hunk)}
+          class="h-5 rounded-sm px-1 hover:bg-bg-hover"
+        >
+          <Text class="text-[10px] text-fg-secondary">Stage</Text>
+        </Button>
+      );
+    }
+    return (
+      <Button
+        testID={`unstage-hunk-${hunk + 1}`}
+        accessibilityLabel={`Unstage hunk ${hunk + 1}`}
+        onPress={() => void unstageHunk(path(), hunk)}
+        class="h-5 rounded-sm px-1 hover:bg-bg-hover"
+      >
+        <Text class="text-[10px] text-fg-secondary">Unstage</Text>
+      </Button>
+    );
+  };
+  return (
+    <View class={`flex-row ${bg()}`}>
+      <View class="w-14 shrink-0 items-center justify-center">{control()}</View>
+      <Text class="flex-1 px-2 text-[11px] font-mono leading-5 text-fg">{line().text || " "}</Text>
+    </View>
+  );
+}
+
+/** One side's lines under its heading, the reference's diff editor's split. */
+function DiffSide(props: { lines: () => readonly UnifiedLine[]; side: "staged" | "unstaged" }) {
+  return (
+    <If when={props.lines().length > 0}>
+      <Text class="px-2 pt-1 text-[11px] font-semibold text-fg-secondary">
+        {props.side === "staged" ? "Staged" : "Unstaged"}
+      </Text>
+      <Each of={props.lines()} key={(line: UnifiedLine, i: number) => `${props.side}:${i}:${line.kind}:${line.text}`}>
+        {(line: () => UnifiedLine) => <DiffRow line={line()} side={props.side} />}
+      </Each>
+    </If>
+  );
+}
+
 function DiffView() {
-  const lines = () => diff().split("\n");
   return (
     <View class="flex-1 bg-card rounded-lg border border-border overflow-hidden">
       <View class="flex-row items-center gap-2 px-2 bg-background" style={{ height: metrics.toolwindowHeader }}>
         <Text class="text-[11px] text-fg-secondary truncate">{selected() ?? "No file selected"}</Text>
       </View>
       <View class="flex-1 overflow-x-hidden">
-        <Each of={lines()} key={(line, i) => String(i)}>
-          {(line) => <DiffLine line={line()} />}
-        </Each>
+        <DiffSide lines={() => stagedLines()} side="staged" />
+        <DiffSide lines={() => unstagedLines()} side="unstaged" />
         <If when={diffBusy()}>
           <Text class="px-2 py-1 text-[11px] text-fg-secondary">Loading diff…</Text>
         </If>
@@ -251,16 +378,6 @@ function DiffView() {
       </View>
     </View>
   );
-}
-
-function DiffLine(props: { line: string }) {
-  const line = props.line;
-  let cls = "text-fg";
-  if (line.startsWith("+")) cls = "bg-diff-inserted text-fg";
-  else if (line.startsWith("-")) cls = "bg-diff-deleted text-fg";
-  else if (line.startsWith("@@")) cls = "text-fg-secondary";
-  else if (line.startsWith("diff ") || line.startsWith("index ")) cls = "text-fg-secondary";
-  return <Text class={`px-2 text-[11px] font-mono leading-5 ${cls}`}>{line || " "}</Text>;
 }
 
 function CommitBox() {
