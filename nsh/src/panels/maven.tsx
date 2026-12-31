@@ -8,30 +8,63 @@
  * only after a sync; occurrences Maven omitted are not nodes) and the run
  * configurations `run_configs` lists for the project. The toolbar carries
  * the reference's Offline / Skip Tests toggles, persisted under
- * `openidea.buildTools:<root>` and shaping the launched arguments.
- * Double-pressing a phase or a goal starts it as a `maven` run
- * configuration through `run_start`,
- * whose `onOutput` channel streams the console over the shared socket;
- * `run_stop` ends it.
+ * `openidea.buildTools:<root>` and shaping the launched arguments, plus the
+ * reference's Execute Maven Goal popup (completion of phases and
+ * `prefix:goal`s plus the recent command lines) and its stale banner: a model
+ * a sync imported (`syncedAt`) whose build files changed since (`stale`)
+ * offers Load Maven Changes. Double-pressing a phase or a goal starts it as
+ * a `maven` run configuration through `run_start`, whose `onOutput` channel
+ * streams the console over the shared socket; `run_stop` ends it.
  *
- * Not ported yet, deliberately rather than faked: profile toggles (they only
- * shape the `-P` argument), the Dependency Analyzer, Edit Starters,
- * dependency completion, goto / managed declarations, the Execute Goal popup
- * and build-file change banners. The other `maven_*` commands are editor
- * features of the desktop app, not this window.
+ * A profile row is the reference's own checkbox (BuildToolView.tsx:362-372):
+ * checked for active-by-default (muted) and explicitly enabled, unchecked for
+ * explicitly disabled and off, the press cycling disabled -> enabled ->
+ * default as IDEA's Toggle Profile does, the choice persisted under
+ * `settings.maven.profiles` and shaping `-P` (an active default profile chosen
+ * off goes in as `!id`, so `-P` does not deactivate it). A new choice
+ * debounces the reference's 800 ms profile reload (store.ts:167-192): the
+ * language server resolves the project with the last sync's profiles, so the
+ * choice reloads it through `build_sync` with the profile list.
+ *
+ * A project row carries the reference's context menu (BuildToolView.tsx:484-
+ * 506): Open pom.xml, Reload All Maven Projects, Execute Maven Goal… and
+ * Unlink Maven Projects (the reference's own confirm, store.ts:385, then
+ * `settings_set` moves the pom into `languages.java.maven.unlinkedProjects`).
+ *
+ * Not ported yet, deliberately rather than faked: the Dependency Analyzer, Edit
+ * Starters, dependency completion, goto / managed declarations. The other
+ * `maven_*` commands are editor features of the desktop app, not this window.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { computed, effect, signal, List, Overlay, Text, View } from "nsh";
+import { AlertDialog, Button, Checkbox, Input, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import {
+  buildToolSettings,
   loadBuildToolSettings,
   mavenArgs,
   mavenOptions,
+  nextProfileChoice,
+  profileKey,
+  profileState,
+  profilesList,
+  setProfile,
   toggleMavenOffline,
   toggleMavenSkipTests,
 } from "./buildToolSettings";
 import { buildTreeItems } from "./buildToolTreeItems";
+import {
+  goalCompletions,
+  loadHistory,
+  MAVEN_COMMAND,
+  parseGoalLine,
+  popupRows,
+  pushHistory,
+  readHistory,
+  type PopupRow,
+} from "./executePopup";
 import { projectRoot } from "./projectRoot";
+import { showContextMenu } from "../ui/contextMenu";
+import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -75,7 +108,14 @@ type MavenProject = {
   command: string;
 };
 
-type MavenModel = { projects: MavenProject[]; profiles: MavenProfile[] };
+type MavenModel = {
+  projects: MavenProject[];
+  profiles: MavenProfile[];
+  /** When the effective build was last read; `null` = only the static POM parse. */
+  syncedAt: number | null;
+  /** Build files changed since that sync. */
+  stale: boolean;
+};
 
 type RunConfig = {
   id: string;
@@ -115,6 +155,8 @@ type Node =
   | { kind: "run"; key: string; config: RunConfig };
 
 const model = signal<MavenModel | null>(null);
+/** Readable alias, so the pure helpers below can read the model without shadowing `model()`. */
+const modelSignal = model;
 const configs = signal<readonly RunConfig[]>([]);
 const expanded = signal<Record<string, boolean>>({});
 const selected = signal<string | null>(null);
@@ -123,6 +165,14 @@ const running = signal<RunInfo | null>(null);
 /** The configuration the Rerun button restarts. */
 const lastStarted = signal<RunConfig | null>(null);
 const lines = signal<readonly { key: number; kind: OutputChunk["kind"]; text: string }[]>([]);
+/** The reference's `executeOpen`: whether the Execute Maven Goal popup shows. */
+const executeOpen = signal(false);
+/** The popup's typed command line, and the project it runs in. */
+const executeLine = signal("");
+const executeProject = signal<string | null>(null);
+/** The popup's active completion row, -1 while none is chosen. */
+const executeActive = signal(-1);
+const EXECUTE_MAX_ROWS = 200;
 
 let nextKey = 1;
 /** Partial line per stream, kept until its closing newline arrives. */
@@ -169,6 +219,7 @@ function goalConfig(project: MavenProject, goals: string[]): RunConfig {
   const args = mavenArgs(
     goals.map((goal) => resolveGoal(goal, project)),
     mavenOptions(),
+    modelSignal()?.profiles ?? [],
   );
   return {
     id: `maven:goal:${project.pom}:${goals.join(" ")}`,
@@ -230,6 +281,166 @@ async function stop() {
   }
 }
 
+/**
+ * Runs a typed line as the reference's `executeBuildLine` does
+ * (runAnything.ts:102): its goals in the chosen project (the first one
+ * without a choice), shaped by `mavenArgs` with the toggles and profile
+ * choices, and recorded in the history under the reference's own key.
+ * Returns false when there is nothing to run.
+ */
+function executeBuildLine(text: string): boolean {
+  const m = model();
+  if (!m) return false;
+  const wanted = executeProject() ?? m.projects[0]?.pom ?? null;
+  const project = m.projects.find((p) => p.pom === wanted) ?? m.projects[0];
+  const goals = parseGoalLine(text);
+  if (!project || !goals.length) return false;
+  void start(goalConfig(project, goals));
+  void pushHistory("maven", text.replace(new RegExp(MAVEN_COMMAND.source, "i"), "").trim());
+  return true;
+}
+
+/** The popup's completions for the typed line: the reference's `goalCompletions`, capped as its popup does. */
+const executeCompletions = computed(() => {
+  const m = model();
+  const wanted = executeProject() ?? m?.projects[0]?.pom ?? null;
+  const project = m?.projects.find((p) => p.pom === wanted) ?? m?.projects[0] ?? null;
+  return goalCompletions(executeLine(), project?.plugins ?? [], readHistory("maven")).slice(0, EXECUTE_MAX_ROWS);
+});
+
+/** The popup's rows: "Recent" then "Maven Goals" sections, the reference's own layout. */
+const executeRows = computed(() => popupRows("maven", executeCompletions()));
+
+/** The first completion row, for keyboard moves that skip section headers. */
+const firstCompletionIndex = () => executeRows().findIndex((row) => row.kind === "completion");
+
+/** Runs `line` and closes the popup, as the reference's `execute` does. */
+function executeAcceptLine(line: string) {
+  const text = line.trim();
+  if (text && executeBuildLine(text)) {
+    executeOpen.set(false);
+    executeLine.set("");
+    executeActive.set(-1);
+  }
+}
+
+/** Puts a completion into the input, as the reference's `accept`: a recent line verbatim, a goal with a space after. */
+function executeAccept(row: PopupRow | undefined) {
+  if (row?.kind !== "completion" || row.line === undefined) return;
+  executeLine.set(row.detail === "recent" ? row.line : `${row.line} `);
+  executeActive.set(-1);
+}
+
+/** The popup the reference's `maven.executeGoal` opens (ExecutePopup.tsx): the command line and its completions. */
+function ExecutePopup() {
+  const m = model();
+  const projects = (m?.projects ?? []).map((p) => ({ value: p.pom, title: p.displayName }));
+  const active = executeActive();
+  const selectedRow = active >= 0 ? executeRows()[active] : undefined;
+  const selectedLine = selectedRow?.kind === "completion" ? selectedRow.line : null;
+  return (
+    <Overlay
+      anchor={{ x: 600, y: 72 }}
+      placement="bottom"
+      align="start"
+      margin={8}
+      onCancel={() => executeOpen.set(false)}
+      onPressOutside={() => executeOpen.set(false)}
+    >
+      <View
+        class="rounded-md border border-border bg-popover"
+        style={{ width: 460 }}
+        accessibilityLabel="Execute Maven Goal"
+      >
+        <View class="flex-row items-center gap-2 px-2 py-1">
+          <Text class="text-[12px] font-semibold text-fg">Execute Maven Goal</Text>
+          <Text class="text-[10px] text-fg-muted">Tab to complete, Enter to run</Text>
+        </View>
+        <View class="flex-row items-center gap-1 px-2">
+          <Text class="text-[12px] text-fg-secondary">mvn</Text>
+          <Input
+            value={executeLine()}
+            placeholder="clean install -DskipTests"
+            accessibilityLabel="Maven command line"
+            onChange={(e) => {
+              executeLine.set(e.value);
+              executeActive.set(-1);
+            }}
+            onKeyPress={(e) => {
+              const rows = executeRows();
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                const step = e.key === "ArrowDown" ? 1 : -1;
+                const from = active >= 0 ? active : firstCompletionIndex();
+                let next = from;
+                for (let i = 0; i < rows.length; i++) {
+                  next = (next + step + rows.length) % rows.length;
+                  if (rows[next]?.kind === "completion") break;
+                }
+                if (rows[next]?.kind === "completion") executeActive.set(next);
+              } else if (e.key === "Tab") {
+                executeAccept(rows[active >= 0 ? active : firstCompletionIndex()]);
+              } else if (e.key === "Enter") {
+                executeAcceptLine(selectedLine ?? executeLine());
+              }
+            }}
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+          />
+        </View>
+        <List
+          each={executeRows()}
+          keyExtractor={(row) => row.key}
+          estimatedItemSize={metrics.row}
+          style={{ maxHeight: 240 }}
+          accessibilityLabel="Completions"
+          empty={
+            <View class="px-2 py-1">
+              <Text class="text-[11px] text-fg-secondary">
+                {executeLine().trim() ? "No completions" : "Type a goal"}
+              </Text>
+            </View>
+          }
+        >
+          {(row) => {
+            const r = row();
+            const chosen = executeRows()[active] === r;
+            if (r.kind === "section")
+              return (
+                <View class="px-2 py-0.5">
+                  <Text class="text-[10px] font-semibold text-fg-muted">{r.label}</Text>
+                </View>
+              );
+            return (
+              <Button
+                accessibilityLabel={`${r.label}${r.detail && r.detail !== "recent" && r.detail !== "phase" ? ` ${r.detail}` : ""}`}
+                onPress={() => executeAcceptLine(r.line ?? "")}
+                class={
+                  "flex-row items-center gap-2 rounded-sm px-2 py-1" +
+                  (chosen ? " bg-accent-soft" : " hover:bg-bg-tree-hover")
+                }
+              >
+                <Text class="text-[12px] text-fg truncate flex-1">{r.label}</Text>
+                <If when={!!r.detail && r.detail !== "recent" && r.detail !== "phase"}>
+                  <Text class="text-[11px] text-fg-muted truncate">{r.detail ?? ""}</Text>
+                </If>
+              </Button>
+            );
+          }}
+        </List>
+        <View class="flex-row items-center gap-2 px-2 py-1 border-t border-border">
+          <Text class="text-[11px] text-fg-secondary">Project:</Text>
+          <Select
+            items={projects}
+            value={executeProject() ?? projects[0]?.value ?? null}
+            onChange={(e) => executeProject.set(e.value)}
+            accessibilityLabel="Project to run in"
+            class="flex-1"
+          />
+        </View>
+      </View>
+    </Overlay>
+  );
+}
+
 function load() {
   failure.set("");
   void call(invoke<{ maven: MavenModel | null }>("build_model"))
@@ -253,7 +464,7 @@ async function reload() {
   try {
     const result = await invokeStream<MavenModel | null>(
       "build_sync",
-      { tool: "maven", request: id, offline: false, profiles: [], buildDir: null },
+      { tool: "maven", request: id, offline: false, profiles: activeProfiles(), buildDir: null },
       "onProgress",
       () => {},
     );
@@ -265,6 +476,101 @@ async function reload() {
       syncing.set(false);
     }
   }
+}
+
+/**
+ * Unlinks a project as the reference's `unlinkProjects` does (store.ts:385):
+ * its own confirm, then the pom moves from
+ * `languages.java.maven.linkedProjects` to `unlinkedProjects` over
+ * `settings_set` and the model reloads. The reference's skipped-pom list
+ * (its banner's Skip) is its own localStorage state, so it is not faked here.
+ */
+async function unlinkProject(project: MavenProject) {
+  const message = project.aggregated
+    ? "Remove this module and its submodules from Maven? The Java language server stops importing them, so they no longer use memory. Files will remain in the Project view; add the pom.xml again to restore them."
+    : "Remove this project and its modules from Maven? Files will remain in the Project view.";
+  const result = await AlertDialog.show({
+    title: "Unlink Maven projects?",
+    description: message,
+    actions: [
+      { id: "unlink", label: "Unlink", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "unlink") return;
+  try {
+    const tree = await call(invoke<Record<string, unknown>>("settings_get", { scope: "project" }));
+    const maven = field(field(tree, "languages"), "java")?.maven as
+      | { unlinkedProjects?: string[]; linkedProjects?: string[] }
+      | undefined;
+    const unlinked = [...(maven?.unlinkedProjects ?? []).filter((p) => p !== project.pom), project.pom];
+    await call(
+      invoke("settings_set", {
+        scope: "project",
+        key: "languages.java.maven.unlinkedProjects",
+        value: JSON.stringify(unlinked),
+      }),
+    );
+    load();
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Reads one record field without assuming the tree's shape. */
+function field(value: unknown, key: string): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null
+    ? ((value as Record<string, unknown>)[key] as Record<string, unknown> | undefined)
+    : undefined;
+}
+
+/** A project row's context menu, the reference's own entries (BuildToolView.tsx:484-506). */
+async function rowContextMenu(node: Node, e: { pagePosition: { x: number; y: number } }) {
+  if (node.kind !== "project") return;
+  const picked = await showContextMenu<string>({
+    x: e.pagePosition.x,
+    y: e.pagePosition.y,
+    items: [
+      { kind: "item", value: "open", label: "Open pom.xml" },
+      { kind: "item", value: "reload", label: "Reload All Maven Projects" },
+      { kind: "item", value: "execute", label: "Execute Maven Goal…" },
+      { kind: "item", value: "unlink", label: "Unlink Maven Projects" },
+    ] as never,
+  });
+  if (picked === "open") {
+    const pom = node.project.pom;
+    void openFile(/^(?:[A-Za-z]:[\\/]|\/)/.test(pom) ? pom : [projectRoot() ?? "", pom].filter(Boolean).join("/"));
+  } else if (picked === "reload") void reload();
+  else if (picked === "execute") executeOpen.set(true);
+  else if (picked === "unlink") void unlinkProject(node.project);
+}
+
+/**
+ * The profile choices as a sync's `profiles` list: one `-P` entry per
+ * explicit choice (the reference's `profilesList`), all workspace members'
+ * profiles with their choices.
+ */
+function activeProfiles(): string[] {
+  const m = modelSignal();
+  if (!m) return [];
+  return profilesList(m.profiles, buildToolSettings().maven.profiles);
+}
+
+/** The reference's `PROFILE_RELOAD_DELAY_MS` (store.ts:167): a rapid toggle runs one sync. */
+const PROFILE_RELOAD_DELAY_MS = 800;
+let profileReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * A profile choice's debounced reload (the reference's `scheduleMavenReload`,
+ * store.ts:181-192): the language server resolves the project with the
+ * profiles of the last sync, so a new choice re-imports it.
+ */
+function scheduleProfileReload() {
+  if (profileReloadTimer !== null) clearTimeout(profileReloadTimer);
+  profileReloadTimer = setTimeout(() => {
+    profileReloadTimer = null;
+    void reload();
+  }, PROFILE_RELOAD_DELAY_MS);
 }
 
 /** Expands or collapses every expandable node, as the reference's tree actions do. */
@@ -305,7 +611,7 @@ function children(node: Node): Node[] | null {
     case "profiles":
       return [...m.profiles]
         .sort((a, b) => a.id.localeCompare(b.id))
-        .map((profile) => ({ kind: "profile", key: `mvn:profile:${profile.id}`, profile }));
+        .map((profile) => ({ kind: "profile", key: `mvn:profile:${profileKey(profile)}`, profile }));
     case "project": {
       const p = node.project;
       const k = node.key;
@@ -419,15 +725,51 @@ function RowView(props: { row: TreeEntry }) {
   const kids = node.kind === "phase" || node.kind === "goal" || node.kind === "run" ? false : !!children(node)?.length;
   const open = !!expanded()[node.key];
   const detailText = detail(node);
+  const profile = node.kind === "profile" ? node : null;
+  const profileRow = profile ? profileState(profile.profile, buildToolSettings().maven.profiles) : null;
   return (
-    <View class="flex-row items-center gap-1" style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}>
-      {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
-      <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
-      <If when={detailText}>
-        <Text class="text-[11px] text-fg-muted">{detailText}</Text>
-      </If>
+    <View
+      class="flex-row items-center gap-1"
+      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      onContextMenu={(e) => {
+        void rowContextMenu(node, e);
+      }}
+    >
+      {profileRow ? (
+        <Checkbox
+          // The reference's own three states: checked for default and
+          // enabled, unchecked for disabled and off, the default dimmed
+          // (styles.profileDefault) so it reads as Maven's own doing, not the
+          // user's choice.
+          checked={profileRow === "default" || profileRow === "enabled"}
+          accessibilityLabel={profile ? `Toggle profile ${profile.profile.id}` : "Toggle profile"}
+          onChange={() => {
+            if (profile) toggleProfile(profile);
+          }}
+        >
+          <Text
+            class={profileRow === "default" ? "text-[12px] text-fg-muted truncate" : "text-[12px] text-fg truncate"}
+          >
+            {profile ? profile.profile.id : ""}
+          </Text>
+        </Checkbox>
+      ) : (
+        <>
+          {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
+          <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
+          <If when={detailText}>
+            <Text class="text-[11px] text-fg-muted">{detailText}</Text>
+          </If>
+        </>
+      )}
     </View>
   );
+}
+
+/** Cycles a profile's choice as IDEA's Toggle Profile does, then schedules the reload. */
+function toggleProfile(node: Extract<Node, { kind: "profile" }>) {
+  setProfile(node.profile, nextProfileChoice(node.profile, buildToolSettings().maven.profiles));
+  scheduleProfileReload();
 }
 
 function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) {
@@ -448,6 +790,7 @@ function MavenPanel() {
     void projectRoot();
     load();
     void loadBuildToolSettings();
+    void loadHistory("maven");
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
       if (running()?.id !== e.run) return;
@@ -455,8 +798,27 @@ function MavenPanel() {
     });
     return off;
   });
+  // The reference's stale banner (BuildToolView.tsx:313-327): only a model a
+  // sync imported can be stale; the static POM parse is what it is.
+  const stale = () => {
+    const m = model();
+    return !!m && m.stale && m.syncedAt !== null;
+  };
   return (
     <View class="flex-1">
+      <If when={stale()}>
+        <View class="flex-row items-center gap-2 px-2 py-1 border-b border-border bg-bg-hover">
+          <Text class="text-[11px] text-fg-secondary flex-1 truncate">Build files changed since the last reload</Text>
+          <Button
+            accessibilityLabel="Load Maven Changes"
+            disabled={syncing()}
+            onPress={() => void reload()}
+            class="px-2 py-0.5 rounded-md hover:bg-bg-control"
+          >
+            <Text class="text-[11px] text-fg">Load Maven Changes</Text>
+          </Button>
+        </View>
+      </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
@@ -471,12 +833,14 @@ function MavenPanel() {
             selected={selected()}
             onSelectedChange={(e) => selected.set(e.selected)}
             onExpandedChange={(e) => expanded.set(Object.fromEntries(e.expanded.map((key) => [key, true])))}
-            // The reference's `activate`: a phase, a goal or a run configuration
-            // runs on activation; every other node only opened its level.
+            // The reference's `activate`: a profile toggles its choice
+            // (BuildToolView.tsx:459-462), a phase, a goal or a run
+            // configuration runs; every other node only opened its level.
             onAction={(e) => {
               const node = nodeOf(e.id);
               if (!node) return;
-              if (node.kind === "phase") void start(goalConfig(node.project, [node.phase]));
+              if (node.kind === "profile") toggleProfile(node);
+              else if (node.kind === "phase") void start(goalConfig(node.project, [node.phase]));
               else if (node.kind === "goal")
                 void start(goalConfig(node.project, [`${node.plugin.prefix}:${node.goal}`]));
               else if (node.kind === "run") void start(node.config);
@@ -497,9 +861,18 @@ function MavenPanel() {
         </Text>
         {/*
          * The reference's build toolbar: Reload (`build_sync`), the Offline /
-         * Skip Tests toggles and expand/collapse all. Profile toggles and
+         * Skip Tests toggles and expand/collapse all. Execute Goal is the
+         * popup the reference's `maven.executeGoal` opens. Profile toggles and
          * Analyze Dependencies are their own views.
          */}
+        <Button
+          accessibilityLabel="Execute Maven Goal…"
+          disabled={!model()}
+          onPress={() => executeOpen.set(!executeOpen())}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Execute Goal</Text>
+        </Button>
         <Button
           accessibilityLabel="Toggle Offline Mode"
           accessibilityState={{ pressed: mavenOptions().offline }}
@@ -575,6 +948,9 @@ function MavenPanel() {
       >
         {(line) => <LineView line={line()} />}
       </List>
+      <If when={executeOpen()}>
+        <ExecutePopup />
+      </If>
     </View>
   );
 }

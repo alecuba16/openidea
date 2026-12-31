@@ -9,20 +9,36 @@
  * build's other projects. Double-pressing a task starts it through `run_start`
  * as the sbt run configuration of that task, streamed over the shared socket;
  * `run_stop` ends it. Reload runs `sbt_sync` (the sbt report task of every
- * build), whose `on_progress` channel carries the sync's progress lines.
+ * build), whose `on_progress` channel carries the sync's progress lines, and
+ * the Sync Output strip keeps them (the reference's `useSyncLog`, capped at
+ * its 10 000 lines) behind Show Output / Hide Output with Copy.
  *
- * Not ported yet, deliberately rather than faked: linking and unlinking
- * external builds (`sbt_link_projects` / `sbt_unlink_projects` need a folder
- * picker and a linked-builds surface), the sync output history (only the last
- * progress line shows), settings, the context menu and its Create Run
- * Configuration… entry, and the per-project test tasks a sync reports
- * (`SbtProject.testTasks`). sbt has no offline / skip-tests toggles in the
- * reference, so none are faked here.
+ * A project row's context menu is the reference SbtView's own
+ * (SbtView.tsx:106-130): Run for a task, Create Run Configuration for a task
+ * (saved over `run_save_configs` as the reference's `run.createConfig` does),
+ * Open build.sbt on the build's root project, Unlink with the reference's own
+ * confirm (outside-root builds keep their files on disk) over
+ * `sbt_unlink_projects`, and Reload. Link sbt Projects joins the toolbar over
+ * `sbt_link_projects` (the picker browses the tree; nsh has no OS file
+ * dialog), and sbt Settings opens Settings on the sbt page the backend's
+ * settings tree carries (`languages.sbt`, the reference's build.sbt page).
+ *
+ * Not ported yet, deliberately rather than faked: the per-project test tasks a
+ * sync reports (`SbtProject.testTasks`). sbt has no offline / skip-tests
+ * toggles in the reference, so none are faked here.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { computed, effect, signal, Clipboard, List, Text, View } from "nsh";
+import { AlertDialog, Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import { linkSbtBuilds, sbtUnlinkMessage, unlinkSbtBuild } from "./buildToolLinkage";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { showContextMenu } from "../ui/contextMenu";
+import { notify } from "../platform/notifications";
+import { openRunConfigEditor } from "../ui/runConfigDialog";
+import { openSettings } from "../ui/settingsDialog";
+import { openFile } from "../editor/EditorArea";
+import { configs as runConfigs, reloadConfigs } from "./run";
+import { projectRoot } from "./projectRoot";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -92,6 +108,11 @@ const lines = signal<readonly { key: number; kind: OutputChunk["kind"]; text: st
 const syncing = signal(false);
 /** The last `sbt_sync` progress line. */
 const syncLine = signal("");
+/** The sync's whole output, the reference's `useSyncLog` capped at its 10 000 lines; null until a sync ran. */
+const syncLog = signal<{ lines: readonly string[]; dropped: number } | null>(null);
+/** Whether the Sync Output strip is expanded, as the reference's `open[tool]`. */
+const syncLogOpen = signal(false);
+const MAX_SYNC_LOG_LINES = 10_000;
 
 let nextKey = 1;
 /** Partial line per stream, kept until its closing newline arrives. */
@@ -185,15 +206,104 @@ async function sync() {
   syncing.set(true);
   failure.set("");
   syncLine.set("");
+  const kept: string[] = [];
+  let dropped = 0;
   const request = nextRequestId();
   const result = await invokeStream<{ sbt: SbtBuild[] | null }>("sbt_sync", { request }, "onProgress", (raw) => {
     const p = raw as SyncProgress;
-    if (p?.line) syncLine.set(p.line);
-    else if (p?.message) syncLine.set(p.message + (p.fraction != null ? ` ${Math.round(p.fraction * 100)}%` : ""));
+    const line =
+      p?.line ?? (p?.message ? p.message + (p.fraction != null ? ` ${Math.round(p.fraction * 100)}%` : "") : null);
+    if (line) {
+      syncLine.set(line);
+      // The reference's SyncBuffer: whole lines, oldest dropped past the cap.
+      kept.push(line);
+      if (kept.length > MAX_SYNC_LOG_LINES) {
+        kept.shift();
+        dropped++;
+      }
+    }
   });
   syncing.set(false);
   if (result.status === "error") failure.set(result.error.message);
   else builds.set(result.data.sbt ?? []);
+  syncLog.set({ lines: [...kept], dropped });
+}
+
+/** The build.sbt path of a root project, absolute only when the build folder is. */
+function buildSbtPath(build: SbtBuild): string {
+  const dir = build.dir;
+  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(dir)) return `${dir}/build.sbt`;
+  const root = projectRoot() ?? "";
+  return [root, dir, "build.sbt"].filter(Boolean).join("/");
+}
+
+/**
+ * The reference's `createRunConfig` (store.ts:1153): a task's configuration
+ * saved as the user's own over `run_save_configs`, then the list reloaded.
+ */
+async function createRunConfig(config: RunConfig) {
+  const existing = runConfigs().filter((c) => !c.detected);
+  if (!existing.some((c) => c.id === config.id)) {
+    await call(
+      invoke("run_save_configs", {
+        configs: [...existing, { ...config, detected: false }],
+        removedDetectedIds: [],
+      }),
+    );
+    await reloadConfigs();
+    configs.set([...runConfigs()]);
+  }
+  void openRunConfigEditor(config.id);
+}
+
+/** Unlinks a build with the reference's own confirm, then reloads the model. */
+async function unlinkBuild(build: SbtBuild) {
+  const message = sbtUnlinkMessage(build.dir);
+  const result = await AlertDialog.show({
+    title: message.title,
+    description: message.message,
+    actions: [
+      { id: "unlink", label: message.ok, role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "unlink") return;
+  try {
+    const model = await unlinkSbtBuild(build.dir || "");
+    builds.set((model as { sbt?: SbtBuild[] }).sbt ?? []);
+    notify({ text: `Unlinked ${build.dir || "the sbt project"}` });
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** A row's context menu, the reference SbtView's own entries (SbtView.tsx:106-130). */
+async function rowContextMenu(node: Node, e: { pagePosition: { x: number; y: number } }) {
+  const items: Array<{ kind: "separator" } | { kind?: "item"; value: string; label: string }> = [];
+  const config =
+    node.kind === "task" ? taskConfig(node.build, node.project, [node.task]) : node.kind === "run" ? node.config : null;
+  if (config) {
+    items.push({ kind: "item", value: "run", label: `Run '${config.name}'` });
+    if (node.kind === "task") items.push({ kind: "item", value: "create", label: "Create Run Configuration…" });
+  }
+  if (node.kind === "project" && node.project.root) {
+    items.push({ kind: "separator" });
+    items.push({ kind: "item", value: "open", label: "Open build.sbt" });
+    items.push({ kind: "item", value: "unlink", label: "Unlink sbt Project" });
+  }
+  if (node.kind === "project") items.push({ kind: "item", value: "reload", label: "Reload sbt Projects" });
+  if (!items.length) return;
+  const picked = await showContextMenu<string>({
+    x: e.pagePosition.x,
+    y: e.pagePosition.y,
+    items: items as never,
+  });
+  if (picked === "run" && config) void start(config);
+  else if (picked === "create" && node.kind === "task")
+    void createRunConfig(taskConfig(node.build, node.project, [node.task]));
+  else if (picked === "open" && node.kind === "project") void openFile(buildSbtPath(node.build));
+  else if (picked === "unlink" && node.kind === "project") void unlinkBuild(node.build);
+  else if (picked === "reload") void sync();
 }
 
 /** Expands or collapses every expandable node, as the reference's tree actions do. */
@@ -321,7 +431,13 @@ function RowView(props: { row: TreeEntry }) {
   const open = !!expanded()[node.key];
   const detailText = detail(node);
   return (
-    <View class="flex-row items-center gap-1" style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}>
+    <View
+      class="flex-row items-center gap-1"
+      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      onContextMenu={(e) => {
+        void rowContextMenu(node, e);
+      }}
+    >
       {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
       <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
       <If when={detailText}>
@@ -384,10 +500,67 @@ function SbtPanel() {
           />
         </If>
       </View>
+      <If when={!!syncLog()}>
+        <View class="border-t border-border">
+          <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+            <Text class="text-[11px] text-fg-secondary flex-1">Sync Output</Text>
+            <Button
+              accessibilityLabel={syncLogOpen() ? "Hide Output" : "Show Output"}
+              onPress={() => syncLogOpen.set(!syncLogOpen())}
+              class="h-5 rounded-md hover:bg-bg-hover px-2"
+            >
+              <Text class="text-[11px] text-fg-secondary">{syncLogOpen() ? "Hide Output" : "Show Output"}</Text>
+            </Button>
+            <If when={syncLogOpen()}>
+              <Button
+                accessibilityLabel="Copy sync output"
+                onPress={() => void Clipboard.writeText(syncLog()?.lines.join("\n") ?? "")}
+                class="h-5 rounded-md hover:bg-bg-hover px-2"
+              >
+                <Text class="text-[11px] text-fg-secondary">Copy</Text>
+              </Button>
+            </If>
+          </View>
+          <If when={syncLogOpen() && (syncLog()?.dropped ?? 0) > 0}>
+            <View class="px-2" style={{ minHeight: metrics.row }}>
+              <Text class="text-[11px] text-fg-secondary truncate">
+                {(syncLog()?.dropped ?? 0).toLocaleString()} earlier lines were discarded
+              </Text>
+            </View>
+          </If>
+          <If when={syncLogOpen()}>
+            <List
+              each={syncLog()?.lines ?? []}
+              keyExtractor={(_, i) => String(i)}
+              estimatedItemSize={metrics.row}
+              style={{ maxHeight: 140, minHeight: metrics.row }}
+              class="bg-bg-editor"
+              contentClass="p-1"
+              accessibilityLabel="Sync Output"
+            >
+              {(line) => (
+                <View class="px-1" style={{ minHeight: metrics.row }}>
+                  <Text class="text-[11px] text-fg-muted" style={{ fontFamily: "var(--font-mono)" }}>
+                    {line() || " "}
+                  </Text>
+                </View>
+              )}
+            </List>
+          </If>
+        </View>
+      </If>
       <View
         style={{ height: metrics.toolwindowHeader }}
         class="flex-row items-center gap-2 px-2 border-t border-border"
       >
+        <Button
+          accessibilityLabel="Link sbt Projects"
+          disabled={syncing()}
+          onPress={() => void linkSbtBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Link</Text>
+        </Button>
         <Button
           accessibilityLabel="Reload"
           disabled={syncing()}
@@ -411,6 +584,13 @@ function SbtPanel() {
           class="px-2 py-1 rounded-md hover:bg-bg-hover"
         >
           <Text class="text-[11px] text-fg-secondary">Collapse</Text>
+        </Button>
+        <Button
+          accessibilityLabel="sbt Settings…"
+          onPress={() => void openSettings("languages")}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Settings</Text>
         </Button>
         <Text class="text-[11px] text-fg-secondary truncate flex-1">
           {running() ? running()?.name : syncLine() || "Double-press a task or run configuration to run it"}

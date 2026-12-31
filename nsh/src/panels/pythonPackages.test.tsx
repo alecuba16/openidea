@@ -98,3 +98,57 @@ test("the job line says Upgrading while the upgrade runs", async () => {
   await a.press("label:Upgrade requests to 2.34.2");
   await a.waitFor("text:Upgrading requests…");
 });
+
+test("Install from Version Control prefixes git+, and only a VCS URL enables Install", async () => {
+  const a = await app();
+  await a.waitFor("label:Install from Version Control or Disk");
+  await a.press("label:Install from Version Control or Disk");
+  await a.waitFor("text:Install from Version Control…");
+  await a.press("text:Install from Version Control…");
+  await a.waitFor("label:Repository URL");
+  // A dash-leading line is never a requirement, so Install stays disabled.
+  await a.type("label:Repository URL", "-bad");
+  await expect(a.press("label:Install")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  expect(wire(a).some((c) => c.cmd === "sdk_python_pip")).toBe(false);
+  // A fresh dialog, because typing appends: the reference's `vcsRequirement`
+  // prefixes git+ onto a plain URL, which `isVcsUrl` takes.
+  await a.press("label:Cancel");
+  await a.press("label:Install from Version Control or Disk");
+  await a.waitFor("text:Install from Version Control…");
+  await a.press("text:Install from Version Control…");
+  await a.waitFor("label:Repository URL");
+  await a.type("label:Repository URL", "https://github.com/owner/project.git");
+  await a.press("label:Install");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "sdk_python_pip"));
+  const pip = wire(a).find((c) => c.cmd === "sdk_python_pip");
+  expect(pip?.args.requirement).toBe("git+https://github.com/owner/project.git");
+  expect(pip?.args.uninstall).toBe(false);
+  expect(pip?.args.upgrade).toBe(false);
+  expect(pip?.args.editable).toBe(false);
+});
+
+test("Install from Disk takes a directory, editable only when it is one", async () => {
+  const a = await app();
+  await a.waitFor("label:Install from Version Control or Disk");
+  await a.press("label:Install from Version Control or Disk");
+  await a.waitFor("text:Install from Disk…");
+  await a.press("text:Install from Disk…");
+  await a.waitFor("label:Path");
+  // An archive can install but never editable: the checkbox stays disabled.
+  await a.type("label:Path", "pkg-1.0.tar.gz");
+  expect(a.accessibility("label:Install as editable (-e)")?.disabled).toBe(true);
+  // A fresh dialog, because typing appends: a directory installs editable
+  // when the checkbox says so.
+  await a.press("label:Cancel");
+  await a.press("label:Install from Version Control or Disk");
+  await a.waitFor("text:Install from Disk…");
+  await a.press("text:Install from Disk…");
+  await a.waitFor("label:Path");
+  await a.type("label:Path", "/tmp/pkg");
+  await a.press("label:Install as editable (-e)");
+  await a.press("label:Install");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "sdk_python_pip"));
+  const pip = wire(a).find((c) => c.cmd === "sdk_python_pip");
+  expect(pip?.args.requirement).toBe("/tmp/pkg");
+  expect(pip?.args.editable).toBe(true);
+});

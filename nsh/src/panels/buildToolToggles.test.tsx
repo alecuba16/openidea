@@ -21,11 +21,9 @@ async function app() {
 }
 
 /** The settings under the reference's key, as the panel persisted them. */
-function readSettings(a: App): { maven: MavenRunOptions; gradle: MavenRunOptions } {
+function readSettings(a: App): { maven: MavenRunOptions; gradle: Omit<MavenRunOptions, "profiles"> } {
   const raw = a.storage()[buildSettingsKey("/fixture")];
-  return raw
-    ? JSON.parse(raw)
-    : { maven: { offline: false, skipTests: false }, gradle: { offline: false, skipTests: false } };
+  return JSON.parse(raw ?? "{}");
 }
 
 test("the gradle toolbar offers both toggles, pressed per press", async () => {

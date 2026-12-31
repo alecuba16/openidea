@@ -8,19 +8,26 @@
  * projects' bare task names), the run configurations `run_configs` lists for
  * the build, and the subprojects. The toolbar carries the reference's
  * Offline / Skip Tests toggles, persisted under `openidea.buildTools:<root>`
- * and shaping the launched arguments. Double-pressing a task starts it as a
+ * and shaping the launched arguments, plus Execute Task (the reference's
+ * `gradle.executeTask` popup: task names and `:project:task` paths plus the
+ * recent command lines). Each build's row carries the reference's context
+ * menu (BuildToolView.tsx:512-529): Open <build script>, Unlink on the root
+ * (its own confirm, then `gradle_unlink_projects`), Reload and Execute Gradle
+ * Task…, and Link Gradle Projects joins the toolbar (`pickFiles` browses the
+ * tree; nsh has no OS file dialog), over `gradle_link_projects`. The stale banner
+ * is the reference's own: a build a sync imported whose build files changed
+ * since offers Load Gradle Changes. Double-pressing a task starts it as a
  * `gradle` run configuration through `run_start`, whose `onOutput` channel
  * streams the console over the shared socket; `run_stop` ends it.
  *
  * Not ported yet, deliberately rather than faked: the Dependency Analyzer
  * (`gradle_dependencies` is its per-configuration report, and
- * `resolvableConfigurations` only exists after a sync), the Execute Task
- * popup, linked-build management and the build-file change banner. The other
+ * `resolvableConfigurations` only exists after a sync). The other
  * `gradle_*` commands are editor or settings features of the desktop app, not
  * this window.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { computed, effect, signal, List, Overlay, Text, View } from "nsh";
+import { AlertDialog, Button, Input, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import {
   gradleArgs,
@@ -32,7 +39,20 @@ import {
   withGradleOptions,
 } from "./buildToolSettings";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { gradleUnlinkMessage, linkGradleBuilds, unlinkGradleBuild } from "./buildToolLinkage";
+import {
+  loadHistory,
+  parseTaskLine,
+  popupRows,
+  pushHistory,
+  readHistory,
+  taskCompletions,
+  type PopupRow,
+} from "./executePopup";
 import { projectRoot } from "./projectRoot";
+import { showContextMenu } from "../ui/contextMenu";
+import { notify } from "../platform/notifications";
+import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
 
@@ -59,6 +79,8 @@ type GradleModel = {
   /** First line of the last sync's failure, when the model is stale. */
   syncError: string | null;
   stale: boolean;
+  /** When the task list was last read from Gradle; `null` = static defaults. */
+  syncedAt: number | null;
 };
 
 type RunConfig = {
@@ -95,6 +117,14 @@ const running = signal<RunInfo | null>(null);
 /** The configuration the Rerun button restarts. */
 const lastStarted = signal<RunConfig | null>(null);
 const lines = signal<readonly { key: number; kind: OutputChunk["kind"]; text: string }[]>([]);
+/** Whether the Execute Gradle Task popup shows, its typed line and the chosen build/project. */
+const executeOpen = signal(false);
+const executeLine = signal("");
+/** The chosen project as the reference keys it: JSON of [build.dir, project.path]. */
+const executeProject = signal<string | null>(null);
+/** The popup's active completion row, -1 while none is chosen. */
+const executeActive = signal(-1);
+const EXECUTE_MAX_ROWS = 200;
 
 let nextKey = 1;
 /** Partial line per stream, kept until its closing newline arrives. */
@@ -102,6 +132,19 @@ const pending = new Map<OutputChunk["kind"], string>();
 const MAX_LINES = 4000;
 
 const projectKey = (build: GradleModel, project: GradleProject) => JSON.stringify([build.dir, project.path]);
+
+/** The build and project a `projectKey` value names, as the reference's `gradleProjectForKey`. */
+function projectForKey(key: string | null): { build: GradleModel; project: GradleProject } | null {
+  if (!key) return null;
+  try {
+    const [dir, path] = JSON.parse(key) as [string, string];
+    const build = builds().find((b) => b.dir === dir);
+    const project = build?.projects.find((p) => p.path === path);
+    return build && project ? { build, project } : null;
+  } catch {
+    return null;
+  }
+}
 
 const normalizeDir = (cwd: string | null | undefined) =>
   (cwd ?? "")
@@ -232,6 +275,170 @@ async function stop() {
   }
 }
 
+/**
+ * Runs a typed line as the reference's `executeBuildLine` does
+ * (runAnything.ts:102): its tasks in the chosen build and project (the first
+ * root without a choice), shaped by `gradleArgs` with the toggles, recorded
+ * in the history under the reference's own key. False when nothing runs.
+ */
+function executeBuildLine(text: string): boolean {
+  const selected =
+    projectForKey(executeProject()) ??
+    builds().flatMap((b) => {
+      const root = b.projects.find((p) => p.path === ":") ?? b.projects[0];
+      return root ? [{ build: b, project: root }] : [];
+    })[0];
+  const tasks = parseTaskLine(text);
+  if (!selected || !tasks.length) return false;
+  void start(taskConfig(selected.build, selected.project, tasks));
+  void pushHistory("gradle", text.replace(/^(\.[/\\])?gradlew?(\.bat)?\s*/i, "").trim());
+  return true;
+}
+
+/** The popup's completions for the typed line: the reference's `taskCompletions`, capped as its popup does. */
+const executeCompletions = computed(() => {
+  const selected = projectForKey(executeProject());
+  if (!selected) return [];
+  return taskCompletions(executeLine(), selected.build, readHistory("gradle")).slice(0, EXECUTE_MAX_ROWS);
+});
+
+/** The popup's rows: "Recent" then "Gradle Tasks" sections, the reference's own layout. */
+const executeRows = computed(() => popupRows("gradle", executeCompletions()));
+
+/** The first completion row, for keyboard moves that skip section headers. */
+const firstCompletionIndex = () => executeRows().findIndex((row) => row.kind === "completion");
+
+/** Runs `line` and closes the popup, as the reference's `execute` does. */
+function executeAcceptLine(line: string) {
+  const text = line.trim();
+  if (text && executeBuildLine(text)) {
+    executeOpen.set(false);
+    executeLine.set("");
+    executeActive.set(-1);
+  }
+}
+
+/** Puts a completion into the input, as the reference's `accept`: a recent line verbatim, a task with a space after. */
+function executeAccept(row: PopupRow | undefined) {
+  if (row?.kind !== "completion" || row.line === undefined) return;
+  executeLine.set(row.detail === "recent" ? row.line : `${row.line} `);
+  executeActive.set(-1);
+}
+
+/** The popup the reference's `gradle.executeTask` opens (ExecutePopup.tsx): the command line and its completions. */
+function ExecutePopup() {
+  const projects = builds().flatMap((build) =>
+    build.projects.map((p) => ({
+      value: projectKey(build, p),
+      title: p.name,
+    })),
+  );
+  const active = executeActive();
+  const selectedRow = active >= 0 ? executeRows()[active] : undefined;
+  const selectedLine = selectedRow?.kind === "completion" ? selectedRow.line : null;
+  return (
+    <Overlay
+      anchor={{ x: 600, y: 72 }}
+      placement="bottom"
+      align="start"
+      margin={8}
+      onCancel={() => executeOpen.set(false)}
+      onPressOutside={() => executeOpen.set(false)}
+    >
+      <View
+        class="rounded-md border border-border bg-popover"
+        style={{ width: 460 }}
+        accessibilityLabel="Execute Gradle Task"
+      >
+        <View class="flex-row items-center gap-2 px-2 py-1">
+          <Text class="text-[12px] font-semibold text-fg">Execute Gradle Task</Text>
+          <Text class="text-[10px] text-fg-muted">Tab to complete, Enter to run</Text>
+        </View>
+        <View class="flex-row items-center gap-1 px-2">
+          <Text class="text-[12px] text-fg-secondary">gradle</Text>
+          <Input
+            value={executeLine()}
+            placeholder="build --info"
+            accessibilityLabel="Gradle command line"
+            onChange={(e) => {
+              executeLine.set(e.value);
+              executeActive.set(-1);
+            }}
+            onKeyPress={(e) => {
+              const rows = executeRows();
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                const step = e.key === "ArrowDown" ? 1 : -1;
+                const from = active >= 0 ? active : firstCompletionIndex();
+                let next = from;
+                for (let i = 0; i < rows.length; i++) {
+                  next = (next + step + rows.length) % rows.length;
+                  if (rows[next]?.kind === "completion") break;
+                }
+                if (rows[next]?.kind === "completion") executeActive.set(next);
+              } else if (e.key === "Tab") {
+                executeAccept(rows[active >= 0 ? active : firstCompletionIndex()]);
+              } else if (e.key === "Enter") {
+                executeAcceptLine(selectedLine ?? executeLine());
+              }
+            }}
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+          />
+        </View>
+        <List
+          each={executeRows()}
+          keyExtractor={(row) => row.key}
+          estimatedItemSize={metrics.row}
+          style={{ maxHeight: 240 }}
+          accessibilityLabel="Completions"
+          empty={
+            <View class="px-2 py-1">
+              <Text class="text-[11px] text-fg-secondary">
+                {executeLine().trim() ? "No completions" : "Type a task"}
+              </Text>
+            </View>
+          }
+        >
+          {(row) => {
+            const r = row();
+            const chosen = executeRows()[active] === r;
+            if (r.kind === "section")
+              return (
+                <View class="px-2 py-0.5">
+                  <Text class="text-[10px] font-semibold text-fg-muted">{r.label}</Text>
+                </View>
+              );
+            return (
+              <Button
+                accessibilityLabel={r.label}
+                onPress={() => executeAcceptLine(r.line ?? "")}
+                class={
+                  "flex-row items-center gap-2 rounded-sm px-2 py-1" +
+                  (chosen ? " bg-accent-soft" : " hover:bg-bg-tree-hover")
+                }
+              >
+                <Text class="text-[12px] text-fg truncate flex-1">{r.label}</Text>
+                <If when={!!r.detail && r.detail !== "recent" && r.detail !== "phase"}>
+                  <Text class="text-[11px] text-fg-muted truncate">{r.detail ?? ""}</Text>
+                </If>
+              </Button>
+            );
+          }}
+        </List>
+        <View class="flex-row items-center gap-2 px-2 py-1 border-t border-border">
+          <Text class="text-[11px] text-fg-secondary">Project:</Text>
+          <Select
+            items={projects}
+            value={executeProject() ?? projects[0]?.value ?? null}
+            onChange={(e) => executeProject.set(e.value)}
+            accessibilityLabel="Project to run in"
+            class="flex-1"
+          />
+        </View>
+      </View>
+    </Overlay>
+  );
+}
+
 function load() {
   failure.set("");
   void call(invoke<{ gradle?: GradleModel[] }>("build_model"))
@@ -245,8 +452,8 @@ function load() {
 const syncing = signal(false);
 let syncRequest: number | null = null;
 
-/** The reference's `gradle.reload`: `build_sync`, its progress ignored (it streams a summary this port needs no live view of). */
-async function reload() {
+/** The reference's `gradle.reload`: `build_sync`, its progress ignored (it streams a summary this port needs no live view of). `buildDir` scopes it to one linked build. */
+async function reload(buildDir: string | null = null) {
   if (syncing()) return;
   const id = nextRequestId();
   syncRequest = id;
@@ -255,7 +462,7 @@ async function reload() {
   try {
     const result = await invokeStream<GradleModel[] | null>(
       "build_sync",
-      { tool: "gradle", request: id, offline: false, profiles: [], buildDir: null },
+      { tool: "gradle", request: id, offline: false, profiles: [], buildDir },
       "onProgress",
       () => {},
     );
@@ -267,6 +474,60 @@ async function reload() {
       syncing.set(false);
     }
   }
+}
+
+/**
+ * The reference's unlink (store.ts:747-768): its own confirm, then
+ * `gradle_unlink_projects`; the model the answer carries replaces the list,
+ * as the reference's `unlinkGradleProjects` does.
+ */
+async function unlinkBuild(build: GradleModel) {
+  const message = gradleUnlinkMessage();
+  const result = await AlertDialog.show({
+    title: message.title,
+    description: message.message,
+    actions: [
+      { id: "unlink", label: message.ok, role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (result.action !== "unlink") return;
+  try {
+    const model = await unlinkGradleBuild(build.dir || "");
+    builds.set((model as { gradle?: GradleModel[] }).gradle ?? []);
+    notify({ text: `Unlinked ${build.dir || "the project"}` });
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The build script of a project, absolute only when the build folder is. */
+function buildScriptPath(project: GradleProject): string | null {
+  const file = (project as { buildFile?: string | null }).buildFile;
+  if (!file) return null;
+  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(file)) return file;
+  const root = projectRoot() ?? "";
+  return [root, file].filter(Boolean).join("/");
+}
+
+/** A row's context menu: the reference project row's own entries (BuildToolView.tsx:512-529). */
+async function rowContextMenu(node: Node, e: { pagePosition: { x: number; y: number } }) {
+  if (node.kind !== "project") return;
+  const script = buildScriptPath(node.project);
+  const items: Array<{ kind: "separator" } | { kind: "item"; value: string; label: string }> = [];
+  if (script) items.push({ kind: "item", value: "open", label: `Open ${script.split("/").pop()}` });
+  if (node.project.path === ":") items.push({ kind: "item", value: "unlink", label: "Unlink Gradle Project" });
+  items.push({ kind: "item", value: "reload", label: "Reload Gradle Project" });
+  items.push({ kind: "item", value: "execute", label: "Execute Gradle Task…" });
+  const picked = await showContextMenu<string>({
+    x: e.pagePosition.x,
+    y: e.pagePosition.y,
+    items: items as never,
+  });
+  if (picked === "open" && script) void openFile(script);
+  else if (picked === "unlink") void unlinkBuild(node.build);
+  else if (picked === "reload") void reload(node.build.dir || null);
+  else if (picked === "execute") executeOpen.set(true);
 }
 
 /** Expands or collapses every expandable node, as the reference's tree actions do. */
@@ -373,7 +634,13 @@ function RowView(props: { row: TreeEntry }) {
   const kids = node.kind === "task" || node.kind === "run" ? false : !!children(node)?.length;
   const open = !!expanded()[node.key];
   return (
-    <View class="flex-row items-center gap-1" style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}>
+    <View
+      class="flex-row items-center gap-1"
+      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      onContextMenu={(e) => {
+        if (node.kind === "project") void rowContextMenu(node, e);
+      }}
+    >
       {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
       <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
       {node.kind === "task" ? (
@@ -403,6 +670,7 @@ function GradlePanel() {
     void projectRoot();
     load();
     void loadBuildToolSettings();
+    void loadHistory("gradle");
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
       if (running()?.id !== e.run) return;
@@ -414,8 +682,32 @@ function GradlePanel() {
     builds()
       .find((b) => b.syncError)
       ?.syncError?.split("\n")[0] ?? "";
+  // The reference's stale banner (BuildToolView.tsx:313-327): only a build a
+  // sync imported can be stale; the static defaults are what they are.
+  const staleBuilds = () => builds().filter((b) => b.stale && b.syncedAt !== null);
   return (
     <View class="flex-1">
+      <If when={!!staleBuilds().length}>
+        <View class="px-2 py-1 border-b border-border bg-bg-hover">
+          <Each of={staleBuilds()}>
+            {(build: () => GradleModel) => (
+              <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
+                <Text class="text-[11px] text-fg-secondary flex-1 truncate">
+                  Build files changed since the last reload
+                </Text>
+                <Button
+                  accessibilityLabel="Load Gradle Changes"
+                  disabled={syncing()}
+                  onPress={() => void reload(build().dir || null)}
+                  class="px-2 py-0.5 rounded-md hover:bg-bg-control"
+                >
+                  <Text class="text-[11px] text-fg">Load Gradle Changes</Text>
+                </Button>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
@@ -459,9 +751,25 @@ function GradlePanel() {
         </Text>
         {/*
          * The reference's build toolbar: Reload (`build_sync`), the Offline /
-         * Skip Tests toggles and expand/collapse all. Analyze Dependencies is
-         * its own view.
+         * Skip Tests toggles, Link Gradle Projects, Execute Task and
+         * expand/collapse all. Analyze Dependencies is its own view.
          */}
+        <Button
+          accessibilityLabel="Link Gradle Projects"
+          disabled={syncing()}
+          onPress={() => void linkGradleBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Link</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Execute Gradle Task…"
+          disabled={!builds().length}
+          onPress={() => executeOpen.set(!executeOpen())}
+          class="px-2 py-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Execute Task</Text>
+        </Button>
         <Button
           accessibilityLabel="Toggle Offline Mode"
           accessibilityState={{ pressed: gradleOptions().offline }}
@@ -537,6 +845,9 @@ function GradlePanel() {
       >
         {(line) => <LineView line={line()} />}
       </List>
+      <If when={executeOpen()}>
+        <ExecutePopup />
+      </If>
     </View>
   );
 }

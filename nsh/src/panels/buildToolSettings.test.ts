@@ -14,8 +14,8 @@ import {
   type GradleModelLite,
 } from "./buildToolSettings";
 
-const off = { offline: true, skipTests: true };
-const none = { offline: false, skipTests: false };
+const off = { offline: true, skipTests: true, profiles: {} };
+const none = { offline: false, skipTests: false, profiles: {} };
 
 const build = (tasks: string[]): GradleModelLite => ({
   projects: [{ path: ":", name: "root", tasks: tasks.map((name) => ({ name, group: "other" })) }],
@@ -34,8 +34,8 @@ test("mavenArgs never duplicates a flag the line already carries", () => {
 });
 
 test("each toggle shapes its own flag only", () => {
-  expect(mavenArgs(["test"], { offline: true, skipTests: false })).toEqual(["test", "-o"]);
-  expect(mavenArgs(["test"], { offline: false, skipTests: true })).toEqual(["test", "-DskipTests"]);
+  expect(mavenArgs(["test"], { offline: true, skipTests: false, profiles: {} })).toEqual(["test", "-o"]);
+  expect(mavenArgs(["test"], { offline: false, skipTests: true, profiles: {} })).toEqual(["test", "-DskipTests"]);
 });
 
 test("gradleArgs adds --offline, and -x test only when a test task exists", () => {
@@ -76,19 +76,19 @@ test("withGradleOptions applies the toggles to a saved configuration", () => {
 });
 
 test("mergeSettings fills every missing field over the reference's defaults", () => {
-  expect(mergeSettings(null)).toEqual({ maven: none, gradle: none });
+  expect(mergeSettings(null)).toEqual({ maven: none, gradle: { offline: false, skipTests: false } });
   // What the reference's own store writes: profiles and skipped lists this port keeps as-is.
   const reference = mergeSettings({
     maven: { offline: true, skipTests: false, profiles: { dev: true } },
     gradle: { skipTests: true },
     skippedPoms: ["a/pom.xml"],
   } as never);
-  expect(reference.maven).toEqual({ offline: true, skipTests: false });
+  expect(reference.maven).toEqual({ offline: true, skipTests: false, profiles: { dev: true } });
   expect(reference.gradle).toEqual({ offline: false, skipTests: true });
   // An older nsh build's object: no gradle entry at all.
   expect(mergeSettings({ maven: { skipTests: true } } as never)).toEqual({
-    maven: { offline: false, skipTests: true },
-    gradle: none,
+    maven: { offline: false, skipTests: true, profiles: {} },
+    gradle: { offline: false, skipTests: false },
   });
 });
 

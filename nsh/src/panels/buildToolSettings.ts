@@ -1,25 +1,25 @@
 /**
  * The build tool windows' shared settings and run options: the Offline and
- * Skip Tests toggles, per project, persisted under the reference's
- * `openidea.buildTools:<root>` key (`src/features/build-tools/store.ts`), so
- * a settings object the reference wrote restores here too.
+ * Skip Tests toggles and the Maven profile choices, per project, persisted
+ * under the reference's `openidea.buildTools:<root>` key
+ * (`src/features/build-tools/store.ts`), so a settings object the reference
+ * wrote restores here too.
  *
  * The reference keeps them in synchronous localStorage; nsh's `Storage` is
  * async, so `loadBuildToolSettings` seeds the signal from it once and the
- * defaults hold until it lands. Profiles stay out: they need the profile
- * nodes this port has not built.
+ * defaults hold until it lands.
  */
 import { signal } from "nsh";
 import { Storage } from "nsh";
 import { projectRoot } from "./projectRoot";
 
-export type MavenRunOptions = { offline: boolean; skipTests: boolean };
+export type MavenRunOptions = { offline: boolean; skipTests: boolean; profiles: Record<string, boolean> };
 export type GradleRunOptions = { offline: boolean; skipTests: boolean };
 
 export type BuildToolSettings = { maven: MavenRunOptions; gradle: GradleRunOptions };
 
 export const DEFAULT_SETTINGS: BuildToolSettings = {
-  maven: { offline: false, skipTests: false },
+  maven: { offline: false, skipTests: false, profiles: {} },
   gradle: { offline: false, skipTests: false },
 };
 
@@ -38,7 +38,11 @@ export function mergeSettings(raw: unknown): BuildToolSettings {
     gradle?: Partial<GradleRunOptions>;
   };
   return {
-    maven: { offline: r.maven?.offline === true, skipTests: r.maven?.skipTests === true },
+    maven: {
+      offline: r.maven?.offline === true,
+      skipTests: r.maven?.skipTests === true,
+      profiles: { ...(r.maven?.profiles ?? {}) },
+    },
     gradle: { offline: r.gradle?.offline === true, skipTests: r.gradle?.skipTests === true },
   };
 }
@@ -96,20 +100,92 @@ export const toggleMavenOffline = () =>
 export const toggleMavenSkipTests = () =>
   void update((s) => ({ ...s, maven: { ...s.maven, skipTests: !s.maven.skipTests } }));
 
+/** A Maven profile as the model lists it: the choices are keyed per workspace member. */
+export type MavenProfileLite = { projectRoot?: string | null; id: string; activeByDefault: boolean };
+
+/** The reference's `profileKey` (model.ts:121): choices in different workspace members are independent. */
+export function profileKey(profile: MavenProfileLite): string {
+  return profile.projectRoot ? JSON.stringify([profile.projectRoot, profile.id]) : profile.id;
+}
+
+/** How a Maven profile shows: active by default (grey check), explicitly enabled or disabled, or off. */
+export type MavenProfileState = "default" | "enabled" | "disabled" | "unchecked";
+
+/** The reference's `profileState` (model.ts:128). */
+export function profileState(profile: MavenProfileLite, choices: Record<string, boolean>): MavenProfileState {
+  const choice = choices[profileKey(profile)];
+  if (choice === true) return "enabled";
+  if (choice === false) return profile.activeByDefault ? "disabled" : "unchecked";
+  return profile.activeByDefault ? "default" : "unchecked";
+}
+
+/**
+ * The choice a click stores: explicitly disabled -> enabled -> default, as
+ * IDEA's Toggle Profile (the reference's `nextProfileChoice`, model.ts:139).
+ * From the default, an active profile becomes explicitly disabled and an
+ * inactive one explicitly enabled.
+ */
+export function nextProfileChoice(profile: MavenProfileLite, choices: Record<string, boolean>): boolean | undefined {
+  const choice = choices[profileKey(profile)];
+  if (choice === false) return true;
+  if (choice === true) return undefined;
+  return !profile.activeByDefault;
+}
+
+/**
+ * `-P` value for explicit profile choices (`a,!b`), or null: explicitly
+ * enabled default profiles are included so `-P` does not deactivate them
+ * (the reference's `profilesArg`, model.ts:147).
+ */
+export function profilesArg(profiles: readonly MavenProfileLite[], choices: Record<string, boolean>): string | null {
+  const ids: string[] = [];
+  for (const p of profiles) {
+    const choice = choices[profileKey(p)];
+    if (choice === true) ids.push(p.id);
+    else if (choice === false && p.activeByDefault) ids.push(`!${p.id}`);
+  }
+  return ids.length ? ids.join(",") : null;
+}
+
+/** Profile list for a sync (`-P` entries), the reference's `profilesList` (model.ts:158). */
+export function profilesList(profiles: readonly MavenProfileLite[], choices: Record<string, boolean>): string[] {
+  return profilesArg(profiles, choices)?.split(",") ?? [];
+}
+
+/** Stores an explicit profile choice, as the reference's `setProfile` (store.ts:171). */
+export const setProfile = (profile: MavenProfileLite, checked: boolean | undefined) =>
+  void update((s) => {
+    const profiles = { ...s.maven.profiles };
+    if (checked === undefined) delete profiles[profileKey(profile)];
+    else profiles[profileKey(profile)] = checked;
+    return { ...s, maven: { ...s.maven, profiles } };
+  });
+
 /** The current toggles, as the run configuration builders read them. */
 export const gradleOptions = (): GradleRunOptions => buildToolSettings().gradle;
 export const mavenOptions = (): MavenRunOptions => buildToolSettings().maven;
 
 /**
- * The reference's `mavenArgs`: `-o` and `-DskipTests` appended after the
- * goals, never duplicated when the line already carries one. Profiles are
- * this port's next lane, not here.
+ * The reference's `mavenArgs` (model.ts:587): `-o` and `-DskipTests` appended
+ * after the goals, never duplicated when the line already carries one, and
+ * `-P<profiles>` from the tool window's own choices, likewise never
+ * duplicated over a line that names profiles itself.
  */
-export function mavenArgs(goals: readonly string[], options: MavenRunOptions): string[] {
+export function mavenArgs(
+  goals: readonly string[],
+  options: MavenRunOptions,
+  profiles: readonly MavenProfileLite[] = [],
+): string[] {
   const args = [...goals];
   const has = (flag: string) => args.some((a) => a === flag || a.startsWith(`${flag}=`));
   if (options.offline && !has("-o") && !has("--offline")) args.push("-o");
   if (options.skipTests && !has("-DskipTests")) args.push("-DskipTests");
+  const chosen = profilesArg(profiles, options.profiles);
+  if (
+    chosen &&
+    !args.some((a) => a.startsWith("-P") || a === "--activate-profiles" || a.startsWith("--activate-profiles="))
+  )
+    args.push(`-P${chosen}`);
   return args;
 }
 
