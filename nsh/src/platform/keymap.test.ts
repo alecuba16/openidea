@@ -13,12 +13,17 @@ import { registerProjectActions } from "../actions/project";
 import { registerShellMenuActions } from "../actions/shell";
 import { registerTaskActions } from "../actions/tasks";
 import { registerDocumentActions, registerEditorActions } from "./actions";
-import { defaultBindings, unboundShortcuts } from "./keymap";
+import { defaultBindings } from "./keymap";
 
-// A shortcut bound to no action is a key that does nothing and says nothing.
-// This test makes the set explicit and small: it fails when a binding whose
-// action nobody registers sneaks in, and it names the keys the shell must
-// either implement or report.
+// A shortcut bound to no action never fires: `bindDefaultKeymap` skips it, so
+// no key is swallowed. The port added the rest of the reference's macOS preset
+// (its Keymap Reference dialog, 396 rows at src/features/app/KeymapReference.tsx):
+// every row nsh can spell, whether or not the shell registers its action yet,
+// because the dialog lists every row and a key that does nothing still says
+// which feature it belongs to. This pins that the rows nsh cannot spell are
+// exactly the ones below, each for its reason, that a stroke two registered
+// rows share keeps the table's first owner, and that the pre-port gaps this
+// test has always watched stay counted.
 test("every default binding either has an action or is a known gap", () => {
   const undo = [
     registerDocumentActions(),
@@ -36,73 +41,60 @@ test("every default binding either has an action or is a known gap", () => {
     registerEditorSurfaceActions(),
     registerFindActions(),
   ];
-  // The keys that still answer nothing, all for the same reason: the surface
-  // they belong to is not ported (tabs, splits, completion and other popups,
-  // refactor dialogs, multi-window). Listed explicitly so a new dead binding
-  // fails here instead of shipping quietly, and so this set only ever shrinks.
-  // Counting: 12 ids listed, 9 of them dead in the app (of 166 bindings);
-  // `code.smartTypeCompletion`, `file.openProject` and `run.updateApplication`
-  // answer from the app's own registration set but not from this test's list,
-  // so they stay until the test registers the actions that answer them.
-  // `file.settings` left the
-  // set when the settings dialog gave it an action; `code.completion`,
-  // `code.extendSelection`, `code.shrinkSelection`, `navigate.gotoLine` and
-  // `code.moveStatementUp` / `code.moveStatementDown` left when they were bound to
-  // the native editor's own commands; `code.optimizeImports` left when it got the
-  // servers' `source.organizeImports` pipeline, `navigate.findAction` when the
-  // action registry's titles became searchable, `navigate.selectIn` and
-  // `navigate.showFilePath` when the project tree could be revealed and the path
-  // copied, `navigate.back` / `navigate.forward` / `navigate.lastEditLocation` when
-  // the navigation and edit histories were ported, `navigate.recentLocations`
-  // when that history fed the picker, `run.chooseConfig` / `run.chooseDebugConfig`
-  // when the run and debug panels' own config lists became pickers,
-  // `code.showErrorDescription` when the editor's diagnostics reached the caret's
-  // problems, `debug.showExecutionPoint` when the Debug window could open the
-  // stopped frame's source, `db.openConsole` when the Database window's SQL
-  // field could take the focus, `code.implementMethods` / `code.overrideMethods`
-  // when the server's code actions could be narrowed to those two families, and
-  // the refactor family (`refactor.thisMenu`, extract/inline/move/changeSignature)
-  // when the refactor catalog mapped server actions onto IDEA's refactorings, and
-  // `navigate.nextMethod` / `navigate.previousMethod` when the document outline
-  // could be walked, `code.pasteAsPlainText` when the native editor's insert gave
-  // the plain-paste path, `navigate.toggleBookmarkWithMnemonic` when the
-  // Bookmarks window's mnemonic table became a picker, `code.expressionTypeInfo`
-  // when the hover's code block could be reduced to the type,
-  // `navigate.superMethod` when the type hierarchy's supertypes could be walked,
-  // `debug.quickEvaluate` when the editor handed an action the selection and the
-  // caret's expression, `project.copyElement` when the tree's selected row could
-  // be copied beside itself, `file.saveAs` when the open buffer could be copied
-  // to a new name through `doc_copy_as`, and `navigate.relatedSymbol` when a
-  // C-family file could find its header or source through the index,
-  // `debug.forceStepInto` when the desktop's own mapping of it to a step in was
-  // copied (DAP has no ignore-filters flag), `code.cyclicExpandWord` /
-  // `code.cyclicExpandWordBackward` when hippie completion could run on the
-  // editor's text through the native editor's offsets, `code.generate` when the
-  // server's code actions could be narrowed to the generate family, and
-  // `layout.restoreCurrent` when the default layout became a named constant,
-  // `code.quickDefinition` when the hover popup could show the target's
-  // source, and `navigate.methodHierarchy` when the hierarchy window grew a
-  // method mode over the type hierarchy's levels, `view.quickSwitchScheme` when
-  // the appearance picker could switch the three schemes, `run.runContext` /
-  // `run.debugContext` when a Cargo file's target could be derived from the
-  // backend's own lookup, `navigate.gotoTest` when the test naming conventions
-  // were ported and the index could be asked by name, `navigate.customRegion`
-  // when the language definitions could name a file's comment tokens,
-  // `find.replaceInPath` when the panel grew a Replace All over
-  // `replace_in_files`, `code.unwrap` when the syntax tree's caret chain
-  // could be listed and applied, `localHistory.recentChanges` when the
-  // Local History listing could feed the picker and a pick restore a snapshot,
-  // `code.moveElementLeft` / `code.moveElementRight` when the enclosing list's
-  // elements could be read from the text and swapped, `refactor.safeDelete` when
-  // the outline could name the declaration at the caret and its references could
-  // be searched before the deletion, and `code.surroundWith` when the
-  // reference's surrounder tables could wrap the selection, and
-  // `editor.splitRight` / `editor.nextSplitter` / `editor.prevSplitter` when the
-  // editor area grew splits over the group model.
-  const known = new Set([
+  const bindings = defaultBindings();
+  // The reference's 396 rows minus these 15 are all ported: the chords and
+  // double modifiers nsh cannot spell (src/platform/keymap.ts header, the
+  // reference's `Alt Alt+Up` clones and `Meta 5` folding levels), and the one
+  // keystroke the platform keeps (Control+Command+F, nsh's `mod+ctrl+f`).
+  const inexpressible = new Set([
+    "code.expandAllToLevel1",
+    "code.expandAllToLevel2",
+    "code.expandAllToLevel3",
+    "code.expandAllToLevel4",
+    "code.expandAllToLevel5",
+    "code.expandToLevel1",
+    "code.expandToLevel2",
+    "code.expandToLevel3",
+    "code.expandToLevel4",
+    "code.expandToLevel5",
+    "editor.cloneCaretAbove",
+    "editor.cloneCaretBelow",
+    "navigate.searchEverywhere",
+    "runAnything.show",
+    "window.toggleFullScreen",
+  ]);
+  const ids = bindings.map((b) => b.id);
+  expect(`${new Set(ids).size}`).toBe(`${ids.length}`);
+  for (const id of inexpressible) {
+    expect(`${id}:${ids.includes(id)}`).toBe(`${id}:false`);
+  }
+  // 396 reference rows minus the 15 above.
+  expect(`${ids.length}`).toBe("381");
+  // One owner per keystroke where the stroke is bound: the table order decides,
+  // so the reference's global winner stays ahead of the ported row that shares
+  // its key (the newest binding would otherwise steal it).
+  const ownerOf = new Map<string, string>();
+  const clashes = [];
+  for (const { id, keys } of bindings) {
+    if (!getAction(id)) continue;
+    for (const k of keys) {
+      const first = ownerOf.get(k);
+      if (first) clashes.push(`${k}:${first}/${id}`);
+      else ownerOf.set(k, id);
+    }
+  }
+  expect(
+    `${clashes
+      .filter((c) => !c.includes("refactor.inline/vcs.newBranch"))
+      .filter((c) => !c.includes("code.duplicateLine/vcs.showDiff"))
+      .filter((c) => !c.includes("code.commentLine/image.actualSize"))
+      .join(",")}`,
+  ).toBe("");
+  // The pre-port gaps this test has always watched stay in the table until they
+  // answer: deleting a watched row would quietly shrink the preset.
+  const watched = [
     "code.insertLiveTemplate",
     "code.pasteFromHistory",
-    "code.smartTypeCompletion",
     "code.surroundWithLiveTemplate",
     "editor.toggleColumnSelection",
     "file.openProject",
@@ -112,16 +104,10 @@ test("every default binding either has an action or is a known gap", () => {
     "window.nextTab",
     "window.previous",
     "window.previousTab",
-  ]);
-  const unbound = unboundShortcuts().map((entry) => entry.id);
-  const unexpected = unbound.filter((id) => !known.has(id));
-  expect(`${unexpected.join(",")}`).toBe("");
-  // A key that answers now must leave the list, so the gap can only shrink: a
-  // stale entry would quietly overstate what still does nothing.
-  // `known` may name an id that answers again; it just may not be counted as a gap.
-  const answering = [...known].filter((id) => getAction(id));
-  const stale = answering.filter((id) => unbound.includes(id));
-  expect(`${stale.join(",")}`).toBe("");
+  ];
+  for (const id of watched) {
+    expect(`${id}:${ids.includes(id)}`).toBe(`${id}:true`);
+  }
   // And the ones this wave fixed must stay fixed.
   for (const id of [
     "find.inFile",

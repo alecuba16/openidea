@@ -7,12 +7,13 @@
  * sorted by title and the fallback group last.
  *
  * One difference, said plainly: the port's Action has no `category` and no
- * `hidden`, so the group always comes from the id prefix and no row is skipped.
+ * `hidden`, so the group comes from the id prefix (plus a table of the ids
+ * the capture saw grouped away from it) and no row is skipped.
  */
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Dialog, Input, Tooltip } from "nsh/base";
 import { topMargin } from "./dialogPlacement";
-import { getAction, registeredActions, type Action } from "../platform/actions";
+import { registeredActions, type Action } from "../platform/actions";
 import { defaultBindings } from "../platform/keymap";
 
 export interface KeymapEntry {
@@ -38,6 +39,168 @@ const CATEGORY_OF_PREFIX: Record<string, string> = {
   run: "Run",
   debug: "Debug",
   vcs: "Git",
+  agents: "Agents",
+  merge: "Merge",
+  diff: "Diff",
+  markdown: "Markdown",
+  image: "Image",
+  github: "GitHub",
+  terminal: "Terminal",
+  services: "Services",
+  usages: "Find",
+  emmet: "Navigate",
+  web: "View",
+  workbench: "Window",
+  coverage: "Run",
+  graphql: "Run",
+  notebook: "Run",
+  python: "Tools",
+  http: "Tools",
+  db: "Database",
+  tool: "Edit",
+  window: "View",
+  build: "Build",
+  view: "View",
+  analyze: "Code",
+  layout: "View",
+  localHistory: "Tools",
+};
+
+/**
+ * The ids the reference's action registry groups away from their prefix
+ * (its `Action.category` at src/platform/actions.ts:34, read by the dialog
+ * builder at src/features/app/KeymapReference.tsx:60). The port's Action has
+ * no category, so this table carries the groups the capture measured.
+ */
+const CATEGORY_OF_ID: Record<string, string> = {
+  // Bookmarks
+  "navigate.gotoBookmark0": "Bookmarks",
+  "navigate.gotoBookmark1": "Bookmarks",
+  "navigate.gotoBookmark2": "Bookmarks",
+  "navigate.gotoBookmark3": "Bookmarks",
+  "navigate.gotoBookmark4": "Bookmarks",
+  "navigate.gotoBookmark5": "Bookmarks",
+  "navigate.gotoBookmark6": "Bookmarks",
+  "navigate.gotoBookmark7": "Bookmarks",
+  "navigate.gotoBookmark8": "Bookmarks",
+  "navigate.gotoBookmark9": "Bookmarks",
+  "navigate.showBookmarks": "Bookmarks",
+  "navigate.toggleBookmark": "Bookmarks",
+  "navigate.toggleBookmark0": "Bookmarks",
+  "navigate.toggleBookmark1": "Bookmarks",
+  "navigate.toggleBookmark2": "Bookmarks",
+  "navigate.toggleBookmark3": "Bookmarks",
+  "navigate.toggleBookmark4": "Bookmarks",
+  "navigate.toggleBookmark5": "Bookmarks",
+  "navigate.toggleBookmark6": "Bookmarks",
+  "navigate.toggleBookmark7": "Bookmarks",
+  "navigate.toggleBookmark8": "Bookmarks",
+  "navigate.toggleBookmark9": "Bookmarks",
+  "navigate.toggleBookmarkWithMnemonic": "Bookmarks",
+  // Code
+  "editor.inlineCompletion.trigger": "Code",
+  // Code Completion
+  "code.completion": "Code Completion",
+  "code.smartTypeCompletion": "Code Completion",
+  "editor.chooseLookupItemReplace": "Code Completion",
+  // Edit
+  "code.addCaretNextOccurrence": "Edit",
+  "code.addCaretsToLineEnds": "Edit",
+  "code.extendSelection": "Edit",
+  "code.pasteAsPlainText": "Edit",
+  "code.pasteFromHistory": "Edit",
+  "code.selectAllOccurrences": "Edit",
+  "code.shrinkSelection": "Edit",
+  "code.unselectOccurrence": "Edit",
+  "editor.copyPathReference": "Edit",
+  "editor.copyReference": "Edit",
+  "editor.toggleColumnSelection": "Edit",
+  // Editor Actions
+  "code.cutLineEnd": "Editor Actions",
+  "editor.codeBlockEnd": "Editor Actions",
+  "editor.codeBlockEndWithSelection": "Editor Actions",
+  "editor.codeBlockStart": "Editor Actions",
+  "editor.codeBlockStartWithSelection": "Editor Actions",
+  "editor.matchBrace": "Editor Actions",
+  "editor.moveToPageBottom": "Editor Actions",
+  "editor.moveToPageBottomWithSelection": "Editor Actions",
+  "editor.moveToPageTop": "Editor Actions",
+  "editor.moveToPageTopWithSelection": "Editor Actions",
+  "editor.scrollToCenter": "Editor Actions",
+  "editor.toggleInsertState": "Editor Actions",
+  // File
+  "project.newFile": "File",
+  "project.newInThisDirectory": "File",
+  // Folding
+  "code.collapseBlock": "Folding",
+  "code.collapseRecursively": "Folding",
+  "code.expandRecursively": "Folding",
+  "code.fold": "Folding",
+  "code.foldAll": "Folding",
+  "code.foldSelection": "Folding",
+  "code.unfold": "Folding",
+  "code.unfoldAll": "Folding",
+  // Git Log
+  "vcs.log.copyRevision": "Git Log",
+  "vcs.log.editMessage": "Git Log",
+  "vcs.log.focusTextFilter": "Git Log",
+  "vcs.log.goToChild": "Git Log",
+  "vcs.log.goToParent": "Git Log",
+  "vcs.log.goToRef": "Git Log",
+  "vcs.log.newBranch": "Git Log",
+  "vcs.log.refresh": "Git Log",
+  // Help
+  "navigate.findAction": "Help",
+  // Inline Completion
+  "editor.inlineCompletion.accept": "Inline Completion",
+  "editor.inlineCompletion.acceptWord": "Inline Completion",
+  "editor.inlineCompletion.dismiss": "Inline Completion",
+  "editor.inlineCompletion.next": "Inline Completion",
+  "editor.inlineCompletion.previous": "Inline Completion",
+  // Tools
+  "db.addRow": "Tools",
+  "db.cancelRunningStatements": "Tools",
+  "db.deleteRows": "Tools",
+  "db.duplicateRows": "Tools",
+  "db.execute": "Tools",
+  "db.goToColumn": "Tools",
+  "db.nextPage": "Tools",
+  "db.openConsole": "Tools",
+  "db.previousPage": "Tools",
+  "db.reloadPage": "Tools",
+  "db.revertChanges": "Tools",
+  "db.revertSelected": "Tools",
+  "db.submitChanges": "Tools",
+  // View
+  "code.expressionTypeInfo": "View",
+  "code.showErrorDescription": "View",
+  "editor.contextInfo": "View",
+  "editor.decreaseFontSizeAll": "View",
+  "editor.highlightingLevel": "View",
+  "editor.increaseFontSizeAll": "View",
+  "localHistory.recentChanges": "View",
+  // Window
+  "editor.closeTab": "Window",
+  "editor.nextSplitter": "Window",
+  "editor.nextTab": "Window",
+  "editor.prevSplitter": "Window",
+  "editor.prevTab": "Window",
+  "editor.splitRight": "Window",
+  "layout.restoreCurrent": "Window",
+  "toolwindow.closeContent": "Window",
+  "toolwindow.focusEditor": "Window",
+  "toolwindow.hideActive": "Window",
+  "toolwindow.hideAll": "Window",
+  "toolwindow.jumpToLast": "Window",
+  "toolwindow.maximize": "Window",
+  "toolwindow.resizeDown": "Window",
+  "toolwindow.resizeLeft": "Window",
+  "toolwindow.resizeRight": "Window",
+  "toolwindow.resizeUp": "Window",
+  "window.next": "Window",
+  "window.nextTab": "Window",
+  "window.previous": "Window",
+  "window.previousTab": "Window",
 };
 
 /** macOS glyphs, the reference's `SYMBOLS` table; the order below is ⌃⌥⇧⌘. */
@@ -70,7 +233,11 @@ export function formatShortcut(stroke: string): string {
     .map((m) => SYMBOLS[m] ?? m)
     .join("");
   const label =
-    key.length === 1 ? key.toUpperCase() : /^f\d{1,2}$/.test(key) ? key.toUpperCase() : (SYMBOLS[key] ?? key);
+    key.length === 1
+      ? key.toUpperCase()
+      : /^f\d{1,2}$/.test(key)
+        ? key.toUpperCase()
+        : (SYMBOLS[key] ?? key.replace(/^./, (c) => c.toUpperCase()));
   return mods + label;
 }
 
@@ -89,12 +256,14 @@ export function boundIds(bindings: Array<{ id: string; keys: string[] }>): Array
 }
 
 /**
- * The bindings the shell really installs: `bindDefaultKeymap` skips an id with
- * no registered action, so a row for one would advertise a key nothing answers.
- * The reference lists its keymap's ids regardless; here the list is the live set.
+ * The whole preset, one row per binding, the shape the reference's dialog
+ * takes: every id the macOS preset binds, whether or not the shell registers
+ * an action for it, so an unported feature still says which key is its own
+ * (the reference lists its keymap's ids the same way, from `effectiveBindings`
+ * at src/platform/keymap.ts:405).
  */
 export function boundBindings(): Array<{ id: string; keys: string[] }> {
-  return defaultBindings().filter(({ id }) => !!getAction(id));
+  return defaultBindings();
 }
 
 /**
@@ -124,7 +293,7 @@ export function keymapReference(
       const hay = [title, id, ...shortcuts, ...strokes].join(" ").toLowerCase();
       if (!hay.includes(q)) continue;
     }
-    const category = CATEGORY_OF_PREFIX[id.split(".")[0] ?? ""] ?? other;
+    const category = CATEGORY_OF_ID[id] ?? CATEGORY_OF_PREFIX[id.split(".")[0] ?? ""] ?? other;
     const list = groups.get(category) ?? [];
     list.push({ id, title, shortcuts });
     groups.set(category, list);
@@ -167,7 +336,7 @@ export function shortcutCount(count: number): string {
 /** One shortcut, drawn as the reference's `Kbd`. */
 function Key(props: { label: string }) {
   return (
-    <Text class="rounded-sm border border-border bg-bg-control px-1 py-0.5 text-[11px] text-fg">{props.label}</Text>
+    <Text class="rounded-sm border border-border bg-bg-control px-1 py-0.5 text-[12px] text-fg">{props.label}</Text>
   );
 }
 

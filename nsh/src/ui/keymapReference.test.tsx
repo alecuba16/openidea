@@ -9,6 +9,7 @@
  */
 import { expect, test } from "nsh/test";
 import { boundBindings, formatShortcut, keymapReference } from "./keymapReference";
+import { defaultBindings } from "../platform/keymap";
 import { getAction, registerActions } from "../platform/actions";
 import { registerKeymapReferenceActions } from "../actions/keymapReference";
 
@@ -20,13 +21,13 @@ const actions = [
 const bindings = [
   { id: "navigate.gotoFile", keys: ["mod+shift+o"] },
   { id: "code.commentLine", keys: ["mod+/"] },
-  { id: "window.next", keys: ["mod+alt+`"] },
+  { id: "misc.doodad", keys: ["mod+alt+`"] },
 ];
 
 test("an unregistered id is humanised and grouped by its id prefix", () => {
   const groups = keymapReference(actions, bindings);
   const other = groups.find((g) => g.category === "Other");
-  expect(other?.entries[0]?.title).toBe("Next");
+  expect(other?.entries[0]?.title).toBe("Doodad");
   const navigate = groups.find((g) => g.category === "Navigate");
   expect(navigate?.entries[0]?.title).toBe("Go to File");
 });
@@ -62,17 +63,21 @@ test("the macOS glyphs come in the reference's order", () => {
   expect(formatShortcut("f3")).toBe("F3");
 });
 
-test("only the shortcuts the port really binds are listed", () => {
-  // `bindDefaultKeymap` skips an id with no registered action, so a row for one
-  // would advertise a key the user cannot press. `boundBindings` is the list the
-  // dialog draws from: `navigate.gotoFile` answers, `window.next` does not.
+test("the whole preset is listed, bound or not", () => {
+  // `bindDefaultKeymap` skips an id with no registered action, but the dialog
+  // still lists it: a key that does nothing yet still says which feature it
+  // belongs to, the shape the reference's own dialog takes. `window.next` has
+  // no action here, its row stays; a preset row is never dropped.
   const undo = [
     registerActions([{ id: "navigate.gotoFile", title: "Go to File", run: () => {} }]),
     registerKeymapReferenceActions(),
   ];
-  const listed = boundBindings().map((b) => b.id);
-  expect(listed.includes("navigate.gotoFile")).toBe(true);
-  expect(listed.includes("window.next")).toBe(false);
+  const listed = boundBindings();
+  expect(listed.some((b) => b.id === "navigate.gotoFile")).toBe(true);
+  expect(listed.some((b) => b.id === "window.next")).toBe(true);
+  expect(listed.some((b) => b.id === "agents.cycleEffort")).toBe(true);
+  // One row per binding, the reference's 396 minus the 15 nsh cannot spell.
+  expect(listed.length).toBe(defaultBindings().length);
   undo.reverse().forEach((u) => u());
 });
 
