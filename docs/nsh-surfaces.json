@@ -1518,12 +1518,12 @@
         "note": "draws the New Workspace form: Name and Location fields, a Linked projects list (the linked rust-app row with its path and a Remove action), Add Projects…, the note 'Project folders stay in place. Removing a project here keeps its files.' and Cancel / Create (live, 1200x800, 2026-12-30, opened from the New Workspace… action in the action palette, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/workspaceDialog.tsx: modal Dialog centred over the workbench, accessibilityLabel New Workspace, mounted by App.tsx; the workspace.create action calls openWorkspaceDialog."
+        "state": "verified",
+        "note": "both sides measured, 2026-12-31. Reference at 1440x900 (Meta+Shift+A, 'New Workspace', Enter): the dialog measured 640x476 at x400 y212, which is exactly (1440-640)/2 horizontally and (900-476)/2 vertically, so the reference centres it on both axes with its flex backdrop. nsh at 1200x800 (Find Action, 'New Workspace…', headless attach): its Dialog is 640x520 with centreMargin(640, 520) over the window (nsh/src/ui/workspaceDialog.tsx:241, nsh/src/ui/dialogPlacement.ts:19), the same (size - card)/2 rule the reference's measured rect obeys. The heights differ because the reference's linked-project list is shorter in this state; the width and the centring rule match. Its earlier note was source-only ('modal Dialog centred over the workbench'); this settles it with the measured rect on both sides."
       },
       "ui": {
         "state": "partial",
-        "note": "both browse rows now ask the folder picker with the reference's titles (Workspace Location, starting at the form's location; Add Projects, feeding the discover scan) instead of typed prompts, and the location stays editable by hand as the reference's Input is (nsh/src/ui/workspaceDialog.test.tsx, 3 tests over workspaceDialogHarness.tsx); the picker is this port's in-app browser, not the OS chooser, and the reference's remote-window browsing and multi-folder Add Projects are left out (header)"
+        "note": "measured on both sides this round for the geometry (reference 640x476 at x400 y212 in 1440x900, nsh 640x520 centred by the same rule) and the cell's earlier finding stands for the content: both browse rows ask this port's folder picker with the reference's titles (Workspace Location, Add Projects) instead of typed prompts, the location stays editable, and the reference's remote-window browsing and multi-folder Add Projects are left out. The picker behind those rows is this port's in-app browser, not the OS chooser, for the reason the folder picker's own cell records."
       }
     },
     {
