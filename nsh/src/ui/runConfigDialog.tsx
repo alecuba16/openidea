@@ -16,6 +16,8 @@
 import { computed, signal, type JSX, Text, Scroll, View, Image, token } from "nsh";
 import { Button, Dialog, Input, Tooltip } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
+import { fieldStyle } from "./fieldStyle";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { iconFor } from "../workbench/icons";
@@ -26,6 +28,13 @@ type RunConfig = ReturnType<typeof runConfigs>[number];
 
 const open = signal(false);
 const draft = signal<readonly RunConfig[]>([]);
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the dialog holds it itself while it is open (dialogEscape.ts says why).
+bindDialogEscape(
+  () => open(),
+  () => open.set(false),
+);
+
 const selectedId = signal<string | null>(null);
 const argsDraft = signal<string | null>(null);
 const envDraft = signal<string | null>(null);
@@ -217,6 +226,7 @@ export function RunConfigDialog() {
                 <Input
                   value={selected()?.name ?? ""}
                   accessibilityLabel="Configuration name"
+                  style={fieldStyle}
                   onChange={(e: { value: string }) => edit({ name: e.value })}
                 />
               </Field>
@@ -224,6 +234,7 @@ export function RunConfigDialog() {
                 <Input
                   value={selected()?.kind ?? ""}
                   accessibilityLabel="Configuration kind"
+                  style={fieldStyle}
                   onChange={(e: { value: string }) => edit({ kind: e.value })}
                 />
               </Field>
@@ -231,6 +242,7 @@ export function RunConfigDialog() {
                 <Input
                   value={selected()?.command ?? ""}
                   accessibilityLabel="Configuration command"
+                  style={fieldStyle}
                   onChange={(e: { value: string }) => edit({ command: e.value })}
                 />
               </Field>
@@ -238,6 +250,7 @@ export function RunConfigDialog() {
                 <Input
                   value={argsDraft() ?? argsText(selected()?.args ?? [])}
                   accessibilityLabel="Configuration arguments"
+                  style={fieldStyle}
                   onChange={(e: { value: string }) => {
                     argsDraft.set(e.value);
                     edit({ args: parseArgs(e.value) });
@@ -249,6 +262,7 @@ export function RunConfigDialog() {
                   value={selected()?.cwd ?? ""}
                   placeholder="Project root"
                   accessibilityLabel="Configuration working directory"
+                  style={fieldStyle}
                   onChange={(e: { value: string }) => edit({ cwd: e.value.trim() || null })}
                 />
               </Field>

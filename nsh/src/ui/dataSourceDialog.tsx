@@ -33,6 +33,7 @@
 import { computed, signal, Text, View, type JSX } from "nsh";
 import { Button, Checkbox, Dialog, Input, Select, Tab, Tabs } from "nsh/base";
 import { centreLeft } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
 import { call, invoke } from "../platform/ipc";
 import { refresh as refreshSources, type DataSource, type Driver } from "../panels/database";
 
@@ -264,6 +265,16 @@ export function openDataSourceDialog(source: DataSource) {
 
 const busy = () => testing() || testingTunnel() || saving();
 
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the dialog holds it itself while it is open (dialogEscape.ts says why).
+// A test or save in flight keeps the dialog open, as its own close guard does.
+bindDialogEscape(
+  () => open(),
+  () => {
+    if (!busy()) open.set(false);
+  },
+);
+
 /** Test Connection, as the reference's `runTest` (`SourceDialog.tsx:1174-1195`). */
 async function runTest(tunnel = false) {
   const d = draft();
@@ -373,7 +384,9 @@ function Row(props: { label: string; children: JSX.Element }) {
   );
 }
 
-const field = "bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg";
+// `h-7` is the reference's --h-field (28, metrics.ts): the port's Input
+// draws at its text's height (17) unless the call site states one.
+const field = "bg-bg-field border border-border rounded-md px-2 py-1 h-7 text-[12px] text-fg";
 const narrow = field + " w-[110px]";
 
 function Section(props: { title: string }) {

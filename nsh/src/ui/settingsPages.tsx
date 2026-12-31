@@ -20,6 +20,7 @@
  */
 import { signal, Text, View } from "nsh";
 import { Checkbox, Input } from "nsh/base";
+import { fieldStyle } from "./fieldStyle";
 import { call, invoke } from "../platform/ipc";
 
 /** `lsp_servers`: a server the project has needed, running or not. */
@@ -273,6 +274,7 @@ function ToolsPage(props: {
               <Text class="text-[11px] text-fg-secondary">{t().command}</Text>
               <Input
                 class="w-[160px]"
+                style={fieldStyle}
                 value={saved()}
                 placeholder="auto-detect"
                 accessibilityLabel={`Path for ${t().displayName}`}

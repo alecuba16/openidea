@@ -30,6 +30,8 @@
 import { signal, Text, View, Scroll } from "nsh";
 import { Button, Checkbox, Dialog, Input } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
+import { fieldStyle } from "./fieldStyle";
 import { call, invoke } from "../platform/ipc";
 import { projectRoot } from "../panels/projectRoot";
 import {
@@ -65,6 +67,14 @@ function close(picked: string | null) {
   open.set(false);
   current?.resolve(picked);
 }
+
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// each picker holds the key itself while it is open (dialogEscape.ts says
+// why). Escape is a cancel, the answer the Cancel button gives.
+bindDialogEscape(
+  () => open(),
+  () => close(null),
+);
 
 /** Reads `path`'s listing into the dialog, or its honest refusal. */
 async function load(path: string) {
@@ -153,6 +163,12 @@ function closeFilePicker(picked: string | null | string[]) {
   fileOpen.set(false);
   current?.resolve(picked);
 }
+
+// As above, for the file picker: a cancel on a multi pick answers no files.
+bindDialogEscape(
+  () => fileOpen(),
+  () => closeFilePicker(filePending()?.multiple === true ? [] : null),
+);
 
 /** Reads `path`'s listing into the file dialog, or its honest refusal. */
 async function loadFiles(path: string) {
@@ -258,6 +274,7 @@ export function FilePickerDialog() {
         <Input
           value={fileCurrentPath()}
           accessibilityLabel="File path"
+          style={fieldStyle}
           disabled={fileLoading()}
           onChange={(e: { value: string }) => fileCurrentPath.set(e.value)}
           onSubmit={() => goToFile(fileCurrentPath())}
@@ -373,6 +390,7 @@ export function FolderPickerDialog() {
         <Input
           value={currentPath()}
           accessibilityLabel="Folder path"
+          style={fieldStyle}
           disabled={loading()}
           onChange={(e: { value: string }) => currentPath.set(e.value)}
           onSubmit={() => goTo(currentPath())}

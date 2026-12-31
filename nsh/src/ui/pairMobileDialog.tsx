@@ -11,10 +11,18 @@ import { computed, signal, Text, View, Scroll } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { call, invoke, type IdeError } from "../platform/ipc";
 import { centreMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
 
 type MobileDevice = { id: string; name: string };
 
 const open = signal(false);
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the dialog holds it itself while it is open (dialogEscape.ts says why).
+bindDialogEscape(
+  () => open(),
+  () => open.set(false),
+);
+
 const devices = signal<MobileDevice[] | null>(null);
 const deviceError = signal<string | null>(null);
 const pairingError = signal<string | null>(null);

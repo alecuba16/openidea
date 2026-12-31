@@ -9,6 +9,7 @@
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
 import {
   addEntry,
   editableLayout,
@@ -27,6 +28,13 @@ import {
 
 const open = signal(false);
 const draft = signal<ToolbarLayout>(editableLayout(null));
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the dialog holds it itself while it is open (dialogEscape.ts says why).
+bindDialogEscape(
+  () => open(),
+  () => open.set(false),
+);
+
 /** A side and an index in it: the entry the actions apply to. */
 const selected = signal<{ side: ToolbarSide; index: number }>({ side: "left", index: 0 });
 const adding = signal(false);

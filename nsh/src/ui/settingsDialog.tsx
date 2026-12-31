@@ -28,6 +28,8 @@ import { computed, signal, Text, Scroll, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
 import { centreMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
+import { fieldStyle } from "./fieldStyle";
 import { call, invoke } from "../platform/ipc";
 import { refreshTheme } from "../workbench/theme";
 import { notify } from "../platform/notifications";
@@ -68,6 +70,15 @@ export function sectionsOf(node: Record<string, unknown>): Section[] {
 }
 
 const open = signal(false);
+
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the fallback dialog holds the key itself while it is open (dialogEscape.ts
+// says why); the window path needs no binding, a window the OS dresses takes
+// Escape natively.
+bindDialogEscape(
+  () => open(),
+  () => open.set(false),
+);
 
 const scope = signal<SettingsScope>("project");
 const settings = signal<Record<string, unknown> | null>(null);
@@ -278,6 +289,7 @@ function Field(props: { leaf: SettingField; prefix: string }) {
       <If when={kind() !== "boolean"}>
         <Input
           class="w-[160px]"
+          style={fieldStyle}
           value={Array.isArray(props.leaf.value) ? props.leaf.value.join(", ") : String(props.leaf.value ?? "")}
           accessibilityLabel={label(props.leaf.path)}
           onSubmit={(e: { text: string }) => void write(path(), props.leaf.literal(e.text))}
@@ -315,6 +327,7 @@ function SettingsBody(props: { width?: number; height?: number }) {
           value={filter()}
           placeholder="Search"
           accessibilityLabel="Search settings"
+          style={fieldStyle}
           onChange={(e: { value: string }) => filter.set(e.value)}
         />
         <Scroll class="flex-1">

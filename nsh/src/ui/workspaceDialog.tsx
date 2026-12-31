@@ -39,6 +39,8 @@ import { promptText } from "../editor/promptText";
 import { pickFolder } from "./folderPicker";
 import { openProject } from "../platform/session";
 import { projectRoot } from "../panels/projectRoot";
+import { bindDialogEscape } from "./dialogEscape";
+import { fieldStyle } from "./fieldStyle";
 
 const open = signal(false);
 const draft = signal<Draft>(defaultDraft(null));
@@ -46,6 +48,16 @@ const discovery = signal<Discovery | null>(null);
 const scanning = signal(false);
 const failure = signal("");
 const saving = signal(false);
+
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so
+// the dialog holds it itself while it is open (dialogEscape.ts says why).
+// A save in flight keeps the dialog open, as its own close guard does.
+bindDialogEscape(
+  () => open(),
+  () => {
+    if (!saving()) open.set(false);
+  },
+);
 
 /** Opens the dialog on a fresh form, defaults from the open project. */
 export function openWorkspaceDialog(): void {
@@ -258,6 +270,7 @@ export function WorkspaceDialog() {
               value={draft().name}
               accessibilityLabel="Workspace name"
               disabled={busy()}
+              style={fieldStyle}
               onChange={(e: { value: string }) => draft.set({ ...draft(), name: e.value })}
             />
           </View>
@@ -269,6 +282,7 @@ export function WorkspaceDialog() {
                 placeholder="/absolute/path/to/workspace"
                 accessibilityLabel="Workspace location"
                 disabled={busy()}
+                style={fieldStyle}
                 onChange={(e: { value: string }) => draft.set({ ...draft(), path: e.value })}
                 class="flex-1"
               />
@@ -317,6 +331,7 @@ export function WorkspaceDialog() {
               placeholder="Project folder path"
               accessibilityLabel="Project folder path"
               disabled={busy()}
+              style={fieldStyle}
               onChange={(e: { value: string }) => draft.set({ ...draft(), adding: e.value })}
               onSubmit={() => draft.set(addProject(draft()))}
               class="flex-1"
