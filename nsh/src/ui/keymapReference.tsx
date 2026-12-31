@@ -13,6 +13,7 @@
 import { computed, signal, Text, Scroll, View } from "nsh";
 import { Dialog, Input, Tooltip } from "nsh/base";
 import { topMargin } from "./dialogPlacement";
+import { bindDialogEscape } from "./dialogEscape";
 import { registeredActions, type Action } from "../platform/actions";
 import { defaultBindings } from "../platform/keymap";
 
@@ -305,6 +306,12 @@ export function keymapReference(
 
 const open = signal(false);
 const filter = signal("");
+// Escape: the default keymap binds the key to `toolwindow.focusEditor`, so the
+// dialog holds it itself while it is open (dialogEscape.ts says why).
+bindDialogEscape(
+  () => open(),
+  () => open.set(false),
+);
 
 const groups = computed(() =>
   keymapReference(
