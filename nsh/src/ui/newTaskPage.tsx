@@ -7,18 +7,41 @@
  * for files, / for commands`, then `Add Context`, `Agent`, `Model` and a `Start`
  * button, and `Isolation` (`Local`) with `Branch` (`main`) below.
  *
- * Not ported: the context picker, model comparison, the worktree and branch
- * pickers, and the `@`/`/` completion, which need the reference's pickers. The
- * page starts the session through the same `agent_create` the Agents panel uses.
+ * The Add Context menu carries the reference's `Attach File…` and
+ * `Compare Models…` (the popup's checkbox list becomes one pick per attempt:
+ * agent, then model), a compare row of two or more attempts runs through
+ * `agent_create_batch` with the reference's `Run N Attempts` label, and the row
+ * below picks where the session runs: `Isolation` (`Local` / `Worktree`, the
+ * reference's rendered values) and the branch, over the same `vcs_branches` the
+ * Git panel lists. A local pick switches the checkout as the reference's
+ * checkout mode does; a worktree pick only names the base it starts from.
  */
-import { Text, View, Scroll } from "nsh";
-import { Button, Input } from "nsh/base";
+import { effect, signal, Text, View, Scroll } from "nsh";
+import { Button, Input, Menu, MenuItem, MenuSeparator } from "nsh/base";
 import { pickOne } from "../ui/pickOne";
 import { agentChoices, startTask } from "../panels/agents";
+import { call, invoke } from "../platform/ipc";
+import { projectRoot } from "../panels/projectRoot";
 
 /** What the reference's composer placeholder reads, and its task heading. */
 const HEADING = "What should the agent do?";
 const PLACEHOLDER = "Describe a task. @ for files, / for commands";
+
+/** A Git branch, `vcs_branches`' answer (the fields the picker reads). */
+type Branch = { name: string; remote: boolean; current: boolean };
+
+/** The branch the checkout is on, and whether the folder is one; null otherwise. */
+const head = signal<string | null>(null);
+
+/** Reads the checkout's branch, as the reference's where row does on load. */
+async function refreshHead(): Promise<void> {
+  try {
+    const info = await call(invoke<{ head: string | null }>("vcs_branch_info", { repo: null }));
+    head.set(info.head);
+  } catch {
+    head.set(null);
+  }
+}
 
 /** A row's label, as the reference's `Agent` / `Model` / `Isolation` chips draw it. */
 function Chip(props: { label: string; text: string; onPress?: () => void }) {
@@ -34,7 +57,14 @@ function Chip(props: { label: string; text: string; onPress?: () => void }) {
   );
 }
 
+/** The project's own name, as the reference's where row shows it. */
+function projectLabel(): string {
+  const root = projectRoot();
+  return root ? root.slice(root.lastIndexOf("/") + 1) : "";
+}
+
 export function NewTaskPage() {
+  effect(() => void refreshHead());
   const installed = () => agentChoices.providers().filter((p) => p.installed);
   const provider = () =>
     installed().find((p) => p.id === agentChoices.selected()) ?? installed()[0] ?? agentChoices.providers()[0];
@@ -48,6 +78,66 @@ export function NewTaskPage() {
     });
     if (picked) agentChoices.choose(picked);
   };
+  // The reference's Isolation options: `Local checkout` / `New worktree`,
+  // drawn by its select as `Local` / `Worktree`.
+  const chooseIsolation = async () => {
+    const picked = await pickOne<string>({
+      title: "Isolation",
+      items: [
+        { key: "local", label: "Local checkout", detail: "edits your files directly", value: "local" },
+        { key: "worktree", label: "New worktree", detail: "away from your changes", value: "worktree" },
+      ],
+      empty: "",
+    });
+    if (picked) agentChoices.isolation.set(picked === "worktree" ? "worktree" : "local");
+  };
+  /**
+   * The branch row: local isolation switches the checkout (the reference's
+   * checkout mode, `vcs_checkout` as the Git panel sends it), a worktree picks
+   * the branch it starts from (its base mode, drawn with `from`).
+   */
+  const chooseBranch = async () => {
+    const title = agentChoices.isolation() === "worktree" ? "Base branch" : "Branch";
+    let list: Branch[] = [];
+    try {
+      list = await call(invoke<Branch[]>("vcs_branches", { repo: null }));
+    } catch {
+      // Not a checkout: the picker reports there is nothing to pick.
+    }
+    const local = list.filter((b) => !b.remote);
+    const remote = list.filter((b) => b.remote && !b.name.endsWith("/HEAD"));
+    const picked = await pickOne<string>({
+      title,
+      items: [...local, ...remote].map((b) => ({
+        key: b.name,
+        label: b.name,
+        detail: b.remote ? "remote" : undefined,
+        value: b.name,
+      })),
+      empty: "No branches",
+    });
+    if (!picked) return;
+    if (agentChoices.isolation() === "worktree") {
+      agentChoices.baseBranch.set(picked);
+      return;
+    }
+    try {
+      await call(
+        invoke<{ kind: string }>("vcs_checkout", {
+          repo: null,
+          branch: picked,
+          create: false,
+          options: null,
+          shelfBatch: null,
+        }),
+      );
+      await refreshHead();
+    } catch {
+      // A failed switch leaves the checkout as it was; the row still shows it.
+    }
+  };
+  const compares = () => agentChoices.compareTargets();
+  const branchText = () => (agentChoices.isolation() === "worktree" ? (agentChoices.baseBranch() ?? head()) : head());
   const start = () => {
     const text = agentChoices.draft().trim();
     if (text) void startTask(text);
@@ -68,13 +158,66 @@ export function NewTaskPage() {
             />
           </View>
           <View class="flex-row items-center gap-1">
-            <Chip label="Add Context" text="+" />
+            <Menu
+              placement="bottom"
+              align="start"
+              popupClass="rounded-md bg-bg-tooltip border border-border-tooltip py-1"
+              popupStyle={{ minWidth: 160 }}
+              trigger={<Chip label="Add Context" text="+" />}
+            >
+              <MenuItem onSelect={() => void agentChoices.attachFiles()} class="rounded-sm px-2 hover:bg-bg-tree-hover">
+                <Text class="text-[12px] text-fg">Attach File…</Text>
+              </MenuItem>
+              <MenuItem
+                onSelect={() => void agentChoices.pickCompareTarget()}
+                class="rounded-sm px-2 hover:bg-bg-tree-hover"
+              >
+                <Text class="text-[12px] text-fg">Compare Models…</Text>
+              </MenuItem>
+              <If when={compares().length > 0}>
+                <MenuSeparator class="my-1 h-px bg-border" />
+                <MenuItem
+                  onSelect={() => agentChoices.clearCompareTargets()}
+                  class="rounded-sm px-2 hover:bg-bg-tree-hover"
+                >
+                  <Text class="text-[12px] text-fg">Exit model comparison</Text>
+                </MenuItem>
+              </If>
+            </Menu>
             <Chip label="Agent" text={provider()?.name ?? "Agent"} onPress={() => void chooseAgent()} />
             <Chip label="Model" text={agentChoices.model() ?? "Model"} />
+            <If when={compares().length >= 2}>
+              <Chip
+                label="Compare Models"
+                text={`${compares().length} models`}
+                onPress={() => void agentChoices.pickCompareTarget()}
+              />
+            </If>
             <View class="flex-1" />
             <Button accessibilityLabel="Start" onPress={start} class="px-2 rounded-md bg-accent" style={{ height: 24 }}>
-              <Text class="text-[11px] text-fg-on-accent">Start</Text>
+              <Text class="text-[11px] text-fg-on-accent">
+                {compares().length >= 2 ? `Run ${compares().length} Attempts` : "Start"}
+              </Text>
             </Button>
+          </View>
+          {/* The reference's where row: the project, then where the session runs. */}
+          <View class="flex-row items-center gap-1">
+            <Text class="text-[11px] text-fg-secondary">{projectLabel()}</Text>
+            <If when={!!head()}>
+              <Chip
+                label="Isolation"
+                text={agentChoices.isolation() === "worktree" ? "Worktree" : "Local"}
+                onPress={() => void chooseIsolation()}
+              />
+              <If when={agentChoices.isolation() === "worktree"}>
+                <Text class="text-[11px] text-fg-secondary">from</Text>
+              </If>
+              <Chip
+                label={agentChoices.isolation() === "worktree" ? "Base branch" : "Branch"}
+                text={branchText() ?? "Branch"}
+                onPress={() => void chooseBranch()}
+              />
+            </If>
           </View>
           <If when={!!refusal()}>
             <Text class="text-[11px] text-destructive">{refusal()}</Text>

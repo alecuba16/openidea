@@ -97,6 +97,7 @@ import {
   type ConfigOption,
   type FileRef,
   type FormField,
+  type Isolation,
   type PermissionEntry,
   type QuestionDraft,
   type QuestionEntry,
@@ -392,19 +393,40 @@ export async function startTask(text: string): Promise<void> {
         failure.set("No agent provider is installed");
         return;
       }
-      const task = await call(
-        invoke<AgentTask>("agent_create", {
-          request: {
-            prompt: { text, files, images: [] },
-            provider: provider.id,
-            config: createConfig(provider),
-            isolation: "local",
-            base: null,
-          },
-        }),
-      );
-      upsert(task);
-      void openTask(task.id);
+      const targets = compareTargets();
+      if (targets.length >= 2) {
+        // The reference's `startCompareTasks`: one batch, one task per attempt.
+        const created = await call(
+          invoke<{ batchId: string; tasks: AgentTask[]; failures: unknown[] }>("agent_create_batch", {
+            request: {
+              prompt: { text, files, images: [] },
+              isolation: isolation(),
+              base: isolation() === "worktree" ? baseBranch() : null,
+              targets: targets.map((t) => ({
+                provider: t.provider,
+                config: modelConfig(providerConfig(t.provider), t.model),
+              })),
+            },
+          }),
+        );
+        for (const task of created.tasks) upsert(task);
+        compareTargets.set([]);
+        if (created.tasks[0]) void openTask(created.tasks[0].id);
+      } else {
+        const task = await call(
+          invoke<AgentTask>("agent_create", {
+            request: {
+              prompt: { text, files, images: [] },
+              provider: provider.id,
+              config: createConfig(provider),
+              isolation: isolation(),
+              base: isolation() === "worktree" ? baseBranch() : null,
+            },
+          }),
+        );
+        upsert(task);
+        void openTask(task.id);
+      }
     }
     draft.set("");
     references.set([]);
@@ -510,6 +532,49 @@ function providerName(id: string): string {
 /** A provider's model options: the refreshed catalog's if the backend sent one, else its snapshot's. */
 function providerConfig(id: string): ConfigOption[] {
   return catalogs()[id]?.config ?? providers().find((p) => p.id === id)?.config ?? [];
+}
+
+/** Where the next session runs, as the reference's draft `isolation` field holds it. */
+const isolation = signal<Isolation>("local");
+/** The branch a new worktree starts from, as the reference's draft `base`. */
+const baseBranch = signal<string | null>(null);
+
+/** One model comparison attempt, the reference's `draft.compareTargets` slot. */
+export type CompareTarget = { provider: string; model: string | null };
+/** The attempts the next Start runs in parallel, as the reference's compare targets. */
+const compareTargets = signal<readonly CompareTarget[]>([]);
+
+/** Asks for one comparison attempt, as the reference's Compare Models popup adds a slot. */
+async function pickCompareTarget(): Promise<void> {
+  const installed = providers().filter((p) => p.installed);
+  if (!installed.length) {
+    failure.set("No agent provider is installed");
+    return;
+  }
+  const provider = await pickOne<string>({
+    title: "Compare Models",
+    items: installed.map((p) => ({ key: p.id, label: p.name, detail: p.id, value: p.id })),
+    empty: "No agent provider is installed",
+  });
+  if (!provider) return;
+  const catalog = await refreshedCatalog(provider);
+  const option = catalog ? modelOptionOf(catalog.config) : null;
+  if (!option) {
+    failure.set("This agent does not report models");
+    return;
+  }
+  const model = await pickOne<string>({
+    title: "Compare Models",
+    items: option.values.map((v) => ({ key: v.value, label: v.name, detail: v.value, value: v.value })),
+    empty: "No models reported",
+  });
+  if (!model) return;
+  compareTargets.update((all) => [...all, { provider, model }]);
+}
+
+/** Leaves model comparison, the reference's `Exit model comparison`. */
+function clearCompareTargets(): void {
+  compareTargets.set([]);
 }
 
 /** The catalog for `provider`, refreshed first like the reference does before a picker opens. */
@@ -1535,6 +1600,15 @@ export const agentChoices = {
   },
   /** The model the next session starts with, or null when the provider reports none. */
   model: newModel,
+  /** Where the next session runs and the branch a worktree starts from. */
+  isolation,
+  baseBranch,
+  /** The comparison attempts the next Start runs, when two or more are picked. */
+  compareTargets,
+  pickCompareTarget,
+  clearCompareTargets,
+  /** Adds picked files to the draft as `@` references, the Add Context menu's `Attach File…`. */
+  attachFiles,
   /** Sets the provider the next session starts on, as the panel's own picker does. */
   choose(id: string) {
     newProviderId.set(id);
