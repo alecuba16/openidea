@@ -22,7 +22,8 @@
  * Ported: the request tree (module > file > request), writing request text,
  * parsing it into request blocks, picking one, the search filter over the
  * fetched requests ("Search endpoints", the reference's own client-side
- * `filterEndpoints`),
+ * `filterEndpoints`), the Show Details toggle over the request editor and
+ * response pane (the reference's `viewState.ts` `details` option, default on),
  * environments from `http_environments`, sending with `http_execute` and
  * cancelling with `cancel_request`, the response (status, headers, body,
  * timing, size) and its error states, history (`http_history`, replay,
@@ -80,6 +81,8 @@ const history = signal<readonly HistoryItem[]>([]);
 const sending = signal(false);
 const failure = signal("");
 const search = signal("");
+/** The reference's `details` option (`viewState.ts:19`, default on): whether the request editor and response pane draw. */
+const details = signal(true);
 
 /** One project `.http` file with its parsed request blocks, as the tree nests it. */
 export type HttpFile = { path: string; relPath: string; blocks: readonly RequestBlock[] };
@@ -421,70 +424,80 @@ function EndpointsPanel() {
   effect(() => onEvent("httpEnvironmentChanged", () => void loadEnvironments()));
   return (
     <View class="flex-1">
-      <View class="gap-2 px-2 py-1">
-        <Input
-          value={text()}
-          multiline
-          placeholder="GET https://example.com/"
-          onChange={(e) => text.set(e.value)}
-          accessibilityLabel="HTTP request text"
-          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
-          style={{ height: 88, fontFamily: "var(--font-mono)" }}
-        />
-        <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-          <Select
-            items={blocks().map((b) => ({ title: `${b.method} ${b.name ?? b.url}`, value: String(b.index) }))}
-            value={selectedIndex() >= 0 ? String(selectedIndex()) : ""}
-            placeholder="Request"
-            onChange={(e) => selectedIndex.set(Number(e.value))}
-            disabled={blocks().length === 0}
-            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
+      <If when={details()}>
+        <View class="gap-2 px-2 py-1">
+          <Input
+            value={text()}
+            multiline
+            placeholder="GET https://example.com/"
+            onChange={(e) => text.set(e.value)}
+            accessibilityLabel="HTTP request text"
+            class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
+            style={{ height: 88, fontFamily: "var(--font-mono)" }}
           />
-          <If when={environments().length > 0} else={null}>
+          <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
             <Select
-              items={environments().map((name) => ({ title: name, value: name }))}
-              value={env()}
-              placeholder="Environment"
-              onChange={(e) => env.set(String(e.value))}
-              class="bg-bg-field border border-border rounded-md px-2 py-1"
-              style={{ width: 120 }}
+              items={blocks().map((b) => ({ title: `${b.method} ${b.name ?? b.url}`, value: String(b.index) }))}
+              value={selectedIndex() >= 0 ? String(selectedIndex()) : ""}
+              placeholder="Request"
+              onChange={(e) => selectedIndex.set(Number(e.value))}
+              disabled={blocks().length === 0}
+              class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
             />
-          </If>
-          <If
-            when={!sending()}
-            else={
-              <Button
-                accessibilityLabel="Cancel request"
-                onPress={() => void stop()}
-                class="rounded-md bg-bg-control px-3 py-1"
-              >
-                <Text class="text-[12px] text-danger">Stop</Text>
-              </Button>
-            }
-          >
-            <Button
-              accessibilityLabel="Send request"
-              onPress={() => void send()}
-              class="rounded-md bg-accent px-3 py-1"
+            <If when={environments().length > 0} else={null}>
+              <Select
+                items={environments().map((name) => ({ title: name, value: name }))}
+                value={env()}
+                placeholder="Environment"
+                onChange={(e) => env.set(String(e.value))}
+                class="bg-bg-field border border-border rounded-md px-2 py-1"
+                style={{ width: 120 }}
+              />
+            </If>
+            <If
+              when={!sending()}
+              else={
+                <Button
+                  accessibilityLabel="Cancel request"
+                  onPress={() => void stop()}
+                  class="rounded-md bg-bg-control px-3 py-1"
+                >
+                  <Text class="text-[12px] text-danger">Stop</Text>
+                </Button>
+              }
             >
-              <Text class="text-[12px] text-fg-on-accent">Send</Text>
-            </Button>
-          </If>
+              <Button
+                accessibilityLabel="Send request"
+                onPress={() => void send()}
+                class="rounded-md bg-accent px-3 py-1"
+              >
+                <Text class="text-[12px] text-fg-on-accent">Send</Text>
+              </Button>
+            </If>
+          </View>
         </View>
-      </View>
+      </If>
       <If when={!!failure()}>
         <View class="px-2">
           <Text class="text-[12px] text-destructive">{failure()}</Text>
         </View>
       </If>
-      <View class="px-2 pb-1">
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
         <Input
           value={search()}
           placeholder="Search endpoints"
           onChange={(e) => search.set(e.value)}
           accessibilityLabel="Search endpoints"
-          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
         />
+        <Button
+          accessibilityLabel="Show Details"
+          accessibilityState={{ checked: details() }}
+          onPress={() => details.set(!details())}
+          class="rounded-md bg-bg-control px-2 py-1"
+        >
+          <Text class={`text-[12px] ${details() ? "text-fg" : "text-fg-muted"}`}>Show Details</Text>
+        </Button>
       </View>
       <View class="flex-1" style={{ minHeight: 96 }}>
         <Tree
@@ -508,7 +521,9 @@ function EndpointsPanel() {
           }
         />
       </View>
-      <ResponseView />
+      <If when={details()}>
+        <ResponseView />
+      </If>
       <View class="border-t border-border px-2" style={{ maxHeight: 140 }}>
         <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
           <Text class="flex-1 text-[13px] text-fg-muted">History</Text>

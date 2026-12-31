@@ -17,6 +17,7 @@ import { metrics } from "../ui/metrics";
 import { showContextMenu } from "../ui/contextMenu";
 import { iconFor } from "./icons";
 import { configs, reloadConfigs, selectedConfig, stopRun } from "../panels/run";
+import { buildRunning } from "../panels/build";
 import { projectRoot } from "../panels/projectRoot";
 
 /** A live session as `run_list` reports it. */
@@ -102,14 +103,16 @@ export function currentFileMode(): boolean {
 function ToolButton(props: {
   label: string;
   icon: string;
-  onPress: (at: { x: number; y: number }) => void;
+  onPress: ((at: { x: number; y: number }) => void) | undefined;
   hint?: string;
+  disabled?: boolean;
 }) {
   return (
     <View
       role="button"
       accessibilityLabel={props.label}
-      onPress={(e) => props.onPress(e.pagePosition)}
+      accessibilityState={{ disabled: !!props.disabled }}
+      onPress={props.onPress ? (e) => props.onPress!(e.pagePosition) : undefined}
       class="items-center justify-center rounded-md hover:bg-bg-hover"
       style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
       tooltip={
@@ -135,18 +138,75 @@ const MORE_ACTIONS: Array<{ value: string; label?: string; separator?: boolean }
   { value: "run.reloadConfigs", label: "Reload Run Configurations" },
 ];
 
+/** The kinds `selectedBuildTarget` resolves a module directory for (`buildTarget.ts:78-119`). */
+const TARGET_KINDS = new Set([
+  "application",
+  "spring-boot",
+  "junit",
+  "tomcat",
+  "maven",
+  "gradle",
+  "cargo",
+  "go",
+  "dotnet",
+  "dotnet-test",
+]);
+
+/** A run configuration as the wire shapes it, the fields the target needs. */
+type RunConfigLike = { name: string; kind: string; cwd: string | null; module?: unknown };
+
+/**
+ * The reference's `selectedBuildTarget`, reduced to what the port knows: the
+ * selected configuration's module directory for the kinds that carry one
+ * (`targetPathFor`, `buildTarget.ts:78`), the project root for cargo, go,
+ * Maven and Gradle, which build there when no module is set. CMake and the
+ * Maven/Gradle-model branch keep their own gates out: this port has no CMake
+ * or sync model, named in the build row's gaps.
+ */
+function buildTargetOf(config: RunConfigLike): { target: string | null; name: string | null } {
+  const root = projectRoot();
+  if (!root || !TARGET_KINDS.has(config.kind)) return { target: null, name: null };
+  // A JVM configuration only targets when a module or cwd names one; cargo,
+  // go, Maven and Gradle build the project root when nothing does.
+  const jvm = ["application", "spring-boot", "junit", "tomcat"].includes(config.kind);
+  const module = typeof config.module === "string" ? config.module : config.cwd;
+  if (module == null) return { target: jvm ? null : root, name: jvm ? null : config.name };
+  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(module)) return { target: null, name: null };
+  // An empty module is the project root, as the reference's `resolvePath` returns it.
+  return { target: module ? `${root}/${module}` : root, name: config.name };
+}
+
 /** The reference's hammer: its own title bar entry (`build.project`), not part of the run group. */
 export function BuildWidget() {
+  // The reference's `BuildTitleItem` gate: shown for a CMake target, a build
+  // target, or a Maven/Gradle project with a compiled-kind configuration
+  // selected (its `COMPILED_KINDS`). This port has no CMake or Maven/Gradle
+  // sync model, so the gate is the kinds that resolve a build target.
+  const shown = () => {
+    const config = selectedConfig() ?? configs()[0];
+    return !!config && !!buildTargetOf(config).target;
+  };
   // Measured on the reference: the hammer is absent on tinyproj (no build
   // system, no configuration) and present on rust-app as `Build 'cargo run
   // inventory'` (`BuildTitleItem.tsx:21`), so it follows the configuration.
   const hint = () => {
-    const name = selectedConfig()?.name;
+    const config = selectedConfig() ?? configs()[0];
+    const name = config ? buildTargetOf(config).name : null;
     return name ? `Build '${name}'` : "Build Project";
   };
+  // The reference disables the hammer while a build runs (`BUILD_RUNNING`).
+  const busy = () => buildRunning();
+  // The reference builds the resolved target (`build.buildModule`); this
+  // port's `build.buildModule` builds the open document's file, so the hammer
+  // keeps to the project build, the row's named gap.
   return (
-    <If when={!currentFileMode()}>
-      <ToolButton label={hint()} icon="build" onPress={() => void runAction("build.buildProject")} />
+    <If when={shown()}>
+      <ToolButton
+        label={hint()}
+        icon="build"
+        disabled={busy()}
+        onPress={busy() ? undefined : () => void runAction("build.buildProject")}
+      />
     </If>
   );
 }

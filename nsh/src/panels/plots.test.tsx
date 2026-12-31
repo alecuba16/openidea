@@ -7,6 +7,8 @@
  * `openidea-server` owns those, as the smoke tests prove.
  */
 import { expect, open, test } from "nsh/test";
+import { connect } from "../platform/ipc";
+import { active, shown } from "../workbench/Workbench";
 import { addPlot, clearPlots, plots, removePlot, selected } from "./plots";
 
 const WIDTH = 1200;
@@ -70,4 +72,44 @@ test("Delete Plot removes the figure and empties the panel", () => {
   removePlot("/tmp/plots/figure-1.png");
   expect(plots()).toEqual([]);
   expect(selected()).toBe(null);
+});
+
+test("a plotAdded event raises the Plots window even when it was never opened", async () => {
+  // The reference subscribes in its `activate()`, so the window comes up on
+  // the first figure with the panel closed; the port's module-level
+  // subscription must do the same (a panel-mounted effect only runs once open).
+  clearPlots();
+  shown.update((s) => ({ ...s, right: false }));
+  active.update((a) => ({ ...a, right: null }));
+  const globals = globalThis as unknown as { WebSocket: unknown };
+  const realSocket = globals.WebSocket;
+  const wire: {
+    onopen: ((e: unknown) => void) | null;
+    onmessage: ((e: { data: string }) => void) | null;
+    send: (raw: string) => void;
+  } = {
+    onopen: null,
+    onmessage: null,
+    send(raw) {
+      if ((JSON.parse(raw) as { type?: string }).type === "hello")
+        wire.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+    },
+  };
+  globals.WebSocket = function fakeServer() {
+    queueMicrotask(() => wire.onopen?.({}));
+    return wire;
+  };
+  await connect("main");
+  wire.onmessage?.({
+    data: JSON.stringify({
+      type: "event",
+      window: "main",
+      event: { type: "plotAdded", path: "/tmp/plots/figure-9.png" },
+    }),
+  });
+  globals.WebSocket = realSocket;
+  expect(shown().right).toBe(true);
+  expect(active().right).toBe("plots");
+  expect(plots()).toEqual(["/tmp/plots/figure-9.png"]);
+  clearPlots();
 });

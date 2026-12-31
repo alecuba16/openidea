@@ -18,14 +18,14 @@
  * editor diff viewer, so it opens the two fragments as a Compare window tab,
  * the surface the reference's `diff.compareTexts` action serves. The
  * reference's side-by-side fragment preview and its `Exclude` (an
- * InspectionView action, not a duplicates one) stay out. Fragments open their
- * file at the top rather than at the fragment's line, because `openFile` takes
- * no line yet.
+ * InspectionView action, not a duplicates one) stay out. Fragments open
+ * their file at the fragment's line, the same revealLine the reference's
+ * `openFragment` scrolls to.
  */
 import { effect, signal, computed, cleanup, Text, View } from "nsh";
 import { Button, Checkbox, Input, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
-import { openDocument, openFile } from "../editor/EditorArea";
+import { openDocument, openFile, revealLine } from "../editor/EditorArea";
 import { showTextsComparison } from "./compare";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
@@ -245,6 +245,11 @@ function showGroupDiff([left, right]: [Fragment, Fragment]): void {
   });
 }
 
+/** Opens a fragment's file at the fragment's line, as the reference's `openFragment` does. */
+function openFragment(f: Fragment) {
+  void openFile(f.path).then(() => revealLine(f.range.start.line));
+}
+
 function RowView(props: { row: TreeEntry }) {
   const pad = { paddingLeft: 4 + 12 * props.row.depth };
   const group = groupsById().get(props.row.id);
@@ -267,7 +272,7 @@ function RowView(props: { row: TreeEntry }) {
     <View
       class="rounded-sm hover:bg-bg-tree-hover"
       style={pad}
-      onPress={() => void openFile(f.path)}
+      onPress={() => openFragment(f)}
       onContextMenu={(e) => showRowMenu(props.row, e.pagePosition)}
     >
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -387,10 +392,10 @@ function DuplicatesPanel() {
         selected={selected()}
         onSelectedChange={(e) => selected.set(e.selected)}
         onExpandedChange={(e) => expanded.set(new Set(e.expanded.filter((id) => !id.startsWith("g:"))))}
-        // A fragment's row opens its file; groups expand instead.
+        // A fragment's row opens its file at its line; groups expand instead.
         onAction={(e) => {
           const f = fragmentsById().get(e.id);
-          if (f) void openFile(f.path);
+          if (f) openFragment(f);
         }}
         accessibilityLabel="Duplicate groups"
         itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"

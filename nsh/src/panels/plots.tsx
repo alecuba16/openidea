@@ -11,7 +11,7 @@
  * shell's `showToolWindowById` has no focus control, so it just reveals the
  * window (the reference's `show(ID, false)` with no focus to steal).
  */
-import { cleanup, effect, signal, Clipboard, Image, List, Text, View, token, type Accessor } from "nsh";
+import { signal, Clipboard, Image, List, Text, View, token, type Accessor } from "nsh";
 import { Button, Tooltip } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -127,19 +127,15 @@ function EmptyPlots() {
   );
 }
 
+// The subscription is the module's own, as the reference's `activate()` is:
+// a figure brings the tool window up even when the panel was never opened,
+// and it never costs more than the one event listener.
+onEvent("plotAdded", (event) => {
+  if (addPlot((event as { path: string }).path)) showToolWindowById("plots");
+});
+
 /** The reference's `PlotsView`: the selected figure in the image viewer beside a column of thumbnails. */
 function PlotsPanel() {
-  // The subscription is the panel's own, so an unopened panel costs nothing;
-  // the running one unsubscribes when the panel goes away. A new figure also
-  // brings the tool window up, as the reference's activation does
-  // (`src/features/plots/index.ts:25-27`).
-  effect(() => {
-    cleanup(
-      onEvent("plotAdded", (event) => {
-        if (addPlot((event as { path: string }).path)) showToolWindowById("plots");
-      }),
-    );
-  });
   return (
     <View class="flex-1 flex-row">
       <View class="flex-1 min-w-0">

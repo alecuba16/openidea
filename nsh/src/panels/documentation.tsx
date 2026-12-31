@@ -17,8 +17,9 @@
  * Not ported yet, deliberately rather than faked: doc links that are
  * neither source nor web (the reference's `docLinks/` language rules and
  * `jdt://` virtual URIs need the servers' own metadata, which a plain hover
- * text does not carry), and caret change events, so the panel polls
- * `caretPosition()` while it is open. The zoom follows the reference's
+ * text does not carry). The caret moves are the reactive `caret` signal the
+ * editor feeds, subscribed as the structure view does; the panel no longer
+ * polls. The zoom follows the reference's
  * keymap: `editor.increaseFontSize` / `editor.decreaseFontSize` are actions
  * the reference's IntelliJ macOS preset leaves unbound
  * (`src/platform/keymaps/intellij-macos.ts:476`), so this shell registers them
@@ -29,6 +30,7 @@ import { cleanup, effect, signal, Clipboard, Image, Text, View, token, type Acce
 import { Button, Input, Link, Tooltip } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { caretPosition, openDocument, openFile, revealLine, navigation } from "../editor/EditorArea";
+import { caret as caretSignal } from "../workbench/statusBar";
 import { font, metrics } from "../ui/metrics";
 import { iconFor } from "../workbench/icons";
 import { pushHistory, stepHistory, type DocEntry, type DocHistory } from "./docHistory";
@@ -50,13 +52,10 @@ type Pos = { line: number; col: number };
 type Markup = { kind: string; value: string };
 type Hover = { contents: Markup; range: { start: Pos; end: Pos } | null };
 
-/** How often the caret's line is re-read while the panel is open. */
-const POLL_MS = 700;
-/** A slower re-check while the server has nothing for the caret yet (still
- * indexing, or no symbol on the line): `lastKey` alone would never retry it. */
-const EMPTY_POLL_MS = 2500;
 /** How often the wheel zoom's preference is reread while the panel is open. */
 const SETTINGS_POLL_MS = 5000;
+/** The reference's caret-move debounce (`AUTO_UPDATE_DEBOUNCE_MS`, hover.ts:679). */
+const CARET_DEBOUNCE_MS = 200;
 
 /** The window's history, as the reference's `useDocWindow` store: every answer is a step. */
 const history = signal<DocHistory>({ entries: [], index: 0 });
@@ -188,14 +187,14 @@ function offsetOf(text: string, line: number, col: number): number {
   return (lineStarts[line] ?? text.length) + col;
 }
 
-async function load() {
+async function load(at?: { line: number; col: number }) {
   const doc = openDocument();
   // No open document: the window keeps its content, as the reference's does
   // (its auto-update reacts to caret moves, not to a closed file).
   if (!doc) return;
   const seq = nextRequestId();
   runSeq = seq;
-  const caret = await caretPosition();
+  const caret = at ?? (await caretPosition());
   if (seq !== runSeq) return;
   const line = caret.line;
   const lineText = doc.text.split("\n")[line] ?? "";
@@ -598,15 +597,20 @@ function renderList() {
 
 function DocumentationPanel() {
   // Reloads when another document is shown, and follows the caret while open:
-  // the editor has no selection event this shell can subscribe to.
+  // the reactive `caret` signal the editor feeds, as the structure view reads
+  // it, debounced as the reference's auto-update is (hover.ts:693).
   effect(() => {
     const doc = openDocument();
     void doc;
     void load();
   });
   effect(() => {
-    const timer = setInterval(() => void load(), contents() ? POLL_MS : EMPTY_POLL_MS);
-    cleanup(() => clearInterval(timer));
+    const at = caretSignal();
+    if (!at) return;
+    const doc = openDocument();
+    if (!doc) return;
+    const timer = setTimeout(() => void load({ line: at.line, col: at.col }), CARET_DEBOUNCE_MS);
+    cleanup(() => clearTimeout(timer));
   });
   // The wheel zoom's gate, reread while the panel is open so a settings
   // change applies without a reopen (the reference's live editor prefs do).

@@ -89,6 +89,12 @@ export type SyncRun = {
 };
 
 const running = signal(false);
+
+/** Whether a build is running, as the reference's BUILD_RUNNING context key. */
+export function buildRunning(): boolean {
+  return running();
+}
+
 const failure = signal("");
 const summary = signal<{ text: string; success: boolean } | null>(null);
 const lines = signal<readonly Line[]>([]);
