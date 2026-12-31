@@ -11,8 +11,11 @@
  * under the header comes from `unity_pipeline_state`, whose `notConnected`
  * kind is the normal state when no Unity Editor has the project open.
  *
- * Not ported yet, deliberately rather than faked: the Model / JSON tab pair
- * (the model view alone is the surface; the JSON dump is a desktop tab), the
+ * The Model / JSON tab pair is the reference's own (`UnityProjectModelView`
+ * keeps it in the toolbar): the same two tabs over the same model, the JSON
+ * one printing it pretty with the reference's two-space indent.
+ *
+ * Not ported yet, deliberately rather than faked: the
  * assembly-reference and .asmref cards' full detail (paths and GUIDs are
  * rendered as plain lines), `unity_editor_state`'s transport commands
  * (`unity_editor_command`, `unity_recompile_scripts`,
@@ -20,11 +23,15 @@
  * they belong to the desktop's toolbar / status-item and debugger surfaces,
  * not to this window.
  */
-import { effect, signal, List, Text, View } from "nsh";
+import { effect, signal, List, Scroll, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { TabStrip } from "./panelTabs";
 import type { Panel } from "./types";
+
+/** The header's two views over one model, the reference's own tab pair. */
+type ViewTab = "model" | "json";
 
 type UnityProjectInfo = {
   editorVersion: string | null;
@@ -147,6 +154,7 @@ type Row =
 
 const isUnityProject = signal(false);
 const model = signal<UnityProjectModel | null>(null);
+const tab = signal<ViewTab>("model");
 const pipeline = signal<UnityPipelineState | null>(null);
 const failure = signal("");
 const loading = signal(false);
@@ -311,6 +319,16 @@ function UnityProjectPanel() {
           style={{ height: metrics.toolwindowHeader }}
           class="flex-row items-center gap-2 px-2 border-b border-border"
         >
+          <TabStrip
+            items={[
+              { id: "model", label: "Model" },
+              { id: "json", label: "JSON" },
+            ]}
+            activeId={tab()}
+            onSelect={(id) => tab.set(id as ViewTab)}
+            testID="unity-project-model-tabs"
+            accessibilityLabel="Unity project model views"
+          />
           <Button
             accessibilityLabel="Refresh Unity Project Model"
             disabled={loading()}
@@ -333,14 +351,31 @@ function UnityProjectPanel() {
                 when={!!model()}
                 else={<Text class="p-2 text-[12px] text-fg-secondary">{loading() ? "Loading…" : "No model"}</Text>}
               >
-                <List
-                  each={rows()}
-                  keyExtractor={(row) => row.key}
-                  style={{ flex: 1 }}
-                  empty={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project model</Text>}
+                <If
+                  when={tab() === "json"}
+                  else={
+                    <List
+                      each={rows()}
+                      keyExtractor={(row) => row.key}
+                      style={{ flex: 1 }}
+                      empty={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project model</Text>}
+                    >
+                      {(row) => <RowView row={row()} />}
+                    </List>
+                  }
                 >
-                  {(row) => <RowView row={row()} />}
-                </List>
+                  <Scroll
+                    class="flex-1"
+                    focusable
+                    testID="unity-project-model-json"
+                    accessibilityLabel="Unity project model JSON"
+                    contentClass="p-2"
+                  >
+                    <Text class="text-[12px] text-fg" style={{ fontFamily: token("font-mono") }}>
+                      {JSON.stringify(model(), null, 2)}
+                    </Text>
+                  </Scroll>
+                </If>
               </If>
             }
           >
