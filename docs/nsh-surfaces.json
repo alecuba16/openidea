@@ -70,7 +70,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "Build Output and Sync tabs ported in IntelliJ order; left out, not faked: Build Module (the module of the selected file), build notifications and the reference's filtered-view toolbar (nsh/src/panels/build.tsx header)"
+        "note": "the reference's finish notifications and filtered-view toolbar are now ported: a build that ends with warnings or errors raises the balloon with the reference's own finishSummary text (Build completed successfully with N warning(s) in / Build failed: N error(s)) and a Show Build action that opens the tool window, kind warn/error/info as the outcome (the reference store.ts's notify; live, headless 1200x800, 2026-12-31, buildNotifyHarness.tsx over buildNotify.test.tsx, 2 tests, scripted build_run stream), and Build › Show Warnings is a toolbar toggle that filters the tree's warning rows, on by default and kept in Storage under the reference's FILTERS_KEY openidea.build.treeFilters (BuildView.tsx; the same driven test). Build Module stays out, named in the header: nsh has no module map of the selected file (nsh/src/panels/build.tsx header)"
       }
     },
     {
@@ -108,7 +108,7 @@
       "function": "one closable tab per comparison over vcs_diff_with_worktree, per-file vcs_file_at + fs_read_text/doc_open + vcs_diff_hunks; clipboard tabs over the same vcs_diff_hunks, deployed tabs carry pre-gathered texts (nsh/src/panels/compare.tsx)",
       "style": {
         "state": "source",
-        "note": "side-by-side rows in bg-diff-inserted/deleted/modified with 34px gutter columns and text-success/destructive counts (nsh/src/panels/compare.tsx)"
+        "note": "side-by-side rows in bg-diff-inserted/deleted/modified with changed words in bg-diff-modified-stripe and 34px gutter columns, text-success/destructive counts (nsh/src/panels/compare.tsx, tokens only)"
       },
       "view": {
         "state": "verified",
@@ -120,7 +120,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the two-revision comparison is now a tab kind: the panel takes both revisions (typed, or from a log chip that opens the commit against its first parent, the reference's showCompareVersions prefill), lists the changed files from vcs_diff_revisions, reads each side with vcs_file_at at its own revision, and titles the tab with the reference's own caption Changes between <from> and <to> (nsh/src/panels/compareRevisions.test.tsx over compareRevisionsHarness.tsx, compareTabs.test.ts, 10 tests); the header's claim that the backend had not built the surface was wrong and is corrected; still out, named in the header: the side-by-side text diff beyond the two rows this port draws and the swapped sides the reference's diff surface turns"
+        "note": "the side-by-side text diff and Swap Sides the header left out are now ported: the pane's rows come from the reference's own comparison module folded into ideaDiff.ts (Myers/Patience/Unique LCS, word-level inner fragments, IDEA's trim/strip/expand policies; 471 ported harness cases pass, ideaDiff.test.ts over ideaCases.json), changed words highlighted per line pair, and Swap Sides on the Diff, Clipboard and Deployed panes turns the two texts around as the reference's swapped state does (live, headless 1200x800, 2026-12-31, deployedTab.test.tsx over deployedTabHarness.tsx: the remote-only row moves from added-right to deleted-left, the modified pair's texts trade places). Still out, named in the header: the reference's gutter change markers and the diff editor's in-pane editing"
       }
     },
     {
@@ -196,7 +196,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the window now follows the active SQL editor as the reference does: a focused document whose language is sql names the console when db_consoles lists its path, a pick from the Select overrides the follow until the focus moves to another listed console, and any other focus keeps what is shown (the reference's DatabaseOutput.tsx:14-68 rule; focusedConsole exported and tested, nsh/src/panels/databaseOutput.test.ts, databaseOutput.test.tsx over databaseOutputHarness.tsx, 7 tests); the header's claim that the shell could not know a file's language was false (DocumentInfo.language is on the doc_open wire) and is corrected; still out, named in the header: result tabs and grids, query parameters, manual-commit control and rollback lines, in-editor results, pinning, and Copy or Save of the log"
+        "note": "result tabs and grids, query parameters, manual-commit control and rollback lines, and pinning are now ported: a run's result sets open as Result N tabs (a console's new grids replace its unpinned tabs where the first was, Pin Tab keeps one, MAX_TABS 12 caps, close picks the neighbour; dbResultTabs.ts, 6 tests) drawn as DataTable grids with the IDEA summary line, query parameters (:id, ?, @name, $1, dialect-aware; dbSqlParams.ts, 4 tests) are asked once per run in a Parameters dialog with the last values prefilled and bound before the run, and the toolbar's Transaction mode Select (Tx: Auto / Tx: Manual, hidden for clickhouse and jdbc as console.tsx:486) with Commit and Roll Back buttons drives db_set_console_manual_commit and db_finish_console_transaction, a manual run that wrote leaves a transaction open (READS/abortsTransaction, store.ts:3874-3882), leaving manual resolves pending changes first, and the log carries commit/rollback statements with Transaction committed/rolled back lines (store.ts:3908-3975; live, headless 1200x800, 2026-12-31, databaseOutput.test.tsx over databaseOutputHarness.tsx, 6 driven tests with a scripted db_execute_stream). Still out, named in the header: in-editor results (CodeMirror inline decorations, no nsh primitive) and Copy / Save of the log"
       }
     },
     {
@@ -449,7 +449,7 @@
       "title": "Gradle",
       "anchor": "right",
       "leftOut": "Not ported yet, deliberately rather than faked: the Dependency Analyzer",
-      "function": "build_model gives the tree, run_start launches a task as a gradle run configuration with onOutput streaming the console, run_stop ends it, reload via build_sync (nsh/src/panels/gradle.tsx)",
+      "function": "build_model gives the tree, run_start launches a task as a gradle run configuration with onOutput streaming the console, run_stop ends it, reload via build_sync scoped per buildDir, gradle_link_projects / gradle_unlink_projects link and unlink external builds after the reference's own confirm, the Execute Gradle Task popup completes task names and :project:task paths over the shared history key (nsh/src/panels/gradle.tsx)",
       "style": {
         "state": "source",
         "note": "Tree with rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar with Reload/Expand/Collapse, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)"
@@ -464,7 +464,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the toolbar now carries the reference's Offline and Skip Tests toggles with its labels and pressed state, persisted under the reference's own key openidea.buildTools:<root> with its defaults merged over anything written, and shaping the launched arguments with the reference's rules (-o and -DskipTests never duplicated, --offline, -x test only when the build has a test task, a run with Skip Tests on is not a test run) (nsh/src/panels/buildToolSettings.test.ts, buildToolSettingsLoad.test.ts, buildToolToggles.test.tsx); left out, named in the header: the Dependency Analyzer, the Execute Task popup, linked-build management, the build-file change banner and Maven profiles"
+        "note": "the reference's Execute Gradle Task popup (taskCompletions, recent command lines under the shared openidea.buildTools history key, a build/project Select), the per-build stale banner with Reload Gradle Project, Link over the in-app file picker (pickFiles; nsh has no OS dialog) plus gradle_link_projects, Unlink Gradle Project through the row context menu with the reference's own confirm text (store.ts:754-760) over gradle_unlink_projects, and the row context menu's Open <build.gradle> / Reload Gradle Project / Execute Gradle Task… entries are ported, joining the Offline and Skip Tests toggles (BuildToolView.tsx:512-529, nsh/src/panels/gradle.tsx). Left out, named in the header: the Dependency Analyzer (editor-tab surface), Analyze Dependencies and the multi-selection context menu entries"
       }
     },
     {
@@ -595,7 +595,7 @@
       "title": "Maven",
       "anchor": "right",
       "leftOut": "Not ported yet, deliberately rather than faked: profile toggles (they only",
-      "function": "build_model gives the tree, run_start launches a phase or goal as a maven run configuration with onOutput streaming, run_stop ends it, reload via build_sync (nsh/src/panels/maven.tsx)",
+      "function": "build_model gives the tree, run_start launches a phase or goal as a maven run configuration with onOutput streaming, run_stop ends it, reload via build_sync whose profiles list carries the profile choices and whose result sets syncedAt/stale so a changed build file offers Load Maven Changes; the Execute Maven Goal popup completes phases and prefix:goal over the shared openidea.buildTools history key, maven project rows carry the reference's context menu (Open pom.xml, Reload All Maven Projects, Execute Maven Goal…, Unlink Maven Projects over settings_set of languages.java.maven.unlinkedProjects after the reference's own confirm, store.ts:385) (nsh/src/panels/maven.tsx)",
       "style": {
         "state": "source",
         "note": "same shape as Gradle: Tree rows rounded-sm, 41px border-t toolbar with Reload/Expand/Collapse/Rerun-Stop, 180px console on bg-bg-editor (nsh/src/panels/maven.tsx)"
@@ -610,7 +610,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the toolbar now carries the reference's Offline and Skip Tests toggles with its labels and pressed state, per tool, persisted under openidea.buildTools:<root> and shaping the goals with the reference's mavenArgs (-o and -DskipTests appended, never duplicated, isTest false when Skip Tests is on) (nsh/src/panels/buildToolSettings.test.ts, buildToolToggles.test.tsx); left out, named in the header: the profile toggles and their -P argument, the Dependency Analyzer, Edit Starters, dependency completion, goto / managed declarations, the Execute Goal popup and the build-file change banners"
+        "note": "the reference's profile toggles are ported (BuildToolView.tsx:362-372 checkbox row, muted for active-by-default, the press cycling disabled -> enabled -> default, choice persisted under settings.maven.profiles in openidea.buildTools:<root>, -P arg appended in mavenArgs with !id turning an active default off, the choice debouncing the reference's 800 ms profile reload through build_sync, store.ts:167-192) with the Offline / Skip Tests toggles they join; the Execute Maven Goal popup (goalCompletions over phases and prefix:goal, the recent command lines under the reference's history key capped at 20, a project Select) and the stale banner with Load Maven Changes are ported, and the project row's context menu carries the reference's Open pom.xml / Reload All Maven Projects / Execute Maven Goal… / Unlink Maven Projects (nsh/src/panels/buildToolSettings.test.ts, buildToolToggles.test.tsx, 11 tests). Left out, named in the header: the Dependency Analyzer and Edit Starters (editor-tab surfaces this shell lacks), dependency completion and goto / managed declarations (editor features, the maven_dependency_declaration / maven_goto_declaration ops serve the editor, not this window)"
       }
     },
     {
@@ -872,7 +872,7 @@
       "title": "Python Packages",
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: PyPI name search",
-      "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall with onOutput streaming and cancel_request, pypi_package looks a typed name up (nsh/src/panels/pythonPackages.tsx)",
+      "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall/upgrade with onOutput streaming and an editable flag, cancel_request ends either; pypi_package looks a typed name up, pypi_search lists the projects whose name contains the query (the first search downloads PyPI's name list), sdk_python_package_index tells whether pip installs from another index so names go to PyPI only when asked; the details pane shows the chosen package's versions, summary, description and links, and the Install from Version Control / Disk dialog builds the requirement with the reference's own vcs/disk rules (nsh/src/panels/pythonPackages.tsx)",
       "style": {
         "state": "partial",
         "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -887,7 +887,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the outdated check and the upgrade are ported as the reference's usePythonPackages does them: after the installed list a second sdk_python_packages asks with outdated: true on its own cancellable request, a newer release turns the installed row's action into Upgrade to <latest> sending sdk_python_pip with upgrade: true, the pending check reads Checking for newer versions and a failed one shows the reference's Could not check for newer versions of the packages. instead of failing the panel (nsh/src/panels/pythonPackages.test.tsx, 5 tests); still out, named in the header: PyPI name search, the package index check, container interpreters, the details pane, install from VCS or disk, editable installs, markdown descriptions, project links and context menus"
+        "note": "the port now carries the reference's remaining surfaces: the PyPI name search (pypi_search rows after the found project, capped at 50 with the reference's own notes for the download, a failed search and the cap), the package index check (sdk_python_package_index, a non-PyPI index keeps names on this machine until Search PyPI for <name> is pressed, a failed read counts as custom), the details pane (selected row by normalised name, Show PyPI Details for an installed package, the version Select with the reference's preset rule, Install / Install Version / Upgrade to <latest> / Uninstall with the reference's disabled rules, the summary, the description as plain text, the project links over openUrl), Install from Version Control… / Install from Disk… with the reference's vcsRequirement / diskRequirement / isVcsUrl / isArchive helpers verbatim and the editable checkbox enabled only for a local directory, and the row context menu (Upgrade to <latest> / Uninstall / Install) (PackagesView.tsx:409-434, model.ts). Left out, named in the header: container interpreters (desktop-only), markdown rendering of a description (plain text instead) and images in it, the dialog's Browse button (nsh has no OS directory picker) (nsh/src/panels/pythonPackages.test.tsx, 5 tests)"
       }
     },
     {
@@ -948,7 +948,7 @@
       "anchor": "right",
       "reference": "build-tools",
       "leftOut": "Not ported yet, deliberately rather than faked: linking and unlinking",
-      "function": "build_model's sbt list gives the tree, run_start launches a task as the sbt run configuration with onOutput streaming, run_stop ends it, reload runs sbt_sync whose on_progress carries the sync lines (nsh/src/panels/sbt.tsx)",
+      "function": "build_model's sbt list gives the tree, run_start launches a task as the sbt run configuration with onOutput streaming, run_stop ends it, reload runs sbt_sync whose on_progress carries the sync lines into the Sync Output strip (the reference's useSyncLog capped at 10 000 lines) behind Show Output / Hide Output with Copy, sbt_link_projects / sbt_unlink_projects link and unlink external builds, a task's Create Run Configuration saves a user run configuration over run_save_configs and opens the editor on it, sbt Settings opens Settings on the languages page the backend's settings tree carries (languages.sbt.home / linked_projects) (nsh/src/panels/sbt.tsx)",
       "style": {
         "state": "source",
         "note": "same family shape as Gradle/Maven: Tree rows rounded-sm, 41px border-t toolbar with Reload and Rerun/Stop, 180px console on bg-bg-editor (nsh/src/panels/sbt.tsx)"
@@ -963,7 +963,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "Expand All and Collapse All joined the Reload button, the same tree actions the gradle and maven panels carry (nsh/src/panels/sbt.tsx setAllExpanded over the Tree's expanded map); sbt has no offline / skip-tests toggles in the reference so none are faked; left out, named in the header: linking and unlinking external builds, the sync output history, settings, the context menu and its Create Run Configuration entry, and the per-project test tasks a sync reports"
+        "note": "the reference's row context menu is ported with its own entries and wording (SbtView.tsx:106-130): Run '<config>', Create Run Configuration…, Open build.sbt on a root project, Unlink sbt Project with the reference's own confirm (store.ts:808-816, outside-root builds keep their files on disk) over sbt_unlink_projects, and Reload sbt Projects; Link sbt Projects joins the toolbar over sbt_link_projects through the in-app picker, the sync's whole output lands in the Sync Output strip (useSyncLog's 10 000-line cap, the discarded count named when it hits), and sbt Settings opens Settings on the languages page carrying languages.sbt (nsh/src/panels/sbt.tsx). Left out, named in the header: the per-project test tasks a sync reports (SbtProject.testTasks); sbt has no offline / skip-tests toggles in the reference, so none are faked"
       }
     },
     {
