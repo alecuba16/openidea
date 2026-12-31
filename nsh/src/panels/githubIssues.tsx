@@ -9,10 +9,16 @@
  * a `pull_request` field are pull requests the issues endpoint returns too.
  *
  * Not ported: the context menu and New Issue, whose reference actions
- * (`github.issue.*`) are workbench actions, not backend commands; and search
- * history, which the reference keeps in localStorage, with no nsh equivalent
- * yet. A row press opens the issue in the browser: nsh's View has no
- * double-click event, and `openUrl` is the open path it does have.
+ * (`github.issue.*`) are workbench actions, not backend commands. A row press
+ * opens the issue in the browser: nsh's View has no double-click event, and
+ * `openUrl` is the open path it does have.
+ *
+ * Search history and the last-search restore are ported, in
+ * `issueSearchHistory.ts` over nsh's `Storage`, with the reference's own key
+ * strings so a desktop install's data is reused. The history opens from a
+ * button beside the field as a context menu: nsh has no combobox primitive
+ * to hang the list on the field's own caret, so the menu at the button is the
+ * honest fit, not the reference's popup.
  *
  * The header carries the reference's `IssuesHeaderTabs`: one non-closable
  * repository tab, drawn only while `gh_availability` answers `ready`, beside
@@ -20,15 +26,45 @@
  * New Issue button, both workbench actions this window has no wire for.
  */
 import { computed, cleanup, effect, openUrl, signal, List, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Tooltip } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { metrics } from "../ui/metrics";
 import { TabStrip } from "./panelTabs";
 import { issuesHeaderTabs } from "./issuesHeaderTabs";
+import {
+  issueSearchHistoryText,
+  loadIssueSearchHistory,
+  loadLastIssueSearch,
+  rememberIssueSearch,
+  saveLastIssueSearch,
+} from "./issueSearchHistory";
+import { showContextMenu } from "../ui/contextMenu";
+import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
 
 export type GhRepo = { nameWithOwner: string; url: string };
+
+/** The issue list filter, the reference's `IssueSearchValue`: free text (or `#number`) plus chips. Unset = absent. */
+export type IssueSearchSort =
+  | "NEWEST"
+  | "OLDEST"
+  | "MOST_COMMENTED"
+  | "LEAST_COMMENTED"
+  | "RECENTLY_UPDATED"
+  | "LEAST_RECENTLY_UPDATED";
+
+export type IssueSearchValue = {
+  searchQuery?: string;
+  state?: "OPEN" | "CLOSED";
+  author?: string;
+  label?: string;
+  assignee?: string;
+  sort?: IssueSearchSort;
+};
+
+/** The search the history never keeps: every open issue, the reference's `DEFAULT_ISSUE_SEARCH`. */
+const DEFAULT_SEARCH: IssueSearchValue = { state: "OPEN" };
 
 export type GhAvailability =
   | { kind: "ready"; repo: GhRepo; login: string | null }
@@ -74,7 +110,42 @@ const failure = signal("");
 const loaded = signal(false);
 const page = signal(1);
 const hasMore = signal(true);
+/** The history list, loaded once per project; the menu reads it. */
+const history = signal<readonly IssueSearchValue[]>([]);
 let seq = 0;
+
+/** The current search as the history's own value, the reference's model of it. */
+function currentSearch(): IssueSearchValue {
+  const search: IssueSearchValue = { searchQuery: appliedQuery() || undefined };
+  if (stateFilter() === "all") return search.searchQuery ? search : {};
+  return { ...search, state: stateFilter() === "open" ? "OPEN" : "CLOSED" };
+}
+
+/** Reads the search back into the panel's own signals, the reverse of `currentSearch`. */
+function applySearch(v: IssueSearchValue) {
+  queryInput.set(v.searchQuery ?? "");
+  appliedQuery.set(v.searchQuery ?? "");
+  stateFilter.set(v.state === "CLOSED" ? "closed" : v.state === "OPEN" ? "open" : "all");
+}
+
+/** Saves the search for a restore and the history, the reference's recorder rule. */
+async function recordSearch(v: IssueSearchValue) {
+  const root = projectRoot();
+  if (!root) return;
+  await saveLastIssueSearch(root, v);
+  await rememberIssueSearch(root, v, DEFAULT_SEARCH);
+  history.set(await loadIssueSearchHistory(root));
+}
+
+/** The menu of the stored searches, at the history button. */
+function showHistory(at: { x: number; y: number }) {
+  const items = history().map((v) => ({ value: v, label: issueSearchHistoryText(v) }));
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    applySearch(picked);
+    void recordSearch(picked);
+  });
+}
 
 const login = computed((): string | null => {
   const a = availability();
@@ -305,17 +376,50 @@ function IssuesPanel() {
       seq++;
     });
   });
+  // The reference seeds its search from the last one on mount (`useApplyIssueSearch`);
+  // nsh's Storage is async, so the seed lands when the load answers.
+  effect(() => {
+    const root = projectRoot();
+    void root;
+    const mine = ++seq;
+    void (async () => {
+      if (!root) return;
+      const last = await loadLastIssueSearch(root);
+      if (mine !== seq || !last) return;
+      applySearch(last);
+      history.set(await loadIssueSearchHistory(root));
+    })();
+    cleanup(() => {
+      seq++;
+    });
+  });
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
         <Input
           value={queryInput()}
           onChange={(e) => queryInput.set(e.value)}
-          onSubmit={(e) => appliedQuery.set(e.text.trim())}
+          onSubmit={(e) => {
+            appliedQuery.set(e.text.trim());
+            void recordSearch(currentSearch());
+          }}
           placeholder="Title or #number"
           accessibilityLabel="Search issues"
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
         />
+        <View
+          role="button"
+          accessibilityLabel="Search history"
+          tooltip={
+            <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+              <Text class="text-[11px] text-fg-tooltip">Recent searches</Text>
+            </Tooltip>
+          }
+          onPress={(e: { pagePosition: { x: number; y: number } }) => showHistory(e.pagePosition)}
+          class="px-1 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">▾</Text>
+        </View>
       </View>
       <View class="flex-row flex-wrap items-center gap-1 px-2 pb-1">
         <Each of={STATE_FILTERS} key={(filter) => filter}>
