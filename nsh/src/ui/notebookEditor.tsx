@@ -103,7 +103,7 @@ function sessionOf(path: string): Session {
     editing: signal<string | null>(null),
     draft: signal(""),
     reloadOpen: signal(false),
-    kernel: signal("starting"),
+    kernel: signal("idle"),
     request: null,
   };
   sessions.set({ ...sessions(), [path]: session });
@@ -414,6 +414,19 @@ function Toolbar(props: { session: Session }) {
         disabled={session.running()}
         onChange={(e) => python.set(e.value)}
         class="bg-bg-field border border-border rounded-md px-2"
+        style={{ minWidth: 120, maxWidth: 260 }}
+        trigger={
+          <Button
+            accessibilityLabel="Notebook Python interpreter"
+            disabled={session.running()}
+            onPress={() => undefined}
+            class="h-6 px-2.5 rounded-md bg-bg-field border border-border"
+          >
+            <Text class="text-[13px] text-fg-secondary">
+              {environments().find((s) => s.path === python())?.name ?? effective() ?? "Select Python interpreter"}
+            </Text>
+          </Button>
+        }
       />
       <Text class="text-[13px] text-fg-secondary" accessibilityLabel="Kernel state">
         {session.running() ? "busy" : session.kernel()}
@@ -669,7 +682,7 @@ export function NotebookEditor(props: { path: string }) {
         }}
         accessibilityLabel="Reload Notebook from Disk"
         class="bg-popover rounded-md border border-border p-3"
-        style={{ width: 360 }}
+        style={{ width: 480 }}
       >
         <Text class="text-[13px] font-medium text-fg">Reload Notebook from Disk</Text>
         <Text class="mt-1 text-[12px] text-fg-secondary">
