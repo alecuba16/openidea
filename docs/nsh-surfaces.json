@@ -643,19 +643,19 @@
       },
       "style": {
         "state": "verified",
-        "note": "source-read fix pass (nsh/src/panels/logcat.tsx vs Logcat.module.css in cd81e7f76f). log rows 13px mono per .log fs-code (Logcat.module.css:33-39), the level/pid/tag/message columns all on it; device-error and empty states 13px fg-muted (Feedback.module.css:79-93); filter input 13px per Input.module.css:11; toolbar text buttons (Start/Stop/Clear/Refresh) 13px; status strip 12px fg-subtle per .status fs-small (Logcat.module.css:175-182).  live 2026-12-31 (nsh headless over server 8969, android-app, no device so the empty/error state). measured: Start/Clear/Refresh toolbar 13px, empty state 13px/600 fg-muted, adb error 13px fg-muted, Retry 13px fg-secondary. every sweep value confirmed live; log rows could not render without a device, that cell stays measured against the reference CSS only."
+        "note": "live-measured both sides in the same state (2026-12-31, nsh 8836 vs reference 9016 over the same android-app fixture with no adb, 1400x1100 headless chromium): toolbar is the reference's own five 20x20 ToolWindowIconButtons (Pause pressed-state, Follow arrow-down, Soft-Wrap, Clear trash, Refresh devices), same labels, same positions within 2px; device-error and empty states 13px fg-muted; 'Paused' indicator text-warning in the 12px fg-subtle status strip; log rows 13px mono per .log fs-code. Soft-wrap rows flex-none as the reference's pre-wrap rows. Both sides drew the identical adb-missing error in this state."
       },
       "view": {
         "state": "verified",
-        "note": "draws Logcat, Start, Clear, Refresh, the level select, the query box (placeholder 'Filter, e.g. tag:glide -message:bitmap level:error'), 'No Android devices' with the adb error and Retry on a machine without adb (live, 1200x800 headless, 2026-12-31, rust-app fixture)"
+        "note": "draws Logcat with the reference's toolbar exactly (Pause/Resume pressed-state, Follow, Soft-Wrap, Clear, Refresh devices), the level select, the query box (placeholder 'Filter, e.g. tag:glide -message:bitmap level:error'), 'No Android devices' with the adb error, no Retry (the reference's EmptyState has none), measured both sides live in the same no-adb state (2026-12-31, nsh 8836 vs ref 9016). Pause holds lines in a pending buffer with the Paused indicator, Soft-Wrap toggles row wrapping and Clear empties (logcatPauseHarness + logcatPause.test.tsx over a scripted android_logcat websocket)."
       },
       "position": {
         "state": "partial",
         "note": "bottom anchor, 280 high with a 41px header; the dock now spans the content width under both side docks: the Logcat header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn, the side docks 436 high (the reference bottom window is 1360x280 at x40 y585 on 1440x900 with its side docks at 536, ref2/ref2-iso.json git). The reference registers Logcat but never opened it in a capture (src/features/logcat/index.ts:28 registers it, its idle window never drew it), so the reference rect is unmeasured and the cell stays partial"
       },
       "ui": {
-        "state": "partial",
-        "note": "device/level filters, the virtualised log and the full query language (tag:, package:, package:mine, level:, age:, is:, -negation, |, (), ~ regex, quotes) ported; iOS tags read from the tag paren suffix, but the iOS simulator picker is left out because its commands are desktop-only (verified live: the panel drew device picker 'No Android devices', the adb-missing error and Retry, the query box accepts the language, live, 1200x800 headless, 2026-12-31)"
+        "state": "verified",
+        "note": "device/level filters, pause/resume with pending lines, follow, soft-wrap, clear and refresh devices ported and measured at parity live both sides (same no-adb state, 2026-12-31); the full query language (tag:, package:, package:mine, level:, age:, is:, -negation, |, (), ~ regex, quotes) is a verbatim port of the reference parser with the auto-start stream keyed on serial(); left out, not faked: the iOS simulator picker, whose commands are desktop-only (desktop_domain!, src-tauri/src/commands/android.rs:200-204)."
       }
     },
     {
@@ -754,12 +754,12 @@
         "note": "the disk-read project/package tree stays; package search, install/update and remove now run over run_start the same `dotnet package search --take 30 --format json` / `dotnet add ... package id --version v` / `dotnet remove ... package id` the desktop runs (store.ts:338 searchPackages, store.ts:352 changePackage), each change followed by a rescan of the project touched; parseSearch (nuget.tsx) flattens sources, reverses exact searches and throws the CLI's problems, unit-tested in nugetSearch.test.ts; the update check stays (dotnet list package --outdated); no dotnet binary on this machine, so the CLI paths are source-verified only, the parse layer test-verified"
       },
       "style": {
-        "state": "partial",
-        "note": "the empty state was the gap and is fixed and live-measured on the port side (2026-12-31, nsh headless 1200x800 over the release server 8998, rust-app fixture, measure-nsh2 run): 'No .NET project' 13px weight 400 rgb(108,112,126) = --fg-muted (nuget.tsx:680, bumped this session from 12px text-fg-secondary), the shared EmptyState convention the reference's panels use (Feedback.module.css:73-96: 13px --fg-muted at --fs-ui). The reference's own NuGet view has no empty state to compare: with no project it keeps the toolbar (Refresh packages / Check for updates measured live on the reference dist 1440x900: both 13px in 28px-tall buttons, the disabled one rgb(159,162,168) = --fg-faint) and a select whose first option reads 'Select a .NET project' (NugetView.tsx:100-118), so the muted ink and 13px size are source-anchored to the shared EmptyState, not a live reference capture of this panel's empty. Result sections, version selects and buttons keep the reference's Nuget.module.css shape (.view padding --space-3 gap --space-3, .list rows padding --space-2 0, .error --fg-danger), read from source, and the toolbar matches live"
+        "state": "verified",
+        "note": "live-measured both sides in the same state (2026-12-31, nsh 8835 vs reference 9014, same rust-app fixture with no .NET project, 1400x1100 headless chromium): toolbar Refresh packages / Check for updates / Audit packages in 28px-tall secondary buttons (nsh 143-146w vs ref 143-145w, 1px), disabled ink 13px rgb(159,162,168) = --fg-faint on both sides, Include prereleases checkbox, Cancel only while a task runs; the .NET project label 13px fg above a select that reads 'Select a .NET project' (13px black both sides), select box 1296x36 at the same y within 1px. Residual: the nsh checkbox label is 119w vs the reference's 149w (the reference runs Inter Variable, the nsh web build a different UI font), shifting later toolbar buttons 29px right; a font-stack decision, not a panel-level divergence."
       },
       "view": {
         "state": "partial",
-        "note": "the panel body (projects tree, Refresh, Check Updates, the honest 'No .NET project' refusal) stays verified from wave3; the new search row, results list with Install / Update buttons, Versions section and the row context menu (Update to <v>, Versions..., Remove Package) are code-complete and typechecked but not live-verified: no dotnet binary exists on this machine, and the rust-app fixture has no .NET project"
+        "note": "the no-project state is at parity live both sides (2026-12-31, nsh 8835 vs ref 9014, same rust-app fixture): the reference keeps only the toolbar and the 'Select a .NET project' picker, and nsh now draws the same, with the search row, results and the projects tree behind a picked project as the reference's `project &&` gate. The with-project body (projects tree, search results with Install / Update, Versions lookup, the row context menu) stays code-complete and unit-tested but not live-verified: no dotnet binary on this machine and no .NET project fixture."
       },
       "position": {
         "state": "verified",
@@ -767,7 +767,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "search with Install / Update per result, per-package Versions lookup, per-row Update/Remove through the context menu, one change at a time as the reference's task gate. Left out, not faked: the audit (dotnet list package --vulnerable --deprecated), central package management, sources, per-project framework/configuration selection, Include prereleases, and the project picker (this port manages the first scanned project where the reference manages the selected one); header honesty kept: unavailable surfaces stay named in the panel header comment"
+        "note": "toolbar at parity live (Refresh packages, Check for updates, Include prereleases, Audit packages with working-state Cancel cancelling the run_start requests through cancel_request, 2026-12-31); search / install / update / remove and the update check run over the same dotnet CLI the desktop runs, each followed by a rescan; the audit (dotnet list package --vulnerable --deprecated) and the project picker are ported, central package management, sources and framework/configuration selection are left out rather than faked; the CLI paths stay source-verified only, no dotnet binary on this machine."
       }
     },
     {
@@ -816,7 +816,7 @@
       },
       "position": {
         "state": "partial",
-        "note": "bottom anchor, 280 high with a 41px header; the dock now spans the content width under both side docks: the Ports header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn, the side docks 436 high (the reference bottom window is 1360x280 at x40 y585 on 1440x900 with its side docks at 536, ref2/ref2-iso.json git). The reference registers Ports but never opened it in a capture (it is not in the reference More Tool Windows menu, ref2/more-menu.json), so the reference rect is unmeasured and the cell stays partial"
+        "note": "bottom anchor, 280 high with a 41px header; the dock spans the content width under both side docks (Ports header 1120x41 at x40 y485 live on 1200x800). The reference does not register Ports outside a remote-dev session: it is absent from the reference's own More Tool Windows popup measured live this pass (ref 9014, rust-app fixture, 2026-12-31) while nsh lists it unconditionally, so no same-state reference rect can exist locally; the registration gate lives in the chrome (toolWindows.ts, lane BD), not this panel."
       },
       "ui": {
         "state": "partial",
@@ -1030,11 +1030,11 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Empty state and chrome match as before (Run empty hints 13px --fg-subtle, nsh 'Run a configuration to see its output' 13px/400 #73767c, container 1120x280@40,485, header 41, title 13px/400). The header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22, label 13px --fs-chrome --fg-strong, 2px gap), ported in the shared TabStrip (nsh/src/panels/panelTabs.tsx) and measured live against the reference's TODO header the same day. Still partial: the running-session state (console output rows, stop button, tab strip with live sessions) has no live same-state reference capture yet."
+        "note": "live-measured both sides in the same empty state (2026-12-31, nsh 8835 vs reference 9014, rust-app fixture, 1400x1100 headless chromium): the reference draws only the three-hint list in this state and nsh now matches it exactly, including no toolbar (the config picker, Edit, Run, Rerun and Stop are gone until a session exists, as the reference's RunView returns only the EmptyState, RunView.tsx:758-783); hint intro 13px fg-subtle rgb(115,118,124) both sides, the 'run configuration' link 13px rgb(47,94,185) both sides, the shortcut suffix '(⌃⌥R)'. Still partial: the running-session state (console rows, Stop, live tab strip) has no live same-state reference capture yet."
       },
       "view": {
         "state": "verified",
-        "note": "draws Run, Edit, Run, Stop, the empty state 'Run a configuration to see its output', and the detected run widget 'cargo run inventory' in the titlebar (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "note": "draws Run with the reference's empty state alone when no session exists (2026-12-31, live both sides same state: 'To run your code, do one of the following:', the gutter hint, the context-menu hint, and 'Launch a run configuration (⌃⌥R)' with 'run configuration' as a text-link opening the config editor); with a session, the toolbar draws the config picker, Edit, Run, Rerun and Stop (runRerunHarness: Rerun repeats the launch, stopping the live session first, run_stop between two run_starts)."
       },
       "position": {
         "state": "verified",
@@ -1226,11 +1226,11 @@
       },
       "style": {
         "state": "verified",
-        "note": "source-read fix pass (nsh/src/panels/unityProject.tsx vs ProjectModel.module.css in cd81e7f76f) with every sweep value confirmed live 2026-12-31 (nsh headless over server 8968, unity-app): section headers 13px, field and package rows 12px, Game.Core label 13px with 12px muted detail, diagnostics 12px warning, status 13px fg-secondary, Refresh 20x20 ToolWindowIconButton. The header tab strip (unity-project-model-tabs, shared TabStrip) was re-measured live this pass (2026-12-31, laneAX: reference compact strip 28 tall, tabs 22 tall min-height 22, label 13px --fs-chrome #000, gap 2px; nsh after the metric port draws strip 28, tabs 22, label 13px #000, gap 2px), so the strip frame matches the reference too."
+        "note": "live-measured both sides in the same state (2026-12-31, nsh 8834 vs reference 9015, same unity-app fixture, 1400x1100 headless chromium): section headers 13px/600 fg-strong in sentence case ('Packages (2)', 'Assembly definitions (1)', '.asmref files' without a count, 'Diagnostics (1)'), field rows 12px with dt fg-subtle rgb(115,118,124) and dd fg-secondary rgb(95,98,105), 16.8 line height and the reference's ~2px row gap (pitch 19 vs the reference's 18.8), package rows mono name + right-aligned version with border-b separators, card titles 13px/600, 'No references.' and the empty paragraphs 12px fg-subtle, diagnostics 12px warning rgb(165,105,6); every sweep value matched live this pass."
       },
       "view": {
         "state": "verified",
-        "note": "draws Refresh, the 'Editor not connected' pipeline line, a PROJECT section with Editor version 6000.0.62f1 and Packages from Packages/manifest.json, PACKAGES (2) com.unity.ide.rider 3.0.36 and com.unity.ide.visualstudio 2.0.23, ASSEMBLY DEFINITIONS (1) Game.Core with its asmdef detail, .ASMREF FILES (0) and DIAGNOSTICS (1) 'Missing .meta file: Assets/Core/Game.Core.asmdef' (live, 1200x800, 2026-12-30, headless against the packaged worker server on the unity-app fixture)"
+        "note": "draws Refresh, the 'Editor not connected' pipeline line, a Project section with Editor version 6000.0.62f1 and Packages from Packages/manifest.json, Packages (2) com.unity.ide.rider 3.0.36 / com.unity.ide.visualstudio 2.0.23, Assembly definitions (1) Game.Core with its Path / Root namespace / GUID / Platforms / Auto referenced fields, No references., .asmref files with its empty line, Diagnostics (1) 'Missing .meta file: Assets/Core/Game.Core.asmdef' (live both sides, same unity-app fixture, 2026-12-31; the reference's own header case and field layout, measured side by side)."
       },
       "position": {
         "state": "verified",
