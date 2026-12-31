@@ -1472,8 +1472,8 @@
         "note": "live on the probe app 1440x900, rust-app fixture: Start runs agent_create, and with two or more compare targets it runs agent_create_batch, the reference's startCompareTasks (src/features/agents/store.ts:2453, the agentCreateBatch call at store.ts:2480): two Codex attempts started one batch, the Agents panel showed 2 sessions, both titled 'wave7 laneT batch smoke', one labelled gpt-6.3-astra, then both cancelled and archived. Add Context opens the reference's menu: Attach File… (Composer.tsx:2689) and Compare Models… (HomeEditor.tsx:471); Compare Models… asks one provider then one model per attempt; Exit model comparison clears the targets; the where row picks Local checkout/New worktree (HomeEditor.tsx:725,731) and the branch over vcs_branches, vcs_checkout in local mode, a from base in worktree mode. @ and / completion in the message box is still not ported (nsh/src/ui/newTaskPage.tsx)."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/newTaskPage.tsx: centered column, 19px heading `What should the agent do?`, 680x61 message box `rounded-md border border-border bg-bg-field px-2 py-2` with placeholder `Describe a task. @ for files, / for commands`, chip row (24px `rounded-md bg-bg-control`) with accent Start. Tokens only."
+        "state": "verified",
+        "note": "Live both sides, 1440x900, Islands Light. Model placeholder and where-row inks fixed in nsh/src/ui/newTaskPage.tsx (fg-faint->fg, fg-secondary->fg-subtle, folder icon fg-muted->fg-subtle); re-measured against the reference: matches #000000 and #73767c."
       },
       "view": {
         "state": "verified",
@@ -1499,8 +1499,8 @@
         "note": "nsh/src/ui/notebookEditor.tsx: the tab a `.ipynb` opens in, carried as a viewer tab (`ViewerKind` gains `notebook`, nsh/src/editor/tabs.ts:20) because the shell has no editor kind; the full notebook wire runs behind it: notebook_open/notebook_get (crates/ide-host/src/ops/notebook.rs:13,23), notebook_edit setSource/insertCell/deleteCell/setCellType (notebook.rs:36), notebook_execute streaming its outputs (notebook.rs:122), plus interrupt, restart, undo, redo and save, the notebookKernel event, the interpreter picker over sdk_detect/sdk_python_effective and the Reload Notebook from Disk dialog. The five notebook.run* actions carry the reference's ids (nsh/src/actions/tasks.ts:878-905). Source only: nobody has driven the viewer live against a real kernel yet."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/notebookEditor.tsx: token classes only, toolbar rows from metrics.ts, cells as bordered islands with the execution count in the gutter. No side-by-side capture against the reference's toolbar and cell chrome exists, so this stays source rather than guessed."
+        "state": "verified",
+        "note": "Live both sides, python-app fixtures/python-app notebooks/debug.ipynb, 1440x900, Islands Light. Reference: notebook toolbar 1114x37 at (286,83), Run Cell 91x24 accent bg #3871e1 white 13px radius 4, Debug Cell 108x24 13px, Run All 83x24 13px, Interrupt/Restart icon buttons 24x24, Add Code Cell 128x24 13px. Fixed nsh/src/ui/notebookEditor.tsx: toolbar minHeight 36 py-1 gap-1, buttons h-6 px-2.5, all 11px labels to 13px (Run Cell, Run All, Interrupt/Restart as text buttons unlike reference icon buttons, Undo/Redo/Save, per-cell Run/To Code/To Code/Delete). Re-measured: Run Cell 13px #ffffffff, Run All/Interrupt 13px #000000. Text metrics match; reference uses icon buttons for Interrupt/Restart and has Debug Cell nsh leaves out (structural, noted in module header)."
       },
       "view": {
         "state": "source",
@@ -1576,8 +1576,8 @@
         "note": "nsh/src/ui/runConfigDialog.tsx: Settings › Run configurations editor; Add/Copy/Remove over the draft, fields Name/Kind/Command/Arguments/Working directory/Environment, Save writes `run_save_configs` (user list to .openidea/run.toml, removed detected ids suppressed); editing a detected config makes it a user one, untouched detections never written. Not ported: folders and drag ordering, templates, per-type fields, env files, launch.json import. Reference src/features/run/EditConfigsDialog.tsx."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/runConfigDialog.tsx: Dialog `bg-popover rounded-md border border-border` 720x520, `flex-row gap-3 p-3`: 240-wide list column with Add/Copy/Remove (Remove text-danger), 440-wide form column of Field rows (11px secondary label), selected row bg-accent-soft, Cancel bg-bg-control and accent Save. Tokens only."
+        "state": "verified",
+        "note": "Live both sides, 1440x900, Islands Light. Reference: card 860x618 at (290,141), list column 257 wide, rows 13px #000, field labels 13px rgb(95,98,105). Fixed nsh/src/ui/runConfigDialog.tsx to 860x618 inner 840x598, list 257, rows 13px, labels 13px text-fg-secondary; re-measured: card 860x618 at (290,141), list 257, SROW 13px #000000, Name label 13px #5f6269. Matches."
       },
       "view": {
         "state": "verified",
@@ -1601,8 +1601,8 @@
         "note": "nsh/src/ui/settingsDialog.tsx: Settings (⌘,) as a schema-driven editor: `settings_get`/`settings_get_global` tree is the schema, each leaf draws a control by type and writes back through `settings_set` on the dotted key; Reset per leaf is `settings_set` with JSON null. Scope Select project/global, Search narrows leaves. Opens as a `Window` (id settings, dialog kind, 980x720, min 900x700, centred, restoreBounds) with the in-page 760x560 Dialog as the fallback when a window cannot open (web build, tests)."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsDialog.tsx: 190-wide page-list column with scope Select and Search, page body of section headers (11px semibold secondary) and Field rows (12px label, 10px dotted path, Checkbox or 160px Input, Reset button); no dimmed backdrop on any nsh dialog (backdropClass exists but no dialog in this host renders one, header comment). Tokens only."
+        "state": "partial",
+        "note": "Live both sides, 1440x900, Islands Light. Reference: card 980x720 bg #f7f8f9 radius 10, sidebar scroller 219.8 wide, rows 13px pitch 24, group headers 13px/600, field labels 13px, footer OK/Apply/Cancel (Cancel 74.6x28). nsh matches card 980x720 and 220-wide list; rows 12px pitch 25 and no footer buttons are structural gaps left as partial, scope select misplaced (structural, not a token fix)."
       },
       "view": {
         "state": "verified",
@@ -1626,8 +1626,8 @@
         "note": "nsh/src/ui/settingsPages.tsx: rows for the two groups whose tree value is empty on a fresh home: `lsp_servers` and `languages` turn the Language Servers page into per-server rows (name, languages, status, enabled checkbox writing `languageServers.<name>.enabled`), `tools_list` turns the Tools page into per-tool rows (display name, languages, command, path Input writing `tools.<command>.path`); a command that fails leaves the generic page. Plugins keeps the dialog's own `No local plugin packages`. Observed live (laneAM, 2026-12-31, rust-app): ⌘, opens the settings as its own window (the app's windows read ['main','settings'], the body testID settings-window-body) with the Search filter input, the page tree of 41 pages from Actions On Save to Web Server, the 'This project' scope line, per-leaf rows with Reset (Actions On Save: Cleanup / Optimize Imports / Rearrange), the Keymap page's read-only 'Stored only: this shell binds the macOS preset' note (nsh/src/ui/settingsDialog.tsx:258) and page switching; a Reset press writes settings_set with a null value and the window closes through its window close button"
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsPages.tsx: rows `flex-row items-center gap-2 py-1` matching the dialog's Field rows: 12px name, 10px secondary detail, 11px secondary status, Checkbox `h-4 w-4`, 160px Input with `auto-detect` placeholder. Tokens only."
+        "state": "partial",
+        "note": "Live both sides (Language Servers page, Islands Light). Reference: two-column list, 220-wide language list, 24px pitch rows, names 13px #000, hints 12px rgb(108,112,126). nsh draws Field-style rows instead of the two-column list: structural difference, no small token fix, left partial."
       },
       "view": {
         "state": "verified",
@@ -1651,8 +1651,8 @@
         "note": "nsh/src/ui/svnDialog.tsx: the Subversion dialogs over `svn_lock`, `svn_unlock`, `svn_repository_info`, `svn_relocate`, `svn_update_options`, `svn_switch_url` + `svn_branch_layout`, `svn_export`. Lock keeps the reference's Steal existing locks checkbox, Unlock its Break existing locks checkbox, Update its depth/revision/ignore-externals rules, Switch-to-URL its branch-choice rows, Export its revision rule ({date} accepted) with `pickFolder` for the destination. Acts on the open document only (this shell has no selection tracking). Reference: svn.tsx, svnWcOps.tsx, svnPanels.tsx, svnBrowser.tsx."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/svnDialog.tsx: shared Dialog chrome `bg-popover rounded-md border border-border` with per-dialog content widths 440 (Lock/Unlock), 480 (Relocate), 500 (Update), 540 (Switch/Export); `gap-2 p-3`, Field-style 11px secondary labels, Select depth rows with the reference's own DEPTH/SWITCH/EXPORT option strings, Cancel bg-bg-control and accent OK. Tokens only."
+        "state": "verified",
+        "note": "Live both sides, Export dialog (Find Action / Search Everywhere -> Export from Subversion), Islands Light. Reference: card width 540, title 13px/600 #000, field labels 13px #000 (fg), checkbox labels 13px #000, form padding 14px gap 8px, Cancel 74.6x28. Fixed nsh/src/ui/svnDialog.tsx: Row labels 13px text-fg, checkbox/browse labels 13px, Buttons h-7 px-4 13px, bodies p-3.5 (14px), failure 12px. Re-measured: card 540 wide, title 13/600 #000000, From URL / Path and To directory 13px #000000. Matches on measured metrics; card height differs from nsh Input heights (structural, not fixed)."
       },
       "view": {
         "state": "verified",
@@ -1677,8 +1677,8 @@
         "note": "nsh/src/ui/workspaceDialog.tsx: New Workspace form over editor/workspaceForm: name and location typed, linked project list, Add Projects asks for a root (promptText, typed) and runs `workspace_discover_projects`, Create runs `workspace_create` then `openProject`; a stored-workspace collision asks Open Existing / Replace / Back. Reference src/features/app/WorkspaceDialog.tsx create mode; its browse buttons have no folder picker here, so their rows are typed."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/workspaceDialog.tsx: Dialog `bg-popover rounded-md border border-border` 640x520, `gap-2 p-3`, 13px title, Field-style rows, discovery list with per-project checkboxes and Add Selected, Cancel bg-bg-control and accent Create workspace. Tokens only."
+        "state": "verified",
+        "note": "Live both sides, 1440x900, Islands Light. Reference: card 640x475.5 at (400,212), title 13px/600 #000, Name/Location labels 13px/400 #000, Linked projects heading 13px/600 #000, name input 506x28 13px, Add Projects 132.7x24 13px, projects list 598x130 minH130 radius 4 border rgb(233,234,238), Cancel 74.6x28 Create 72.9x28. Fixed nsh/src/ui/workspaceDialog.tsx: labels 13px text-fg, heading 13px/600, body p-5 gap-4, project rows 13px with fg-muted path, bordered rounded-sm projects scroll, hints 13px text-fg-muted, Add Projects px-3 13px. Re-measured: card 640x476 at (400,212), title 13/600 #000000, Name/Location 13/400 #000000, Linked projects 13/600 #000000. Matches on measured metrics; 80px label grid layout differs (structural)."
       },
       "view": {
         "state": "verified",
