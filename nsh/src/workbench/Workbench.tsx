@@ -853,12 +853,13 @@ function ToolWindowPanel(props: { anchor: Anchor; slot: Slot }) {
         {icon() ? <Image src={icon()} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} /> : null}
         <Text class="text-[13px] text-fg-strong">{title()}</Text>
         <View class="flex-1" />
-        {/* The actions take what space is left and scroll, as the reference's
-            `.headerContributedActions` does: at the 240px island the git row is
-            wider than the header, and without `min-w-0` its buttons pushed the
-            kebab out of the island where it could not be pressed. */}
+        {/* The actions size to their content and scroll when they run out,
+            as the reference's `.headerContributedActions` does (`flex: none`,
+            `min-width: 0`, overflow-x auto): nsh shrinks nothing unless
+            `flexShrink` says so, and the row overlays the kebab without it —
+            at the 240px island the git row is wider than the header. */}
         <If when={!!header()}>
-          <Scroll class="flex-1 min-w-0" horizontal bounces={false}>
+          <Scroll class="min-w-0" horizontal bounces={false} style={{ flexShrink: 1 }}>
             <View class="flex-row items-center gap-1">{header()}</View>
           </Scroll>
         </If>

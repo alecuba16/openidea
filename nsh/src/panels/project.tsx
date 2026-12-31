@@ -617,7 +617,7 @@ function HeaderIconButton(props: { title: string; icon: ImageAsset; onPress: (at
         </Tooltip>
       }
       class="items-center justify-center rounded-md hover:bg-bg-hover"
-      style={{ width: metrics.toolwindowHeader - 8, height: metrics.toolwindowHeader - 8 }}
+      style={{ width: 20, height: 20 }}
     >
       <Image src={props.icon} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
     </View>

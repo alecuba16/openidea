@@ -115,6 +115,10 @@ async function openNotebook(path: string) {
   lastFollowed.set(path);
   try {
     open.set(await call(invoke<Snapshot>("notebook_open", { path })));
+    // The kernel may already be idle on join (this window opened after a run,
+    // or the live document was shared in): no `notebookKernel` event follows,
+    // so the reference's settle rule applies here too, read once up front.
+    await loadVariables();
   } catch (e) {
     open.set(null);
     failure.set(msg(e));
@@ -148,6 +152,12 @@ function VariablesPanel() {
   effect(() => {
     void projectRoot();
     void listNotebooks();
+  });
+  // The reference reads on mount when its session is settled; the events of a
+  // run that finished before this window was opened are already gone, so the
+  // mount asks once instead of waiting for the next `notebookKernel` idle.
+  effect(() => {
+    void loadVariables();
   });
   // The kernel's state arrives as the `notebookKernel` event; `idle` is when
   // the reference re-reads the list after a run, `dead` clears it.
@@ -239,11 +249,6 @@ function VariablesPanel() {
           <Text class="text-[11px] text-fg-secondary">Refresh</Text>
         </Button>
         <View class="flex-1" />
-        {rows()?.length ? (
-          <Text class="text-[11px] text-fg-secondary">
-            {rows()!.length} variable{rows()!.length === 1 ? "" : "s"}
-          </Text>
-        ) : null}
       </View>
       <If when={!!open()} else={<NotebookList />}>
         <View class="flex-1">
@@ -262,11 +267,11 @@ function VariablesPanel() {
                 class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
                 style={{ height: metrics.row }}
               >
-                <Text class="flex-1 text-[12px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
+                <Text class="flex-1 text-[13px] text-fg truncate" style={{ fontFamily: "var(--font-mono)" }}>
                   {v().name}
                 </Text>
-                <Text class="w-16 text-[11px] text-fg-secondary truncate">{v().type}</Text>
-                <Text class="flex-1 text-[11px] text-fg-secondary truncate">{v().value}</Text>
+                <Text class="w-16 text-[13px] text-fg-muted truncate">{v().type}</Text>
+                <Text class="flex-1 text-[13px] text-fg truncate">{v().value}</Text>
               </View>
             )}
           </List>
