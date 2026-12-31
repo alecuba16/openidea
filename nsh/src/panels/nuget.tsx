@@ -12,19 +12,22 @@
  * `ProjectAssetsFile` MSBuild reports), which exist once the project is
  * restored. `fs_read_dir` / `fs_read_text` are the only commands used.
  *
- * Not ported, deliberately rather than faked: package search, install /
- * update / remove, the update check and the audit (the desktop runs them as
- * `dotnet package search|add|remove|list` and `dotnet list package
- * --vulnerable --deprecated` through `run_start`; none is a server command,
- * and the file-based model here has no index to ask), central package
- * management, sources, per-project framework / configuration selection
- * (MSBuild evaluation), and transitive-package pinning.
+ * Not ported, deliberately rather than faked: the update check's audit
+ * companion (`dotnet list package --vulnerable --deprecated`; the update check
+ * itself runs), central package management, sources, per-project framework /
+ * configuration selection (MSBuild evaluation), and transitive-package
+ * pinning. Install / update / remove and search run the same `dotnet package
+ * search|add|remove` the desktop runs through `run_start`
+ * (`store.ts:338`, `store.ts:352`), each followed by a rescan of the project
+ * the change touched, as the desktop re-evaluates it after its restore.
  */
 import { computed, effect, signal, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { Button, Input, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
 import { projectRoot } from "./project";
+import { notify } from "../platform/notifications";
 let scanSeq = 0;
 
 import type { Panel } from "./types";
@@ -45,6 +48,15 @@ type FileEntry = {
 };
 
 type Package = { id: string; version: string; transitive: boolean };
+
+/** A `dotnet package search --format json` answer, the reference's `searchPackages` (`store.ts:338`). */
+type SearchJson = {
+  problems?: Array<{ text?: string }>;
+  searchResult?: Array<{ packages?: Array<{ id: string; latestVersion?: string; version?: string }> }>;
+};
+
+/** One search result, the reference's `found` entry: an id and its latest version. */
+type FoundPackage = { id: string; versions: string[] };
 
 /** A `dotnet list package --outdated --format:json` report, as `dotnet` writes it. */
 type OutdatedJson = {
@@ -350,6 +362,155 @@ async function runDotnet(args: string[], cwd: string): Promise<string> {
   return out;
 }
 
+/** The results of the last search, the reference's `found` (`store.ts:338`). */
+const found = signal<readonly FoundPackage[]>([]);
+const query = signal("");
+/** The package id whose Versions lookup last ran, and what it answered. */
+const versionsOf = signal<{ id: string; versions: string[] } | null>(null);
+/** One package change at a time, as the reference's `task` aborts the running one. */
+const changing = signal(false);
+
+/** The project a package row belongs to. */
+function projectOfPackage(rowId: string): { project: Project; pkg: Package } | null {
+  for (const project of projects()) {
+    if (rowId.startsWith(`${project.path}:`)) {
+      const pkg = project.packages.find((p) => `${project.path}:${p.id}` === rowId);
+      if (pkg) return { project, pkg };
+    }
+  }
+  return null;
+}
+
+/** The `{`-to-`}` slice of `text`, the reference's `jsonOutput` (`platform/dotnet.ts:129`). */
+function jsonOutput(text: string): string {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  return start >= 0 && end > start ? text.slice(start, end + 1) : text;
+}
+
+/**
+ * The id-and-version list of a `dotnet package search --format json` answer,
+ * the flattening `searchPackages` does (`store.ts:338`): every source's
+ * packages, one entry per id with the versions each source answered, and
+ * an exact search reversed as the reference reverses it. A `problems` array
+ * is an error, as the reference throws its JSON.
+ */
+export function parseSearch(out: string, exact = false): FoundPackage[] {
+  const result = JSON.parse(jsonOutput(out)) as SearchJson;
+  if (result.problems?.length) throw new Error(JSON.stringify(result.problems));
+  const byId = new Map<string, string[]>();
+  for (const source of result.searchResult ?? [])
+    for (const pkg of source.packages ?? []) {
+      const version = pkg.latestVersion ?? pkg.version ?? "";
+      const versions = byId.get(pkg.id) ?? [];
+      if (version && !versions.includes(version)) byId.set(pkg.id, [...versions, version]);
+    }
+  const list = [...byId.entries()].map(([id, versions]) => ({ id, versions }));
+  return exact ? list.reverse() : list;
+}
+
+/**
+ * `searchPackages` (`store.ts:338`): `dotnet package search --take 30`, its
+ * sources' answers flattened into one id-and-version list. An exact search
+ * is the Versions lookup of a row, one package's every published version.
+ */
+async function searchPackages(text: string, exact = false): Promise<FoundPackage[]> {
+  const root = projectRoot();
+  const project = projects()[0];
+  if (!root || !project || !text.trim()) return [];
+  const out = await runDotnet(
+    ["package", "search", text.trim(), "--format", "json", "--take", "30", ...(exact ? ["--exact-match"] : [])],
+    dirName(project.path),
+  );
+  return parseSearch(out, exact);
+}
+
+/** Runs the search and keeps its answer, disabling the button while it runs. */
+async function runSearch(exact = false): Promise<void> {
+  if (changing() || checking()) return;
+  changing.set(true);
+  failure.set("");
+  try {
+    const results = await searchPackages(query(), exact);
+    if (exact) versionsOf.set(results[0] && results[0].id ? results[0] : null);
+    else found.set(results);
+  } catch (e) {
+    failure.set(msg(e));
+  } finally {
+    changing.set(false);
+  }
+}
+
+/** Rescans one project in place, as the desktop's `changePackage` re-evaluates it (`store.ts:352`). */
+async function rescanProject(path: string): Promise<void> {
+  const refreshed = await readProject(path);
+  projects.set(projects().map((p) => (p.path === path ? refreshed : p)));
+}
+
+/**
+ * `changePackage` (`store.ts:352`): `dotnet add` for an install or update,
+ * `dotnet remove` for a removal, then the project's packages read back from
+ * disk. A removed reference also restores, as the removal there does, so the
+ * assets file follows.
+ */
+async function changePackage(projectPath: string, id: string, version: string | null): Promise<void> {
+  if (changing()) return;
+  changing.set(true);
+  failure.set("");
+  try {
+    await runDotnet(
+      version === null
+        ? ["remove", projectPath, "package", id]
+        : ["add", projectPath, "package", id, ...(version ? ["--version", version] : [])],
+      dirName(projectPath),
+    );
+    if (version === null) await runDotnet(["restore", projectPath], dirName(projectPath));
+    await rescanProject(projectPath);
+    notify({
+      kind: "info",
+      text:
+        version === null ? `Removed ${id} from ${baseName(projectPath)}` : `Updated ${id} to ${version || "latest"}`,
+    });
+  } catch (e) {
+    failure.set(msg(e));
+    notify({ kind: "error", text: `dotnet failed: ${msg(e)}` });
+  } finally {
+    changing.set(false);
+  }
+}
+
+/** The row's context menu, the desktop's per-package buttons as menu entries. */
+function showPackageMenu(rowId: string, at: { x: number; y: number }) {
+  const hit = projectOfPackage(rowId);
+  if (!hit || hit.pkg.transitive) return;
+  const { project, pkg } = hit;
+  const latest = outdated()[pkg.id.toLowerCase()] ?? null;
+  const items: Array<ContextMenuItem<"update" | "versions" | "remove">> = [
+    { value: "update", label: latest ? `Update to ${latest}` : "Update to latest" },
+    { value: "versions", label: "Versions…" },
+    { kind: "separator" },
+    { value: "remove", label: "Remove Package" },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === "update" && latest) void changePackage(project.path, pkg.id, latest);
+    else if (picked === "update") void runVersions(pkg.id);
+    else if (picked === "versions") void runVersions(pkg.id);
+    else if (picked === "remove") void removePackage(project.path, pkg.id);
+  });
+}
+
+/** The Versions lookup of one package: its exact search, shown under the tree. */
+async function runVersions(id: string): Promise<void> {
+  query.set(id);
+  versionsOf.set(null);
+  await runSearch(true);
+}
+
+/** Remove behind the same confirmation the desktop's window needs no dialog for, its button a deliberate press. */
+async function removePackage(projectPath: string, id: string): Promise<void> {
+  await changePackage(projectPath, id, null);
+}
+
 function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
@@ -369,6 +530,7 @@ function RowView(props: { row: TreeEntry }) {
         (selected() === props.row.id ? "bg-bg-tree-selected" : "")
       }
       style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
+      onContextMenu={(e) => showPackageMenu(props.row.id, e.pagePosition)}
     >
       <If when={props.row.folder}>
         <Chevron open={open()} />
@@ -429,6 +591,81 @@ function NugetPanel() {
           <Text class="text-[11px] text-danger truncate">{failure()}</Text>
         </If>
       </View>
+      {/* The reference's search row (`NugetView.tsx:114`): a query, its Search, its results. */}
+      <View class="flex-row items-center gap-1 px-2 pb-1">
+        <Input
+          accessibilityLabel="Search NuGet packages"
+          value={query()}
+          placeholder="Search NuGet packages"
+          onChange={(e) => query.set(e.value)}
+          onSubmit={() => void runSearch()}
+          class="h-6 flex-1 rounded-md bg-bg-field border border-border px-2"
+        />
+        <Button
+          accessibilityLabel="Search"
+          disabled={changing() || !query().trim()}
+          onPress={() => void runSearch()}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg">{changing() ? "Searching…" : "Search"}</Text>
+        </Button>
+      </View>
+      <If when={!!found().length}>
+        <View class="max-h-32 border-b border-border">
+          <Each of={found()}>
+            {(entry: () => FoundPackage) => (
+              <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+                <Text class="text-[11px] text-fg flex-1 truncate">{entry().id}</Text>
+                <Text class="text-[11px] text-fg-secondary truncate">{entry().versions[0] ?? ""}</Text>
+                <Button
+                  accessibilityLabel={`Install ${entry().id}`}
+                  disabled={changing() || !projects().length}
+                  onPress={() => {
+                    const project = projects()[0];
+                    if (project) void changePackage(project.path, entry().id, entry().versions[0] || "");
+                  }}
+                  class="h-5 rounded-md bg-bg-control px-2"
+                >
+                  <Text class="text-[11px] text-fg">Install / Update</Text>
+                </Button>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+      <If when={!!versionsOf()}>
+        <View class="max-h-32 border-b border-border">
+          <View class="flex-row items-center gap-2 px-2 pt-1">
+            <Text class="text-[11px] text-fg-secondary">{`Versions of ${versionsOf()!.id}`}</Text>
+            <View class="flex-1" />
+            <Button
+              accessibilityLabel="Close versions"
+              onPress={() => versionsOf.set(null)}
+              class="h-5 rounded-md px-2 hover:bg-bg-hover"
+            >
+              <Text class="text-[11px] text-fg-secondary">×</Text>
+            </Button>
+          </View>
+          <Each of={versionsOf()!.versions.slice(0, 10)}>
+            {(version: () => string) => (
+              <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+                <Text class="text-[11px] text-fg flex-1 truncate">{version()}</Text>
+                <Button
+                  accessibilityLabel={`Install ${version()}`}
+                  disabled={changing() || !projects().length}
+                  onPress={() => {
+                    const project = projects()[0];
+                    if (project) void changePackage(project.path, versionsOf()!.id, version());
+                  }}
+                  class="h-5 rounded-md bg-bg-control px-2"
+                >
+                  <Text class="text-[11px] text-fg">Install / Update</Text>
+                </Button>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
       <Tree
         class="flex-1"
         items={treeItems()}

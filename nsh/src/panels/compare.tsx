@@ -31,7 +31,10 @@
  * Ported: the header's closable comparison tabs with the reference's titles,
  * choosing a revision, the list of changed files with their change kind,
  * the counts, opening a file, the two-revision comparison, the clipboard
- * comparison, and the deployed comparison. Not ported yet: the side-by-side
+ * comparison, and the deployed comparison. A fourth tab kind carries a pull
+ * request's two revisions, fetched by the Pull Requests window through
+ * `gh_pr_prepare_diff`, which also answers the changed files so the tab needs
+ * no second wire call. Not ported yet: the side-by-side
  * text diff beyond the two rows this port already draws, and the swapped
  * sides the reference's diff surface turns, which these rows cannot express.
  */
@@ -90,6 +93,8 @@ type ComparisonTab = {
   deployed: DeployedTab | null;
   /** The two revisions this tab compares, or null for a worktree one. */
   revisions: RevisionsTab | null;
+  /** The pull request this tab compares, or null for a revision one. */
+  pr: PrTab | null;
 };
 
 /** The two-revision tab's own state: both revisions and their labels. */
@@ -114,6 +119,18 @@ export type DeployedTab = {
   remote: string;
   localLabel: string;
   remoteLabel: string;
+};
+
+/** A pull request tab's own state: the two revisions `gh_pr_prepare_diff` answered. */
+export type PrTab = {
+  fromRev: string;
+  fromLabel: string;
+  toRev: string;
+  toLabel: string;
+  /** The pull request's number, so the tab reuses the PR's files when reloaded. */
+  number: number;
+  /** The changed files the same fetch answered, so no second call loads the tab. */
+  files: readonly ChangedFile[];
 };
 
 /** The open comparisons and which one is active, as the reference's `useCompareTool` keeps them. */
@@ -163,6 +180,7 @@ export function showWorktreeComparison(rev: string, label: string) {
       clipboard: null,
       deployed: null,
       revisions: null,
+      pr: null,
     },
   ]);
   activateComparison(id);
@@ -204,6 +222,7 @@ export function showRevisionsComparison(from: string, fromLabel: string, to: str
       clipboard: null,
       deployed: null,
       revisions,
+      pr: null,
     },
   ]);
   activateComparison(id);
@@ -232,7 +251,18 @@ export async function showClipboardComparison(arg?: unknown): Promise<"noFile" |
   const clip: ClipboardTab = { path, selection, clipboard, fileText };
   tabs.update((list) => [
     ...list,
-    { id, title, rev: "", files: [], error, loading: false, clipboard: clip, deployed: null, revisions: null },
+    {
+      id,
+      title,
+      rev: "",
+      files: [],
+      error,
+      loading: false,
+      clipboard: clip,
+      deployed: null,
+      revisions: null,
+      pr: null,
+    },
   ]);
   activateComparison(id);
   showCompareWindow();
@@ -271,11 +301,53 @@ export function showDeployedComparison(preview: {
       clipboard: null,
       deployed: tab,
       revisions: null,
+      pr: null,
     },
   ]);
   activateComparison(id);
   showCompareWindow();
   void loadDeployedDiff(tab);
+}
+
+/**
+ * Opens a pull request's comparison as a tab, for the Pull Requests window's
+ * Show Diff: `gh_pr_prepare_diff` already fetched what the repository lacked
+ * and answered the two revisions and the changed files, so the tab carries
+ * both and no call inside re-reads them. The title names the pull request,
+ * as the reference's review diff names the PR it reviews.
+ */
+export function showPrRevisionsComparison(
+  base: string,
+  baseLabel: string,
+  head: string,
+  headLabel: string,
+  number: number,
+  files: readonly ChangedFile[],
+) {
+  const existing = tabs().find((t) => t.pr?.number === number);
+  if (existing) {
+    activateComparison(existing.id);
+    return;
+  }
+  const id = nextTabId++;
+  const pr: PrTab = { fromRev: base, fromLabel: baseLabel, toRev: head, toLabel: headLabel, number, files };
+  tabs.update((list) => [
+    ...list,
+    {
+      id,
+      title: `Pull Request #${number}`,
+      rev: "",
+      files,
+      error: "",
+      loading: false,
+      clipboard: null,
+      deployed: null,
+      revisions: null,
+      pr,
+    },
+  ]);
+  activateComparison(id);
+  showCompareWindow();
 }
 
 /** Activates a tab, as the reference's `activate`: the selection belongs to the shown list. */
@@ -288,8 +360,11 @@ export function activateComparison(id: number) {
   diffFailure.set("");
   const tab = tabs().find((t) => t.id === id);
   // A clipboard tab carries its texts already; only a revision tab loads a list.
+  // A pull request tab carries its files from the same fetch that fetched the
+  // revisions, so there is nothing left to load for it.
   if (tab?.clipboard && !tab.error) void loadClipboardDiff(tab.clipboard);
   else if (tab?.deployed && !tab.error) void loadDeployedDiff(tab.deployed);
+  else if (tab?.pr) return;
   else if (tab?.revisions) {
     if (!tab.loading && !tab.files.length && !tab.error) void loadRevisionsComparison(id);
   } else if (tab && !tab.clipboard && !tab.deployed && !tab.loading && !tab.files.length && !tab.error)
@@ -384,7 +459,7 @@ async function openDiff(file: ChangedFile) {
     // and the project root is not the repository root when one sits inside the
     // other. `find_files` is the same call Go to File relies on.
     const abs = await absPath(file.path);
-    const revs = activeTab()?.revisions ?? null;
+    const revs = activeTab()?.revisions ?? activeTab()?.pr ?? null;
     const oldRev = revs?.fromRev ?? null;
     const oldText = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: oldRev }))) ?? "";
     const current = revs
@@ -583,7 +658,9 @@ function EmptyCompare() {
     if (!tab()) return "Enter a revision to compare with the working tree";
     if (tab()!.loading) return "Comparing…";
     if (tab()!.error) return tab()!.error;
-    return tab()!.revisions ? "No differences between the two revisions" : "No differences against the working tree";
+    return tab()!.revisions || tab()!.pr
+      ? "No differences between the two revisions"
+      : "No differences against the working tree";
   };
   return (
     <View class="flex-1 items-center justify-center px-4">
@@ -856,6 +933,7 @@ export const panel: Panel = {
           if (tab?.clipboard) void loadClipboardDiff(tab.clipboard);
           else if (tab?.deployed) void loadDeployedDiff(tab.deployed);
           else if (tab?.revisions) void loadRevisionsComparison(tab.id);
+          else if (tab?.pr) return;
           else if (tab) void loadComparison(tab.id);
         }}
         class="h-6 rounded-md px-2 hover:bg-bg-hover"
