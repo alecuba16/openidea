@@ -133,6 +133,21 @@ const cell = (entry, axis) => {
 };
 
 /**
+ * A cell's text as a Markdown table cell can carry it. A pipe would add a column,
+ * and oxfmt rewrites a `__dunder__` run as bold where CommonMark leaves an
+ * intraword one alone, so a `__tests__` path would come back as `**tests**` and
+ * break `format:check` on the next render. Both are escaped outside inline code
+ * spans, which is where the formatter leaves the characters alone.
+ */
+const escapeCell = (text) =>
+  text
+    .split(/(`[^`]*`)/)
+    .map((part) =>
+      part.startsWith("`") ? part : part.replace(/\|/g, "\\|").replace(/_{2,}/g, (run) => "\\_".repeat(run.length)),
+    )
+    .join("");
+
+/**
  * The rows still waiting for a judgement, most-settled first so the near-done
  * ones get closed before the untouched ones. Shares `openRows` with `--claim`,
  * so what this prints and what a worker is handed cannot disagree.
@@ -397,7 +412,7 @@ function render() {
         ["id", ...AXES.map((a) => a.title)],
         list
           .sort((a, b) => a.id.localeCompare(b.id))
-          .map((e) => [`\`${e.id}\``, ...AXES.map((a) => cell(e, a.key).replace(/\|/g, "\\|"))]),
+          .map((e) => [`\`${e.id}\``, ...AXES.map((a) => escapeCell(cell(e, a.key)))]),
       ),
     );
     lines.push("");

@@ -8,6 +8,11 @@ import { describe, expect, it } from "vitest";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+/** One row of the state file, as far as these tests read it. */
+type SurfaceRow = { kind: string; id: string; view?: unknown; ui?: unknown };
+/** One ledger entry. */
+type Claim = { row: string; who: string };
+
 /** Runs the tracker against a scratch copy of the state, never the repo's own. */
 function scratch() {
   const dir = mkdtempSync(join(tmpdir(), "nsh-surfaces-"));
@@ -21,7 +26,7 @@ function scratch() {
     NSH_SURFACES_CLAIMS: join(dir, "claims.json"),
     NSH_SURFACES_FRAGMENTS: join(dir, "fragments"),
   };
-  const run = (...args) =>
+  const run = (...args: string[]) =>
     spawnSync("node", ["nsh/scripts/surfaces.mjs", ...args], { cwd: repo, env, encoding: "utf8" });
   return { dir, state, env, run, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -51,8 +56,8 @@ describe("the nsh surface tracker", () => {
   it("sums the UI compare summary to every surface it lists", () => {
     execFileSync("node", ["nsh/scripts/surfaces.mjs"], { cwd: repo, encoding: "utf8" });
     const md = readFileSync(join(repo, "docs/nsh-surfaces.md"), "utf8");
-    const listed = Number(md.match(/Surfaces listed: \*\*(\d+)\*\*/)[1]);
-    const rows = [...md.match(/\| UI compare state \|[\s\S]*?\n\n/)[0].matchAll(/^\| (\S[^|]*?)\s*\| (\d+)\s*\|$/gm)];
+    const listed = Number(md.match(/Surfaces listed: \*\*(\d+)\*\*/)![1]);
+    const rows = [...md.match(/\| UI compare state \|[\s\S]*?\n\n/)![0].matchAll(/^\| (\S[^|]*?)\s*\| (\d+)\s*\|$/gm)];
     const summed = rows.reduce((n, r) => n + Number(r[2]), 0);
     expect(rows.length).toBeGreaterThan(0);
     expect(summed).toBe(listed);
@@ -87,7 +92,7 @@ describe("the nsh surface tracker", () => {
     const s = scratch();
     try {
       const state = JSON.parse(readFileSync(s.state, "utf8"));
-      const row = state.surfaces.find((e) => e.kind === "panel" && e.id === "notebook");
+      const row = state.surfaces.find((e: SurfaceRow) => e.kind === "panel" && e.id === "notebook");
       row.view = { state: "verified", note: "2880 × 1800  168 KB  100%" };
       writeFileSync(s.state, `${JSON.stringify(state, null, 2)}\n`);
       const out = s.run();
@@ -95,6 +100,29 @@ describe("the nsh surface tracker", () => {
       const view = readFileSync(s.env.NSH_SURFACES_OUT, "utf8");
       expect(view).toContain("2880 × 1800 168 KB 100%");
       expect(view).not.toContain("1800  168");
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  // oxfmt rewrites a `__dunder__` run in a table cell as bold, so a path in a note
+  // came back with `__tests__` turned into `**tests**`: the render then failed
+  // `format:check` and the committed view disagreed with a fresh one.
+  it("escapes a dunder path and a pipe so the rendered cell survives the formatter", () => {
+    const s = scratch();
+    try {
+      const state = JSON.parse(readFileSync(s.state, "utf8"));
+      const row = state.surfaces.find((e: SurfaceRow) => e.kind === "panel" && e.id === "notebook");
+      row.view = { state: "verified", note: "src/features/settings/__tests__/a.test.ts, toggles ab| here" };
+      writeFileSync(s.state, `${JSON.stringify(state, null, 2)}\n`);
+      const out = s.run();
+      expect(out.status).toBe(0);
+      const view = readFileSync(s.env.NSH_SURFACES_OUT, "utf8");
+      expect(view).toContain("settings/\\_\\_tests\\_\\_/a.test.ts");
+      expect(view).not.toContain("**tests**");
+      expect(view).toContain("ab\\| here");
+      const line = (view.split("\n").find((l) => l.includes("`notebook`")) ?? "").replace(/\\\|/g, "");
+      expect(line.split("|").length).toBe(8);
     } finally {
       s.cleanup();
     }
@@ -108,10 +136,10 @@ describe("the nsh surface tracker", () => {
       s.run("--claim", "alpha", "2");
       s.run("--claim", "beta", "2");
       const ledger = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
-      const rows = ledger.map((c) => c.row);
+      const rows = ledger.map((c: Claim) => c.row);
       expect(new Set(rows).size).toBe(4);
-      expect(ledger.filter((c) => c.who === "alpha")).toHaveLength(2);
-      expect(ledger.filter((c) => c.who === "beta")).toHaveLength(2);
+      expect(ledger.filter((c: Claim) => c.who === "alpha")).toHaveLength(2);
+      expect(ledger.filter((c: Claim) => c.who === "beta")).toHaveLength(2);
 
       const claimed = ledger[0].row;
       writeFileSync(
@@ -124,11 +152,11 @@ describe("the nsh surface tracker", () => {
 
       const state = JSON.parse(readFileSync(s.state, "utf8"));
       const [kind, id] = claimed.split(":");
-      const row = state.surfaces.find((e) => e.kind === kind && e.id === id);
+      const row = state.surfaces.find((e: SurfaceRow) => e.kind === kind && e.id === id);
       expect(row.view).toEqual({ state: "verified", note: "two rows drawn" });
 
       const left = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
-      expect(left.map((c) => c.row)).not.toContain(claimed);
+      expect(left.map((c: Claim) => c.row)).not.toContain(claimed);
       expect(left).toHaveLength(3);
     } finally {
       s.cleanup();
@@ -153,7 +181,7 @@ describe("the nsh surface tracker", () => {
       expect(unknown.stderr).toMatch(/no such row: dialog:nope/);
 
       const ledger = JSON.parse(readFileSync(s.env.NSH_SURFACES_CLAIMS, "utf8")).claims;
-      expect(ledger.map((c) => c.row).sort()).toEqual(["dialog:cloneDialog", "dialog:contextMenu"]);
+      expect(ledger.map((c: Claim) => c.row).sort()).toEqual(["dialog:cloneDialog", "dialog:contextMenu"]);
     } finally {
       s.cleanup();
     }
