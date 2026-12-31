@@ -1392,8 +1392,8 @@
         "note": "nsh/src/ui/pickOne.tsx: Overlay self-anchored at the window's centre (computed from windowSize), placement bottom align start; an Overlay rather than a Dialog because the field owns Enter and a web-host Dialog would pin it top-left (header comment). The reference centres its pickers too."
       },
       "ui": {
-        "state": "partial",
-        "note": "one generic overlay picker where the reference has per-feature pickers with the same narrowing contract (source: pickOne.tsx header); not compared live against any reference picker"
+        "state": "divergent",
+        "note": "both sides measured live, 2026-12-31. nsh 1200x800: Go to File opens the shared Overlay picker, title at x379 y222, the card 460 wide (nsh/src/ui/pickOne.tsx WIDTH 460, maxHeight 420), one title, one filter field with the placeholder 'Type to filter', the empty state 'No matching files' before typing. Reference 1440x900 (frontend rebuilt from origin/main): Meta+Shift+O opens its picker dialog 700x148 at x370 y171, which is (1440-700)/2, with the scope tab row All | Classes | Files | Symbols | Endpoints | Actions | Text | Project Files and the field placeholder 'Type to search'. So the shape differs three ways: width 460 against 700, the reference's eight scope tabs against none here, and the field placeholder wording; the narrowing contract (type to filter, Enter picks, Escape closes) is the same on both. This settles the cell's earlier 'not compared live against any reference picker'."
       }
     },
     {
@@ -1444,7 +1444,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "generated schema editor vs the reference's hand-written pages, same window size and wire (source: settingsDialog.tsx, windows.rs); not compared live"
+        "note": "both sides measured live on the main reference build, 2026-12-31. Reference at 1440x900 (gear menu, Settings…): its settings window measured 980x720 at x230 y90, which is exactly (1440-980)/2 and (900-720)/2, with the page list starting Settings | Appearance & Behavior | Appearance | System Settings | File Colors | Scopes | Project Trust | Quick Lists | Notifications | Keymap | Editor | Plugins | Version Control | Build. nsh at 1200x800 (gear menu, Settings…, headless): its in-page fallback dialog opened and drew the schema page list ending Tools | Vcs | Web Server, the selected page body with the This project scope and the Cleanup / Optimize Imports / Rearrange rows each with a dotted key and a Reset, so the body is the same property-editor shape while the page list is the generated schema (nsh/src/ui/settingsDialog.tsx SETTINGS_SIZE 980x720, same size as the reference). The gap left is the page taxonomy: the reference writes its pages by hand and names them differently. nsh's own settings window body measures 980x720 at 0,0 inside the window it owns on the live probe, which is that window's own origin, not a dialog card, so the comparison here is the in-page fallback at a window size."
       }
     },
     {
