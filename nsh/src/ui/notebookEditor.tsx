@@ -15,7 +15,7 @@
  */
 import { computed, effect, signal, Text, View } from "nsh";
 import { Button, Dialog, Input, Select } from "nsh/base";
-import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent, status } from "../platform/ipc";
 import { metrics } from "./metrics";
 
 /** `bindings.ts`' `NotebookCell`; `outputs` stays `unknown[]`, as the wire carries it. */
@@ -295,7 +295,13 @@ async function detectEnvironments() {
 }
 
 const interpreter = () => python();
-void detectEnvironments();
+
+/** The picker's options come off the wire, so they are read once connected: a
+ *  module-scope read runs before the socket exists and its error is swallowed. */
+export function refreshEnvironments(): void {
+  if (status() !== "connected") return;
+  void detectEnvironments();
+}
 
 const interpreterOptions = computed(() => [...environments().map((sdk) => ({ value: sdk.path, title: sdk.name }))]);
 
@@ -573,6 +579,11 @@ function CellView(props: { session: Session; cell: Cell }) {
  */
 export function NotebookEditor(props: { path: string }) {
   const session = sessionOf(props.path);
+  effect(() => {
+    // The picker's options come off the wire: re-read them when the socket
+    // reaches the server, and after a reconnect.
+    refreshEnvironments();
+  });
   effect(() => {
     // Running a cell is a backend job: closing the tab cancels it instead of
     // letting the kernel finish work whose output nobody will see.
