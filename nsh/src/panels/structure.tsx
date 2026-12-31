@@ -351,13 +351,15 @@ function RowView(props: { row: TreeEntry }) {
       <Text class="text-[11px] text-fg-icon" style={{ width: 12 }}>
         {glyph(item()?.kind ?? "")}
       </Text>
-      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      {/* Tree rows: fs-ui 13px name, detail inherits the row size in the
+           reference's `.detail` (Tree.module.css:303; StructureView.module.css:51-56). */}
+      <Text class="text-[13px] text-fg truncate">{props.row.label}</Text>
       <If when={!!item()?.detail}>
-        <Text class="text-[11px] text-fg-secondary truncate">{item()?.detail ?? ""}</Text>
+        <Text class="text-[13px] text-fg-subtle truncate">{item()?.detail ?? ""}</Text>
       </If>
       <If when={!!member()}>
         {/* The reference's inherited row: `↑owner` naming the supertype (StructureView.tsx:162). */}
-        <Text class="text-[11px] text-fg-secondary truncate">{`↑${member()!.owner}`}</Text>
+        <Text class="text-[13px] text-fg-subtle truncate">{`↑${member()!.owner}`}</Text>
       </If>
     </View>
   );
@@ -372,7 +374,8 @@ function EmptyStructure() {
   };
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">{text()}</Text>
+      {/* Empty states: fs-ui 13px fg-muted (Feedback.module.css:79-93,110-113). */}
+      <Text class="text-[13px] text-fg-muted">{text()}</Text>
     </View>
   );
 }
@@ -433,10 +436,11 @@ function HeaderButton(props: {
           <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
         </Tooltip>
       }
-      class="flex-row items-center rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
+      class="flex-row items-center rounded-md px-2 hover:bg-bg-hover"
       style={{ height: 24 }}
     >
-      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      {/* Header text buttons: fs-ui 13px fg-secondary. */}
+      <Text class="text-[13px] text-fg-secondary">{props.label}</Text>
     </View>
   );
 }
@@ -469,7 +473,8 @@ function StructureHeader() {
   return (
     <>
       <HeaderButton label="Sort" title="View Options" onPress={(e) => showOptionsMenu(e.pagePosition)} />
-      <Text class="text-[10px] text-fg-secondary" accessibilityLabel={`Sorted by ${SORT_LABEL[sortMode()]}`}>
+      {/* The sort status: fs-small 12px fg-muted (StructureView.module.css:111-117). */}
+      <Text class="text-[12px] text-fg-muted" accessibilityLabel={`Sorted by ${SORT_LABEL[sortMode()]}`}>
         {label()}
       </Text>
       <HeaderButton label="⋯" title="Header Menu" onPress={(e) => showHeaderMenu(e.pagePosition)} />
@@ -507,13 +512,13 @@ function StructurePanel() {
           placeholder="Type to filter symbols"
           accessibilityLabel="Filter symbols"
           onChange={(e) => query.set(e.value)}
-          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
           style={{ height: 20 }}
         />
       </View>
       <If when={!!failure()}>
         <View class="px-2">
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </View>
       </If>
       <Tree

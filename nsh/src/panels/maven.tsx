@@ -52,6 +52,14 @@ import {
   toggleMavenSkipTests,
 } from "./buildToolSettings";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import toggleOfflineModeIcon from "../../assets/icons/toggleOfflineMode.svg";
+import skipTestsIcon from "../../assets/icons/skipTests.svg";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import stopIcon from "../../assets/icons/action.stop.svg";
+import runIcon from "../../assets/icons/run.svg";
 import {
   goalCompletions,
   loadHistory,
@@ -353,11 +361,14 @@ function ExecutePopup() {
         accessibilityLabel="Execute Maven Goal"
       >
         <View class="flex-row items-center gap-2 px-2 py-1">
+          {/* The popup header row: fs-small 12px, title fg-strong
+               (BuildTools.module.css:150-168). */}
           <Text class="text-[12px] font-semibold text-fg">Execute Maven Goal</Text>
-          <Text class="text-[10px] text-fg-muted">Tab to complete, Enter to run</Text>
+          <Text class="text-[12px] text-fg-muted">Tab to complete, Enter to run</Text>
         </View>
         <View class="flex-row items-center gap-1 px-2">
-          <Text class="text-[12px] text-fg-secondary">mvn</Text>
+          {/* The `mvn` prefix: fs-ui 13px fg-strong (BuildTools.module.css:176-180). */}
+          <Text class="text-[13px] text-fg-strong">mvn</Text>
           <Input
             value={executeLine()}
             placeholder="clean install -DskipTests"
@@ -383,7 +394,7 @@ function ExecutePopup() {
                 executeAcceptLine(selectedLine ?? executeLine());
               }
             }}
-            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
           />
         </View>
         <List
@@ -394,9 +405,7 @@ function ExecutePopup() {
           accessibilityLabel="Completions"
           empty={
             <View class="px-2 py-1">
-              <Text class="text-[11px] text-fg-secondary">
-                {executeLine().trim() ? "No completions" : "Type a goal"}
-              </Text>
+              <Text class="text-[12px] text-fg-subtle">{executeLine().trim() ? "No completions" : "Type a goal"}</Text>
             </View>
           }
         >
@@ -406,7 +415,9 @@ function ExecutePopup() {
             if (r.kind === "section")
               return (
                 <View class="px-2 py-0.5">
-                  <Text class="text-[10px] font-semibold text-fg-muted">{r.label}</Text>
+                  {/* Completion sections: fs-small 12px fg-subtle
+                       (BuildTools.module.css:214-221). */}
+                  <Text class="text-[12px] font-semibold text-fg-subtle">{r.label}</Text>
                 </View>
               );
             return (
@@ -418,16 +429,19 @@ function ExecutePopup() {
                   (chosen ? " bg-accent-soft" : " hover:bg-bg-tree-hover")
                 }
               >
-                <Text class="text-[12px] text-fg truncate flex-1">{r.label}</Text>
+                {/* Completion rows: label fs-ui 13px, detail fs-small 12px fg-subtle
+                     (BuildTools.module.css:222-253). */}
+                <Text class="text-[13px] text-fg truncate flex-1">{r.label}</Text>
                 <If when={!!r.detail && r.detail !== "recent" && r.detail !== "phase"}>
-                  <Text class="text-[11px] text-fg-muted truncate">{r.detail ?? ""}</Text>
+                  <Text class="text-[12px] text-fg-subtle truncate">{r.detail ?? ""}</Text>
                 </If>
               </Button>
             );
           }}
         </List>
         <View class="flex-row items-center gap-2 px-2 py-1 border-t border-border">
-          <Text class="text-[11px] text-fg-secondary">Project:</Text>
+          {/* The popup footer: fs-small 12px fg-subtle (BuildTools.module.css:254-259). */}
+          <Text class="text-[12px] text-fg-subtle">Project:</Text>
           <Select
             items={projects}
             value={executeProject() ?? projects[0]?.value ?? null}
@@ -747,8 +761,10 @@ function RowView(props: { row: TreeEntry }) {
             if (profile) toggleProfile(profile);
           }}
         >
+          {/* Profile rows are tree rows: fs-ui 13px, the implicit profile muted
+               (Tree.module.css:303; BuildTools.module.css:85-99). */}
           <Text
-            class={profileRow === "default" ? "text-[12px] text-fg-muted truncate" : "text-[12px] text-fg truncate"}
+            class={profileRow === "default" ? "text-[13px] text-fg-muted truncate" : "text-[13px] text-fg truncate"}
           >
             {profile ? profile.profile.id : ""}
           </Text>
@@ -756,9 +772,11 @@ function RowView(props: { row: TreeEntry }) {
       ) : (
         <>
           {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
-          <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
+          {/* Tree rows: label fs-ui 13px fg, detail 12px fg-subtle
+               (BuildTools.module.css:85-108; Tree.module.css:303). */}
+          <Text class="text-[13px] truncate text-fg">{props.row.label}</Text>
           <If when={detailText}>
-            <Text class="text-[11px] text-fg-muted">{detailText}</Text>
+            <Text class="text-[12px] text-fg-subtle">{detailText}</Text>
           </If>
         </>
       )}
@@ -777,7 +795,9 @@ function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) 
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
   return (
     <View class="px-1" style={{ minHeight: metrics.row }}>
-      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+      {/* Console lines: the reference's console font, --fs-code 13px mono
+           (consoleFont.ts:24,38; fonts.ts:357). */}
+      <Text class={`text-[13px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
         {line.text || " "}
       </Text>
     </View>
@@ -807,25 +827,27 @@ function MavenPanel() {
   return (
     <View class="flex-1">
       <If when={stale()}>
+        {/* The stale banner: fs-small 12px fg-secondary, small ghost buttons
+             (BuildTools.module.css:29-44; Button.module.css:55-66). */}
         <View class="flex-row items-center gap-2 px-2 py-1 border-b border-border bg-bg-hover">
-          <Text class="text-[11px] text-fg-secondary flex-1 truncate">Build files changed since the last reload</Text>
+          <Text class="text-[12px] text-fg-secondary flex-1 truncate">Build files changed since the last reload</Text>
           <Button
             accessibilityLabel="Load Maven Changes"
             disabled={syncing()}
             onPress={() => void reload()}
             class="px-2 py-0.5 rounded-md hover:bg-bg-control"
           >
-            <Text class="text-[11px] text-fg">Load Maven Changes</Text>
+            <Text class="text-[13px] text-fg-secondary">Load Maven Changes</Text>
           </Button>
         </View>
       </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+          <Text class="text-[12px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
       <View class="flex-1">
-        <If when={!!model()} else={<Text class="p-2 text-[12px] text-fg-secondary">No Maven project</Text>}>
+        <If when={!!model()} else={<Text class="p-2 text-[13px] text-fg-muted">No Maven project</Text>}>
           <Tree
             class="flex-1"
             items={items()}
@@ -848,7 +870,7 @@ function MavenPanel() {
             accessibilityLabel="Maven"
             itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
             renderItem={(row) => <RowView row={row} />}
-            empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+            empty={<Text class="p-2 text-[13px] text-fg-muted">Loading…</Text>}
           />
         </If>
       </View>
@@ -856,79 +878,66 @@ function MavenPanel() {
         style={{ height: metrics.toolwindowHeader }}
         class="flex-row items-center gap-2 px-2 border-t border-border"
       >
-        <Text class="text-[11px] text-fg-secondary truncate flex-1">
+        {/* Status line: fs-ui 13px fg-muted. */}
+        <Text class="text-[13px] text-fg-muted truncate flex-1">
           {running() ? running()?.name : "Double-press a phase, goal or run configuration to run it"}
         </Text>
         {/*
-         * The reference's build toolbar: Reload (`build_sync`), the Offline /
-         * Skip Tests toggles and expand/collapse all. Execute Goal is the
-         * popup the reference's `maven.executeGoal` opens. Profile toggles and
-         * Analyze Dependencies are their own views.
+         * The reference's build toolbar: 20x20 `IconButton size="small"`s with
+         * 16px glyphs (BuildToolView.tsx:188-198,281-306): Reload (`refresh`),
+         * the Offline / Skip Tests toggles (`build-offline`, `skip-tests`) and
+         * expand/collapse all. Execute Goal is the popup the reference's
+         * `maven.executeGoal` opens. Profile toggles and Analyze Dependencies
+         * are their own views.
          */}
-        <Button
-          accessibilityLabel="Execute Maven Goal…"
+        <ToolWindowIconButton
+          label="Execute Maven Goal…"
+          icon={runIcon}
           disabled={!model()}
           onPress={() => executeOpen.set(!executeOpen())}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Execute Goal</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Toggle Offline Mode"
-          accessibilityState={{ pressed: mavenOptions().offline }}
+        />
+        <ToolWindowIconButton
+          label="Toggle Offline Mode"
+          icon={toggleOfflineModeIcon}
+          pressed={mavenOptions().offline}
           onPress={() => toggleMavenOffline()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Offline</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Toggle 'Skip Tests' Mode"
-          accessibilityState={{ pressed: mavenOptions().skipTests }}
+        />
+        <ToolWindowIconButton
+          label="Toggle 'Skip Tests' Mode"
+          icon={skipTestsIcon}
+          pressed={mavenOptions().skipTests}
           onPress={() => toggleMavenSkipTests()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Skip Tests</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Reload Maven projects"
+        />
+        <ToolWindowIconButton
+          label={syncing() ? "Syncing…" : "Reload"}
+          icon={refreshIcon}
           disabled={syncing() || !model()}
           onPress={() => void reload()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">{syncing() ? "Syncing…" : "Reload"}</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Expand All"
+        />
+        <ToolWindowIconButton
+          label="Expand All"
+          icon={expandAllIcon}
           disabled={!model()}
           onPress={() => setAllExpanded(true)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Expand</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Collapse All"
+        />
+        <ToolWindowIconButton
+          label="Collapse All"
+          icon={collapseAllIcon}
           disabled={!model()}
           onPress={() => setAllExpanded(false)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
-        </Button>
+        />
         <If
           when={!!running()}
           else={
-            <Button
-              accessibilityLabel="Rerun"
+            <ToolWindowIconButton
+              label="Rerun"
+              icon={runIcon}
               disabled={!lastStarted()}
               onPress={() => void start(lastStarted()!)}
-              class="px-2 py-1 rounded-md bg-accent"
-            >
-              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
-            </Button>
+            />
           }
         >
-          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
-            <Text class="text-[11px] text-danger">Stop</Text>
-          </Button>
+          <ToolWindowIconButton label="Stop" icon={stopIcon} onPress={() => void stop()} />
         </If>
       </View>
       <List
@@ -936,13 +945,15 @@ function MavenPanel() {
         keyExtractor={(line) => String(line.key)}
         estimatedItemSize={metrics.row}
         initialScrollAtEnd
-        style={{ height: 180 }}
+        /* The reference's sync log console: 40% height, 96px floor
+           (BuildTools.module.css:60-64). */
+        style={{ height: "40%", minHeight: 96 }}
         class="bg-bg-editor"
         contentClass="p-1"
         accessibilityLabel="Maven console"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">Maven output appears here</Text>
+            <Text class="text-[13px] text-fg-muted">Maven output appears here</Text>
           </View>
         }
       >

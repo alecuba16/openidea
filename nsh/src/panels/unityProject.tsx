@@ -24,10 +24,11 @@
  * not to this window.
  */
 import { effect, signal, List, Scroll, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { TabStrip } from "./panelTabs";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import refreshIcon from "../../assets/icons/refresh.svg";
 import type { Panel } from "./types";
 
 /** The header's two views over one model, the reference's own tab pair. */
@@ -264,12 +265,16 @@ function RowView(props: { row: Row }) {
   if (row.kind === "header")
     return (
       <View style={{ height: metrics.toolwindowHeader }} class="flex-row items-center border-b border-border">
-        <Text class="text-[11px] text-fg-secondary uppercase px-2 truncate">{row.text}</Text>
+        {/* Section headers: `.section h4` inherits the base --fs-ui 13px and
+             takes the 600 weight (ProjectModel.module.css:55-60). */}
+        <Text class="text-[13px] text-fg-secondary uppercase px-2 truncate">{row.text}</Text>
       </View>
     );
   if (row.kind === "field")
     return (
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+        {/* Field rows: fs-small 12px, dt fg-subtle / dd fg-secondary
+             (ProjectModel.module.css:61-69). */}
         <Text class="text-[12px] text-fg-muted">{row.label}</Text>
         <Text class="text-[12px] text-fg truncate">{row.value}</Text>
       </View>
@@ -277,14 +282,17 @@ function RowView(props: { row: Row }) {
   if (row.kind === "diagnostic")
     return (
       <View class="flex-row items-center px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+        {/* Diagnostics: fs-small 12px warning (ProjectModel.module.css:132-147). */}
         <Text class="text-[12px] text-warning truncate">{row.text}</Text>
       </View>
     );
   return (
     <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+      {/* Package / reference rows: fs-small 12px, the trailing detail muted
+           (ProjectModel.module.css:77-130). */}
       <Text class="text-[12px] truncate text-fg">{row.text}</Text>
       <If when={row.detail}>
-        <Text class="text-[11px] text-fg-muted truncate">{row.detail}</Text>
+        <Text class="text-[12px] text-fg-muted truncate">{row.detail}</Text>
       </If>
     </View>
   );
@@ -329,27 +337,28 @@ function UnityProjectPanel() {
             testID="unity-project-model-tabs"
             accessibilityLabel="Unity project model views"
           />
-          <Button
-            accessibilityLabel="Refresh Unity Project Model"
+          {/* The reference's toolbar: an `IconButton size="small"` Refresh
+               (UnityProjectModelView.tsx:81-87), status at fs-ui 13px
+               fg-secondary (global.css:90 base). */}
+          <ToolWindowIconButton
+            label="Refresh Unity Project Model"
+            icon={refreshIcon}
             disabled={loading()}
             onPress={() => void load(true)}
-            class="px-2 py-1 rounded-md bg-bg-control"
-          >
-            <Text class="text-[11px] text-fg">Refresh</Text>
-          </Button>
-          <Text class="text-[11px] text-fg-secondary truncate flex-1">
+          />
+          <Text class="text-[13px] text-fg-secondary truncate flex-1">
             {pipelineLabel(pipeline()) || (loading() ? "Reading Unity project…" : "")}
           </Text>
         </View>
       </If>
       <View class="flex-1">
-        <If when={isUnityProject()} else={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project</Text>}>
+        <If when={isUnityProject()} else={<Text class="p-2 text-[12px] text-fg-subtle">No Unity project</Text>}>
           <If
             when={!!failure()}
             else={
               <If
                 when={!!model()}
-                else={<Text class="p-2 text-[12px] text-fg-secondary">{loading() ? "Loading…" : "No model"}</Text>}
+                else={<Text class="p-2 text-[12px] text-fg-subtle">{loading() ? "Loading…" : "No model"}</Text>}
               >
                 <If
                   when={tab() === "json"}
@@ -358,7 +367,7 @@ function UnityProjectPanel() {
                       each={rows()}
                       keyExtractor={(row) => row.key}
                       style={{ flex: 1 }}
-                      empty={<Text class="p-2 text-[12px] text-fg-secondary">No Unity project model</Text>}
+                      empty={<Text class="p-2 text-[12px] text-fg-subtle">No Unity project model</Text>}
                     >
                       {(row) => <RowView row={row()} />}
                     </List>
@@ -371,7 +380,8 @@ function UnityProjectPanel() {
                     accessibilityLabel="Unity project model JSON"
                     contentClass="p-2"
                   >
-                    <Text class="text-[12px] text-fg" style={{ fontFamily: token("font-mono") }}>
+                    {/* The JSON view: fs-code 13px mono (ProjectModel.module.css:149-157). */}
+                    <Text class="text-[13px] text-fg" style={{ fontFamily: token("font-mono") }}>
                       {JSON.stringify(model(), null, 2)}
                     </Text>
                   </Scroll>
@@ -380,7 +390,7 @@ function UnityProjectPanel() {
             }
           >
             <View class="p-2">
-              <Text class="text-[12px] text-destructive">{failure()}</Text>
+              <Text class="text-[12px] text-danger">{failure()}</Text>
             </View>
           </If>
         </If>

@@ -328,22 +328,32 @@ function ResponseView() {
     <If when={exchange()} else={null}>
       <View class="flex-1 border-t border-border px-2 py-1" accessibilityLabel="HTTP response">
         <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
+          {/* Response status: fs-small 12px mono (HttpClient.module.css:96-100);
+               the request line beside it is fs-small mono fg-muted
+               (HttpClient.module.css:150-157). */}
           <Text
             class={responseStatus().ok ? "text-[12px] font-medium text-accent" : "text-[12px] font-medium text-danger"}
+            style={{ fontFamily: "var(--font-mono)" }}
           >
             {responseStatus().text}
           </Text>
-          <Text class="flex-1 truncate text-[11px] text-fg-secondary">{requestLine()}</Text>
+          <Text class="flex-1 truncate text-[12px] text-fg-secondary" style={{ fontFamily: "var(--font-mono)" }}>
+            {requestLine()}
+          </Text>
         </View>
         <If when={!!exchange()?.response} else={null}>
           <View class="flex-1">
+            {/* Response meta and headers: fs-small 12px fg-secondary
+                 (HttpClient.module.css:142-148). */}
             <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-              <Text class="flex-1 truncate text-[11px] text-fg-secondary">{responseMeta()}</Text>
+              <Text class="flex-1 truncate text-[12px] text-fg-secondary">{responseMeta()}</Text>
             </View>
             <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-              <Text class="flex-1 truncate text-[11px] text-fg-secondary">{responseHeaders()}</Text>
+              <Text class="flex-1 truncate text-[12px] text-fg-secondary">{responseHeaders()}</Text>
             </View>
-            <Text class="flex-1 text-[11px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+            {/* The body: the request pane's fs-code 13px mono
+                 (EndpointsView.module.css:184-190). */}
+            <Text class="flex-1 text-[13px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
               {responseBody()}
             </Text>
           </View>
@@ -360,13 +370,15 @@ function HistoryRow(props: { item: HistoryItem }) {
       style={{ height: metrics.row, paddingLeft: 8 }}
       onPress={() => void replay(props.item.id)}
     >
+      {/* History rows: the base fs-ui 13px with fs-small 12px mono status
+           (HttpClient.module.css:75-99; `font: inherit` from --fs-ui). */}
       <Text
-        class={props.item.error || props.item.status === null ? "text-[11px] text-danger" : "text-[11px] text-accent"}
-        style={{ width: 34 }}
+        class={props.item.error || props.item.status === null ? "text-[12px] text-danger" : "text-[12px] text-accent"}
+        style={{ width: 34, fontFamily: "var(--font-mono)" }}
       >
         {props.item.status === null ? "err" : String(props.item.status)}
       </Text>
-      <Text class="flex-1 text-[11px] text-fg truncate">{`${props.item.method} ${props.item.url}`}</Text>
+      <Text class="flex-1 text-[13px] text-fg truncate">{`${props.item.method} ${props.item.url}`}</Text>
     </View>
   );
 }
@@ -384,9 +396,11 @@ function TreeRow(props: { row: TreeEntry }) {
       <If when={props.row.folder}>
         <Text class={"text-[10px] text-fg-icon" + (expandedIds().includes(props.row.id) ? " rotate-90" : "")}>›</Text>
       </If>
-      <Text class="flex-1 text-[12px] text-fg truncate">{props.row.label}</Text>
+      {/* Group rows: fs-ui 13px label, fs-small 12px fg-subtle count
+           (EndpointsView.module.css:101-113; global.css:90 base). */}
+      <Text class="flex-1 text-[13px] text-fg truncate">{props.row.label}</Text>
       <If when={count() !== null}>
-        <Text class="text-[11px] text-fg-secondary">{String(count())}</Text>
+        <Text class="text-[12px] text-fg-subtle">{String(count())}</Text>
       </If>
     </View>
   );
@@ -414,7 +428,7 @@ function EndpointsPanel() {
           placeholder="GET https://example.com/"
           onChange={(e) => text.set(e.value)}
           accessibilityLabel="HTTP request text"
-          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
+          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
           style={{ height: 88, fontFamily: "var(--font-mono)" }}
         />
         <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
@@ -460,7 +474,7 @@ function EndpointsPanel() {
       </View>
       <If when={!!failure()}>
         <View class="px-2">
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+          <Text class="text-[12px] text-destructive">{failure()}</Text>
         </View>
       </If>
       <View class="px-2 pb-1">
@@ -469,7 +483,7 @@ function EndpointsPanel() {
           placeholder="Search endpoints"
           onChange={(e) => search.set(e.value)}
           accessibilityLabel="Search endpoints"
-          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
+          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
         />
       </View>
       <View class="flex-1" style={{ minHeight: 96 }}>
@@ -485,7 +499,8 @@ function EndpointsPanel() {
           accessibilityLabel="Endpoints"
           empty={
             <View class="flex-1 items-center justify-center">
-              <Text class="text-[12px] text-fg-secondary">
+              {/* Empty states: fs-ui 13px fg-muted (Feedback.module.css:79-93). */}
+              <Text class="text-[13px] text-fg-muted">
                 {files().length ? "No endpoints match the filters" : "No .http files found"}
               </Text>
             </View>
@@ -495,14 +510,14 @@ function EndpointsPanel() {
       <ResponseView />
       <View class="border-t border-border px-2" style={{ maxHeight: 140 }}>
         <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-          <Text class="flex-1 text-[11px] text-fg-secondary">History</Text>
+          <Text class="flex-1 text-[13px] text-fg-muted">History</Text>
           <Button
             accessibilityLabel="Clear history"
             disabled={history().length === 0}
             onPress={() => void clearHistory()}
             class="rounded-md px-2 py-0.5 disabled:text-fg-secondary"
           >
-            <Text class="text-[11px] text-fg-secondary">Clear</Text>
+            <Text class="text-[13px] text-fg-secondary">Clear</Text>
           </Button>
         </View>
         <Each of={history()} key={(h) => h.id}>

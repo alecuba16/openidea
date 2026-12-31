@@ -116,8 +116,17 @@ import downloadIcon from "../../assets/icons/download.svg";
 import locateIcon from "../../assets/icons/locate.svg";
 import pinIcon from "../../assets/icons/pin.svg";
 import gitIcon from "../../assets/icons/git.svg";
+import gitFetchIcon from "../../assets/icons/git-fetch.svg";
+import gitPullIcon from "../../assets/icons/git-pull.svg";
+import gitPushIcon from "../../assets/icons/git-push.svg";
 import expandAllIcon from "../../assets/icons/expandAll.svg";
 import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import removeIcon from "../../assets/icons/remove.svg";
+import exportIcon from "../../assets/icons/export.svg";
+import lockedIcon from "../../assets/icons/locked.svg";
+import unlockedIcon from "../../assets/icons/unlocked.svg";
+import { ToolWindowIconButton } from "./toolWindowChrome";
 import { centreMargin } from "../ui/dialogPlacement";
 import { deletePath } from "./project";
 import { projectRoot } from "./projectRoot";
@@ -1049,7 +1058,7 @@ function RevisionBrowserDialog() {
             onPress={() => browserFor.set(null)}
             class="ml-auto h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Close</Text>
+            <Text class="text-[13px] text-fg-secondary">Close</Text>
           </Button>
         </View>
         <Input
@@ -1057,14 +1066,14 @@ function RevisionBrowserDialog() {
           placeholder="Search repository files"
           accessibilityLabel="Search repository files"
           onChange={(e) => browserQuery.set(e.value)}
-          class="bg-bg-field border border-border rounded-md px-2 text-[12px] text-fg"
-          style={{ height: 24 }}
+          class="bg-bg-field border border-border rounded-md px-2 text-[13px] text-fg"
+          style={{ height: 28 }}
         />
         <If when={browserLoading()}>
-          <Text class="text-[11px] text-fg-secondary">Loading…</Text>
+          <Text class="text-[13px] text-fg-muted">Loading…</Text>
         </If>
         <If when={!!browserError()}>
-          <Text class="text-[11px] text-danger">{browserError()}</Text>
+          <Text class="text-[13px] text-danger">{browserError()}</Text>
         </If>
         <View class="flex-1 flex-row gap-2 min-h-0">
           <View class="min-w-0" style={{ width: 240 }}>
@@ -1084,17 +1093,19 @@ function RevisionBrowserDialog() {
               accessibilityLabel="Repository files"
               itemClass="rounded-sm hover:bg-bg-hover"
               renderItem={(row) => <BrowserRowView row={row} />}
-              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No files</Text>}
+              empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No files</Text>}
             />
           </View>
           <View class="flex-1 border-l border-border pl-2 min-w-0">
             <If
               when={!!browserFile()}
-              else={<Text class="text-[11px] text-fg-secondary">Select a file to view its repository version</Text>}
+              else={<Text class="text-[13px] text-fg-muted">Select a file to view its repository version</Text>}
             >
-              <Text class="text-[11px] text-fg-secondary pb-1">{browserFile()?.path}</Text>
+              <Text class="text-[13px] text-fg-muted pb-1">{browserFile()?.path}</Text>
+              {/* Repository file view: the reference shows source previews in --fs-code 13px
+                   monospace (SourcePreview.module.css:12-16). */}
               <Each of={(browserFile()?.text ?? "").split("\n")}>
-                {(line: () => string) => <Text class="text-[12px] text-fg">{line() || " "}</Text>}
+                {(line: () => string) => <Text class="text-[13px] font-mono leading-5 text-fg">{line() || " "}</Text>}
               </Each>
             </If>
           </View>
@@ -1113,7 +1124,7 @@ function BrowserRowView(props: { row: TreeEntry }) {
         <Chevron open={browserExpanded().includes(props.row.id)} />
       </If>
       <Image src={iconSrc()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      <Text class="text-[13px] text-fg truncate">{props.row.label}</Text>
     </View>
   );
 }
@@ -1367,11 +1378,14 @@ function ChangeRowView(props: { row: TreeEntry }) {
       <If when={props.row.folder}>
         <Chevron open={changeExpanded().includes(props.row.id)} />
       </If>
+      {/* Tree rows are --fs-ui 13px (Tree.module.css:303, tokens.css:390); a
+         group label is a regular row in --fg-strong, only the staging groups
+         go semibold (CommitView.module.css:110-114). */}
       <If when={node()?.type === "group" || !node()}>
-        <Text class="text-[11px] font-semibold text-fg-secondary">{props.row.label}</Text>
+        <Text class="text-[13px] font-semibold text-fg">{props.row.label}</Text>
       </If>
       <If when={node()?.type === "dir"}>
-        <Text class="text-[12px] text-fg-secondary">{`${props.row.label}/`}</Text>
+        <Text class="text-[13px] text-fg">{`${props.row.label}/`}</Text>
       </If>
       <If when={node()?.type === "file"}>
         {() => {
@@ -1379,10 +1393,10 @@ function ChangeRowView(props: { row: TreeEntry }) {
           const kind = file.kind ?? "modified";
           return (
             <>
-              <Text class={`w-4 text-[12px] font-semibold ${KIND_CLASS[kind]}`}>{KIND_BADGE[kind]}</Text>
-              <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+              <Text class={`w-4 text-[13px] font-semibold ${KIND_CLASS[kind]}`}>{KIND_BADGE[kind]}</Text>
+              <Text class="text-[13px] text-fg truncate">{props.row.label}</Text>
               <If when={!!file.origin}>
-                <Text class="text-[11px] text-fg-secondary truncate">{file.origin}</Text>
+                <Text class="text-[13px] text-fg-subtle truncate">{file.origin}</Text>
               </If>
             </>
           );
@@ -1769,11 +1783,11 @@ function WorktreeRowView(props: { row: TreeEntry }) {
           const label = tree.branch ?? (tree.head ? tree.head.slice(0, 8) : tree.main ? "(bare)" : "");
           return (
             <>
-              <Text class="flex-1 text-[12px] text-fg truncate" style={{ maxWidth: "45%" }}>
+              <Text class="flex-1 text-[13px] text-fg truncate" style={{ maxWidth: "45%" }}>
                 {isCurrent() ? "› " : ""}
                 {tree.main ? `${worktreeName(tree.path)} (main)` : worktreeName(tree.path)}
               </Text>
-              <Text class="text-[11px] text-fg-secondary truncate">{label}</Text>
+              <Text class="text-[13px] text-fg-subtle truncate">{label}</Text>
             </>
           );
         }}
@@ -1791,26 +1805,28 @@ function WorktreesToolbar() {
   };
   return (
     <View class="flex-row items-center gap-1">
-      <HeaderButton label="Refresh" title="Refresh" onPress={() => void refresh()} />
-      <HeaderButton label="New" title="New Worktree…" onPress={() => void newWorktree()} />
+      {/* The reference's worktrees toolbar: 20x20 icon buttons
+         (WorktreesPanel.tsx:355-408). */}
+      <HeaderButton title="Refresh" icon={refreshIcon} onPress={() => void refresh()} />
+      <HeaderButton title="New Worktree…" icon={iconFor("plus")!} onPress={() => void newWorktree()} />
       <If when={mutable()}>
         <HeaderButton
-          label="Remove"
           title="Remove Worktree…"
+          icon={removeIcon}
           onPress={() => selected() && void removeWorktree(selected()!)}
         />
         <HeaderButton
-          label="Move"
           title="Move Worktree…"
+          icon={exportIcon}
           onPress={() => selected() && void moveWorktree(selected()!)}
         />
         <HeaderButton
-          label={selected()?.locked ? "Unlock" : "Lock"}
           title={selected()?.locked ? "Unlock Worktree" : "Lock Worktree"}
+          icon={selected()?.locked ? unlockedIcon : lockedIcon}
           onPress={() => selected() && void toggleWorktreeLock(selected()!)}
         />
       </If>
-      <HeaderButton label="Prune" title="Prune Worktrees…" onPress={() => void pruneWorktrees()} />
+      <HeaderButton title="Prune Worktrees…" icon={iconFor("trash")!} onPress={() => void pruneWorktrees()} />
     </View>
   );
 }
@@ -1828,10 +1844,10 @@ function WorktreesBody() {
         accessibilityLabel="Worktrees"
         itemClass="rounded-sm hover:bg-bg-hover"
         renderItem={(row) => <WorktreeRowView row={row} />}
-        empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No worktrees</Text>}
+        empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No worktrees</Text>}
       />
       <If when={!!error()}>
-        <Text class="text-[11px] text-danger">{error()}</Text>
+        <Text class="text-[12px] text-danger">{error()}</Text>
       </If>
     </View>
   );
@@ -1863,7 +1879,7 @@ function BranchRowView(props: { row: TreeEntry }) {
         <Chevron open={branchExpanded().includes(props.row.id)} />
       </If>
       <Image src={iconFor(icon())} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-      <Text class={`text-[12px] truncate ${isCurrent() ? "font-medium text-fg" : "text-fg"}`}>{props.row.label}</Text>
+      <Text class={`text-[13px] truncate ${isCurrent() ? "font-medium text-fg" : "text-fg"}`}>{props.row.label}</Text>
       <If when={isFavorite()}>
         <Text class="text-[10px] text-fg-secondary">★</Text>
       </If>
@@ -1875,9 +1891,11 @@ function BranchRowView(props: { row: TreeEntry }) {
 
 function LogRowView(props: { row: TreeEntry }) {
   const commit = () => commitById().get(props.row.id);
+  // The Log table's own rows are 26px tall at --fs-ui 13px
+  // (GitLog.module.css:252-263), taller than the tree's --h-list-row 24.
   return (
     <View
-      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: 26 }}
       onContextMenu={(e) => {
         const c = commit();
         if (c) showCommitMenu(c.id, e.pagePosition);
@@ -1888,9 +1906,13 @@ function LogRowView(props: { row: TreeEntry }) {
           const c = commit()!;
           return (
             <View class="flex-row items-center gap-2">
-              <Text class="text-[12px] text-fg-secondary">{c.shortId}</Text>
-              <Text class="flex-1 text-[12px] text-fg truncate">{c.summary}</Text>
-              <Text class="text-[11px] text-fg-secondary truncate">{c.author}</Text>
+              {/* The reference's `.hash`: mono, inheriting the row's 13px
+                   fs-ui (GitLog.module.css:780). */}
+              <Text class="text-[13px] text-fg-secondary" style={{ fontFamily: "var(--font-mono)" }}>
+                {c.shortId}
+              </Text>
+              <Text class="flex-1 text-[13px] text-fg truncate">{c.summary}</Text>
+              <Text class="text-[13px] text-fg-secondary truncate">{c.author}</Text>
             </View>
           );
         }}
@@ -1923,8 +1945,8 @@ function CommitFileRow(props: { file: CommitFile }) {
       class="flex-row items-center gap-2 px-2 hover:bg-bg-hover"
       style={{ height: metrics.row }}
     >
-      <Text class="w-4 text-[12px] font-semibold text-vcs-modified">{FILE_BADGE[file.kind]}</Text>
-      <Text class="flex-1 text-[12px] text-fg">{label}</Text>
+      <Text class="w-4 text-[13px] font-semibold text-vcs-modified">{FILE_BADGE[file.kind]}</Text>
+      <Text class="flex-1 text-[13px] text-fg">{label}</Text>
     </View>
   );
 }
@@ -1938,26 +1960,24 @@ function CommitDetailsView() {
     <View class="flex-1 bg-card">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
         <Button accessibilityLabel="Back to the log" onPress={closeDetails} class="px-2 rounded-md hover:bg-bg-hover">
-          <Text class="text-[11px] text-fg-secondary">‹ Commits</Text>
+          <Text class="text-[13px] text-fg-secondary">‹ Commits</Text>
         </Button>
-        <Text class="flex-1 text-[12px] text-fg truncate">
+        <Text class="flex-1 text-[13px] text-fg truncate">
           {commit() ? `${commit()?.shortId} ${commit()?.summary}` : ""}
         </Text>
       </View>
       <If
         when={detailsLoading()}
-        else={
-          <Text class="px-2 py-1 text-[11px] text-fg-secondary">{shown() ? "" : "No details for this commit"}</Text>
-        }
+        else={<Text class="px-2 py-1 text-[12px] text-fg-subtle">{shown() ? "" : "No details for this commit"}</Text>}
       >
-        <Text class="px-2 py-1 text-[11px] text-fg-secondary">Loading…</Text>
+        <Text class="px-2 py-1 text-[12px] text-fg-subtle">Loading…</Text>
       </If>
       <If when={!!shown()}>
         <View class="gap-1 px-2 pb-2">
-          <Text class="text-[11px] text-fg-secondary">{commitAuthorLine(commit()!)}</Text>
+          <Text class="text-[13px] text-fg-secondary">{commitAuthorLine(commit()!)}</Text>
           <If when={!!commit()?.parents.length}>
             <View class="flex-row items-center gap-1">
-              <Text class="text-[11px] text-fg-secondary">{commit()!.parents.length > 1 ? "Merge of" : "Parent"}</Text>
+              <Text class="text-[12px] text-fg-subtle">{commit()!.parents.length > 1 ? "Merge of" : "Parent"}</Text>
               <Each of={commit()!.parents}>
                 {(parent: () => string) => (
                   <Button
@@ -1965,7 +1985,7 @@ function CommitDetailsView() {
                     onPress={() => void goToRevision(parent())}
                     class="rounded-sm hover:bg-bg-hover"
                   >
-                    <Text class="text-[11px] text-fg">{parent().slice(0, 8)}</Text>
+                    <Text class="text-[12px] text-fg">{parent().slice(0, 8)}</Text>
                   </Button>
                 )}
               </Each>
@@ -1973,7 +1993,7 @@ function CommitDetailsView() {
           </If>
           <If when={!!shown()?.branches.length}>
             <View class="flex-row items-center gap-1 flex-wrap">
-              <Text class="text-[11px] text-fg-secondary">{`Containing branches (${shown()?.branches.length}):`}</Text>
+              <Text class="text-[12px] text-fg-subtle">{`Containing branches (${shown()?.branches.length}):`}</Text>
               <Each of={shown()?.branches ?? []}>
                 {(branch: () => string) => (
                   <Button
@@ -1981,21 +2001,22 @@ function CommitDetailsView() {
                     onPress={() => void setLogBranchFilter(branch())}
                     class="rounded-sm hover:bg-bg-hover"
                   >
-                    <Text class="text-[11px] text-fg">{branch()}</Text>
+                    <Text class="text-[12px] text-fg">{branch()}</Text>
                   </Button>
                 )}
               </Each>
             </View>
           </If>
           <If when={!!shown()?.signature}>
-            <Text class="text-[11px] text-fg-secondary">{`Signature: ${shown()?.signature}`}</Text>
+            <Text class="text-[12px] text-fg-subtle">{`Signature: ${shown()?.signature}`}</Text>
           </If>
           <Each of={(shown()?.message ?? "").split("\n")}>
-            {(line: () => string) => <Text class="text-[12px] text-fg">{line() || " "}</Text>}
+            {/* The commit message box is --fs-ui 13px (GitLog.module.css:663-670). */}
+            {(line: () => string) => <Text class="text-[13px] text-fg">{line() || " "}</Text>}
           </Each>
         </View>
         <View class="px-2 py-1">
-          <Text class="text-[11px] font-semibold text-fg-secondary">{`${fileCount()} ${
+          <Text class="text-[12px] font-semibold text-fg-secondary">{`${fileCount()} ${
             fileCount() === 1 ? "file" : "files"
           }`}</Text>
         </View>
@@ -2022,10 +2043,12 @@ function CommitBox() {
         multiline
         placeholder="Commit message"
         onChange={(e) => message.set(e.value)}
-        class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+        class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
         style={{ height: 64 }}
       />
       <View class="flex-row items-center gap-2">
+        {/* The reference's primary Button: 28px high, --fs-ui 13px
+           (Button.module.css:2-14; --h-button 28, tokens.css:442). */}
         <Button
           disabled={disabled()}
           onPress={() => void commit()}
@@ -2040,12 +2063,12 @@ function CommitBox() {
               </Tooltip>
             ) : undefined
           }
-          class="h-6 rounded-md bg-bg-button-primary px-3 text-[12px] text-fg-button-primary hover:bg-bg-button-primary-hover disabled:bg-bg-control disabled:text-fg-secondary"
+          class="h-7 rounded-md bg-bg-button-primary px-3 text-[13px] text-fg-button-primary hover:bg-bg-button-primary-hover disabled:bg-bg-control disabled:text-fg-secondary"
         >
-          <Text class="text-[12px] text-fg-button-primary">Commit</Text>
+          <Text class="text-[13px] text-fg-button-primary">Commit</Text>
         </Button>
         <If when={!!error()}>
-          <Text class="flex-1 text-[11px] text-danger">{error()}</Text>
+          <Text class="flex-1 text-[12px] text-danger">{error()}</Text>
         </If>
       </View>
     </View>
@@ -2057,12 +2080,22 @@ function CommitBox() {
  * menus (the Date filter, Recent Filters) need this shape instead, as
  * `project.tsx`'s `HeaderIconButton` is for the same reason.
  */
-function HeaderButton(props: { label: string; title: string; onPress: (at: { x: number; y: number }) => void }) {
+/** The header's action buttons, the reference's `IconButton size="small"`:
+ * 20x20, 16px glyph, --fg-muted (Button.module.css:76-118; the tool window
+ * header carries Git's fetch and the log refresh). */
+function HeaderButton(
+  props:
+    | { title: string; icon: ImageAsset; onPress: (at: { x: number; y: number }) => void }
+    | { label: string; title: string; onPress: (e: { x: number; y: number }) => void | Promise<unknown> },
+) {
+  if ("icon" in props) return <ToolWindowIconButton label={props.title} icon={props.icon} onPress={props.onPress} />;
   return (
     <View
       role="button"
       accessibilityLabel={props.label}
-      onPress={(e: { pagePosition: { x: number; y: number } }) => props.onPress(e.pagePosition)}
+      onPress={(e: { pagePosition: { x: number; y: number } }) => {
+        void props.onPress(e.pagePosition);
+      }}
       tooltip={
         <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
           <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
@@ -2071,7 +2104,7 @@ function HeaderButton(props: { label: string; title: string; onPress: (at: { x: 
       class="flex-row items-center justify-center rounded-md px-2 hover:bg-bg-hover"
       style={{ height: metrics.toolwindowHeader - 8 }}
     >
-      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      <Text class="text-[13px] text-fg-secondary">{props.title}</Text>
     </View>
   );
 }
@@ -2083,10 +2116,10 @@ function BranchBar() {
     <Button
       accessibilityLabel="Checkout Branch"
       onPress={() => void switchBranch()}
-      class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
+      class="h-6 rounded-md px-2 text-[13px] text-fg-strong hover:bg-bg-hover"
     >
       <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-      <Text class="text-[11px] text-fg-secondary">{label()}</Text>
+      <Text class="text-[13px] text-fg-strong">{label()}</Text>
     </Button>
   );
 }
@@ -2103,10 +2136,10 @@ function GitTabsHeader() {
         activeId={shownTab(gitTab(), tabs)}
         onSelect={(id) => gitTab.set(id as GitTab)}
       />
-      <HeaderButton label="Refresh" title="Refresh status and log" onPress={() => void refresh()} />
-      <HeaderButton label="Fetch" title="Fetch" onPress={() => void runAction("vcs.fetch")} />
-      <HeaderButton label="Pull" title="Pull" onPress={() => void runAction("vcs.pull")} />
-      <HeaderButton label="Push" title="Push" onPress={() => void runAction("vcs.push")} />
+      <HeaderButton title="Refresh" icon={refreshIcon} onPress={() => void refresh()} />
+      <HeaderButton title="Fetch" icon={gitFetchIcon} onPress={() => void runAction("vcs.fetch")} />
+      <HeaderButton title="Pull" icon={gitPullIcon} onPress={() => void runAction("vcs.pull")} />
+      <HeaderButton title="Push" icon={gitPushIcon} onPress={() => void runAction("vcs.push")} />
     </>
   );
 }
@@ -2204,6 +2237,8 @@ function FilterButton(props: {
 }) {
   return (
     <View class="flex-row items-center">
+      {/* The reference's FilterButton: 24px high, --fs-ui 13px, --fg at rest
+         and the value in --fg-strong (GitLog.module.css:159-189). */}
       <View
         role="button"
         accessibilityLabel={props.label}
@@ -2211,9 +2246,9 @@ function FilterButton(props: {
         class={`flex-row items-center justify-center rounded-md px-2 hover:bg-bg-hover ${
           props.value ? "text-fg" : "text-fg-secondary"
         }`}
-        style={{ height: metrics.toolwindowHeader - 8 }}
+        style={{ height: metrics.control }}
       >
-        <Text class="text-[11px] text-fg-secondary">
+        <Text class="text-[13px] text-fg-secondary">
           {props.value ? `${props.label}: ` : props.label}
           {props.value ? <Text class="text-fg">{props.value}</Text> : null}
         </Text>
@@ -2227,7 +2262,7 @@ function FilterButton(props: {
           onPress={props.onClear}
           class="h-6 rounded-md px-1 hover:bg-bg-hover"
         >
-          <Text class="text-[11px] text-fg-secondary">✕</Text>
+          <Text class="text-[13px] text-fg-secondary">✕</Text>
         </Button>
       </If>
     </View>
@@ -2246,29 +2281,31 @@ function LogFilters() {
   return (
     <View class="flex-row items-center gap-2 flex-wrap">
       <View class="flex-row items-center gap-1">
+        {/* The reference's filter field: 28px high, --fs-ui 13px
+           (SearchField, Input.module.css:64-85). */}
         <Input
           value={logText()}
           placeholder="Text or hash"
           accessibilityLabel="Filter by message"
           onChange={(e) => void setLogTextFilter("text", e.value)}
-          class="bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
-          style={{ height: 22, width: 140 }}
+          class="bg-bg-field border border-border rounded-md px-2 text-[13px] text-fg"
+          style={{ height: 28, width: 140 }}
         />
         <Button
           accessibilityLabel="Regex"
           onPress={() => void setLogTextOption("regex", !logRegex())}
-          class={`h-6 rounded-md px-2 text-[11px] hover:bg-bg-hover ${logRegex() ? "text-fg" : "text-fg-secondary"}`}
+          class={`h-6 rounded-md px-2 text-[13px] hover:bg-bg-hover ${logRegex() ? "text-fg" : "text-fg-secondary"}`}
         >
-          <Text class="text-[11px]">.*</Text>
+          <Text class="text-[13px]">.*</Text>
         </Button>
         <Button
           accessibilityLabel="Match Case"
           onPress={() => void setLogTextOption("matchCase", !logMatchCase())}
-          class={`h-6 rounded-md px-2 text-[11px] hover:bg-bg-hover ${
+          class={`h-6 rounded-md px-2 text-[13px] hover:bg-bg-hover ${
             logMatchCase() ? "text-fg" : "text-fg-secondary"
           }`}
         >
-          <Text class="text-[11px]">Cc</Text>
+          <Text class="text-[13px]">Cc</Text>
         </Button>
       </View>
       <FilterButton
@@ -2435,8 +2472,8 @@ function LogBranchesPane() {
             placeholder="Branch or tag"
             accessibilityLabel="Filter branches and tags"
             onChange={(e) => branchQuery.set(e.value)}
-            class="flex-1 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
-            style={{ height: 22 }}
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 text-[13px] text-fg"
+            style={{ height: 28 }}
           />
         </View>
         <Tree
@@ -2457,7 +2494,7 @@ function LogBranchesPane() {
           accessibilityLabel="Branch tree"
           itemClass="rounded-sm hover:bg-bg-hover"
           renderItem={(row) => <BranchRowView row={row} />}
-          empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No matching branches</Text>}
+          empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No matching branches</Text>}
         />
       </View>
     </View>
@@ -2510,7 +2547,7 @@ function LogBody() {
               accessibilityLabel="Log"
               itemClass="rounded-sm hover:bg-bg-hover"
               renderItem={renderItem}
-              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No commits</Text>}
+              empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No commits</Text>}
             />
           </View>
           <If when={!logShowBranches()}>
@@ -2567,7 +2604,7 @@ function LocalChangesBody() {
               accessibilityLabel="Branches"
               itemClass="rounded-sm hover:bg-bg-hover"
               renderItem={renderItem}
-              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No branches</Text>}
+              empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No branches</Text>}
             />
           </View>
           <View class="flex-1">
@@ -2589,7 +2626,7 @@ function LocalChangesBody() {
               accessibilityLabel="Changes"
               itemClass="rounded-sm hover:bg-bg-hover"
               renderItem={renderItem}
-              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No changes</Text>}
+              empty={<Text class="px-2 py-1 text-[13px] text-fg-subtle">No changes</Text>}
             />
           </View>
         </View>

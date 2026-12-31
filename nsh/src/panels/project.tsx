@@ -533,7 +533,10 @@ function RowView(props: { row: TreeEntry }) {
     const e = entry();
     return !!e && (e.ignored || e.excluded || e.hidden);
   };
-  const nameClass = () => "text-[12px] truncate " + (dim() ? "text-fg-muted" : "text-fg");
+  // Tree rows: fs-ui 13px (Tree.module.css:71-88 draws the row; global.css:90
+  // gives the workbench its --fs-ui base), excluded entries muted
+  // (ProjectView.module.css:79-82).
+  const nameClass = () => "text-[13px] truncate " + (dim() ? "text-fg-muted" : "text-fg");
   // A file-type icon keeps its own palette; the folder's is the theme's icon ink.
   const iconSrc = () => (dir() ? folderIcon() : fileIconFor(entry()?.name ?? ""));
   const iconTint = () => (dir() ? "fg-icon" : undefined);
@@ -553,7 +556,7 @@ function RowView(props: { row: TreeEntry }) {
       />
       <Text class={nameClass()}>{props.row.label}</Text>
       <If when={loading()}>
-        <Text class="text-[11px] text-fg-muted">…</Text>
+        <Text class="text-[13px] text-fg-muted">…</Text>
       </If>
     </View>
   );
@@ -641,7 +644,7 @@ function ProjectTree() {
   const root = () => projectRoot();
   return (
     <View class="flex-1">
-      <If when={!!root()} else={<Text class="p-2 text-[12px] text-fg-secondary">No project open</Text>}>
+      <If when={!!root()} else={<Text class="p-2 text-[13px] text-fg-muted">No project open</Text>}>
         <Tree
           class="flex-1"
           items={items()}
@@ -675,7 +678,7 @@ function ProjectTree() {
           accessibilityLabel="Project"
           itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
           renderItem={(row) => <RowView row={row} />}
-          empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+          empty={<Text class="p-2 text-[13px] text-fg-muted">Loading…</Text>}
           ref={(r) => {
             treeRef = r;
             treeReady.set(!!r);
@@ -683,7 +686,7 @@ function ProjectTree() {
         />
       </If>
       <If when={!!error()}>
-        <Text class="px-2 pb-1 text-[11px] text-fg-muted">{error()}</Text>
+        <Text class="px-2 pb-1 text-[12px] text-fg-muted">{error()}</Text>
       </If>
     </View>
   );

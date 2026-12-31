@@ -183,17 +183,18 @@ function LineView(props: { line: LogcatLine }) {
   const line = props.line;
   return (
     <View class="flex-row gap-2 px-1" style={{ minHeight: metrics.row }}>
-      <Text class={`w-14 shrink-0 text-[11px] ${LEVEL_COLOR[line.level]}`} style={{ fontFamily: "var(--font-mono)" }}>
+      {/* Log rows: the console's --fs-code 13px mono (Logcat.module.css:33-39). */}
+      <Text class={`w-14 shrink-0 text-[13px] ${LEVEL_COLOR[line.level]}`} style={{ fontFamily: "var(--font-mono)" }}>
         {`${LEVEL_LETTER[line.level]} ${shortTime(line.time)}`}
       </Text>
       <Text
-        class="w-24 shrink-0 truncate text-[11px] text-fg-secondary"
+        class="w-24 shrink-0 truncate text-[13px] text-fg-secondary"
         style={{ fontFamily: "var(--font-mono)" }}
       >{`${line.pid}/${line.tid}`}</Text>
-      <Text class="w-40 shrink-0 truncate text-[11px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+      <Text class="w-40 shrink-0 truncate text-[13px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
         {line.tag}
       </Text>
-      <Text class="flex-1 text-[11px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
+      <Text class="flex-1 text-[13px] text-fg" style={{ fontFamily: "var(--font-mono)" }}>
         {line.message || " "}
       </Text>
     </View>
@@ -203,10 +204,11 @@ function LineView(props: { line: LogcatLine }) {
 function DevicesError(props: { message: string }) {
   return (
     <View class="flex-1 items-center justify-center gap-2 px-4">
-      <Text class="text-[12px] font-semibold text-fg">No Android devices</Text>
-      <Text class="text-[12px] text-fg-secondary text-center">{props.message}</Text>
+      {/* Empty states: fs-ui 13px fg-muted (Feedback.module.css:79-93). */}
+      <Text class="text-[13px] font-semibold text-fg-muted">No Android devices</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{props.message}</Text>
       <Button onPress={() => void refreshDevices()} class="px-2 py-1 rounded-md bg-bg-control">
-        <Text class="text-[11px] text-fg-secondary">Retry</Text>
+        <Text class="text-[13px] text-fg-secondary">Retry</Text>
       </Button>
     </View>
   );
@@ -215,7 +217,7 @@ function DevicesError(props: { message: string }) {
 function EmptyLog() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">
+      <Text class="text-[13px] text-fg-muted">
         {serial() ? (streaming() ? "Waiting for output…" : "Follow stopped") : "Choose a device to read its log"}
       </Text>
     </View>
@@ -264,7 +266,7 @@ function LogcatPanel() {
             applied.update((n) => n + 1);
           }}
           accessibilityLabel="Filter log lines"
-          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
         />
         <If
           when={streaming()}
@@ -275,7 +277,7 @@ function LogcatPanel() {
               onPress={() => void startStream(true)}
               class="px-2 py-1 rounded-md bg-accent"
             >
-              <Text class="text-[11px] text-fg-on-accent">Start</Text>
+              <Text class="text-[13px] text-fg-on-accent">Start</Text>
             </Button>
           }
         >
@@ -284,7 +286,7 @@ function LogcatPanel() {
             onPress={() => stopStream()}
             class="px-2 py-1 rounded-md bg-bg-control"
           >
-            <Text class="text-[11px] text-danger">Stop</Text>
+            <Text class="text-[13px] text-danger">Stop</Text>
           </Button>
         </If>
         <Button
@@ -293,7 +295,7 @@ function LogcatPanel() {
           onPress={() => lines.set([])}
           class="px-2 py-1 rounded-md bg-bg-control"
         >
-          <Text class="text-[11px] text-fg-secondary">Clear</Text>
+          <Text class="text-[13px] text-fg-secondary">Clear</Text>
         </Button>
         <Button
           accessibilityLabel="Refresh devices"
@@ -301,7 +303,7 @@ function LogcatPanel() {
           onPress={() => void refreshDevices()}
           class="px-2 py-1 rounded-md bg-bg-control"
         >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+          <Text class="text-[13px] text-fg-secondary">Refresh</Text>
         </Button>
       </View>
       <If when={!!devicesError()}>
@@ -328,13 +330,14 @@ function LogcatPanel() {
           {(line) => <LineView line={line()} />}
         </List>
         <View class="flex-row items-center gap-2 border-t border-border px-2" style={{ height: metrics.row }}>
-          <Text class="text-[11px] text-fg-secondary">{streaming() ? "Streaming" : "Idle"}</Text>
+          {/* Status strip: fs-small 12px fg-subtle (Logcat.module.css:175-182). */}
+          <Text class="text-[12px] text-fg-subtle">{streaming() ? "Streaming" : "Idle"}</Text>
           <If when={!!streamError()}>
-            <Text class="text-[11px] text-destructive truncate flex-1">{streamError()}</Text>
+            <Text class="text-[12px] text-destructive truncate flex-1">{streamError()}</Text>
           </If>
-          <Text class="text-[11px] text-fg-muted ml-auto">{rows().length}</Text>
+          <Text class="text-[12px] text-fg-muted ml-auto">{rows().length}</Text>
           <If when={!!queryError()}>
-            <Text class="text-[11px] text-warning truncate">{`Filter ignored: ${queryError() ?? ""}`}</Text>
+            <Text class="text-[12px] text-warning truncate">{`Filter ignored: ${queryError() ?? ""}`}</Text>
           </If>
         </View>
       </If>

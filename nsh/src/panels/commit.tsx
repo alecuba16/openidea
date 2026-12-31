@@ -383,7 +383,10 @@ const rows = computed<Row[]>(() => {
 function RowView(props: { row: Row }) {
   const row = props.row;
   if (row.type === "section") {
-    return <Text class="px-2 pt-1 text-[11px] font-semibold text-fg-secondary">{row.label}</Text>;
+    // A changelist title is a regular tree row: 13px, --fg-strong, semibold
+    // only for the staging groups (CommitView.module.css:104-114; the row
+    // itself inherits Tree's --fs-ui, Tree.module.css:303).
+    return <Text class="px-2 pt-1 text-[13px] font-semibold text-fg">{row.label}</Text>;
   }
   const checked = () => row.side === "staged";
   const active = () => selected() === row.file.path;
@@ -406,8 +409,8 @@ function RowView(props: { row: Row }) {
         onChange={() => void (checked() ? unstage(row.file) : stage(row.file))}
         indicatorClass="border border-border rounded-sm"
       />
-      <Text class={`w-3 text-[11px] font-semibold ${KIND_CLASS[row.kind]}`}>{KIND_BADGE[row.kind]}</Text>
-      <Text class={`flex-1 text-[12px] truncate ${active() ? "text-fg-strong" : "text-fg"}`}>{label}</Text>
+      <Text class={`w-3 text-[13px] font-semibold ${KIND_CLASS[row.kind]}`}>{KIND_BADGE[row.kind]}</Text>
+      <Text class={`flex-1 text-[13px] truncate ${active() ? "text-fg-strong" : "text-fg"}`}>{label}</Text>
     </View>
   );
 }
@@ -447,7 +450,9 @@ function DiffRow(props: { line: UnifiedLine; side: "staged" | "unstaged" }) {
   return (
     <View class={`flex-row ${bg()}`}>
       <View class="w-14 shrink-0 items-center justify-center">{control()}</View>
-      <Text class="flex-1 px-2 text-[11px] font-mono leading-5 text-fg">{line().text || " "}</Text>
+      {/* Diff code lines: the reference renders them in the editor's --fs-code 13px
+           monospace (cm.ts:404; tokens.css:393). */}
+      <Text class="flex-1 px-2 text-[13px] font-mono leading-5 text-fg">{line().text || " "}</Text>
     </View>
   );
 }
@@ -456,7 +461,7 @@ function DiffRow(props: { line: UnifiedLine; side: "staged" | "unstaged" }) {
 function DiffSide(props: { lines: () => readonly UnifiedLine[]; side: "staged" | "unstaged" }) {
   return (
     <If when={props.lines().length > 0}>
-      <Text class="px-2 pt-1 text-[11px] font-semibold text-fg-secondary">
+      <Text class="px-2 pt-1 text-[13px] font-semibold text-fg-secondary">
         {props.side === "staged" ? "Staged" : "Unstaged"}
       </Text>
       <Each of={props.lines()} key={(line: UnifiedLine, i: number) => `${props.side}:${i}:${line.kind}:${line.text}`}>
@@ -470,16 +475,16 @@ function DiffView() {
   return (
     <View class="flex-1 bg-card rounded-lg border border-border overflow-hidden">
       <View class="flex-row items-center gap-2 px-2 bg-background" style={{ height: metrics.toolwindowHeader }}>
-        <Text class="text-[11px] text-fg-secondary truncate">{selected() ?? "No file selected"}</Text>
+        <Text class="text-[13px] text-fg-muted truncate">{selected() ?? "No file selected"}</Text>
       </View>
       <View class="flex-1 overflow-x-hidden">
         <DiffSide lines={() => stagedLines()} side="staged" />
         <DiffSide lines={() => unstagedLines()} side="unstaged" />
         <If when={diffBusy()}>
-          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Loading diff…</Text>
+          <Text class="px-2 py-1 text-[12px] text-fg-subtle">Loading diff…</Text>
         </If>
         <If when={!selected() && !diffBusy()}>
-          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Select a changed file to see its diff</Text>
+          <Text class="px-2 py-1 text-[12px] text-fg-subtle">Select a changed file to see its diff</Text>
         </If>
       </View>
     </View>
@@ -502,23 +507,25 @@ function CommitBox() {
         placeholder="Commit message"
         accessibilityLabel="Commit message"
         onChange={(e) => message.set(e.value)}
-        class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+        class="bg-bg-field border border-border rounded-md px-2 py-1 text-[13px] text-fg"
         style={{ height: 64 }}
       />
       <View class="flex-row items-center gap-3">
+        {/* The reference's primary Button: 28px high, --fs-ui 13px
+           (Button.module.css:2-14; --h-button 28, tokens.css:442). */}
         <Button
           disabled={!canCommit()}
           onPress={() => void commit()}
           tooltip={disabledReason() ? <Text class="text-[11px] text-fg-tooltip">{disabledReason()}</Text> : undefined}
-          class="h-6 rounded-md bg-bg-button-primary px-3 text-[12px] text-fg-button-primary hover:bg-bg-button-primary-hover disabled:bg-bg-control disabled:text-fg-secondary"
+          class="h-7 rounded-md bg-bg-button-primary px-3 text-[13px] text-fg-button-primary hover:bg-bg-button-primary-hover disabled:bg-bg-control disabled:text-fg-secondary"
         >
           {amend() ? "Amend Commit" : "Commit"}
         </Button>
         <Checkbox checked={amend()} onChange={(e) => amend.set(e.checked)} class="gap-1" accessibilityLabel="Amend">
-          <Text class="text-[11px] text-fg-secondary">Amend</Text>
+          <Text class="text-[13px] text-fg">Amend</Text>
         </Checkbox>
         <If when={!!error()}>
-          <Text class="flex-1 text-[11px] text-danger truncate">{error()}</Text>
+          <Text class="flex-1 text-[12px] text-danger truncate">{error()}</Text>
         </If>
       </View>
     </View>
@@ -528,7 +535,8 @@ function CommitBox() {
 function EmptyChanges() {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">No changes</Text>
+      {/* EmptyState: 13px --fg-muted title (Feedback.module.css:79-93). */}
+      <Text class="text-[13px] text-fg-muted text-center">No changes</Text>
     </View>
   );
 }
@@ -554,9 +562,10 @@ function HeaderTab(props: { id: CommitTab; label: string; count?: number }) {
       onPress={() => setCommitTab(props.id)}
       class="h-6 rounded-md px-2 hover:bg-bg-hover selected:bg-bg-selected"
     >
-      <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
+      {/* The reference's header tabs carry --fs-chrome 13px (Tabs.module.css:21). */}
+      <Text class="text-[13px] text-fg-strong">{props.label}</Text>
       <If when={!!props.count}>
-        <Text class="text-[11px] text-fg-muted">{props.count}</Text>
+        <Text class="text-[13px] text-fg-muted">{props.count}</Text>
       </If>
     </Tab>
   );
@@ -682,11 +691,11 @@ function ListTreeRow(props: {
         <Chevron open={props.expanded.includes(props.row.id)} />
       </If>
       <If when={!!kind}>
-        <Text class={`w-3 text-[11px] font-semibold ${KIND_CLASS[kind!]}`}>{KIND_BADGE[kind!]}</Text>
+        <Text class={`w-3 text-[13px] font-semibold ${KIND_CLASS[kind!]}`}>{KIND_BADGE[kind!]}</Text>
       </If>
-      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      <Text class="text-[13px] text-fg truncate">{props.row.label}</Text>
       <If when={!!detail}>
-        <Text class="text-[11px] text-fg-secondary truncate">{detail}</Text>
+        <Text class="text-[13px] text-fg-subtle truncate">{detail}</Text>
       </If>
     </View>
   );
@@ -708,20 +717,20 @@ function ListDiffView() {
   return (
     <View class="flex-1 bg-card rounded-lg border border-border overflow-hidden" style={{ minHeight: 120 }}>
       <View class="flex-row items-center gap-2 px-2 bg-background" style={{ height: metrics.toolwindowHeader }}>
-        <Text class="text-[11px] text-fg-secondary truncate">{label()}</Text>
+        <Text class="text-[13px] text-fg-muted truncate">{label()}</Text>
       </View>
       <View class="flex-1 overflow-x-hidden">
         <Each of={stashDiffLines()} key={(line: UnifiedLine, i: number) => `${i}:${line.kind}:${line.text}`}>
           {(line: () => UnifiedLine) => <StashDiffRow line={line()} />}
         </Each>
         <If when={stashDiffBusy()}>
-          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Loading diff…</Text>
+          <Text class="px-2 py-1 text-[12px] text-fg-subtle">Loading diff…</Text>
         </If>
         <If when={!!stashDiffError()}>
-          <Text class="px-2 py-1 text-[11px] text-danger">{stashDiffError()}</Text>
+          <Text class="px-2 py-1 text-[12px] text-danger">{stashDiffError()}</Text>
         </If>
         <If when={!stashDiffBusy() && !stashDiffLines().length && !stashDiffError()}>
-          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Select a file to preview its changes</Text>
+          <Text class="px-2 py-1 text-[12px] text-fg-subtle">Select a file to preview its changes</Text>
         </If>
       </View>
     </View>
@@ -734,7 +743,7 @@ function StashDiffRow(props: { line: UnifiedLine }) {
   const bg = () => (line().kind === "add" ? "bg-diff-inserted" : line().kind === "del" ? "bg-diff-deleted" : "");
   return (
     <View class={`flex-row ${bg()}`}>
-      <Text class="flex-1 px-2 text-[11px] font-mono leading-5 text-fg">{line().text || " "}</Text>
+      <Text class="flex-1 px-2 text-[13px] font-mono leading-5 text-fg">{line().text || " "}</Text>
     </View>
   );
 }
@@ -789,14 +798,14 @@ function StashesBody() {
           onPress={() => void refreshStashes()}
           class="h-6 rounded-md px-2 hover:bg-bg-hover"
         >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+          <Text class="text-[13px] text-fg-secondary">Refresh</Text>
         </Button>
         <Button
           accessibilityLabel="Stash Changes"
           onPress={() => void stashChanges()}
           class="h-6 rounded-md px-2 hover:bg-bg-hover"
         >
-          <Text class="text-[11px] text-fg-secondary">Stash Changes…</Text>
+          <Text class="text-[13px] text-fg-secondary">Stash Changes…</Text>
         </Button>
         <If when={!!currentStash()}>
           <Button
@@ -804,21 +813,21 @@ function StashesBody() {
             onPress={() => void applyStash(currentStash()!, false)}
             class="h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Apply</Text>
+            <Text class="text-[13px] text-fg-secondary">Apply</Text>
           </Button>
           <Button
             accessibilityLabel="Pop Stash"
             onPress={() => void applyStash(currentStash()!, true)}
             class="h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Pop</Text>
+            <Text class="text-[13px] text-fg-secondary">Pop</Text>
           </Button>
           <Button
             accessibilityLabel="Drop Stash"
             onPress={() => void dropStash(currentStash()!)}
             class="h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Drop</Text>
+            <Text class="text-[13px] text-fg-secondary">Drop</Text>
           </Button>
         </If>
       </View>
@@ -958,14 +967,14 @@ function ShelfBody() {
           onPress={() => void refreshShelves()}
           class="h-6 rounded-md px-2 hover:bg-bg-hover"
         >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
+          <Text class="text-[13px] text-fg-secondary">Refresh</Text>
         </Button>
         <Button
           accessibilityLabel="Shelve Changes"
           onPress={() => void shelveChanges()}
           class="h-6 rounded-md px-2 hover:bg-bg-hover"
         >
-          <Text class="text-[11px] text-fg-secondary">Shelve Changes…</Text>
+          <Text class="text-[13px] text-fg-secondary">Shelve Changes…</Text>
         </Button>
         <If when={!!currentShelf()}>
           <Button
@@ -973,14 +982,14 @@ function ShelfBody() {
             onPress={() => void unshelve(currentShelf()!)}
             class="h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Unshelve</Text>
+            <Text class="text-[13px] text-fg-secondary">Unshelve</Text>
           </Button>
           <Button
             accessibilityLabel="Delete"
             onPress={() => void deleteShelfEntry(currentShelf()!)}
             class="h-6 rounded-md px-2 hover:bg-bg-hover"
           >
-            <Text class="text-[11px] text-fg-secondary">Delete</Text>
+            <Text class="text-[13px] text-fg-secondary">Delete</Text>
           </Button>
         </If>
       </View>
@@ -1100,7 +1109,8 @@ async function unshelve(entry: ShelfEntry) {
 function EmptyTab(props: { text: string }) {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{props.text}</Text>
+      {/* Empty states: fs-ui 13px fg-muted (Feedback.module.css EmptyState). */}
+      <Text class="text-[13px] text-fg-muted text-center">{props.text}</Text>
     </View>
   );
 }

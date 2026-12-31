@@ -10,9 +10,11 @@ test("the git tool window header renders its action row", async () => {
   const app = await open("../../workbenchHeaderHarness.tsx", { width: 900, height: 600 });
   await app.waitFor("label:More tool window actions");
   expect(app.texts()).toContain("Refresh");
-  expect(app.texts()).toContain("Fetch");
-  expect(app.texts()).toContain("Pull");
-  expect(app.texts()).toContain("Push");
+  // The reference's fetch/pull/push set is icon-only `IconButton`s with
+  // titles (FetchButton.tsx:7-13), so the row is asserted by their labels.
+  await app.waitFor("label:Fetch");
+  await app.waitFor("label:Pull");
+  await app.waitFor("label:Push");
 });
 
 test("the kebab menu opens the tool window actions and runs one", async () => {

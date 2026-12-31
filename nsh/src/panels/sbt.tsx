@@ -32,6 +32,14 @@ import { AlertDialog, Button, Tree, type TreeEntry, type TreeItem } from "nsh/ba
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { linkSbtBuilds, sbtUnlinkMessage, unlinkSbtBuild } from "./buildToolLinkage";
 import { buildTreeItems } from "./buildToolTreeItems";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import plusIcon from "../../assets/icons/plus.svg";
+import stopIcon from "../../assets/icons/action.stop.svg";
+import runIcon from "../../assets/icons/run.svg";
+import settingsIcon from "../../assets/icons/settings.svg";
 import { showContextMenu } from "../ui/contextMenu";
 import { notify } from "../platform/notifications";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
@@ -224,6 +232,9 @@ async function sync() {
     }
   });
   syncing.set(false);
+  // The reference's sync status is transient: the banner shows it only
+  // while syncing (BuildToolView.tsx:334), so the line must not persist here.
+  syncLine.set("");
   if (result.status === "error") failure.set(result.error.message);
   else builds.set(result.data.sbt ?? []);
   syncLog.set({ lines: [...kept], dropped });
@@ -439,9 +450,11 @@ function RowView(props: { row: TreeEntry }) {
       }}
     >
       {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
-      <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
+      {/* Tree rows: label fs-ui 13px fg, detail 12px fg-subtle
+           (BuildTools.module.css:85-108; Tree.module.css:303). */}
+      <Text class="text-[13px] truncate text-fg">{props.row.label}</Text>
       <If when={detailText}>
-        <Text class="text-[11px] text-fg-muted">{detailText}</Text>
+        <Text class="text-[12px] text-fg-subtle">{detailText}</Text>
       </If>
     </View>
   );
@@ -452,7 +465,9 @@ function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) 
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
   return (
     <View class="px-1" style={{ minHeight: metrics.row }}>
-      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+      {/* Console lines: the reference's console font, --fs-code 13px mono
+           (consoleFont.ts:24,38; fonts.ts:357). */}
+      <Text class={`text-[13px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
         {line.text || " "}
       </Text>
     </View>
@@ -473,11 +488,11 @@ function SbtPanel() {
     <View class="flex-1">
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+          <Text class="text-[12px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
       <View class="flex-1">
-        <If when={builds() !== null} else={<Text class="p-2 text-[12px] text-fg-secondary">No sbt projects</Text>}>
+        <If when={builds() !== null} else={<Text class="p-2 text-[13px] text-fg-muted">No sbt projects</Text>}>
           <Tree
             class="flex-1"
             items={items()}
@@ -496,20 +511,22 @@ function SbtPanel() {
             accessibilityLabel="sbt"
             itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
             renderItem={(row) => <RowView row={row} />}
-            empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+            empty={<Text class="p-2 text-[13px] text-fg-muted">Loading…</Text>}
           />
         </If>
       </View>
       <If when={!!syncLog()}>
         <View class="border-t border-border">
           <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-            <Text class="text-[11px] text-fg-secondary flex-1">Sync Output</Text>
+            {/* The Sync Output banner: fs-small 12px fg-secondary, small ghost
+                 buttons (BuildTools.module.css:29-44; SyncOutput.tsx:21-32). */}
+            <Text class="text-[12px] text-fg-secondary flex-1">Sync Output</Text>
             <Button
               accessibilityLabel={syncLogOpen() ? "Hide Output" : "Show Output"}
               onPress={() => syncLogOpen.set(!syncLogOpen())}
               class="h-5 rounded-md hover:bg-bg-hover px-2"
             >
-              <Text class="text-[11px] text-fg-secondary">{syncLogOpen() ? "Hide Output" : "Show Output"}</Text>
+              <Text class="text-[13px] text-fg-secondary">{syncLogOpen() ? "Hide Output" : "Show Output"}</Text>
             </Button>
             <If when={syncLogOpen()}>
               <Button
@@ -517,13 +534,13 @@ function SbtPanel() {
                 onPress={() => void Clipboard.writeText(syncLog()?.lines.join("\n") ?? "")}
                 class="h-5 rounded-md hover:bg-bg-hover px-2"
               >
-                <Text class="text-[11px] text-fg-secondary">Copy</Text>
+                <Text class="text-[13px] text-fg-secondary">Copy</Text>
               </Button>
             </If>
           </View>
           <If when={syncLogOpen() && (syncLog()?.dropped ?? 0) > 0}>
             <View class="px-2" style={{ minHeight: metrics.row }}>
-              <Text class="text-[11px] text-fg-secondary truncate">
+              <Text class="text-[12px] text-fg-secondary truncate">
                 {(syncLog()?.dropped ?? 0).toLocaleString()} earlier lines were discarded
               </Text>
             </View>
@@ -540,7 +557,7 @@ function SbtPanel() {
             >
               {(line) => (
                 <View class="px-1" style={{ minHeight: metrics.row }}>
-                  <Text class="text-[11px] text-fg-muted" style={{ fontFamily: "var(--font-mono)" }}>
+                  <Text class="text-[13px] text-fg-muted" style={{ fontFamily: "var(--font-mono)" }}>
                     {line() || " "}
                   </Text>
                 </View>
@@ -553,64 +570,56 @@ function SbtPanel() {
         style={{ height: metrics.toolwindowHeader }}
         class="flex-row items-center gap-2 px-2 border-t border-border"
       >
-        <Button
-          accessibilityLabel="Link sbt Projects"
-          disabled={syncing()}
-          onPress={() => void linkSbtBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Link</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Reload"
+        {/*
+         * The reference's sbt toolbar: 20x20 `IconButton size="small"`s with
+         * 16px glyphs (SbtView.tsx:134-151): Reload (`refresh`), Link
+         * (`plus`), expand/collapse all and Settings.
+         */}
+        <ToolWindowIconButton
+          label={syncing() ? "Syncing…" : "Reload"}
+          icon={refreshIcon}
           disabled={syncing()}
           onPress={() => void sync()}
-          class="px-2 py-1 rounded-md bg-bg-control"
-        >
-          <Text class="text-[11px] text-fg">{syncing() ? "Syncing…" : "Reload"}</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Expand All"
+        />
+        <ToolWindowIconButton
+          label="Link sbt Projects"
+          icon={plusIcon}
+          disabled={syncing()}
+          onPress={() => void linkSbtBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
+        />
+        <ToolWindowIconButton
+          label="Expand All"
+          icon={expandAllIcon}
           disabled={!builds()?.length}
           onPress={() => setAllExpanded(true)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Expand</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Collapse All"
+        />
+        <ToolWindowIconButton
+          label="Collapse All"
+          icon={collapseAllIcon}
           disabled={!builds()?.length}
           onPress={() => setAllExpanded(false)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
-        </Button>
-        <Button
-          accessibilityLabel="sbt Settings…"
+        />
+        <ToolWindowIconButton
+          label="sbt Settings…"
+          icon={settingsIcon}
           onPress={() => void openSettings("languages")}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Settings</Text>
-        </Button>
-        <Text class="text-[11px] text-fg-secondary truncate flex-1">
+        />
+        {/* Status line: fs-ui 13px fg-muted. */}
+        <Text class="text-[13px] text-fg-muted truncate flex-1">
           {running() ? running()?.name : syncLine() || "Double-press a task or run configuration to run it"}
         </Text>
         <If
           when={!!running()}
           else={
-            <Button
-              accessibilityLabel="Rerun"
+            <ToolWindowIconButton
+              label="Rerun"
+              icon={runIcon}
               disabled={!lastStarted()}
               onPress={() => void start(lastStarted()!)}
-              class="px-2 py-1 rounded-md bg-accent"
-            >
-              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
-            </Button>
+            />
           }
         >
-          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
-            <Text class="text-[11px] text-danger">Stop</Text>
-          </Button>
+          <ToolWindowIconButton label="Stop" icon={stopIcon} onPress={() => void stop()} />
         </If>
       </View>
       <List
@@ -618,13 +627,15 @@ function SbtPanel() {
         keyExtractor={(line) => String(line.key)}
         estimatedItemSize={metrics.row}
         initialScrollAtEnd
-        style={{ height: 180 }}
+        /* The reference's sync log console: 40% height, 96px floor
+           (BuildTools.module.css:60-64). */
+        style={{ height: "40%", minHeight: 96 }}
         class="bg-bg-editor"
         contentClass="p-1"
         accessibilityLabel="sbt console"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">sbt output appears here</Text>
+            <Text class="text-[13px] text-fg-muted">sbt output appears here</Text>
           </View>
         }
       >

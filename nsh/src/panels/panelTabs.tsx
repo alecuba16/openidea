@@ -26,12 +26,14 @@ export type HeaderTab = {
 };
 
 /**
- * One header tab: the label, muted until selected, as the reference's compact
- * header tabs read. `onSelect` is the tab's own press, not the strip's, so a
- * tab without a handler still draws but does nothing. The Tab owns the role
- * and the selected state; the classes are computed here because `selected:`
- * variants on the content do not follow the Tab's state. A pinned tab's button
- * unpins, as the reference's pinned tab swaps its close button for a pin one.
+ * One header tab: the label at the reference's `--fs-chrome` 13px in
+ * --fg-strong (Tabs.module.css:21 .compact fs-chrome, :41-51 .tab fg-strong;
+ * tokens.css:395), muted until selected. `onSelect` is the tab's own press,
+ * not the strip's, so a tab without a handler still draws but does nothing.
+ * The Tab owns the role and the selected state; the classes are computed here
+ * because `selected:` variants on the content do not follow the Tab's state.
+ * A pinned tab's button unpins, as the reference's pinned tab swaps its close
+ * button for a pin one.
  */
 function StripTab(props: {
   tab: HeaderTab;
@@ -88,8 +90,8 @@ function StripTab(props: {
         onContextMenu={(e) => menu(e.pagePosition.x, e.pagePosition.y)}
       >
         <Text
-          class={`px-2 py-1 rounded-md text-[11px] ${
-            props.selected ? "bg-bg-selected text-fg" : "text-fg-secondary hover:bg-bg-hover"
+          class={`px-2 py-1 rounded-md text-[13px] ${
+            props.selected ? "bg-bg-selected text-fg" : "text-fg-strong hover:bg-bg-hover"
           }`}
         >
           {tab.label}

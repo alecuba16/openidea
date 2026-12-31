@@ -28,9 +28,11 @@
  * ported, deliberately rather than faked: no wire command splits a terminal,
  * and the reference's layout tree has no shell primitive here.
  */
-import { cleanup, effect, signal, type JSX, Text, View } from "nsh";
+import { cleanup, effect, signal, type JSX, Text, View, Image, token } from "nsh";
 import { Button, Tabs, Tab, Terminal, type TerminalRef } from "nsh/base";
-import { font, metrics } from "../ui/metrics";
+import { font } from "../ui/metrics";
+import { iconFor } from "../workbench/icons";
+import chevronDownIcon from "../../assets/icons/chevronDown.svg";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
@@ -401,13 +403,15 @@ export function TerminalTabs() {
         <Each of={sessions()} key={(s: TerminalSession) => s.key}>
           {(s) => <SessionTab session={s()} />}
         </Each>
+        {/* The reference's trailing actions: 20x20 IconButtons with a
+            16px glyph (TerminalView.tsx:608-623, Button.module.css:113). */}
         <Button
           accessibilityLabel="New Session"
           onPress={() => void startSession()}
           class="items-center justify-center rounded-md hover:bg-bg-hover"
-          style={{ width: metrics.toolwindowHeader - 10, height: metrics.toolwindowHeader - 10 }}
+          style={{ width: 20, height: 20 }}
         >
-          <Text class="text-[13px] text-fg-secondary">+</Text>
+          <Image src={iconFor("plus")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
         </Button>
         {/* The reference's New Predefined Session menu (TerminalView.tsx:612-633):
             the shells `term_available_shells` lists, one session each. `Button`
@@ -418,16 +422,19 @@ export function TerminalTabs() {
           accessibilityLabel="New Predefined Session"
           onPress={(e: { pagePosition: { x: number; y: number } }) => void showShellMenu(e.pagePosition)}
           class="items-center justify-center rounded-md hover:bg-bg-hover"
-          style={{ width: metrics.toolwindowHeader - 10, height: metrics.toolwindowHeader - 10 }}
+          style={{ width: 20, height: 20 }}
         >
-          <Text class="text-[11px] text-fg-secondary">▾</Text>
+          <Image src={chevronDownIcon} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
         </View>
       </View>
     </Tabs>
   );
 }
 
-/** One strip entry: the session's name, press to select, its close button. */
+/** One strip entry: the session's name, press to select, its close button.
+ * The tab label is the reference's `--fs-chrome` 13px in --fg-strong
+ * (Tabs.module.css:21 .compact fs-chrome, :41-51 .tab fg-strong) and the
+ * close button its 20x20 IconButton (Button.module.css:113-115). */
 function SessionTab(props: { session: TerminalSession }) {
   const session = () => props.session;
   const focused = () => selectedKey() === session().key;
@@ -444,8 +451,8 @@ function SessionTab(props: { session: TerminalSession }) {
           selects: a press has no stopPropagation here. */}
       <View class="flex-row items-center gap-1 shrink-0">
         <Text
-          class={`px-2 py-1 rounded-md text-[11px] ${
-            focused() ? "bg-bg-selected text-fg" : "text-fg-secondary hover:bg-bg-hover"
+          class={`px-2 py-0.5 rounded-md text-[13px] ${
+            focused() ? "bg-bg-selected text-fg" : "text-fg-strong hover:bg-bg-hover"
           }`}
         >
           {session().title}
@@ -453,10 +460,10 @@ function SessionTab(props: { session: TerminalSession }) {
         <Button
           accessibilityLabel={`Close ${session().title}`}
           onPress={() => closeSession(session())}
-          class="items-center justify-center rounded-sm hover:bg-bg-hover"
-          style={{ width: 16, height: 16 }}
+          class="items-center justify-center rounded-md hover:bg-bg-hover"
+          style={{ width: 20, height: 20 }}
         >
-          <Text class="text-[11px] text-fg-secondary">✕</Text>
+          <Image src={iconFor("close")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
         </Button>
       </View>
     </Tab>
@@ -472,13 +479,14 @@ function SessionTab(props: { session: TerminalSession }) {
 function NoSessions(props: { onOpen: () => void }) {
   return (
     <View class="flex-1 items-center justify-center gap-2">
-      <Text class="text-[12px] text-fg-secondary">No terminal sessions</Text>
+      {/* EmptyState: 13px --fg-muted title (Feedback.module.css:79-93). */}
+      <Text class="text-[13px] text-fg-muted">No terminal sessions</Text>
       <Button
         accessibilityLabel="New Session"
         onPress={props.onOpen}
         class="rounded-md px-2 py-1 hover:bg-bg-hover border border-border"
       >
-        <Text class="text-[12px] text-fg">New Session</Text>
+        <Text class="text-[13px] text-fg">New Session</Text>
       </Button>
     </View>
   );
