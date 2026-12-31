@@ -364,8 +364,8 @@
         "note": "registered as id flutter-widget-preview in the right dock, stripe onUse, appliesToProject (nsh/src/workbench/toolWindows.ts:90-97); the same reach limit as the property editor: no stripe button before first use and the palette did not open on the fixture run, so the header was never measured; the reference registers no Flutter tool window at all, so there is nothing to compare"
       },
       "ui": {
-        "state": "divergent",
-        "note": "no per-window tab strip, and the look parameters beyond theme (the reference sends the editor background colour too) are not sent; the page's own state lives behind the web view (nsh/src/panels/flutterWidgetPreview.tsx header)"
+        "state": "partial",
+        "note": "the panel matches the reference where its header claimed a divergence: the preview URL carries only the theme (the reference's widgetPreviewUrl in devTools.ts:91-93 sends no background colour, that is the neighbouring devToolsUrl) and the reference registers this window with no per-window tab strip (devTools.ts:148-160 passes headerActions only; the headerContent tab strip is the DevTools windows' own), both claims removed from the header and the URL builder extracted and tested, with the reference's own empty-state wording verified (nsh/src/panels/flutterWidgetPreview.test.ts, 3 tests); the remaining gaps are named in the header with their reasons: the iframe sandbox restriction (this shell's WebView has no such prop) and the remote project message (this shell has no remote-session window to ask), plus the preview page's own state behind the web view"
       }
     },
     {
