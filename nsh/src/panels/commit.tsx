@@ -319,7 +319,7 @@ function DiffRow(props: { line: UnifiedLine; side: "staged" | "unstaged" }) {
       return (
         <Button
           testID={`stage-hunk-${hunk + 1}`}
-          accessibilityLabel={`Stage hunk ${hunk + 1}`}
+          accessibilityLabel={`Stage Change ${hunk + 1}`}
           onPress={() => void stageHunk(path(), hunk)}
           class="h-5 rounded-sm px-1 hover:bg-bg-hover"
         >
@@ -330,7 +330,7 @@ function DiffRow(props: { line: UnifiedLine; side: "staged" | "unstaged" }) {
     return (
       <Button
         testID={`unstage-hunk-${hunk + 1}`}
-        accessibilityLabel={`Unstage hunk ${hunk + 1}`}
+        accessibilityLabel={`Unstage Change ${hunk + 1}`}
         onPress={() => void unstageHunk(path(), hunk)}
         class="h-5 rounded-sm px-1 hover:bg-bg-hover"
       >
