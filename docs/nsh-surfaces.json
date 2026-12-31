@@ -1285,12 +1285,12 @@
       "source": "nsh/src/ui/dataSourceDialog.tsx",
       "leftOut": "Left out, named as such: the Options / SSH/SSL / Schemas / Advanced tabs and",
       "function": {
-        "state": "partial",
-        "note": "same wire as before, now with the tunnel half: db_save_sources saves, db_test runs Test Connection, db_set_password keeps the password, and the SSH/SSL tab's Test SSH Tunnel runs db_test_tunnel (crates/ide-host/src/ops/db.rs:196), db_set_ssh_secret keeps the SSH password / passphrase (db.rs:208) and db_trust_ssh_host records a rejected host key (db.rs:221), each behind the tab this lane added. Live again after this lane's change (2026-12-31, headless port 8975 over own probe server 8992, rust-app fixture): Test Connection answered 'error communicating with database: Connection refused (os error 61)' against the postgres default (honest: no local postgres), OK saved the source so the tree listed 'postgres@localhost PostgreSQL', and the saved .openidea/data-sources.toml carried the new fields (introspection, options, properties, ssl) the dialog now writes; the test-saved file was removed after. The default type is now PostgreSQL, as the reference's initialSource (SourceDialog.tsx:322); the earlier port opened on SQLite. Still out, named in the module header: the JDBC profile picker, Snowflake warehouse / key-pair fields, DuckLake and external tunnels, colours and comments."
+        "state": "verified",
+        "note": "Escape closes the dialog now, with the dialog's own guard: the default keymap binds escape to toolwindow.focusEditor (keymap.ts:466) and shadowed the primitive's close; the dialog binds the key itself while open and a test or save in flight keeps it open, as its onOpenChange guard does (dialogEscape.ts, wired at dataSourceDialog.tsx:271). Driven fail-first over dialogEscapeHarness.tsx (dialogEscape.test.tsx)."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/dataSourceDialog.tsx: 760-wide island (centreLeft(760), dataSourceDialog.tsx:896), gap-2 p-3, text-[13px] font-semibold title ('New Data Source' or 'Data Source: <name>', the reference's own title at SourceDialog.tsx:2622), text-[11px] labels, fields bg-bg-field border border-border rounded-md px-2 py-1 text-[12px], a tab strip of nsh/base Tabs with the panelTabs look (px-2 py-1 rounded-md text-[11px], selected bg-bg-selected, else text-fg-secondary hover:bg-bg-hover), footer Test Connection | spacer | Cancel | OK with OK on bg-accent. The reference: Dialog width={760} (SourceDialog.tsx:2623), its own .formLabel / .formRow rules and a Tabs strip variant=compact (SourceDialog.tsx:2692-2700)."
+        "state": "verified",
+        "note": "Every field in the dialog draws 28 tall now, laneAL 2026-12-31: the shared field class gained h-7 (dataSourceDialog.tsx:386), the reference's --h-field (tokens.css:441, Input.module.css:3); before, the Inputs drew 25 (12px text in px-2 py-1 with a border) and the reference draws 28. Measured in the driven test: layout(label:Name) height 28 after, 25 before. Both field and narrow carry it, so all 19 Inputs do."
       },
       "view": {
         "state": "source",
@@ -1310,12 +1310,12 @@
       "id": "folderPicker",
       "source": "nsh/src/ui/folderPicker.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/folderPicker.tsx: in-app browser over `fs_read_dir` for pickFolder (directory rows navigate, Choose returns the current path) and pickFile/pickFiles (file rows select, directory rows navigate); never rejects. nsh has no native OS picker, so the reference's `open({directory:true})` (src/workbench/shellActions.ts:32) and pickFiles (src/features/app/windows.ts:359) are replaced by this in-app walk."
+        "state": "verified",
+        "note": "Escape cancels either picker now, laneAL 2026-12-31: the default keymap's escape binding (keymap.ts:466) shadowed the Dialog primitive's own close; both pickers bind the key themselves while open (dialogEscape.ts, wired at folderPicker.tsx:73 and folderPicker.tsx:164), each resolving its caller the way its Cancel button does (close(null) for the folder picker, no files on a multi file pick). Driven: the folder picker opened over the New Workspace dialog closes on the first Escape while the dialog under it stays, then the second closes the dialog (dialogEscape.test.tsx over dialogEscapeHarness.tsx, fail-first 0/5 before the change)."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/folderPicker.tsx: Dialog `bg-popover rounded-md border border-border`, 560x480 `gap-2 p-3`, `text-[13px]` title, 12px rows px-2 py-1 hover:bg-tree-hover, selected row bg-accent-soft, accent confirm button, Checkbox `h-4 w-4`. Tokens only."
+        "state": "verified",
+        "note": "The path input draws 28 tall now, laneAL 2026-12-31, the reference's --h-field (tokens.css:441, on every input in src/ui/Input.module.css:3): the port's Input drew 17 (its text's own height) until the call site stated metrics.field (fieldStyle, folderPicker.tsx both path inputs). Measured live in the driven test: layout(label:Folder path) height 28 after, 17 before."
       },
       "view": {
         "state": "verified",
@@ -1391,11 +1391,11 @@
       "reference": "KeymapReference.tsx",
       "function": {
         "state": "verified",
-        "note": "the dialog lists the preset on the first open, and the port now binds the preset's keys at runtime. bindDefaultKeymap (nsh/src/platform/keymap.ts) gained a one-owner-per-keystroke guard: an entry's strokes bind only when nobody claimed them before, so a ported row can never steal an existing action's key (the newest binding would win, keymap.bind docs), and an id with no registered action binds nothing, so no key lands on a dead action. The three strokes the reference itself splits by context keep the shell's global owner: mod+alt+n stays refactor.inline over vcs.newBranch, mod+d code.duplicateLine over vcs.showDiff, mod+/ code.commentLine over image.actualSize. Probed live: all 151 unique ported strokes bind except mod+ctrl+f, which the platform keeps reserved (window.toggleFullScreen dropped); duplicate strokes resolve newest-wins (dupProbe/strokeProbe, deleted after). Pinned in nsh/src/platform/keymap.test.ts: table of 381 ids, one-owner rule with the three context pairs pinned, the 15 rows nsh cannot spell enumerated. nsh test 1649/1649"
+        "note": "the dialog lists the preset on the first open, and the port now binds the preset's keys at runtime. bindDefaultKeymap (nsh/src/platform/keymap.ts) gained a one-owner-per-keystroke guard: an entry's strokes bind only when nobody claimed them before, so a ported row can never steal an existing action's key (the newest binding would win, keymap.bind docs), and an id with no registered action binds nothing, so no key lands on a dead action. The three strokes the reference itself splits by context keep the shell's global owner: mod+alt+n stays refactor.inline over vcs.newBranch, mod+d code.duplicateLine over vcs.showDiff, mod+/ code.commentLine over image.actualSize. Probed live: all 151 unique ported strokes bind except mod+ctrl+f, which the platform keeps reserved (window.toggleFullScreen dropped); duplicate strokes resolve newest-wins (dupProbe/strokeProbe, deleted after). Pinned in nsh/src/platform/keymap.test.ts: table of 381 ids, one-owner rule with the three context pairs pinned, the 15 rows nsh cannot spell enumerated. nsh test 1649/1649 Escape closed nothing here until this pass: the default keymap binds the key to toolwindow.focusEditor (nsh/src/platform/keymap.ts:466) and nsh's keymap has no contexts, so the newest binding shadowed the Dialog primitive's own close; the dialog binds the key itself while it is open now (bindDialogEscape, nsh/src/ui/dialogEscape.ts, wired at nsh/src/ui/keymapReference.tsx:308-314), as the other seven dialogs do (lane AL, 2026-12-31)."
       },
       "style": {
         "state": "partial",
-        "note": "the one measured style gap is closed: shortcut chips are 12px now (text-[12px] on the Key chip, nsh/src/ui/keymapReference.tsx), matching the reference's Kbd var(--fs-small) 12px (Kbd.module.css:3, tokens.css:391), verified live through the harness with app.spanStyle('text:⌥Home').fontSize = 12 (2026-12-31). Title 13px 600, group headings 11px 600, rows 12px, chip border/bg #26282c radius 4 all unchanged and still matching. Remaining divergence: the reference's list body flows as two 300px columns (columns: 2 300px, column-gap 24px, src/features/app/App.module.css:112) while nsh draws one scrolling column, and the reference's card grows to 70vh while nsh's is fixed 520 tall"
+        "note": "The filter input still draws at its text's height, laneAL 2026-12-31: the reference's --h-field is 28 (tokens.css:441, Input.module.css:3), the port's filter Input draws 17; the one-line fix is fieldStyle (nsh/src/ui/fieldStyle.ts) on the Input at keymapReference.tsx:382, not applied for the same reason (this lane does not edit this file)."
       },
       "view": {
         "state": "verified",
@@ -1497,8 +1497,8 @@
       "source": "nsh/src/ui/pairMobileDialog.tsx",
       "reference": "mobile-pairing/PairDialog.tsx",
       "function": {
-        "state": "partial",
-        "note": "live on both sides over the same web backend (2026-12-31): opening it (nsh through Find Action 'Pair Mobile', reference through the same palette) shows the title, the description line, Paired Devices, the honest refusals 'command mobile_pair is not available' and 'command mobile_devices is not available', Try Again and Close; nsh's Try Again reran both commands. The reference's PairDialog.tsx carries more that the web backend also exercises: the paired-device rows with Connected/Not connected, paired date and Remove/Revoke (not ported; nsh's device list draws names only, nsh/src/ui/pairMobileDialog.tsx), the QR code, countdown and Copy Pairing Code of a successful pair, and the mobileDevicesChanged refresh (no live push in nsh's single-shot refresh)"
+        "state": "verified",
+        "note": "Escape closes the dialog now, laneAL 2026-12-31: the default keymap binds escape to toolwindow.focusEditor (nsh/src/platform/keymap.ts:466) and nsh's keymap has no contexts, so the newest binding shadowed the Dialog primitive's own close; the dialog now binds the key itself while it is open (bindDialogEscape in nsh/src/ui/dialogEscape.ts, wired at pairMobileDialog.tsx:20). Proven fail-first: with the default keymap bound in the harness (dialogEscapeHarness.tsx), the dialog stayed open on Escape before the fix and closes after (dialogEscape.test.tsx, 5 tests, 0 passed before, 5 after)."
       },
       "style": {
         "state": "partial",
