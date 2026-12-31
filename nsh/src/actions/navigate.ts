@@ -17,8 +17,8 @@
  */
 import { registerActions, registeredActions, runAction, type Action } from "../platform/actions";
 import { Clipboard } from "nsh";
-import { pickOne, type PickItem } from "../ui/pickOne";
-import { call, invoke, nextRequestId } from "../platform/ipc";
+import { pickOne, type PickItem, type PickScope } from "../ui/pickOne";
+import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import {
   caretLine,
@@ -486,15 +486,36 @@ const actions: Action[] = [
     id: "navigate.gotoFile",
     title: "Go to File",
     // The picker asks the index on every keystroke, which is the reference's
-    // own overlay: it opens on the whole project and narrows as the user types.
+    // own overlay: it opens on the whole project and narrows as the user types,
+    // with the scope tab row whose Files tab is the one the reference's own
+    // Go to File preselects.
     run: async () => {
-      const path = await pickOne<string>({
+      // Go to File opens on Files, as the reference's does (se("files"),
+      // src/features/search/index.ts:407): the same full tab row, with Files selected.
+      const scopes = everywhereScopes;
+      const picked = await pickOne<EverywhereRow>({
         title: "Go to File",
         empty: "No matching files",
         items: [],
-        search: (query) => fileRows(query),
+        scopes,
+        initialScope: "files",
       });
-      if (path) await openFile(path);
+      if (!picked) return;
+      if (picked.kind === "file") {
+        await openFile(picked.path);
+        return;
+      }
+      if (picked.kind === "symbol") {
+        await openFile(picked.symbol.path);
+        revealLine(picked.symbol.range.start.line);
+        return;
+      }
+      if (picked.kind === "text") {
+        await openFile(picked.path);
+        revealLine(picked.line);
+        return;
+      }
+      await runAction(picked.id);
     },
   },
   {
@@ -815,31 +836,74 @@ async function symbolRows(query: string, filter: "all" | "types"): Promise<Array
   }));
 }
 
-/** Go to Class / Symbol: the same overlay as Go to File, over the symbol index. */
-async function pickSymbol(title: string, filter: "all" | "types") {
-  const picked = await pickOne<SymbolMatch>({
-    title,
-    empty: "No matching symbols",
-    items: [],
-    search: (query) => symbolRows(query, filter),
-  });
-  if (!picked) return;
-  await openFile(picked.path);
-  revealLine(picked.range.start.line);
+/** The action registry's own titles for a query, as the reference's Actions tab does. */
+function actionRows(query: string): Array<PickItem<{ kind: "action"; id: string }>> {
+  const needle = query.trim().toLowerCase();
+  return registeredActions()
+    .filter((a) => a.title && a.title.toLowerCase().includes(needle))
+    .map((a) => ({
+      key: `action:${a.id}`,
+      label: a.title ?? a.id,
+      detail: `Action ${a.id}`,
+      value: { kind: "action", id: a.id } as const,
+    }));
 }
 
-/** One Search Everywhere row: a file, a symbol, or an action, as the reference mixes them. */
-type EverywhereRow =
-  | { kind: "file"; path: string }
-  | { kind: "symbol"; symbol: SymbolMatch }
-  | { kind: "action"; id: string };
+/** A Text tab row: the file's path with the matched line, as `search_start` finds it. */
+type TextRow = { kind: "text"; path: string; line: number; text: string };
 
-/** One query over the file index, the symbol index and the action registry, as the All tab does. */
-async function searchEverywhere(): Promise<void> {
-  const picked = await pickOne<EverywhereRow>({
-    title: "Search Everywhere",
-    empty: "Nothing found",
-    items: [],
+/** The project's text matches for a query, as the reference's Text tab does over `search_start`. */
+async function textRows(query: string): Promise<Array<PickItem<TextRow>>> {
+  const rows: Array<PickItem<TextRow>> = [];
+  const request = nextRequestId();
+  const result = await invokeStream<null>(
+    "search_start",
+    {
+      request,
+      query: {
+        pattern: query,
+        isRegex: false,
+        caseSensitive: false,
+        wholeWord: false,
+        include: [],
+        exclude: [],
+        scope: { kind: "project" },
+        maxMatches: 200,
+        skipLargeFiles: true,
+      },
+    },
+    "onEvent",
+    (event) => {
+      const e = event as {
+        type: string;
+        file?: { path: string; relPath: string; matches: Array<{ line: number; text: string }> };
+      };
+      if (e.type !== "file" || !e.file) return;
+      for (const match of e.file.matches.slice(0, 5)) {
+        rows.push({
+          key: `${e.file.path}:${match.line}`,
+          label: match.text.trim(),
+          detail: `${e.file.relPath}:${match.line + 1}`,
+          value: { kind: "text", path: e.file.path, line: match.line, text: match.text },
+        });
+      }
+    },
+  );
+  if (result.status === "error") return [];
+  return rows;
+}
+
+/**
+ * The scope tab row the reference's Search Everywhere draws, in its own order
+ * and with its own labels, reduced to the scopes this port's data can serve:
+ * Endpoints has no index behind it (searchEndpoints is a desktop-contribution
+ * API, nsh/src/panels/endpoints.tsx:30-31), so the tab is not drawn rather
+ * than empty. A dead tab is worse than a missing one.
+ */
+const everywhereScopes: Array<PickScope> = [
+  {
+    id: "all",
+    label: "All",
     search: async (query) => {
       const rows: Array<PickItem<EverywhereRow>> = [];
       if (!query.trim()) return rows;
@@ -851,17 +915,84 @@ async function searchEverywhere(): Promise<void> {
       for (const symbol of symbols) {
         rows.push({ ...symbol, value: { kind: "symbol", symbol: symbol.value } });
       }
-      const needle = query.trim().toLowerCase();
-      const actions = registeredActions()
-        .filter((a) => a.title && a.title.toLowerCase().includes(needle))
-        .map((a) => ({
-          key: `action:${a.id}`,
-          label: a.title ?? a.id,
-          detail: `Action ${a.id}`,
-          value: { kind: "action", id: a.id } as EverywhereRow,
-        }));
-      return [...rows, ...actions];
+      for (const action of actionRows(query)) rows.push({ ...action, value: action.value });
+      return rows;
     },
+  },
+  {
+    id: "classes",
+    label: "Classes",
+    search: async (query) => {
+      const symbols = await symbolRows(query, "types").catch(() => []);
+      return symbols.map((s) => ({ ...s, value: { kind: "symbol", symbol: s.value } as EverywhereRow }));
+    },
+  },
+  {
+    id: "files",
+    label: "Files",
+    search: async (query) => {
+      const files = await fileRows(query).catch(() => []);
+      return files.map((f) => ({ ...f, value: { kind: "file", path: f.value } as EverywhereRow }));
+    },
+  },
+  {
+    id: "symbols",
+    label: "Symbols",
+    search: async (query) => {
+      const symbols = await symbolRows(query, "all").catch(() => []);
+      return symbols.map((s) => ({ ...s, value: { kind: "symbol", symbol: s.value } as EverywhereRow }));
+    },
+  },
+  {
+    id: "actions",
+    label: "Actions",
+    search: async (query) => actionRows(query).map((a) => ({ ...a, value: a.value as EverywhereRow })),
+  },
+  {
+    id: "text",
+    label: "Text",
+    search: async (query) => {
+      if (!query.trim()) return [];
+      const rows = await textRows(query).catch(() => []);
+      return rows.map((r) => ({ ...r, value: r.value as unknown as EverywhereRow }));
+    },
+  },
+];
+
+/** Go to Class / Symbol: the same overlay as Go to File, over the symbol index. */
+async function pickSymbol(title: string, filter: "all" | "types") {
+  const picked = await pickOne<SymbolMatch>({
+    title,
+    empty: "No matching symbols",
+    items: [],
+    search: (query) => symbolRows(query, filter),
+    scopes: [
+      {
+        id: "symbols",
+        label: filter === "types" ? "Classes" : "Symbols",
+        search: async (query) => (await symbolRows(query, filter).catch(() => [])) as Array<PickItem<unknown>>,
+      },
+    ],
+  });
+  if (!picked) return;
+  await openFile(picked.path);
+  revealLine(picked.range.start.line);
+}
+
+/** One Search Everywhere row: a file, a symbol, a text line, or an action, as the reference mixes them. */
+type EverywhereRow =
+  | { kind: "file"; path: string }
+  | { kind: "symbol"; symbol: SymbolMatch }
+  | { kind: "text"; path: string; line: number }
+  | { kind: "action"; id: string };
+
+/** One query over the scope tab row, as the reference's All tab mixes its sources. */
+async function searchEverywhere(): Promise<void> {
+  const picked = await pickOne<EverywhereRow>({
+    title: "Search Everywhere",
+    empty: "Nothing found",
+    items: [],
+    scopes: everywhereScopes,
   });
   if (!picked) return;
   if (picked.kind === "file") {
@@ -871,6 +1002,11 @@ async function searchEverywhere(): Promise<void> {
   if (picked.kind === "symbol") {
     await openFile(picked.symbol.path);
     revealLine(picked.symbol.range.start.line);
+    return;
+  }
+  if (picked.kind === "text") {
+    await openFile(picked.path);
+    revealLine(picked.line);
     return;
   }
   await runAction(picked.id);
