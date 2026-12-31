@@ -21,7 +21,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "core loop ported (session list, transcript, composer); left out, not faked: the reference's attachment picking, slash-command autocomplete outside the command prefix and session rename (nsh/src/panels/agents.tsx header)"
+        "note": "nsh measured live (1200x800, 2026-12-31): opened from the right stripe, the empty state reads Pick a session, or send a message to start one, the composer row carries Agent, Model and Send, and an Archived toggle sits above the list. The reference side of the comparison is the wave31 capture (ref-agents.png), not re-measured side by side this pass. Left out, not faked: the reference's attachment picking, slash-command autocomplete outside the command prefix and session rename (nsh/src/panels/agents.tsx header)"
       }
     },
     {
@@ -45,7 +45,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "reference stores in localStorage, this port in nsh Storage (same persistence shape, per-project key); line bookmarks ported, named lists and path bookmarks left out (nsh/src/panels/bookmarks.tsx header)"
+        "note": "nsh measured live (1200x800, 2026-12-31): opened from the More menu, Add bookmarked the caret's line (main.rs line 1, mnemonic 1), the tree grouped it under main.rs and the row carries the mnemonic, the line number, the line text and a remove X; persistence is nsh Storage under openidea.bookmarks:<root>, the reference's own per-project key shape. The reference side of the comparison is the wave31 capture (ref-bookmarks.png, geometry in ref3/ref-css.json: 240 wide, 13px title), not re-measured with bookmarks present this pass. Left out, not faked: named lists and path bookmarks, which need context menus this port has not built (nsh/src/panels/bookmarks.tsx header)"
       }
     },
     {
@@ -389,7 +389,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "drawn and interacted with live; no side-by-side reference capture for this panel"
+        "note": "side-by-side on a two-commit repository with one modified and one untracked file (reference served at 8992 from the same bundle the wave's captures use, nsh headless at 8812 over the same server build, 2026-12-31): both draw the window's content tabs, the branch tree (HEAD (Current Branch)/Local/main), the change tree (Unstaged Changes M README.md, Unversioned Files) and the commit list with hash, message and author, and pressing a commit shows its details with the changed files. Measured gaps, reference over nsh: the reference's Log tab carries a Branches pane beside the commits (18% wide, Hide Branches, New Branch…, Update Selected, Delete Branch, Navigate Log to Selected Branch, Add to Favorites, Fetch, Group by Directory, Refresh, Expand All, Collapse All, Filter branches and tags) where nsh's Log tab has no branch pane at all (the branch tree shows only on Local Changes); the reference's filter bar has Regex, Match Case, Branch: HEAD with a clear button, User, Date, Paths, Bookmarked Commits, Open Another Log Tab, Recent Filters, Refresh, Cherry-Pick, Graph Options, View Options and Go to Hash/Branch/Tag where nsh has Filter by message, Filter by user and a Filter by Branch picker only (Regex/Match Case/Date/Paths deliberately not ported, git.tsx:163); the reference's details pane shows the full message, author, date, parent, containing branches and signature buttons beside a changed-files tree, nsh pushes a detail sub-view with hash, message, author, In main and a flat file list; the reference's commit context menu has 26 entries (Copy Revision Number, Maximize Commit Message, Copy Commit Message, Create Patch…, Cherry-Pick, Checkout Revision '3a232d06', Show Repository at Revision, Compare with Local, Reset Current Branch to Here…, Revert Commit, Undo Commit…, Edit Commit Message…, Fixup…, Squash Into…, Drop Commits, Interactively Rebase from Here…, Push All up to Here…, Rebase 'main' onto Selected Commit, New Branch…, New Tag…, Go to Child Commit, Go to Parent Commit, View in Browser) where nsh's has 14 (the header's refused list covers the rest); the reference's branch row menu has New Branch from 'main'…, New Worktree from 'main'…, Show Diff with Working Tree, Update, Push…, Rename…, Copy Branch Name, Remove from Favorites, Show History where nsh has Checkout, New Branch from…, Delete, Copy; the reference has a Console tab (Git commands run by the IDE appear here) nsh does not port (no wire, gitTabs.ts header); the reference's Worktrees toolbar has Refresh, New Worktree…, Remove Worktree, Move Worktree…, Open in New Window, Lock Worktree, Prune Worktrees… where nsh draws Refresh, New, Prune in the header and holds Remove/Move/Lock/Copy in the row's context menu; the reference's window Options menu has View Mode, Move To, Maximize, Hide where nsh's More tool window actions menu has Hide Side Tool Windows, Maximize Tool Window, Focus Editor, Close Tool Window Tab, Hide"
       }
     },
     {
@@ -1275,20 +1275,20 @@
         "note": "opens from help.keymapReference (Find Action, title Keymap Reference); lists the bound shortcuts with a filter field"
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/keymapReference.tsx: Dialog `bg-popover rounded-md border border-border` 720x520, `gap-2 p-3`, 13px title, filter Input `flex-1`, 11px group headers, rows px-2 py-1 hover:bg-tree-hover, Kbd-style `rounded-sm border border-border bg-bg-control px-1 py-0.5 text-[11px]` shortcut chips, id as row tooltip. Tokens only."
+        "state": "partial",
+        "note": "live on both sides, mostly matching. nsh (headless 1200x800, 2026-12-31, opened through Find Action): title 'Keymap Reference' 13px 600 #d1d3d9 at x253 y93, filter Input 438x25 at x253 y117 with 1px #26282c border radius 4, meta line 'Keymap: IntelliJ IDEA (macOS) · N shortcuts' at x699 y122.5, group heading 'Navigate' 11px 600 #9fa2a8, rows 12px #d1d3d9 with 30px pitch (Go to Class y180.5, Go to File y210.5), shortcut chips 20 tall with radius 4 border #26282c bg #26282c and 11px text, rows hover bg-tree-hover (nsh/src/ui/keymapReference.tsx). Reference at 1440x900: dialog card 720x664 at x360 y90 radius 10px, filter input 432x28, kbd chips 12px, rows 24 min-height padding 0 4px radius 4 (KeymapReference.tsx, app.module.css .keymapRow). Chip font 11 vs the reference's 12px is the one measured style gap; dialog height differs (664 content-grown vs nsh's fixed 520) because the reference's list grows to 70vh"
       },
       "view": {
         "state": "verified",
         "note": "title, Filter by action or shortcut field and the shortcut rows draw (4482 chars of screen text measured)"
       },
       "position": {
-        "state": "partial",
-        "note": "nsh: a modal Dialog 720x520 (nsh/src/ui/keymapReference.tsx:205) now offset with the reference top anchor margin (topMargin: horizontally centred, padding-top 10vh). The reference gear row is Configure Keymap… and its dialog is position=top (src/features/app/KeymapReference.tsx:98, .top in src/ui/Dialog.module.css: align-items flex-start, padding-top 10vh), but no dialog element appeared for it in the captures (ref3/ref-gear-dialogs.json, ref3/ref-dialogs2.json) and the live probe could not press that row reliably, so neither rect is measured; the top-anchor rule is read from source on both sides"
+        "state": "verified",
+        "note": "both sides measured live, matching the top anchor. nsh: the dialog's title text sits at x253 y93 and its filter at x253 y117 with the card 720 wide, i.e. horizontally centred on 1200 ((1200-720)/2 = 240 + 13 padding) under topMargin's 10vh (1200x800 live, 2026-12-31; nsh/src/ui/dialogPlacement.ts topMargin). Reference: card 720x664 at x360 y90 at 1440x900, x360 = (1440-720)/2 and y90 = 10vh of 900, position=top (KeymapReference.tsx position=\"top\", Dialog.module.css .top padding-top 10vh), captured live through the Find Action palette. The earlier cell's 'neither rect is measured' is now settled: both rects measured, the same rule on both sides"
       },
       "ui": {
-        "state": "partial",
-        "note": "live draw confirmed; one source-read difference vs the reference's KeymapReference.tsx: no Action `category`/`hidden`, so grouping always comes from the id prefix and no row is skipped, and only ids with a registered action are listed (nsh/src/ui/keymapReference.tsx header)"
+        "state": "divergent",
+        "note": "one live defect found and one standing content difference. Defect: the dialog opens with 'Keymap: IntelliJ IDEA (macOS) · 0 shortcuts' and 'No matching shortcuts', and the real rows appear only after the filter signal changes (typing 'goto' gave 5 shortcuts, clearing gave 157), so the builder's computed groups never re-ran over the registered actions at open time (nsh/src/ui/keymapReference.tsx groups computed reads non-reactive registeredActions(); live, headless 1200x800, 2026-12-31). Content: the reference lists 384 shortcuts in 12 categories including Agents, Bookmarks, Build, Code Completion and Database (live capture), nsh lists 157 over fewer groups, because boundBindings() keeps only ids with a registered action and nsh's registry registers fewer actions; group headings match the reference's wording and sort. The 'no Action category/hidden' difference recorded before still holds (nsh/src/ui/keymapReference.tsx header)"
       }
     },
     {
@@ -1351,12 +1351,12 @@
       "source": "nsh/src/ui/pairMobileDialog.tsx",
       "reference": "mobile-pairing/PairDialog.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/pairMobileDialog.tsx: Pair Mobile Device with This Computer; asks `mobile_devices` for the paired list and `mobile_pair` for a code, showing each command's honest refusal (`command … is not available` on the web backend) the way the reference does over the same backend. Try Again reruns both. Reference src/features/mobile-pairing/PairDialog.tsx."
+        "state": "partial",
+        "note": "live on both sides over the same web backend (2026-12-31): opening it (nsh through Find Action 'Pair Mobile', reference through the same palette) shows the title, the description line, Paired Devices, the honest refusals 'command mobile_pair is not available' and 'command mobile_devices is not available', Try Again and Close; nsh's Try Again reran both commands. The reference's PairDialog.tsx carries more that the web backend also exercises: the paired-device rows with Connected/Not connected, paired date and Remove/Revoke (not ported; nsh's device list draws names only, nsh/src/ui/pairMobileDialog.tsx), the QR code, countdown and Copy Pairing Code of a successful pair, and the mobileDevicesChanged refresh (no live push in nsh's single-shot refresh)"
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/pairMobileDialog.tsx: Dialog `bg-popover rounded-md border border-border` 460x320, `gap-2 p-3`, 13px title, 11px destructive error lines, 12px secondary body text, Try Again/Close as `px-2 py-1 rounded-md bg-bg-control`. Tokens only."
+        "state": "partial",
+        "note": "live on both sides. nsh (headless 1200x800): card 460x320 at x370 y240 (layoutTree walk), title 13px 600 #d1d3d9 at x383 y253, error lines 11px #f57e84 ('command mobile_pair is not available' at x383 y360 h14, 'command mobile_devices' at x383 y299 h30 wrapped), 'Paired Devices' 12px #d1d3d9, Try Again 22 tall at x679.5 y507, Close at x753 y507, buttons px-2 py-1 rounded-md bg-bg-control. Reference at 1440x900: card 460x353 at x490 y273.5 radius 10px, errors 12px rgb(197,78,88), Try Again 90.8x28, Close 72x28 with the reference Button look. Error text 11 vs 12px and buttons 22 vs 28 tall are the measured gaps; the card height 320 vs 353 stays the reference's error block growing the card"
       },
       "view": {
         "state": "verified",
@@ -1368,7 +1368,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "same title, Paired Devices list and refusal behaviour over the same backend (source: both files); no live measurement of either surface"
+        "note": "the missing live measurement of either side now exists: both dialogs captured live on 2026-12-31 over the same 8991 web backend, same title, same Paired Devices heading, same two refusal strings verbatim, Try Again and Close on both. Differences measured: nsh draws the device-list error in the paired list area and the pair error above the description (reference: pair error under the title area with role=alert, device error under the Paired Devices separator), error text 11px vs 12px, buttons 22 vs 28 tall, card 320 vs 353 high. The reference's Close is the dialog's own footer button (autofocus, role cancel); nsh's Close is a body button on the same row as Try Again, so focus lands on the body's first control instead of Close"
       }
     },
     {
@@ -1527,7 +1527,7 @@
       "kind": "workbench",
       "id": "titlebar",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "project widget, run widget, VCS widget, New Task, Search Everywhere, gear over the action registry",
+      "function": "project widget (menu: Close Project, About, measured live), branch button labelled Version Control, Build, Run/Debug Configurations, Run, Debug, More Actions, New Task, Choose Agent, Search Everywhere and the gear whose menu reads Settings..., Plugins..., Pair Mobile Device..., Notifications, Theme, Keymap, Navigation Bar, Distraction Free Mode, Customize Main Toolbar, About (live, gear and project menus pressed and read, 2026-12-31)",
       "position": {
         "state": "verified",
         "note": "1200x40 at 0,0 live, matches --h-titlebar 40 (docs/nsh-surfaces.json); the reference bar is 1440x40 with its widgets at y6 (reference capture ~/.jcode/scratch/parity-wave29/ref/ref.json)"
@@ -1541,15 +1541,15 @@
         "note": "draws the 1200x40 bar at 0,0 with the project name rust-app, the branch button reading Version Control, the run widget reading Current File, New Task and the gear (live, 1200x800, 2026-12-30, headless against the packaged worker server on the rust-app fixture)"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference titlebar widgets under header[data-window-drag-region] at 1440x900 on the reference web build: Main Menu 30 at x10, project 112.7 at x54, branch 141 at x176.7, Build widget at x868.7, Run 30 at x1088.8, Debug 30 at x1128.8, More Actions 30 at x1168.8, Choose Agent 24 at x1328, Search Everywhere 30 at x1362, gear 30 at x1402, all 30 tall at y6 (ref2/buttons.json); nsh live at 1200x800 draws its title bar widgets 30 tall at y6 too, measured as one 112.5 wide widget at x10, then 30x30 buttons with a 125.5 wide combo at x986.5, a 24 wide one at x1088, and 30x30 at x1122 and x1162 (frames read from app.layoutTree with no labels in that dump). Two claims the earlier note made are now settled: (1) the run combo shows the detected configuration instead of the fallback, cargo run inventory live on the rust-app fixture after nsh/src/workbench/runWidget.tsx installRunConfigs reads run_configs once a project is open on a connected socket, the same activation as the reference (src/features/run/index.ts:1795 if (hasProject()) void loadConfigs()), with a fail-first test in nsh/src/workbench/runConfigBoot.test.ts; (2) the Main Menu widget is NOT a divergence on macOS: the reference rule is showMainMenu = framelessTitleBar || isWebMode() (src/workbench/TitleBar.tsx:381) and framelessTitleBar is windows and linux desktop only (src/platform/platformInfo.ts:44), so both draw none on macOS and both draw one on the web target, and nsh keeps it web-only (nsh/src/workbench/Workbench.tsx:274, asserted in chrome.test.tsx). Still partial: nsh desktop targets use a native window menu bar where the reference draws its own on windows and linux, and the reference x positions were measured at 1440 with its own toolbar layout, not at nsh 1200"
+        "state": "divergent",
+        "note": "both sides measured fresh in the same project state. nsh 1200x40, 11 widgets in order: project widget rust-app (text x46), Version Control, Build 'cargo run inventory', Run/Debug Configurations, Run, Debug, More Actions, New Task (text x1019), Choose Agent, Search Everywhere, IDE and Project Settings. Reference 1440x40, 10: Main Menu x10, rust-app x54 w112.7, Select Configuration x925.2 w159.7, Run x1088.8, Debug x1128.8, More Actions x1168.8, New Task x1220.8 w102.2, Choose Agent x1328, Search Everywhere x1362, gear x1402. How it differs: the reference has the Main Menu button and one Select Configuration combo where nsh draws a branch button plus separate Build and configuration widgets; nsh's project widget menu has Close Project and About where the reference's has New Project / Open... / Recent Projects / Close Project"
       }
     },
     {
       "kind": "workbench",
       "id": "statusbar",
       "source": "nsh/src/workbench/statusBar.ts",
-      "function": "7 items of the reference's 24 registered (branch, line ending, encoding, position, servers, tasks, read-only)",
+      "function": "a registry of 10 items (branch, breadcrumbs, position, lineEnding, encoding, indent, readOnly, servers, tasks, info) sorted by alignment and priority; 6 drew live with main.rs open and the caret set: the breadcrumb chain, connected, utf-8, rust-analyzer, LF and 1:28; a task item's press runs workbench.cancelTask, but no drawn item carried an action in this state (live, 1200x800, 2026-12-31)",
       "position": {
         "state": "verified",
         "note": "1200x32 at y768 live, matches --h-statusbar 32 (docs/nsh-surfaces.json); the reference bar is 1440x32 at y868 (reference capture)"
@@ -1563,15 +1563,15 @@
         "note": "draws the 1200x32 bar at y768, ending in the connection indicator reading connected (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference 1440x32 bar verified with 32 control items; nsh 1200x32 with 7 items measured live though 10 are registered (docs/nsh-surfaces.json, nsh/src/workbench/statusBar.ts); the reference's 71-item registry dwarfs this shell's 10, and the line-ending/read-only/indent items are plain text where the reference's open pickers and toggle the writable bit"
+        "state": "divergent",
+        "note": "both sides measured live in the same state (main.rs open, caret on line 1). nsh 1200x32: 6 items drawn, main.rs (x14, breadcrumb), connected (x971), utf-8 (x1044), rust-analyzer (x1083), LF (x1171), 1:28, all plain text because none carries an action. Reference 1440x32 fresh: 6 widgets, every one a button: crumbs rust-app/src/main.rs, 1:1 (x1145.2), LF (x1205.5), UTF-8 (x1236.5), Vim (x1292.3), 4 spaces (x1331.8). How it differs: the reference's items are pressable pickers and toggles where nsh draws text (the line-ending, indent and read-only items open pickers or toggle there); the indent item 4 spaces drew on the reference but not on nsh (the wire left the document's indent unset); the reference carries a Vim toggle nsh has no equivalent for; the branch item is registered on the nsh side but never drew, and the reference showed no branch widget either in this state"
       }
     },
     {
       "kind": "workbench",
       "id": "stripe-left",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "left tool window stripe buttons from the catalogue, plus the row menu",
+      "function": "the catalogue's pinned windows as buttons plus the More Tool Windows overflow, whose menu lists every window with no button (34 entries measured live on rust-app) and opening one pins its button, and the row menu on each button (Hide/Show and the toolwindow actions) (live, 1200x800, 2026-12-31)",
       "position": {
         "state": "verified",
         "note": "40x728 at x0 y40 live (docs/nsh-surfaces.json); reference 40x828 at x0 y40 with 30x30 buttons at x5 from y46, pitch 40, the lower group at the foot (reference capture)"
@@ -1585,15 +1585,15 @@
         "note": "draws the 40x728 left stripe at x0 y40 with the Project and Commit buttons pinned (live, 1200x800, 2026-12-30, rust-app fixture); onUse windows only appear there after their first use"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference left stripe verified with 7 buttons: Project, Commit, Structure, More Tool Windows, Terminal, Problems, Git, pitch 40, Project selected; nsh is the same 40 width and anchor live, but its button set is pin state, not fixed (nsh/src/workbench/toolWindows.ts stripe), so the counts differ by project state rather than by design and no per-button comparison was made"
+        "state": "verified",
+        "note": "both sides measured fresh in the same project state. nsh 40x728 at x0 y40, 7 buttons: Project (selected, 5,46), Commit (5,86), Structure (5,137), More Tool Windows (5,177), Terminal (5,652), Problems (5,692), Git (5,732), all 30x30; the reference 40 wide at x0 y40 with the same 7 at x5 y46/86/137/177 and y752/792/832, pitch 40, the bottom group only sitting lower on the taller window. Opening Bookmarks and TODO from the More menu pinned their buttons between Structure and More (9 buttons live), the pin-state behaviour both sides share"
       }
     },
     {
       "kind": "workbench",
       "id": "stripe-right",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "right tool window stripe",
+      "function": "the right-anchored windows' buttons, pinned on first use as the left stripe does, toggling their window on press (live, 1200x800, 2026-12-31)",
       "position": {
         "state": "verified",
         "note": "40x728 at x1160 of 1200 live (docs/nsh-surfaces.json); reference 40x828 at x1400 of 1440, y40, buttons at x5 from y46 (reference capture)"
@@ -1607,15 +1607,15 @@
         "note": "draws the 40x728 right stripe at x1160 y40, empty on a fresh project because every right-anchored window in the catalogue is onUse or pinned-by-use (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference right stripe verified with 3 buttons: Notifications, Agents, Endpoints, pitch 40; nsh is the same width and right-anchored live (docs/nsh-surfaces.json), but which windows nsh pins on the right by default was only read in nsh/src/workbench/toolWindows.ts, so the button-set comparison is unmeasured"
+        "state": "verified",
+        "note": "both sides measured fresh in the same project state. nsh 40x728 at x1160 y40 with 3 buttons: Notifications (1165,46), Agents (1165,86), Endpoints (1165,126), 30x30, pitch 40; the reference the same 3 at x1405 y46/86/126, identical order and pitch, so the button sets match on both sides"
       }
     },
     {
       "kind": "workbench",
       "id": "toolwindow-header",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "panel title, header tabs (where a panel has them) and the window menu",
+      "function": "the shared ToolWindowPanel header: the window title, the panel's own header actions and the kebab, whose menu carries Hide Side Tool Windows, Maximize Tool Window, Focus Editor, Close Tool Window Tab and Hide (live, 1200x800: the Project header's kebab menu pressed and read, 2026-12-31)",
       "position": {
         "state": "verified",
         "note": "41px high at y43 live, matches --h-toolwindow-header 41 (docs/nsh-surfaces.json); the reference project header is 240x41 at x40 y43 (reference capture)"
@@ -1637,14 +1637,17 @@
       "kind": "editor",
       "id": "editor-tabs",
       "source": "nsh/src/editor",
-      "function": "tab strip: open documents, pin, close, middle-click, per-group strips",
+      "function": {
+        "state": "partial",
+        "note": "live: opening src/lib.rs then src/parser.rs drew two tabs, pressing Close closed each (headless 1200x800, 2026-12-31); per-group strips, pinned tabs (pinnedTabs.test.tsx), middle-click close, dirty dot and the tab context menu (Close/Close Other/Close All/Pin) are ported with tests (nsh/src/editor/EditorArea.tsx, nsh/src/editor/pinnedTabs.test.tsx). Not ported, all in the reference's tab menu and strip (src/editor/core/contextMenus.ts:286-313, src/ui/Tabs.tsx:3-4): Close Unmodified/Read-Only/To the Left/To the Right, Close All but Pinned, Rename, Split and Move from the tab, Copy Path/Reference, drag-and-drop between groups, the overflow dropdown (the strip scrolls instead) and type-ahead/Home/End navigation"
+      },
       "ui": {
         "state": "partial",
-        "note": "wave 27 verified two groups side by side live (docs/nsh-surfaces.json); the source adds the per-group strip and the scroll (nsh/src/editor/EditorArea.tsx), but no side-by-side capture against the reference's src/ui/Tabs.tsx exists"
+        "note": "the missing capture-to-capture comparison now exists: the reference strip host was captured live at 1440x900 (Playwright, x286 y43 1114x40, one main.rs tab 91x28 at y48.5 with border-bottom, radius 6px) beside nsh's live strip (x286 y43 874x38, tab 62x32 at y46, close 16x16, measured with lib.rs + parser.rs open, headless 1200x800, 2026-12-31). Both draw icon, name, modified dot and close; both scroll rather than squeeze (nsh) and scroll with an overflow dropdown (reference). Left unmeasured: the reference's overflow dropdown and drag-drop states, not exercised in the capture"
       },
       "style": {
-        "state": "source",
-        "note": "strip height metrics.tabStrip 38 = the reference's --h-tabbar 38px (nsh/src/ui/metrics.ts, ~/Documents/projects/openidea/src/styles/tokens.css:428); tabs gap-1 px-1 py-1 on bg-background, tokens only (nsh/src/editor/EditorArea.tsx TabStrip)"
+        "state": "divergent",
+        "note": "live on both sides. nsh: strip 874x38 at x286 y43, metrics.tabStrip 38 (nsh/src/ui/metrics.ts:18), tabs 32 tall at y46 with px-2 rounded-md, 14px icon + 12px text, 16x16 close button at x356 y54, strip bg #26282c read live (viewStyle id:tab-strip). Reference at 1440x900: strip host 1114x40 at x286 y43 with padding 0 4px and border-bottom #e9eaee, its tabs 28 tall (y48.5, --h-tab 28, tokens.css:430) with radius 6px, padding 0 8px 0 18px, 13px label, scroller measured 91x39. Same island x and top, but strip 38 vs 40 and tab 32 vs 28: nsh's tabs are 4px taller than the reference's, which the row's earlier 'style' cell (source: '38 = the reference's --h-tabbar') did not catch, because --h-tabbar is the strip height while the tab itself is --h-tab 28"
       },
       "view": {
         "state": "verified",
@@ -1659,14 +1662,17 @@
       "kind": "editor",
       "id": "editor-find",
       "source": "nsh/src/editor",
-      "function": "FindBar over the native editor search; replace in file and in path",
-      "ui": {
+      "function": {
         "state": "partial",
-        "note": "driven live in earlier waves (docs/nsh-surfaces.json); the reference's ~/Documents/projects/openidea/src/editor/core/view/FindBar.tsx has the same controls but no capture-to-capture comparison has been made (nsh/src/editor/findBar.tsx)"
+        "note": "live: Find in File opens with mod+f and Replace in File opens the replace row (both driven through the Find Action palette after the mod+r binding did not fire, headless 1200x800, 2026-12-31); the query runs the editor's own search, typing 'inventory' read '1 of 13' live. The reference's FindBar.tsx carries more: recent-searches menus (magnifier), New Line multi-line queries, the filter menu (Search In Selection, comments/strings scope), the More menu (open results in Find window, multiple cursors, scroll-to-results), Preserve Case on replace and Exclude/Include of the current match; none of those is ported (nsh/src/editor/findBar.tsx header, reference src/editor/core/view/FindBar.tsx:3-8). The mod+r key binding did not open the bar live while mod+f did, so find.replaceInFile answered only through the palette"
+      },
+      "ui": {
+        "state": "divergent",
+        "note": "both sides measured live, the capture-to-capture comparison the row lacked. Control set: nsh draws Find input, Aa/ab|/.* toggles, Previous, Next, Close, and Replace/Replace all on the replace row; the reference draws those plus Show Replace, Recent Searches, New Line, Filter Search Results and More (11 buttons, all titled). Position: nsh floats over the editor's top-right as an overlay card, the reference lays the bar in flow under the tab strip, pushing the buffer down; the nsh card also floats above the editor island (y16 against the island top 43). Count readout: both draw 'n of m' beside the field (nsh '1 of 13' live; reference counter with aria-live). Match-state: reference search result lines and selection-scope filtering are not ported"
       },
       "style": {
-        "state": "source",
-        "note": "an Overlay dropped over the editor's top-right corner, Input/View tokens only; the bar is the controls plus a match-count readout, the matching is the editor's own (nsh/src/editor/findBar.tsx)"
+        "state": "divergent",
+        "note": "live on both sides. nsh: an Overlay card 420x57 at x740 y16 (find) and 420x86 at x740 y-13 (replace, pushed up so the bottom row stays put), bg-popover rounded-md border, 12px input, 11px text-fg-secondary toggles at Aa x987.5, ab| x1013.5, .* x1041.5, Previous x1061, Next x1118.5 (all y24.5, h18), Close x1113 y50, count readout 11px #9fa2a8 at x949 y26.5 (nsh/src/editor/findBar.tsx). The reference is not a floating card: an in-flow bar under the tab strip, its container 1114x41 at x286 y83 filling the editor width with bg-elev #f7f8f9 and a border-bottom, padding 6px 8px, grid layout, the SearchField 242x20 at x346, icon buttons 20x20 at y93 (Match Case x612.3, Words x634.3, Regex x656.3, Previous x726.2, Next x748.2, Filter x770.2, More x792.2, Close x814.2), captured live at 1440x900. Two different shapes, measured both"
       },
       "view": {
         "state": "verified",
