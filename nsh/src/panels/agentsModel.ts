@@ -234,3 +234,209 @@ export function modelConfig(options: readonly ConfigOption[], picked: string | n
     return value != null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
   });
 }
+
+/** An agent slash command, as `agent_commands` reports it (the fields this port completes). */
+export type AgentCommand = {
+  /** Without the leading `/`. */
+  name: string;
+  description: string;
+  /** What to type after the command, when it takes input. */
+  hint: string | null;
+  source?: "command" | "skill";
+  /** Fixed subcommand/argument choices advertised by the agent. */
+  choices?: AgentCommandChoice[];
+};
+
+export type AgentCommandChoice = { name: string; description?: string };
+
+/**
+ * Where the caret sits against a leading `/command` word or its argument, as
+ * the reference's `completionAt` reads a leading slash. `null` when the draft
+ * is not one the completions cover: only a first line starting with `/` is a
+ * command line, and the query is the word at the caret.
+ */
+export function commandCompletionAt(
+  text: string,
+  caret: number,
+): { name: string; args: string[]; query: string } | null {
+  const upTo = text.slice(0, caret);
+  const firstLine = upTo.split("\n", 1)[0] ?? "";
+  const offset = firstLine.length - firstLine.trimStart().length;
+  if (!firstLine.slice(offset).startsWith("/")) return null;
+  const words = firstLine
+    .slice(offset + 1)
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!words.length) return { name: "", args: [], query: "" };
+  // A space ends the word the caret sits in: the command name is settled, its arguments complete.
+  const endsWord = /\s$/.test(upTo);
+  if (endsWord) return { name: words[0] ?? "", args: words.slice(1), query: "" };
+  const query =
+    firstLine
+      .slice(offset + 1)
+      .split(/\s+/)
+      .pop() ?? "";
+  return { name: words.length > 1 ? (words[0] ?? "") : "", args: words.length > 1 ? words.slice(1, -1) : [], query };
+}
+
+/**
+ * Commands matching `query`: prefix matches first (a plugin's "plugin:name" also by its
+ * name), then substrings, then names holding its letters in order ("trig" → "triage").
+ */
+export function matchCommands(commands: readonly AgentCommand[], query: string): AgentCommand[] {
+  const q = query.toLowerCase();
+  const rank = (name: string) => {
+    const n = name.toLowerCase();
+    if (n.startsWith(q) || n.slice(n.lastIndexOf(":") + 1).startsWith(q)) return 0;
+    if (n.includes(q)) return 1;
+    return inOrder(n, q) ? 2 : -1;
+  };
+  return commands
+    .map((command) => ({ command, rank: rank(command.name) }))
+    .filter((m) => m.rank >= 0)
+    .sort((a, b) => Number(a.command.source === "skill") - Number(b.command.source === "skill") || a.rank - b.rank)
+    .map((m) => m.command);
+}
+
+function inOrder(text: string, query: string): boolean {
+  let i = 0;
+  for (const ch of text) if (ch === query[i]) i++;
+  return i >= query.length;
+}
+
+const LITERAL_CHOICE = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * Fixed first-argument choices for `command`: structured `choices` reported by the agent, or
+ * literal pipe-separated options parsed from a leading `[a|b|c]` / `(a|b|c)` hint (skipping
+ * `<placeholder>` tokens and prose).
+ */
+export function commandChoices(command: AgentCommand): readonly AgentCommandChoice[] {
+  if (command.choices && command.choices.length > 0) return command.choices;
+  const hint = command.hint?.trim();
+  if (!hint) return [];
+  const group = /^[[(]([^\]()]+)[\])]/.exec(hint);
+  if (!group || !group[1]!.includes("|")) return [];
+  const seen = new Set<string>();
+  const out: AgentCommandChoice[] = [];
+  for (const raw of group[1]!.split("|")) {
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    const head = parts[0]!;
+    if (!LITERAL_CHOICE.test(head)) continue;
+    // Allow a literal subcommand followed by flags/placeholders (`collect --run`, `advance <commit>`),
+    // but skip multi-word prose (`pull request`).
+    if (parts.length > 1 && !/^[-<[]/.test(parts[1]!)) continue;
+    const key = head.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name: head, description: "" });
+  }
+  return out;
+}
+
+/** Matches argument choices: prefix first, then segment prefix (`-`, `_`, `:`), then substring (2+ chars). */
+export function matchCommandChoices(choices: readonly AgentCommandChoice[], query: string): AgentCommandChoice[] {
+  if (!query) return [...choices];
+  const q = query.toLowerCase();
+  const rank = (name: string) => {
+    const n = name.toLowerCase();
+    if (n.startsWith(q)) return 0;
+    if (n.split(/[-_:]/).some((part) => part.startsWith(q))) return 1;
+    if (q.length >= 2 && n.includes(q)) return 2;
+    return -1;
+  };
+  return choices
+    .map((choice) => ({ choice, rank: rank(choice.name) }))
+    .filter((m) => m.rank >= 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map((m) => m.choice);
+}
+
+function findCommand(commands: readonly AgentCommand[], name: string): AgentCommand | undefined {
+  const lower = name.toLowerCase();
+  return (
+    commands.find((c) => c.source !== "skill" && c.name.toLowerCase() === lower) ??
+    commands.find((c) => c.name.toLowerCase() === lower)
+  );
+}
+
+/**
+ * Suggestions for the first or second argument of a leading `/command ...`.
+ * First-arg suggestions come from `commandChoices`; second-arg suggestions complete active
+ * skills for `/skills info <skill>` and `/skills remove <skill>` when supported by the command.
+ */
+export function commandArgSuggestions(
+  commands: readonly AgentCommand[],
+  commandName: string,
+  subcommand: string | undefined,
+  query: string,
+): AgentCommandChoice[] {
+  const cmd = findCommand(commands, commandName);
+  if (!cmd) return [];
+  const choices = commandChoices(cmd);
+  if (subcommand === undefined) return matchCommandChoices(choices, query);
+  const sub = subcommand.toLowerCase();
+  if (!choices.some((c) => c.name.toLowerCase() === sub)) return [];
+  if (cmd.name.toLowerCase() === "skills" && (sub === "info" || sub === "remove")) {
+    const seen = new Set<string>();
+    const skills: AgentCommandChoice[] = [];
+    for (const c of commands) {
+      if (c.source !== "skill") continue;
+      const name = c.name.replace(/^\$/, "");
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      skills.push({ name, description: c.description });
+    }
+    return matchCommandChoices(skills, query);
+  }
+  return [];
+}
+
+/** Inline argument hint shown after a leading `/command ` when the caret sits at the end. */
+export function commandArgHintAt(text: string, caret: number, commands: readonly AgentCommand[]): string | null {
+  if (caret !== text.length || text.includes("\n")) return null;
+  const match = /^\s*\/([A-Za-z][\w:.-]*)\s+$/.exec(text);
+  if (!match) return null;
+  return findCommand(commands, match[1]!)?.hint?.trim() || null;
+}
+
+/** A file or folder the composer references: its absolute path and the `@mention` typed for it. */
+export type FileRef = { path: string; rel: string; attached?: boolean };
+
+/** The reference of an absolute path: its `rel` under `root` (folders keep a trailing slash). */
+export function referenceOf(root: string, abs: string): FileRef | null {
+  if (!/^(\/|[A-Za-z]:[\\/])/.test(abs)) return null;
+  const norm = abs.replace(/\\/g, "/").replace(/\/+$/, "");
+  const base = root.replace(/\/+$/, "");
+  if (!norm.startsWith(`${base}/`)) return null;
+  const rel = norm.slice(base.length + 1);
+  const folder = /[\\/]$/.test(abs) && rel !== ".";
+  return { path: norm, rel: folder ? `${rel}/` : rel };
+}
+
+/**
+ * Adds paths as `@` references (a file or a folder), each once: the `mentionOf`
+ * half of the reference's `addPaths`, without its outside-workspace attach,
+ * which this composer never offers. Returns the next draft's text and files.
+ */
+export function addReferences(
+  text: string,
+  files: readonly FileRef[],
+  root: string,
+  paths: readonly string[],
+): { text: string; files: FileRef[] } {
+  const known = new Set(files.map((f) => f.path));
+  const refs: FileRef[] = [];
+  for (const raw of paths) {
+    const ref = referenceOf(root, raw);
+    if (!ref || known.has(ref.path)) continue;
+    known.add(ref.path);
+    refs.push(ref);
+  }
+  if (!refs.length) return { text, files: [...files] };
+  const mentions = refs.map((r) => `@${r.rel}`).join(" ");
+  const glue = text && !/\s$/.test(text) ? " " : "";
+  return { text: `${text}${glue}${mentions} `, files: [...files, ...refs] };
+}

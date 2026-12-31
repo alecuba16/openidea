@@ -27,37 +27,75 @@
  * `streaming` option: the primitive is built for AI replies, so no parser is
  * hand-rolled here.
  * The session list is a real tree, as the reference's status-grouped task
- * list: `GROUPS` in its attention order, `Archived` collapsed at first.
+ * list: `GROUPS` in its attention order, `Archived` collapsed at first. A
+ * row's context menu renames (`agent_rename`, the reference's `Rename…` with
+ * its `Rename Agent Task` prompt) and archives; a blank name restores the
+ * automatic title, as `commitSessionTitle` does.
+ * The composer is the reference's bottom rows: the Add Context menu's
+ * `Attach File…` picks files through `pickFiles`, this port's in-app browser
+ * (nsh 0.11.1's `Picker` hands back relative paths only, so it is no seam for
+ * absolute ones), each picked path an `@` reference chip with the reference's
+ * `Remove File`, sent as the prompt's files (`toPrompt`'s rule: only the
+ * references still mentioned). A leading `/` completes the agent's commands
+ * (`agent_commands`) beyond the prefix: substrings and in-order letters, the
+ * fixed argument choices a hint's `[a|b|c]` or the agent's `choices` carry,
+ * `ArrowUp`/`ArrowDown` and `Enter` on the popup the reference's keys.
  * Still not ported, deliberately rather than faked: image attachments and
  * image previews, queued and steering messages, subagent transcripts, forks
  * and rollbacks, batch/parallel comparison, swarm views, mode and thought
  * pickers, `!` shell commands, entry editing, unread badges, recovery of
  * interrupted turns, and the settings, MCP, skills, memory and automations
- * pages. Pinned and user-made groups have no command on this wire (the
+ * pages. `@` reference picking from the project index (the reference's `@`
+ * file search) is not built: Attach File is the in-app browser instead. Pinned
+ * and user-made groups have no command on this wire (the
  * desktop keeps them in its own organize store). The transcript is a flat list
  * of blocks, not a scrolling editor:
  * entry selection, links and diff previews are not built.
  */
-import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
-import { Button, Checkbox, Input, Radio, TextView, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { computed, effect, openUrl, signal, List, Overlay, Text, View } from "nsh";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Menu,
+  MenuItem,
+  Radio,
+  TextView,
+  Tree,
+  type TreeEntry,
+  type TreeItem,
+} from "nsh/base";
 import { call, invoke, invokeStream, status } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { pickOne } from "../ui/pickOne";
+import { pickFiles } from "../ui/folderPicker";
+import { projectRoot } from "./projectRoot";
+import { promptText } from "../editor/promptText";
+import { showContextMenu } from "../ui/contextMenu";
 import {
+  addReferences,
   answersComplete,
   asksInCard,
+  commandArgHintAt,
+  commandArgSuggestions,
+  commandCompletionAt,
   commandPrefix,
   formComplete,
   formReply,
+  matchCommands,
+  matchCommandChoices,
   modelConfig,
   modelOptionOf,
   permissionDetails,
   permissionOption,
   permissionResult,
   questionReply,
+  type AgentCommand,
+  type AgentCommandChoice,
   type AgentStatus,
   type AgentTask,
   type ConfigOption,
+  type FileRef,
   type FormField,
   type PermissionEntry,
   type QuestionDraft,
@@ -114,6 +152,56 @@ const providers = signal<readonly Provider[]>([]);
 /** The provider and model the next session starts with, picked through `pickOne`. */
 const newProviderId = signal<string | null>(null);
 const newModel = signal<string | null>(null);
+/** The `@` references the next message carries, as the reference's composer draft holds them. */
+const references = signal<readonly FileRef[]>([]);
+/** The composer's caret, as `onSelectionChange` reports it: where a `/` completion applies. */
+const caret = signal(0);
+/** The caret's frame in the root view, as `onCaretMove` reports it: where the completion opens. */
+const caretBounds = signal<{ origin: { x: number; y: number }; size: { width: number; height: number } } | null>(null);
+/** The agent's slash commands, from `agent_commands` for the provider the next message goes to. */
+const commands = signal<readonly AgentCommand[]>([]);
+
+/** The commands' picker seam, so harnesses can script what a headless run cannot fetch. */
+let chooseCommandFiles: (title: string) => Promise<string[]> = async (title) => pickFiles(title);
+
+/** Swaps the seam, the harness's one call. */
+export function setCommandPickersForTests(pickers: { attachFiles: (title: string) => Promise<string[]> }): void {
+  chooseCommandFiles = pickers.attachFiles;
+}
+
+/** The session rename's prompt seam, as `remoteHost`'s `setAskNameForTests`. */
+let askRename: (title: string, initial: string) => Promise<string | null> = askRenameDialog;
+
+/** Swaps the seam, the harness's one call. */
+export function setAskRenameForTests(fn: typeof askRename): void {
+  askRename = fn;
+}
+
+/** The reference's `promptInput` for a rename: title `Rename Agent Task`, ok `Rename`; blank restores the automatic title. */
+async function askRenameDialog(_title: string, initial: string): Promise<string | null> {
+  const result = await promptText({
+    title: "Rename Agent Task",
+    description: "Name",
+    actions: [
+      { id: "ok", label: "Rename", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { defaultValue: initial, required: true, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  return (result.value ?? "").trim();
+}
+
+/** The slash-command rows a `/` draft offers, and the argument hint after a chosen one. */
+const completion = computed(() => {
+  const text = draft();
+  const at = commandCompletionAt(text, caret());
+  if (!at) return null;
+  const all = commands();
+  if (!at.name) return { items: matchCommands(all, at.query).slice(0, 8), hint: null };
+  const args = commandArgSuggestions(all, at.name, at.args[0], at.args.length > 1 ? "" : at.query);
+  return { items: matchCommandChoices(args, "").slice(0, 8), hint: commandArgHintAt(text, caret(), all) };
+});
 
 /** Appends to a transcript entry's text in place, as `append` events do. */
 function applyAppend(event: Extract<AgentEvent, { type: "append" | "toolOutput" }>) {
@@ -177,7 +265,6 @@ async function respond(task: string, permission: number, option: string | null) 
     failure.set(e instanceof Error ? e.message : String(e));
   }
 }
-
 /** Answers an asynchronous question with the JSON of its answers, or skips it. */
 async function answerQuestion(task: string, question: string, answer: string | null) {
   try {
@@ -194,19 +281,107 @@ async function send() {
 }
 
 /**
+ * The files the next message carries: the `@` references still mentioned in
+ * the text, as the reference's `toPrompt` filters its draft's files. A
+ * reference removed from the text is not sent; a picked one mentioned twice
+ * goes once.
+ */
+function promptFiles(): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const ref of references()) {
+    if (seen.has(ref.path) || !textMentions(draft(), ref.rel)) continue;
+    seen.add(ref.path);
+    out.push(ref.path);
+  }
+  return out;
+}
+
+/** The reference's `isMentioned`: `@rel` followed by the end, a space or a `:` line range. */
+function textMentions(text: string, rel: string): boolean {
+  const escaped = rel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`@${escaped}(?![\\w./-])|@${escaped}:`).test(text);
+}
+
+/**
+ * The Add Context menu's `Attach File…`, as the reference's `attachFiles`: a
+ * multiple file pick whose chosen paths join the draft as `@` references.
+ * nsh 0.11.1's `Picker.pickFolder` hands back relative paths only, so this
+ * port's in-app browser (`pickFiles`, absolute paths) is the seam.
+ */
+async function attachFiles() {
+  const root = projectRoot();
+  if (!root) {
+    failure.set("No project open");
+    return;
+  }
+  const picked = await chooseCommandFiles("Attach File");
+  if (!picked.length) return;
+  const next = addReferences(draft(), references(), root, picked);
+  draft.set(next.text);
+  references.set(next.files);
+}
+
+/** Removes one `@` reference, as the chip's `Remove File` does. */
+function removeReference(ref: FileRef) {
+  references.set(references().filter((f) => f.path !== ref.path));
+}
+
+/** The reference's `commitSessionTitle`: `agent_rename`, blank restoring the automatic title. */
+async function renameTask(task: AgentTask) {
+  const title = await askRename("Rename Agent Task", task.title);
+  if (title === null || title === task.title) return;
+  try {
+    await call(invoke("agent_rename", { task: task.id, title }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
+ * The row's context menu, the reference's task menu with only what this port
+ * has: Rename first, then Archive and Delete are left to the header's own
+ * controls; a click still opens the task, as the reference's row does.
+ */
+function showRowMenu(task: AgentTask, at: { x: number; y: number }) {
+  void showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: [
+      { value: "rename", label: "Rename…" },
+      { value: "archive", label: "Archive" },
+    ],
+  }).then((picked) => {
+    if (picked === "rename") void renameTask(task);
+    else if (picked === "archive") void archiveTask(task);
+  });
+}
+
+/** Archives a task from its row, as the header's Archive button does. */
+async function archiveTask(task: AgentTask) {
+  try {
+    await call(invoke("agent_archive", { task: task.id }));
+  } catch (e) {
+    failure.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
  * Starts a new session on `text` with the picked provider and model, focusing it
  * when it lands. Shared by the Agents panel's composer and the New Task page
  * (`src/ui/newTaskPage.tsx`), so both start a session the same way.
  */
 export async function startTask(text: string): Promise<void> {
   const open = selectedId();
+  // The files the reference's `toPrompt` sends: the references still mentioned.
+  const files = promptFiles();
   failure.set("");
   try {
     if (open) {
       await call(
         invoke("agent_prompt", {
           task: open,
-          prompt: { text, files: [], images: [] },
+          prompt: { text, files, images: [] },
           now: false,
         }),
       );
@@ -220,7 +395,7 @@ export async function startTask(text: string): Promise<void> {
       const task = await call(
         invoke<AgentTask>("agent_create", {
           request: {
-            prompt: { text, files: [], images: [] },
+            prompt: { text, files, images: [] },
             provider: provider.id,
             config: createConfig(provider),
             isolation: "local",
@@ -232,6 +407,7 @@ export async function startTask(text: string): Promise<void> {
       void openTask(task.id);
     }
     draft.set("");
+    references.set([]);
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -410,13 +586,31 @@ async function pickSessionModel(task: AgentTask) {
   }
 }
 
+/** Loads the agent's slash commands for `provider`, as the reference does before its completion opens. */
+async function loadCommands(provider: string) {
+  try {
+    commands.set(await call(invoke<AgentCommand[]>("agent_commands", { provider, task: null })));
+  } catch {
+    // The completion stays empty; the composer still sends what is typed.
+  }
+}
+
 async function reloadProviders() {
   try {
-    providers.set(await call(invoke<Provider[]>("agent_providers")));
+    const list = await call(invoke<Provider[]>("agent_providers"));
+    providers.set(list);
+    const chosen = newProviderId() ?? list.find((p) => p.installed)?.id;
+    if (chosen && chosen !== commandsProvider) {
+      commandsProvider = chosen;
+      void loadCommands(chosen);
+    }
   } catch {
     // The list stays as it is; the composer reports an empty one instead of guessing.
   }
 }
+
+/** The provider whose commands were loaded last, so a pick reloads them. */
+let commandsProvider = "";
 
 function TaskRow(props: { task: () => AgentTask }) {
   return (
@@ -426,6 +620,7 @@ function TaskRow(props: { task: () => AgentTask }) {
         (selectedId() === props.task().id ? "bg-bg-tree-selected" : "")
       }
       style={{ height: metrics.row }}
+      onContextMenu={(e) => showRowMenu(props.task(), e.pagePosition)}
     >
       <Text
         class={"text-[10px] " + (props.task().status === "running" ? "text-accent" : "text-fg-muted")}
@@ -614,8 +809,7 @@ function PermissionCard(props: { task: () => AgentTask | null }) {
     return entries().find((entry): entry is PermissionEntry => entry.type === "permission" && !entry.chosen) ?? null;
   };
   const entry = pending;
-  if (!entry()) return null;
-  return <PendingPermission task={task} entry={entry} />;
+  return <If when={entry()}>{(e) => <PendingPermission task={task} entry={e} />}</If>;
 }
 
 /** A permission request the agent waits on, drawn once an answer can be given. */
@@ -653,30 +847,32 @@ function PendingPermission(props: { task: () => AgentTask | null; entry: () => P
         <UrlCard task={task} entry={e} />
       </If>
       <If when={!card}>
-        <Each of={e.options}>
-          {(option: () => PermissionEntry["options"][number]) => {
-            const { label, variant } = permissionOption(option(), !!details.command);
-            return (
-              <Button
-                accessibilityLabel={`Answer ${label}`}
-                onPress={() => void respond(task.id, e.id, option().id)}
-                class={"px-2 py-1 rounded-md " + variantClass(variant)}
-              >
-                <Text class="text-[11px]">{label}</Text>
-              </Button>
-            );
-          }}
-        </Each>
-        <If when={!e.options.length}>
-          {/* A request without options can still be cancelled, so the agent doesn't wait for an answer it can't get. */}
-          <Button
-            accessibilityLabel="Cancel permission request"
-            onPress={() => void respond(task.id, e.id, null)}
-            class="px-2 py-1 rounded-md bg-bg-control"
-          >
-            <Text class="text-[11px] text-fg-secondary">Cancel</Text>
-          </Button>
-        </If>
+        <>
+          <Each of={e.options}>
+            {(option: () => PermissionEntry["options"][number]) => {
+              const { label, variant } = permissionOption(option(), !!details.command);
+              return (
+                <Button
+                  accessibilityLabel={`Answer ${label}`}
+                  onPress={() => void respond(task.id, e.id, option().id)}
+                  class={"px-2 py-1 rounded-md " + variantClass(variant)}
+                >
+                  <Text class="text-[11px]">{label}</Text>
+                </Button>
+              );
+            }}
+          </Each>
+          <If when={!e.options.length}>
+            {/* A request without options can still be cancelled, so the agent doesn't wait for an answer it can't get. */}
+            <Button
+              accessibilityLabel="Cancel permission request"
+              onPress={() => void respond(task.id, e.id, null)}
+              class="px-2 py-1 rounded-md bg-bg-control"
+            >
+              <Text class="text-[11px] text-fg-secondary">Cancel</Text>
+            </Button>
+          </If>
+        </>
       </If>
     </View>
   );
@@ -733,8 +929,10 @@ function QuestionsCard(props: { task: AgentTask; entry: PermissionEntry | Questi
                     checked={picked()}
                     accessibilityLabel={choice().label}
                     onChange={(e: { checked: boolean }) => toggle(e.checked)}
-                    class="px-1"
-                  />
+                    class="gap-1 px-1"
+                  >
+                    <Text class="text-[11px] text-fg">{choice().label}</Text>
+                  </Checkbox>
                 );
               }}
             </Each>
@@ -981,9 +1179,7 @@ function PendingQuestion(props: { task: () => AgentTask | null }) {
     if (!t) return null;
     return entries().find((entry): entry is QuestionEntry => entry.type === "question" && !entry.chosen) ?? null;
   };
-  const e = entry();
-  if (!e || !task()) return null;
-  return <QuestionsCard task={task()!} entry={e} />;
+  return <If when={entry()}>{(e) => <QuestionsCard task={task()!} entry={e()} />}</If>;
 }
 
 let subscribed = false;
@@ -991,12 +1187,9 @@ let subscribed = false;
 async function subscribe() {
   if (subscribed) return;
   subscribed = true;
-  try {
-    const list = await call(invoke<Provider[]>("agent_providers"));
-    providers.set(list);
-  } catch {
-    // The list stays empty; the composer reports it instead of guessing a provider.
-  }
+  // The provider list the composer picks from, and with it the commands of
+  // the provider the next message goes to: the completion opens with them.
+  await reloadProviders();
   const result = await invokeStream<AgentTask[]>("agent_subscribe", { subscriber: "main" }, "onEvent", (raw) => {
     const event = raw as AgentEvent;
     if (event.type === "task") {
@@ -1060,13 +1253,6 @@ function AgentsPanel() {
       void call(invoke("agent_unsubscribe", { subscriber: "main" })).catch(() => {});
     };
   });
-  const startHint = () => {
-    const provider = providers().find((p) => p.id === (newProviderId() ?? providers().find((q) => q.installed)?.id));
-    const model = newModel();
-    if (provider && model) return `${provider.name} / ${model}`;
-    if (provider) return provider.name;
-    return selected() ? "" : "Start a new session";
-  };
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -1099,6 +1285,11 @@ function AgentsPanel() {
             const task = tasks().find((t) => t.id === e.id);
             if (task) void openTask(task.id);
           }}
+          onItemPress={(e) => {
+            // A single press opens the session, as the reference's row click does.
+            const task = tasks().find((t) => t.id === e.id);
+            if (task && e.clicks < 2) void openTask(task.id);
+          }}
           renderItem={(row) => <SessionRow row={row} />}
           accessibilityLabel="Agent sessions"
           empty={<EmptySessions />}
@@ -1119,11 +1310,125 @@ function AgentsPanel() {
           {(entry) => <EntryView entry={entry} />}
         </List>
         <If when={!!selected()}>
-          <PermissionCard task={selected} />
-          <PendingQuestion task={selected} />
+          <>
+            <PermissionCard task={selected} />
+            <PendingQuestion task={selected} />
+          </>
         </If>
-        <View class="flex-row items-center gap-2 px-2 py-2 border-t border-border">
-          <If when={!selected()}>
+        <Composer />
+      </View>
+    </View>
+  );
+}
+
+/** One `@` reference chip, as the reference's `FileChip` draws it: name, then its remove. */
+function RefChip(props: { fileRef: FileRef }) {
+  return (
+    <View class="flex-row items-center gap-1 rounded-sm border border-border bg-bg-control px-1 py-0.5">
+      <Text class="text-[11px] text-fg">{props.fileRef.rel}</Text>
+      <Button accessibilityLabel="Remove File" onPress={() => removeReference(props.fileRef)} class="rounded-sm px-1">
+        <Text class="text-[10px] text-fg-secondary">✕</Text>
+      </Button>
+    </View>
+  );
+}
+
+/** The keyboard's row of the completion, `-1` while it has none. */
+const completionCursor = signal(-1);
+
+/** Moves the completion's row, keeping it on a row. */
+function completionMove(delta: number) {
+  const count = completion()?.items.length ?? 0;
+  if (!count) return;
+  const current = completionCursor();
+  completionCursor.set(Math.min(Math.max(current + delta, 0), count - 1));
+}
+
+/** The description an item's row shows beside its name: a command's own, nothing for a choice. */
+function commandDescription(item: AgentCommand | AgentCommandChoice): string {
+  return ("description" in item ? item.description : "") ?? "";
+}
+
+/** What accepting `item` inserts: `/name ` for a command, `name ` for an argument choice. */
+function completionInsert(item: AgentCommand | AgentCommandChoice): string {
+  return "hint" in item ? `/${item.name} ` : `${item.name} `;
+}
+
+/** The label an item's row shows, as the reference's popup does: `/name` for a command, the choice alone. */
+function completionLabel(item: AgentCommand | AgentCommandChoice): string {
+  return "hint" in item ? `/${item.name}` : item.name;
+}
+
+/**
+ * Accepts `item` (the keyboard's row when omitted): replaces the word at the
+ * caret with the insert, the reference's `applyCompletion` glue, and sends
+ * nothing: Enter on a completion picks it, as the reference's does.
+ */
+function completionAccept(item?: AgentCommand | AgentCommandChoice) {
+  const list = completion()?.items ?? [];
+  const chosen = item ?? list[completionCursor() >= 0 ? completionCursor() : 0];
+  if (!chosen) {
+    void send();
+    return;
+  }
+  const text = draft();
+  const at = caret();
+  const upTo = text.slice(0, at);
+  // The token the caret sits in, its leading `/` included: a command's row
+  // replaces it whole, an argument's replaces only the word after the space.
+  const wordStart = upTo.search(/[/\w:.-]*$/);
+  if (wordStart < 0) return;
+  const insert = completionInsert(chosen);
+  const next = text.slice(0, wordStart) + insert + text.slice(at);
+  draft.set(next);
+  caret.set(wordStart + insert.length);
+  completionCursor.set(-1);
+}
+
+/** The composer's placeholder: the provider and model the next session starts on. */
+function startHint(): string {
+  const provider = providers().find((p) => p.id === (newProviderId() ?? providers().find((q) => q.installed)?.id));
+  const model = newModel();
+  if (provider && model) return `${provider.name} / ${model}`;
+  if (provider) return provider.name;
+  return selected() ? "" : "Start a new session";
+}
+
+/** The composer, the reference's bottom rows: references as chips, Add Context, the message box with `/` completion, Send. */
+function Composer() {
+  const items = () => completion()?.items ?? [];
+  const hint = () => completion()?.hint ?? null;
+  return (
+    <>
+      <If when={references().length > 0}>
+        <View class="flex-row flex-wrap gap-1 px-2 pb-1">
+          <Each of={references()} key={(ref: FileRef) => ref.path}>
+            {(ref: () => FileRef) => <RefChip fileRef={ref()} />}
+          </Each>
+        </View>
+      </If>
+      <View class="flex-row items-center gap-2 px-2 py-2 border-t border-border">
+        <Menu
+          placement="top"
+          align="start"
+          popupClass="rounded-md bg-bg-tooltip border border-border-tooltip py-1"
+          popupStyle={{ minWidth: 160 }}
+          trigger={
+            <Button
+              accessibilityLabel="Add Context"
+              onPress={() => undefined}
+              class="px-2 py-1 rounded-md bg-bg-control"
+            >
+              <Text class="text-[11px] text-fg">+</Text>
+            </Button>
+          }
+        >
+          <MenuItem onSelect={() => void attachFiles()} class="rounded-sm px-2 hover:bg-bg-tree-hover">
+            <Text class="text-[12px] text-fg">Attach File…</Text>
+          </MenuItem>
+        </Menu>
+        <If when={!selected()}>
+          <>
             <Button
               accessibilityLabel="Choose agent provider"
               onPress={() => void pickProvider()}
@@ -1138,20 +1443,76 @@ function AgentsPanel() {
             >
               <Text class="text-[11px] text-fg">{newModel() ?? "Model"}</Text>
             </Button>
-          </If>
+          </>
+        </If>
+        <View class="flex-1">
           <Input
             value={draft()}
             placeholder={startHint()}
-            onChange={(e) => draft.set(e.value)}
-            onSubmit={() => void send()}
-            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+            accessibilityLabel="Message"
+            onChange={(e) => {
+              draft.set(e.value);
+              // Typing leaves the caret at the end; a selection that moves it
+              // reports itself after this.
+              caret.set(e.value.length);
+              completionCursor.set(-1);
+            }}
+            onSelectionChange={(e) => caret.set(e.start)}
+            onCaretMove={(e) => caretBounds.set(e.pageBounds)}
+            onKeyPress={(e) => {
+              if (!items().length) return;
+              if (e.key === "ArrowUp") completionMove(-1);
+              if (e.key === "ArrowDown") completionMove(1);
+            }}
+            onSubmit={() => void completionAccept()}
+            class="w-full bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
           />
-          <Button accessibilityLabel="Send message" onPress={() => void send()} class="px-2 py-1 rounded-md bg-accent">
-            <Text class="text-[11px] text-fg-on-accent">Send</Text>
-          </Button>
+          <If when={hint()}>
+            <Text class="text-[10px] text-fg-muted truncate px-1">{hint() ?? ""}</Text>
+          </If>
         </View>
+        <Button accessibilityLabel="Send message" onPress={() => void send()} class="px-2 py-1 rounded-md bg-accent">
+          <Text class="text-[11px] text-fg-on-accent">Send</Text>
+        </Button>
       </View>
-    </View>
+      <If when={items().length > 0}>
+        <Overlay
+          anchor={caretBounds()}
+          placement="top"
+          align="start"
+          margin={8}
+          onCancel={() => completionCursor.set(-1)}
+        >
+          <View
+            class="rounded-md border border-border bg-popover py-1"
+            style={{ width: 260 }}
+            accessibilityLabel="Commands"
+          >
+            <Each of={items()}>
+              {(item: () => AgentCommand | AgentCommandChoice) => {
+                const chosen = () => items()[completionCursor()] === item();
+                return (
+                  <Button
+                    accessibilityLabel={completionLabel(item())}
+                    onPress={() => void completionAccept(item())}
+                    class={
+                      chosen()
+                        ? "flex-row items-baseline gap-2 rounded-sm bg-accent-soft px-2 py-1"
+                        : "flex-row items-baseline gap-2 rounded-sm px-2 py-1 hover:bg-bg-tree-hover"
+                    }
+                  >
+                    <Text class="text-[12px] text-fg">{completionLabel(item())}</Text>
+                    <If when={!!commandDescription(item())}>
+                      <Text class="text-[11px] text-fg-secondary truncate">{commandDescription(item())}</Text>
+                    </If>
+                  </Button>
+                );
+              }}
+            </Each>
+          </View>
+        </Overlay>
+      </If>
+    </>
   );
 }
 
