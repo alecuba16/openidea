@@ -617,18 +617,23 @@ async function pickNewModel() {
     failure.set("No agent provider is installed");
     return;
   }
-  const catalog = await refreshedCatalog(providerId);
-  const option = catalog ? modelOptionOf(catalog.config) : null;
-  if (!option) {
-    failure.set("This agent does not report models");
-    return;
-  }
+  const items = await providerModelValues(providerId);
   const picked = await pickOne<string>({
     title: "Start on which model?",
-    items: option.values.map((v) => ({ key: v.value, label: v.name, detail: v.value, value: v.value })),
+    items: items.map((v) => ({ key: v.value, label: v.label, detail: v.detail, value: v.value })),
     empty: "No models reported",
   });
   newModel.set(picked);
+}
+
+/** The provider's own model list, as the New Task page's Model chip picks from. */
+export async function providerModelValues(
+  providerId: string,
+): Promise<{ value: string; label: string; detail: string }[]> {
+  const catalog = await refreshedCatalog(providerId);
+  const option = catalog ? modelOptionOf(catalog.config) : null;
+  if (!option) return [];
+  return option.values.map((v) => ({ value: v.value, label: v.name, detail: v.value }));
 }
 
 /** Asks for the open session's next model and applies it through `agent_set_config`. */
