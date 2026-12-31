@@ -125,6 +125,8 @@ import action_debug from "../../assets/icons/action.debug.svg";
 import action_rerun from "../../assets/icons/action.rerun.svg";
 import action_stop from "../../assets/icons/action.stop.svg";
 import branch from "../../assets/icons/branch.svg";
+import vcsIncoming from "../../assets/icons/vcsIncoming.svg";
+import vcsOutgoing from "../../assets/icons/vcsOutgoing.svg";
 import close from "../../assets/icons/close.svg";
 import pin from "../../assets/icons/pin.svg";
 import copy from "../../assets/icons/copy.svg";
@@ -209,6 +211,8 @@ const icons: Record<string, ImageAsset> = {
   "action.rerun": action_rerun,
   "action.stop": action_stop,
   branch,
+  vcsIncoming,
+  vcsOutgoing,
   close,
   pin,
   copy,

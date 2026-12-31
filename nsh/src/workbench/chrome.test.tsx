@@ -5,6 +5,7 @@
  *
  * Reference values, from the desktop app:
  *   --h-titlebar 40, --h-statusbar 32, --h-toolwindow-header 41, --h-tabbar 38
+ *   (the tab strip host measures 40 live, its border-bottom inside its bounds)
  *   --stripe-icon-button 30, --stripe-outer-padding 5, stripe pitch 40 - 30 = 10
  *   stripe background transparent over the frame, selected icon --fg-emphasis
  *   one stripe button per pinned window, the rest under "More Tool Windows"
@@ -15,12 +16,19 @@ import { showsMainMenu } from "./Workbench";
 const WIDTH = 1200;
 const HEIGHT = 800;
 
-/** The reference's chrome numbers, from `src/styles/tokens.css`. */
+/**
+ * The reference's chrome numbers, from `src/styles/tokens.css`.
+ *
+ * The tab strip is 40, not the token's `--h-tabbar` 38: the reference measured
+ * 1114x40 live at 1440x900 (border-bottom inside its bounds, DPR 2), with tabs
+ * 28 (`--h-tab`, tokens.css:430), so the strip expectation follows the measured
+ * surface rather than the bare token.
+ */
 const REF = {
   titlebar: 40,
   statusbar: 32,
   toolwindowHeader: 41,
-  tabStrip: 38,
+  tabStrip: 40,
   stripe: 40,
   stripeButton: 30,
   stripePitch: 40,
@@ -233,16 +241,24 @@ test("the run widget sits in the title bar's right group, before the gear", asyn
   const a = await app();
   // Measured on the reference: Build at x 1021.8, the combo at 1061.8 and the
   // gear last at 1402. Every button is the reference's 30x30
-  // (`--titlebar-tool-button`).
-  const combo = a.layout("label:Run/Debug Configurations");
+  // (`--titlebar-tool-button`). The combo's accessible name is the selected
+  // configuration, `Current File` in this state, as the reference's own
+  // `RunWidget.tsx` names it (`aria-label` is absent, the text content is).
+  const combo = a.layout("label:Current File");
   const gear = a.layout("label:IDE and Project Settings");
   expect(combo).not.toBeNull();
   expect(gear).not.toBeNull();
   // The combo, the run buttons, then the gear: left to right.
   const run = a.layout("label:Run Current File");
+  const debug = a.layout("label:Debug Current File");
   expect(run).not.toBeNull();
+  expect(debug).not.toBeNull();
   expect(combo!.x).toBeLessThan(run!.x);
   expect(run!.x).toBeLessThan(gear!.x);
+  // The reference's `.widgetButtons` keeps the 40px pitch (`--toolbar-item-gap`
+  // 10 between the 30px buttons), with 4 after the combo (`RunWidget.tsx:118`).
+  expect(Math.round(run!.x - (combo!.x + combo!.width))).toBe(4);
+  expect(Math.round(debug!.x - (run!.x + run!.width))).toBe(10);
   // All of it on one row, the title bar's 40.
   expect(Math.round(run!.y + run!.height / 2)).toBeLessThan(41);
 });
@@ -284,6 +300,37 @@ test("the New Task entry is the reference's button plus its Choose Agent chevron
   expect(Math.round(chevron.height)).toBe(30);
   expect(task.x).toBeLessThan(chevron.x);
   expect(chevron.x).toBeLessThan(search.x);
+});
+
+// Measured on the reference at 1440: the New Task root carries a 12px
+// `margin-inline-start` (`--space-3`) on top of the bar's 10px gap, its icon
+// the 20px chrome icon (`draftAgentIcon`, x 1230.8 in a button at 1220.8),
+// and the group 143.2 wide: button 102.2, the 1px split, then the 24px chevron
+// (`NewTaskTitleItem.module.css`).
+test("the New Task group keeps the reference's 12px lead-in", async () => {
+  const a = await app();
+  const more = a.layout("label:More Actions")!;
+  const task = a.layout("label:New Task")!;
+  const search = a.layout("label:Search Everywhere")!;
+  expect(task).not.toBeNull();
+  // The bar's own 10px gap plus the group's 12px margin.
+  expect(Math.round(task.x - (more.x + more.width))).toBe(22);
+  expect(task.x).toBeLessThan(search.x);
+});
+
+// Measured on the reference at 1440 on this branch (1 ahead, 0 behind): a
+// 12x12 outgoing marker inside the VCS button, between the branch label and
+// the chevron, icons only with the count in the label (`BranchSync.tsx`,
+// `showCounts: false` on the toolbar).
+test("the VCS widget draws the reference's outgoing marker", async () => {
+  const a = await app();
+  const marker = a.layout("label:1 outgoing commits")!;
+  const vcs = a.layout("label:Version Control")!;
+  expect(marker).not.toBeNull();
+  expect(Math.round(marker.width)).toBe(12);
+  expect(Math.round(marker.height)).toBe(12);
+  expect(marker.x).toBeGreaterThan(vcs.x);
+  expect(marker.x).toBeLessThan(vcs.x + vcs.width);
 });
 
 // Reference: pressing New Task opens an editor tab titled `New Agent Task` with

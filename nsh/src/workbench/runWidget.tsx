@@ -68,8 +68,25 @@ export function installRunConfigs(): void {
   });
 }
 
-/**
- * The name the combo shows: the chosen configuration, else the reference's
+/** The reference's `configIcon` cases the port can hit (`configs.ts:123`), on this shell's icon ids. */
+const KIND_ICONS: Record<string, string> = {
+  cargo: "cargo",
+  gradle: "gradle",
+  maven: "maven",
+  npm: "npm",
+  python: "python",
+  pytest: "python",
+  unittest: "python",
+  shell: "shell",
+  rustc: "rust",
+};
+
+/** The configuration's type icon, as the reference's combo draws it. */
+function configIconFor(kind: string | undefined): string {
+  return (kind && KIND_ICONS[kind]) || "binary";
+}
+
+/** The name the combo shows: the chosen configuration, else the reference's
  * "Current File" (`RunWidget.tsx:113`), which runs the file's own context.
  */
 export function configLabel(): string {
@@ -166,12 +183,13 @@ export function RunWidget() {
     return currentFileMode() ? `${word} Current File` : word;
   };
   return (
-    <View class="flex-row items-center" style={{ gap: metrics.stripeGap }}>
-      {/* The reference's combo: 30 tall, at most 260 wide, the name then a 16px
-          chevron; pressing it opens the picker (`run.chooseConfig`). */}
+    <View class="flex-row items-center" style={{ gap: 4 }}>
+      {/* The reference's combo: 30 tall, at most 260 wide, the configuration's
+          type icon then the name then a 16px chevron, 6 apart; pressing it opens
+          the picker (`run.chooseConfig`). */}
       <View
         role="button"
-        accessibilityLabel="Run/Debug Configurations"
+        accessibilityLabel={configLabel()}
         onPress={() => void runAction("run.chooseConfig")}
         class="flex-row items-center rounded-md hover:bg-bg-hover"
         style={{ height: metrics.titlebarButton, paddingLeft: 10, paddingRight: 6, gap: 6, maxWidth: 260 }}
@@ -181,23 +199,34 @@ export function RunWidget() {
           </View>
         }
       >
+        <Image
+          src={iconFor(configIconFor(selectedConfig()?.kind))}
+          style={{ width: 16, height: 16, tintColor: token("fg-icon") }}
+        />
         <Text class="text-[13px] text-fg-strong" style={{ numberOfLines: 1 }}>
           {configLabel()}
         </Text>
-        <Image src={iconFor("chevronDown")} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
+        <Image
+          src={iconFor("chevronDown")}
+          style={{ width: 16, height: 16, marginLeft: -4, tintColor: token("fg-subtle") }}
+        />
       </View>
-      <ToolButton label={hint("Run")} icon="action.run" onPress={runSelected} hint={hint("Run")} />
-      <ToolButton
-        label={hint("Debug")}
-        icon="action.debug"
-        onPress={() => void runAction(currentFileMode() ? "run.debugContext" : "run.debug")}
-        hint={hint("Debug")}
-      />
-      {/* The reference's Stop, shown only while something runs (`count > 0`). */}
-      <If when={liveRuns() > 0}>
-        <ToolButton label="Stop" icon="action.stop" onPress={stopSelected} />
-      </If>
-      <ToolButton label="More Actions" icon="moreHorizontal" onPress={openMore} />
+      {/* The reference's `.widgetButtons`: Run, Debug and More keep the main
+          toolbar's 40px pitch (`--toolbar-item-gap` 10), 4 after the combo. */}
+      <View class="flex-row items-center" style={{ gap: metrics.stripeGap }}>
+        <ToolButton label={hint("Run")} icon="action.run" onPress={runSelected} hint={hint("Run")} />
+        <ToolButton
+          label={hint("Debug")}
+          icon="action.debug"
+          onPress={() => void runAction(currentFileMode() ? "run.debugContext" : "run.debug")}
+          hint={hint("Debug")}
+        />
+        {/* The reference's Stop, shown only while something runs (`count > 0`). */}
+        <If when={liveRuns() > 0}>
+          <ToolButton label="Stop" icon="action.stop" onPress={stopSelected} />
+        </If>
+        <ToolButton label="More Actions" icon="moreHorizontal" onPress={openMore} />
+      </View>
     </View>
   );
 }

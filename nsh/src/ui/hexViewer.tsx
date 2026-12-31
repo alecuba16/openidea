@@ -22,6 +22,21 @@ export const BYTES_PER_ROW = 16;
 export const PAGE_SIZE = 64 * 1024;
 /** One row's height in points. */
 const ROW_H = 20;
+/** The reference's `.toolbar` height (`Viewers.module.css`). */
+const STRIP_H = 36;
+/** The reference's `.hexOffset` padding-right. */
+const OFFSET_PAD = 16;
+/** The reference's `.hexBytes` padding-right, before the ASCII column. */
+const BYTES_PAD = 16;
+
+/** One mono column's width in points at 13px: 7.8, the reference's measured `1ch`. */
+export const MONO_CH = 7.8;
+/** The offset column's width: its content, `digits` columns plus padding. */
+export const offsetWidth = (digits: number) => digits * MONO_CH + OFFSET_PAD;
+/** The hex columns' width: `3ch` per byte plus the one-column mid-row gap. */
+export const hexWidth = () => BYTES_PER_ROW * 3 * MONO_CH + MONO_CH + BYTES_PAD;
+/** The ASCII column's width: one column per byte the row shows. */
+export const asciiWidth = (count: number) => count * MONO_CH;
 
 export function decodeBase64(data: string): Uint8Array {
   const bin = atob(data);
@@ -52,15 +67,28 @@ export function headerLabels(digits: number): [string, string, string] {
   return [" ".repeat(digits), COLUMNS.map((i) => hexByte(i)).join(" "), "Decoded text"];
 }
 
+/** One row's data: where it sits and the bytes it shows, null while pending. */
+export interface HexRow {
+  readonly index: number;
+  readonly bytes: Uint8Array | null;
+}
+
 /**
  * The rows as a lazy index source, which `List` reads only at the indices it
  * renders or prefetches. An array of every row would be one entry per 16 bytes,
  * so a 64 MB file would build four million of them to draw a screenful, and the
  * list source itself caps at 4194304 rows (ReadonlyListSource).
+ *
+ * Each `at` call returns a fresh row: a recycled cell re-renders when its item
+ * changes, so the bytes a page brought must reach the row as a new item, or
+ * the row stays as blank as it first rendered.
  */
-export const rowSource = (total: number): { length: number; at: (index: number) => number } => ({
+export const rowSource = (
+  total: number,
+  pages: ReadonlyMap<number, Uint8Array>,
+): { length: number; at: (index: number) => HexRow } => ({
   length: shownRows(total),
-  at: (index: number) => index,
+  at: (index: number) => ({ index, bytes: rowBytes(pages, index, total) }),
 });
 
 const pageOf = (offset: number) => Math.floor(offset / PAGE_SIZE);
@@ -132,37 +160,50 @@ export function HexViewer(props: { path: string }) {
     for (const p of pagesForRows(first, last)) load(p);
   }
   const digits = () => offsetDigits(total());
-  const loaded = () => pages();
   /** The reference's column header: the same three columns a row draws, labelled. */
   function headerRow() {
     const [offset, bytes, ascii] = headerLabels(digits());
     return (
-      <View class="flex-row gap-2 border-b border-border" style={{ height: ROW_H }}>
-        <Text class="text-[12px] text-fg-secondary" style={{ width: 96, fontFamily: token("font-mono") }}>
+      <View class="flex-row border-b border-border" style={{ height: ROW_H, paddingLeft: 12, paddingRight: 12 }}>
+        <Text
+          class="text-[13px] text-fg-faint"
+          style={{ width: offsetWidth(digits()), paddingRight: OFFSET_PAD, fontFamily: token("font-mono") }}
+        >
           {offset}
         </Text>
-        <Text class="text-[12px] text-fg-secondary" style={{ width: 380, fontFamily: token("font-mono") }}>
+        <Text
+          class="text-[13px] text-fg-faint"
+          style={{ width: hexWidth(), paddingRight: BYTES_PAD, fontFamily: token("font-mono") }}
+        >
           {bytes}
         </Text>
-        <Text class="text-[12px] text-fg-secondary" style={{ width: 160, fontFamily: token("font-mono") }}>
+        <Text class="text-[13px] text-fg-faint" style={{ fontFamily: token("font-mono") }}>
           {ascii}
         </Text>
       </View>
     );
   }
-  const hexRow = (row: () => number) => {
-    const r = row();
-    const bytes = rowBytes(loaded(), r, total());
-    const base = r * BYTES_PER_ROW;
+  const hexRow = (row: () => HexRow) => {
+    const { index, bytes } = row();
+    const base = index * BYTES_PER_ROW;
     return (
-      <View class="flex-row gap-2" style={{ height: ROW_H }}>
-        <Text class="text-[12px] text-fg-secondary" style={{ width: 96, fontFamily: token("font-mono") }}>
+      <View class="flex-row" style={{ height: ROW_H, paddingLeft: 12, paddingRight: 12 }}>
+        <Text
+          class="text-[13px] text-fg-gutter"
+          style={{ width: offsetWidth(digits()), paddingRight: OFFSET_PAD, fontFamily: token("font-mono") }}
+        >
           {formatOffset(base, digits())}
         </Text>
-        <Text class="text-[12px] text-fg" style={{ width: 380, fontFamily: token("font-mono") }}>
+        <Text
+          class="text-[13px] text-fg"
+          style={{ width: hexWidth(), paddingRight: BYTES_PAD, fontFamily: token("font-mono") }}
+        >
           {COLUMNS.map((i) => (bytes && bytes[i] !== undefined ? hexByte(bytes[i]) : "  ")).join(" ")}
         </Text>
-        <Text class="text-[12px] text-fg-secondary" style={{ width: 160, fontFamily: token("font-mono") }}>
+        <Text
+          class="text-[13px] text-fg-secondary"
+          style={{ width: asciiWidth(bytes?.length ?? 0), fontFamily: token("font-mono") }}
+        >
           {bytes ? [...bytes].map((b) => asciiChar(b)).join("") : ""}
         </Text>
       </View>
@@ -170,7 +211,10 @@ export function HexViewer(props: { path: string }) {
   };
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-2 border-b border-border px-2" style={{ height: 34 }}>
+      <View
+        class="flex-row items-center gap-2 border-b border-border"
+        style={{ height: STRIP_H, paddingLeft: 8, paddingRight: 8 }}
+      >
         <Image
           src={iconFor("lock")}
           style={{ width: 14, height: 14, tintColor: token("fg-secondary") }}
@@ -187,12 +231,13 @@ export function HexViewer(props: { path: string }) {
       </If>
       <If when={!error()}>
         {headerRow()}
+        {/* A new source is made when `pages` changes (see `rowSource`), which
+            is what redraws a row once its page arrived. */}
         <List
           class="flex-1"
-          each={rowSource(total())}
-          keyExtractor={(r) => String(r)}
+          each={rowSource(total(), pages())}
+          keyExtractor={(r) => String(r.index)}
           estimatedItemSize={ROW_H}
-          contentClass="px-2 py-1"
           onViewableItemsChange={(info) => {
             for (const t of info.viewableItems) loadPages(t.index, t.index);
           }}

@@ -96,9 +96,20 @@ function CompactToolWindow(props: { toolWindow: ToolWindow | undefined }) {
 }
 
 /** The shell: desktop workbench, or the compact composition. */
-export function Shell(props: { project: string; branch: string; info: string }) {
+export function Shell(props: { project: string; branch: string; ahead?: number; behind?: number; info: string }) {
   return (
-    <If when={isCompact()} else={<Workbench project={props.project} branch={props.branch} info={props.info} />}>
+    <If
+      when={isCompact()}
+      else={
+        <Workbench
+          project={props.project}
+          branch={props.branch}
+          ahead={props.ahead}
+          behind={props.behind}
+          info={props.info}
+        />
+      }
+    >
       <CompactShell project={props.project} branch={props.branch} />
     </If>
   );

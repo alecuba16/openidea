@@ -75,6 +75,13 @@ export interface ViewerHandle {
 
 export const viewerState = signal<ViewerState>({ active: null, chessboard: true, grid: false });
 
+/** The reference's `.imageToolbar` padding (`Viewers.module.css`). */
+const TOOLBAR_PAD_V = 4;
+const TOOLBAR_PAD_H = 8;
+/** The reference's `.imageActions` gap and `.imageActionGroup` pitch. */
+const GROUP_GAP = 4;
+const BUTTON_GAP = 2;
+
 /** The toolbar's toggles and the actions share this state. */
 export function toggleChessboard() {
   viewerState.update((s) => ({ ...s, chessboard: !s.chessboard }));
@@ -84,7 +91,7 @@ export function toggleGrid() {
   viewerState.update((s) => ({ ...s, grid: !s.grid }));
 }
 
-/** One toolbar button: an icon, an aria-label, a tooltip, as the reference's `IconButton`. */
+/** One toolbar button: the reference's 20x20 `IconButton` (size="small"), a 14px glyph. */
 function ToolButton(props: { label: string; icon: string; onPress: () => void; pressed?: boolean; testID?: string }) {
   return (
     <View
@@ -103,9 +110,9 @@ function ToolButton(props: { label: string; icon: string; onPress: () => void; p
           ? "flex items-center justify-center rounded-sm bg-bg-toolbar-selected hover:bg-bg-toolbar-selected-hover"
           : "flex items-center justify-center rounded-sm hover:bg-bg-hover"
       }
-      style={{ width: 24, height: 24 }}
+      style={{ width: 20, height: 20 }}
     >
-      <Image src={iconFor(props.icon)} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+      <Image src={iconFor(props.icon)} style={{ width: 14, height: 14, tintColor: token("fg-icon") }} />
     </View>
   );
 }
@@ -128,7 +135,7 @@ function gridBackground(zoom: number): string {
 export function ImageViewer(props: { path: string }) {
   const path = props.path;
   const src = signal<string | null>(null);
-  const size = signal(0);
+  const fileSize = signal(0);
   const natural = signal<{ w: number; h: number } | null>(null);
   const zoom = signal(1);
   const error = signal("");
@@ -146,7 +153,7 @@ export function ImageViewer(props: { path: string }) {
       .then(([url, probe, dims]) => {
         if (!current) return;
         src.set(url);
-        size.set(probe.size);
+        fileSize.set(probe.size);
         if (dims) natural.set({ w: dims[0], h: dims[1] });
       })
       .catch((e: unknown) => current && error.set(e instanceof Error ? e.message : String(e)));
@@ -180,31 +187,70 @@ export function ImageViewer(props: { path: string }) {
   const info = () => {
     const parts: string[] = [];
     if (n()) parts.push(`${n()!.w} × ${n()!.h}`);
-    if (size()) parts.push(formatSize(size()));
+    if (fileSize()) parts.push(formatSize(fileSize()));
     parts.push(zoomLabel(z()));
-    return parts.join("  ");
+    return parts;
   };
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-1 border-b border-border px-2" style={{ height: 34 }} role="toolbar">
-        <ToolButton
-          testID="image-chessboard"
-          label="Show Chessboard"
-          icon="chessboard"
-          pressed={state().chessboard}
-          onPress={toggleChessboard}
-        />
-        <ToolButton testID="image-grid" label="Show Grid" icon="grid" pressed={state().grid} onPress={toggleGrid} />
-        <ToolButton testID="image-reload" label="Reload from Disk" icon="refresh" onPress={handle.reload} />
-        <View class="mx-1" style={{ width: 1, height: 16, backgroundColor: token("border") }} />
-        <ToolButton testID="image-zoom-in" label="Zoom In" icon="zoom-in" onPress={() => handle.zoom(1)} />
-        <ToolButton testID="image-zoom-out" label="Zoom Out" icon="zoom-out" onPress={() => handle.zoom(-1)} />
-        <ToolButton testID="image-actual-size" label="Actual Size" icon="actual-size" onPress={handle.actualSize} />
-        <ToolButton testID="image-fit" label="Fit Zoom to Window" icon="maximize" onPress={handle.fit} />
+      <View
+        class="flex-row items-center border-b border-border"
+        style={{
+          paddingTop: TOOLBAR_PAD_V,
+          paddingBottom: TOOLBAR_PAD_V,
+          paddingLeft: TOOLBAR_PAD_H,
+          paddingRight: TOOLBAR_PAD_H,
+          height: 32,
+          flexWrap: "wrap",
+          columnGap: 8,
+          rowGap: 4,
+        }}
+        role="toolbar"
+      >
+        {/* The reference's `.imageActions`: both groups, 4px apart. */}
+        <View class="flex-row items-center" style={{ columnGap: GROUP_GAP, height: 24 }}>
+          <View class="flex-row items-center" style={{ columnGap: BUTTON_GAP }}>
+            <ToolButton
+              testID="image-chessboard"
+              label="Show Chessboard"
+              icon="chessboard"
+              pressed={state().chessboard}
+              onPress={toggleChessboard}
+            />
+            <ToolButton testID="image-grid" label="Show Grid" icon="grid" pressed={state().grid} onPress={toggleGrid} />
+            <ToolButton testID="image-reload" label="Reload from Disk" icon="refresh" onPress={handle.reload} />
+          </View>
+          {/* The reference's `.imageActionGroup + .imageActionGroup`: a left rule, then the group. */}
+          <View
+            class="flex-row items-center"
+            style={{
+              columnGap: BUTTON_GAP,
+              borderLeftWidth: 1,
+              borderLeftColor: token("border-strong"),
+              paddingLeft: GROUP_GAP,
+            }}
+          >
+            <ToolButton testID="image-zoom-in" label="Zoom In" icon="zoom-in" onPress={() => handle.zoom(1)} />
+            <ToolButton testID="image-zoom-out" label="Zoom Out" icon="zoom-out" onPress={() => handle.zoom(-1)} />
+            <ToolButton testID="image-actual-size" label="Actual Size" icon="actual-size" onPress={handle.actualSize} />
+            <ToolButton testID="image-fit" label="Fit Zoom to Window" icon="maximize" onPress={handle.fit} />
+          </View>
+        </View>
         <View class="flex-1" />
-        <Text class="text-[11px] text-fg-secondary" testID="image-info">
-          {info()}
-        </Text>
+        {/* The reference's `.imageInfo`: three right-aligned spans, 8px apart. */}
+        <View
+          class="flex-row items-center justify-end"
+          style={{ columnGap: 8, marginLeft: "auto", height: 24 }}
+          testID="image-info"
+        >
+          <Each of={info()} key={(part: string) => part}>
+            {(part: () => string) => (
+              <Text class="text-[13px] text-fg-secondary" style={{ numberOfLines: 1 }}>
+                {part()}
+              </Text>
+            )}
+          </Each>
+        </View>
       </View>
       <View
         class="flex-1 items-center justify-center overflow-hidden"

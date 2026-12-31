@@ -446,7 +446,7 @@ function NewTaskWidget() {
   const current = () =>
     installed().find((p) => p.id === agentChoices.selected()) ?? installed()[0] ?? agentChoices.providers()[0];
   return (
-    <View class="flex-row items-center" style={{ gap: 2, marginLeft: 3 }}>
+    <View class="flex-row items-center" style={{ gap: 2, marginLeft: 12 }}>
       <Button
         accessibilityLabel="New Task"
         onPress={() => void runAction("agents.newTask")}
@@ -460,7 +460,7 @@ function NewTaskWidget() {
           </Tooltip>
         }
       >
-        <Image src={iconFor("agents")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+        <Image src={iconFor("agents")} style={{ width: 20, height: 20, tintColor: token("fg-icon") }} />
         <Text class="text-[13px] text-fg-strong">New Task</Text>
       </Button>
       {/* The reference's `::after` split: 1px `--border-strong`, `--space-4` tall. */}
@@ -639,17 +639,40 @@ function SearchWidget() {
 }
 
 /** The VCS branch widget, opening the reference's `vcs.branches`. */
-function VcsWidget(props: { branch: string }) {
+function VcsWidget(props: { branch: string; ahead?: number; behind?: number }) {
+  const ahead = props.ahead ?? 0;
+  const behind = props.behind ?? 0;
   return (
     <Button
       accessibilityLabel="Version Control"
       onPress={() => void runAction("vcs.branches")}
-      class="px-2 py-0.5 rounded-md hover:bg-bg-hover"
+      class="flex-row items-center rounded-md hover:bg-bg-hover"
+      style={{ height: metrics.toolbarWidget, paddingLeft: 10, paddingRight: 6, gap: 6, maxWidth: 280 }}
     >
-      <View class="flex-row items-center gap-1">
-        <Image src={iconFor("branch")} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
-        <Text class="text-[13px] text-fg-strong">{props.branch || "Version Control"}</Text>
-      </View>
+      <Image src={iconFor("branch")} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+      <Text class="text-[13px] text-fg-strong" style={{ numberOfLines: 1 }}>
+        {props.branch || "Version Control"}
+      </Text>
+      {/* The reference's incoming / outgoing markers, icons only, while either
+          count is above zero (`BranchSync.tsx`: counts stay in the tooltip). */}
+      <If when={behind > 0}>
+        <Image
+          src={iconFor("vcsIncoming")}
+          style={{ width: 12, height: 12, tintColor: token("accent") }}
+          accessibilityLabel={`${behind} incoming commits`}
+        />
+      </If>
+      <If when={ahead > 0}>
+        <Image
+          src={iconFor("vcsOutgoing")}
+          style={{ width: 12, height: 12, tintColor: token("success") }}
+          accessibilityLabel={`${ahead} outgoing commits`}
+        />
+      </If>
+      <Image
+        src={iconFor("chevronDown")}
+        style={{ width: 16, height: 16, marginLeft: -4, tintColor: token("fg-subtle") }}
+      />
     </Button>
   );
 }
@@ -658,12 +681,12 @@ function VcsWidget(props: { branch: string }) {
  * One main toolbar entry, by id: a widget of this shell, or a separator. An id
  * another shell saved draws nothing, as the reference's `ToolbarEntry` does.
  */
-function ToolbarEntry(props: { id: string; project: string; branch: string }) {
+function ToolbarEntry(props: { id: string; project: string; branch: string; ahead?: number; behind?: number }) {
   if (isSeparatorEntry(props.id)) {
     return <View style={{ width: 1, height: 16, backgroundColor: token("border-strong") }} />;
   }
   if (props.id === PROJECT_WIDGET) return <ProjectWidget project={props.project} />;
-  if (props.id === VCS_WIDGET) return <VcsWidget branch={props.branch} />;
+  if (props.id === VCS_WIDGET) return <VcsWidget branch={props.branch} ahead={props.ahead} behind={props.behind} />;
   if (props.id === BUILD_WIDGET) return <BuildWidget />;
   if (props.id === RUN_WIDGET) return <RunWidget />;
   if (props.id === NEW_TASK_WIDGET) return <NewTaskWidget />;
@@ -671,7 +694,7 @@ function ToolbarEntry(props: { id: string; project: string; branch: string }) {
   return null;
 }
 
-function TitleBar(props: { project: string; branch: string }) {
+function TitleBar(props: { project: string; branch: string; ahead?: number; behind?: number }) {
   // The saved layout, resolved against the widgets this shell draws. An
   // accessor, so a change to `appearance.mainToolbar` redraws the bar.
   const shown = () => resolveToolbar(toolbarLayout());
@@ -696,7 +719,7 @@ function TitleBar(props: { project: string; branch: string }) {
           accessibilityLabel="Main Menu"
           onPress={(e) => void popupMenu(e.pagePosition)}
           class="items-center justify-center rounded-md hover:bg-bg-hover"
-          style={{ width: metrics.titlebarButton, height: metrics.titlebarButton }}
+          style={{ width: metrics.titlebarButton, height: metrics.titlebarButton, marginRight: 4 }}
           tooltip={
             <Tooltip class="rounded-md bg-card px-2 py-1 shadow-lg">
               <Text class="text-[11px] text-fg-secondary">Main Menu</Text>
@@ -707,13 +730,29 @@ function TitleBar(props: { project: string; branch: string }) {
         </View>
       </If>
       <Each of={shown().left} key={(id: string) => id}>
-        {(id: () => string) => <ToolbarEntry id={id()} project={props.project} branch={props.branch} />}
+        {(id: () => string) => (
+          <ToolbarEntry
+            id={id()}
+            project={props.project}
+            branch={props.branch}
+            ahead={props.ahead}
+            behind={props.behind}
+          />
+        )}
       </Each>
       <View class="flex-1" />
       {/* The reference's right group in its own order: build, run, New Task,
           Search Everywhere, then the gear last. */}
       <Each of={shown().right} key={(id: string) => id}>
-        {(id: () => string) => <ToolbarEntry id={id()} project={props.project} branch={props.branch} />}
+        {(id: () => string) => (
+          <ToolbarEntry
+            id={id()}
+            project={props.project}
+            branch={props.branch}
+            ahead={props.ahead}
+            behind={props.behind}
+          />
+        )}
       </Each>
       <SettingsMenu />
     </View>
@@ -865,7 +904,7 @@ function MissingPanel(props: { id: string }) {
   );
 }
 
-export function Workbench(props: { project: string; branch: string; info: string }) {
+export function Workbench(props: { project: string; branch: string; ahead?: number; behind?: number; info: string }) {
   // The bar reads the registry, so the two texts the shell owns are items too.
   setStatusBranch(props.branch);
   setStatusInfo(props.info);
@@ -877,7 +916,7 @@ export function Workbench(props: { project: string; branch: string; info: string
         when={appearanceFlag("showMainToolbar")}
         else={<View style={{ height: metrics.titlebar }} desktop={{ windowDrag: true }} />}
       >
-        <TitleBar project={props.project} branch={props.branch} />
+        <TitleBar project={props.project} branch={props.branch} ahead={props.ahead} behind={props.behind} />
       </If>
       {/* No outer padding: the reference's grid puts the stripes at the window
           edge (x 0 and width - 40). Its gap sits only between islands, so the

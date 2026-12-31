@@ -71,6 +71,8 @@ import "./src/panels";
 import { Shell } from "./src/workbench/Shell";
 
 const branch = signal("");
+const ahead = signal(0);
+const behind = signal(0);
 const error = signal("");
 const ready = signal(false);
 
@@ -94,13 +96,19 @@ async function reopenLastProject() {
   }
 }
 
-/** The project's git branch, as the backend names it; "" when there is none. */
+/** The project's git branch and its ahead / behind counts, as the backend reports them. */
 async function refreshBranch() {
   try {
-    const info = await call(invoke<{ head: string | null }>("vcs_branch_info", { repo: null }));
+    const info = await call(
+      invoke<{ head: string | null; ahead?: number; behind?: number }>("vcs_branch_info", { repo: null }),
+    );
     branch.set(info.head ?? "");
+    ahead.set(info.ahead ?? 0);
+    behind.set(info.behind ?? 0);
   } catch {
     branch.set("");
+    ahead.set(0);
+    behind.set(0);
   }
 }
 
@@ -211,7 +219,7 @@ function App() {
   return (
     <View class="flex-1 bg-background">
       <If when={!!project()} else={<Welcome />}>
-        <Shell project={projectName()} branch={branch()} info={status()} />
+        <Shell project={projectName()} branch={branch()} ahead={ahead()} behind={behind()} info={status()} />
       </If>
       <NotificationStack />
       <PickDialog />

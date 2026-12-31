@@ -87,9 +87,21 @@ test("pagesForRows loads the pages of the rows the viewport approaches", () => {
 });
 
 test("the rows are a lazy source, so a large file is never materialized row by row", () => {
-  const source = rowSource(64 * 1024 * 1024);
+  const source = rowSource(64 * 1024 * 1024, new Map());
   // Four million rows exist by index without an array holding them.
   expect(source.length).toBe(4 * 1024 * 1024);
-  expect(source.at(3_000_000)).toBe(3_000_000);
+  expect(source.at(3_000_000).index).toBe(3_000_000);
   expect(Array.isArray(source)).toBe(false);
+});
+
+test("a page arriving gives every row a new item, so a recycled cell redraws", () => {
+  const page = new Uint8Array(32);
+  const before = rowSource(32, new Map());
+  const after = rowSource(32, new Map([[0, page]]));
+  // The same two rows, same keys, but new item identities carrying the bytes.
+  expect(after.length).toBe(before.length);
+  expect(before.at(0).bytes).toBe(null);
+  expect(after.at(0).bytes).not.toBe(null);
+  expect(after.at(1).index).toBe(before.at(1).index);
+  expect(after.at(0)).not.toBe(before.at(0));
 });
