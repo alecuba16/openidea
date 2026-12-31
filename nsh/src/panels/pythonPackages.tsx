@@ -537,9 +537,7 @@ function SectionRowView(props: { row: Row }) {
 }
 
 /** The package half of `Row`, what a pip-acted row holds. */
-function packOf(
-  row: Row,
-): {
+function packOf(row: Row): {
   kind: "installed" | "pypi";
   key: string;
   name: string;
