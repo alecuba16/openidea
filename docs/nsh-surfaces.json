@@ -132,15 +132,17 @@
       "source": "nsh/src/panels/coverage.tsx",
       "title": "Coverage",
       "anchor": "right",
-      "leftOut": "Not ported yet, and not faked: the per-line gutter decoration in the editor.",
-      "function": "coverage_import(path) reads an existing report (lcov, JaCoCo, Go profiles) and the panel draws the parsed suite as the reference's directory tree, every directory summing its files, sorted by name or percentage; the per-line gutter decoration is not ported (nsh/src/panels/coverage.tsx)",
+      "function": {
+        "state": "source",
+        "note": "the per-line gutter decoration is ported now: coverage_import stays the reader and showCoverage/hideCoverage drive a coverageVisible signal the editor's gutter reads (nsh/src/panels/coverage.tsx), surfaceDecorations takes an optional coverage accessor and coverageLineDecoration stripes each line bg-coverage-covered/partial/uncovered after the breakpoints, the reference's own lineState mapping (src/features/coverage/model.ts:289-292) (nsh/src/editor/gutterMarks.ts, classes pinned in nsh/src/editor/gutterMarks.test.ts)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (bg-bg-hover, bg-accent, text-fg-icon, bg-bg-field, border-border), Tree rows at metrics.row 22 with the reference's 4 + 12*depth indent, header at metrics.toolwindowHeader 41; raw widths only inside the coverage bar (nsh/src/panels/coverage.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
-        "state": "verified",
-        "note": "draws Coverage, Import and an empty state: 'Import a coverage report to see it here' (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "state": "source",
+        "note": "the toolbar grows the reference's own toggle, Hide Coverage while the stripes draw and Show Coverage after (the reference's coverage.hide label, src/features/coverage/index.ts), and the gutter stripes reach the editor of the focused file through the coverage accessor EditorArea passes (nsh/src/panels/coverage.tsx:366)"
       },
       "position": {
         "state": "verified",
@@ -529,14 +531,17 @@
       "source": "nsh/src/panels/inspection.tsx",
       "title": "Inspection Results",
       "anchor": "bottom",
-      "function": "inspect_code(request, scope, onEvent) streams started/file/done events over its Channel and is cancellable through its RequestId; runs the language servers over the project and collects what they report, distinct from Problems on purpose (nsh/src/panels/inspection.tsx)",
+      "function": {
+        "state": "source",
+        "note": "inspection profiles are ported: the panel toolbar grows a profile Select (listProfiles: project profiles first, then default, then the ide's, the reference's order src/platform/inspections.ts:177-186) writing inspections.profile through settings_set at the profile's own level, and the pass's reported problems filter through the profile in effect (applyProfileMixed, src/platform/inspections.ts:2116) before the tree groups them (nsh/src/panels/inspection.tsx, nsh/src/panels/inspectionProfiles.ts)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-field, text-danger, text-destructive, bg-bg-selected), rows and header from metrics.ts, gap-2/px-2 spacing; raw widths only in the severity icon column (nsh/src/panels/inspection.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
-        "state": "verified",
-        "note": "Inspection Results opens; empty until a run reports problems (live, 2026-12-30)"
+        "state": "source",
+        "note": "the profile picker sits between Stop and the progress line, shows the profile in effect (Default, Project Default, or a custom profile's name), and a run's file events drop problems whose inspection the profile turns off before the tree sees them (nsh/src/panels/inspection.tsx:234)"
       },
       "position": {
         "state": "verified",
@@ -630,15 +635,18 @@
       "source": "nsh/src/panels/notebook.tsx",
       "title": "Notebook",
       "anchor": "right",
-      "leftOut": "Not ported, deliberately rather than faked: editing as an editor tab with",
-      "function": "the project's .ipynb files, notebook_open for the cell list with each cell's type, notebook_edit for a cell's source, notebook_execute streaming NotebookOutputEvents on its onOutput channel with its own RequestId, so closing the panel cancels the run (nsh/src/panels/notebook.tsx)",
+      "leftOut": "Not ported here, deliberately rather than faked: the panel keeps a read-most",
+      "function": {
+        "state": "source",
+        "note": "the editor-kind port is in: a .ipynb opened from the project tree or an Open File lands in a NotebookEditor viewer tab (isNotebookPath routes it before fs_probe, nsh/src/editor/EditorArea.tsx), sessions keyed by path run the full wire, notebook_open/get/edit/execute/interrupt/restart/undo/redo/save (crates/ide-host/src/ops/notebook.rs:13-92), kernel state through the notebookKernel event (ide-core/src/event.rs:473), the interpreter picker through sdk_detect/sdk_python_effective, structural cell edits, output streaming with stream/execute_result/error, and the Reload Notebook from Disk dialog with the reference's Cancel / Discard Changes and Reload wording; the actions notebook.runCell, runCellSelectBelow, runCellInsertBelow, runAboveCells, runCellAndBelow carry the reference's ids and titles (src/features/notebook/runCell.ts:117-139) (nsh/src/ui/notebookEditor.tsx, nsh/src/actions/tasks.ts)"
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, text-fg-muted, bg-bg-control, bg-bg-field, border-border), rows and header from metrics.ts, cell sources in --font-mono; one raw indent (20px marker column) (nsh/src/panels/notebook.tsx)"
       },
       "view": {
-        "state": "verified",
-        "note": "draws Notebook and the empty state 'No notebooks' / 'The project has no .ipynb files' (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "state": "source",
+        "note": "the panel keeps its read-most cell list (the header says so) but the flow the header used to call not ported is reachable now: opening a .ipynb from the editor's own flow shows the full notebook editor with toolbar Run Cell / Run All / Interrupt Kernel / Restart Kernel / Undo / Redo / Save / Reload Notebook from Disk, code/markdown cell types, and Add Code Cell buttons below the last cell (nsh/src/panels/notebook.tsx header, nsh/src/ui/notebookEditor.tsx:360-380)"
       },
       "position": {
         "state": "partial",
@@ -731,7 +739,6 @@
       "kind": "panel",
       "id": "ports",
       "source": "nsh/src/panels/ports.tsx",
-      "leftOut": "Not ported, deliberately rather than faked: remembering forwarded ports per",
       "function": {
         "state": "verified",
         "note": "ports_forward / ports_stop / ports_forwarded over the SSH configuration the panel picks (settings_get); remembered ports are re-forwarded on open and remembered again on every change, per configuration, through Storage (live: the panel drew Forward Port, the config placeholder 'No SSH configuration' and 'No forwarded ports' with its hint, and a typed port left Forward Port disabled because no SSH configuration exists, live, 1200x800 headless, 2026-12-31)"
@@ -760,14 +767,17 @@
       "title": "Problems",
       "anchor": "bottom",
       "leftOut": "Left out, with the reason: Analyze Stack Trace",
-      "function": "the project's diagnostics grouped by file: the backend sends a full replacement per (file, producer) as a diagnostics event and the panel keeps one list per source and merges them per file, as problemsStore does; lsp_resend_diagnostics makes servers re-emit, which covers the panel opening late (nsh/src/panels/problems.tsx)",
+      "function": {
+        "state": "source",
+        "note": "the profile in effect now filters the panel too: diagnostics dedupe per source through applyProfile (src/platform/inspections.ts:2082), so an inspection the profile disables disappears and a level remaps its severity, and the row context menu grows the reference's inspection rows, Disable Inspection '<name>' and Change Severity (Default, Error, Warning, Weak Warning, Server Problem, Typo, No highlighting, src/platform/inspectionControls.ts:192-215), each writing through updateInspection at the level the profile lives (nsh/src/panels/problems.tsx, nsh/src/panels/inspectionProfiles.ts)"
+      },
       "style": {
         "state": "source",
         "note": "theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, tree rows at metrics.row 22; raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)"
       },
       "view": {
-        "state": "verified",
-        "note": "draws: Project Errors header, No file is open, Collapse, Expand (live, 1200x800, 2026-12-30)"
+        "state": "source",
+        "note": "the row menu keeps Show Quick Fixes, Jump to Source, Copy Problem Description and this port's Copy Problem with Location, and after the separator offers Disable Inspection with the inspection's own name and the Change Severity submenu with the current level checked; the settings re-read on every settingsChanged so a write from either panel shows immediately (nsh/src/panels/problems.tsx:227-259)"
       },
       "position": {
         "state": "verified",
@@ -784,15 +794,17 @@
       "source": "nsh/src/panels/profiler.tsx",
       "title": "Profiler",
       "anchor": "bottom",
-      "leftOut": "Not ported, because this shell has no canvas: the flame graph, which draws",
-      "function": "profiler_prepare resolves the launch under the language's profiler or names the missing tool, run_start runs it, profiler_collect reads the profile the finished run left; the method list shows functions ranked by self time with their totals in the units the backend reports (nsh/src/panels/profiler.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "the flame graph view is ported and driven live on the scripted server (nsh/profilerFlameHarness.tsx, headless, 1200x800, 2026-12-31, nsh/src/panels/profilerFlame.test.tsx): the panel body has the reference's three view tabs (Flame Graph / Call Tree / Method List, src/features/profiler/ProfilerView.tsx VIEW_TABS), the Flame Graph tab draws flameLayout rectangles over the collected profile, a frame press zooms the focus in (work keeps search_target, drops helper) and a second press zooms out, and the shared search box keeps matching frames bright. The pure shape (flameLayout, flameStep, matchingFrames, colorSlot) is the reference's model.ts:119-206 ported verbatim into nsh/src/panels/flame.ts, pinned by nsh/src/panels/flame.test.ts (nsh/src/panels/profiler.tsx)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, bg-bg-field, border-border, bg-bg-control), rows and header from metrics.ts, snapshot times in --font-mono; raw widths only in the bar column and fixed column widths (nsh/src/panels/profiler.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:715-745, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
-        "note": "Profiler opens; snapshot list empty without a recording (live, 2026-12-30)"
+        "note": "measured live on the harness (2026-12-31): the root rect reads all (100 samples), one rect per frame under the focus (work, helper, search_target), flame rows 18px (FLAME_ROW) of bg-flame-1..4 by the frame name's stable colorSlot, the current frame gets ring-1 ring-accent, a search miss dims to opacity-30, allocated-type frames keep their bg-flame-type stripe, and each rect's tooltip stacks the frame's name with location, Total with its share and Self (nsh/src/panels/profiler.tsx:587-632)"
       },
       "position": {
         "state": "verified",
@@ -1208,7 +1220,7 @@
       "kind": "dialog",
       "id": "dataSourceDialog",
       "source": "nsh/src/ui/dataSourceDialog.tsx",
-      "reference": "src/features/database/SourceDialog.tsx",
+      "leftOut": "Left out, named as such: the Options / SSH/SSL / Schemas / Advanced tabs and",
       "function": {
         "state": "partial",
         "note": "the New / Properties Data Source form over the wire this shell runs: `db_save_sources` saves (crates/ide-host/src/ops/db.rs:117), `db_test` runs Test Connection (db.rs:182), `db_set_password` stores the password when Save password is on (db.rs:168); a new source gets its id at save, as the reference's `blank` does (SourceDialog.tsx:295 `id: newSourceId()`, model.ts:367). Opened by `db.newDataSource` (Tools menu and the tree's New submenu) and by the source row's Properties. Live on the nsh session at 8791 over openidea-server 8996, rust-app fixture, 2026-12-31 (lane M): OK and Test Connection stay disabled until a file is typed, Test Connection answered 'Succeeded: SQLite 3.54.1', and OK saved the source so the tree listed it. Still out, named in the module header: the Options / SSH/SSL / Schemas / Advanced tabs, the JDBC profile picker, Snowflake warehouse and key-pair fields, DuckLake and external tunnels, colours and comments. The reference's own dialog is src/features/database/SourceDialog.tsx:638 with those tabs (lines 140, 218, 426, 752)."
@@ -1219,7 +1231,7 @@
       },
       "view": {
         "state": "source",
-        "note": "draws the vendors this wire drives (SQLite, PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, ClickHouse, Oracle, Snowflake, from the reference's `VENDORS`, src/features/database/vendors.ts:23), Name, and then File for SQLite or Host / Port / User / Password / Save password / Database for the rest, with the default name rule (the file's base for SQLite, `<database|user>@<host>` otherwise) and a Test Connection result line. Not drawn: the reference's driver properties, schemas, SSL and advanced lists."
+        "note": "draws the vendors this wire drives (SQLite, PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, ClickHouse, Oracle, Snowflake, from the reference's `VENDORS`, src/features/database/vendors.ts:23), Name, and then File for SQLite or Host / Port / User / Password / Save password / Database for the rest, with the default name rule (the file's base for SQLite, `<database or user>@<host>` otherwise) and a Test Connection result line. Not drawn: the reference's driver properties, schemas, SSL and advanced lists."
       },
       "position": {
         "state": "verified",
@@ -1387,6 +1399,33 @@
       "ui": {
         "state": "partial",
         "note": "reference capture at 1440x900 measured the composer (source: newTaskPage.tsx header); port drops context picker, model comparison, worktree/branch pickers, @// completion; no live nsh measurement"
+      }
+    },
+    {
+      "kind": "dialog",
+      "id": "notebookEditor",
+      "source": "nsh/src/ui/notebookEditor.tsx",
+      "leftOut": "Left out, deliberately rather than faked: Debug Cell (`notebook_debug_start`,",
+      "reference": "src/features/notebook/NotebookEditor.tsx",
+      "function": {
+        "state": "source",
+        "note": "nsh/src/ui/notebookEditor.tsx: the tab a `.ipynb` opens in, carried as a viewer tab (`ViewerKind` gains `notebook`, nsh/src/editor/tabs.ts:20) because the shell has no editor kind; the full notebook wire runs behind it: notebook_open/notebook_get (crates/ide-host/src/ops/notebook.rs:13,23), notebook_edit setSource/insertCell/deleteCell/setCellType (notebook.rs:36), notebook_execute streaming its outputs (notebook.rs:122), plus interrupt, restart, undo, redo and save, the notebookKernel event, the interpreter picker over sdk_detect/sdk_python_effective and the Reload Notebook from Disk dialog. The five notebook.run* actions carry the reference's ids (nsh/src/actions/tasks.ts:878-905). Source only: nobody has driven the viewer live against a real kernel yet."
+      },
+      "style": {
+        "state": "source",
+        "note": "nsh/src/ui/notebookEditor.tsx: token classes only, toolbar rows from metrics.ts, cells as bordered islands with the execution count in the gutter. No side-by-side capture against the reference's toolbar and cell chrome exists, so this stays source rather than guessed."
+      },
+      "view": {
+        "state": "source",
+        "note": "draws the notebooks cells with their execution count and streamed outputs, the kernel state, the interpreter picker and the toolbar (Run Cell, Run All, Interrupt Kernel, Restart Kernel, Undo, Redo, Save). Not drawn, named in the module header: markdown rendering (the source shows as text), collapse/expand and output hiding, saved Jupyter servers (jupyter_server_add), cell splitting and merging, and Debug Cell (notebook_debug_start, no debugger surface wired into the viewer). Panel-level coverage of the same feature is the panel:notebook row, which keeps the tool window path."
+      },
+      "position": {
+        "state": "source",
+        "note": "a viewer tab inside the editor surface (nsh/src/ui/notebookEditor.tsx, mounted by the editor area for a `viewer: \"notebook\"` tab, nsh/src/editor/tabs.ts:20), as the reference opens a notebook as an editor kind; the same placement dialog:hexViewer and dialog:imageViewer record for their viewer tabs. Not measured live."
+      },
+      "ui": {
+        "state": "partial",
+        "note": "the notebook now opens as a viewer tab over the real notebook wire (lane Q), where the port previously carried the flow only in a tool window; the reference's own notebook editor has not been captured beside it, so the comparison is not-run. Named difference by construction: markdown cells show as source text, and the port draws no collapse/expand or Debug Cell."
       }
     },
     {
