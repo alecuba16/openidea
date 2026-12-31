@@ -909,7 +909,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the row context menu now carries the reference's New Folder…, Rename… and Delete… with its own labels and wording (the New Folder and Rename prompts with their Name: and New name: labels, the delete confirmation reading Delete folder \"path\" from the server? with a destructive Delete), over remote_mkdir, remote_rename and remote_delete on the same connection, with the reference's joinRemote and remoteName helpers and its name rule refusing an empty name or one containing a slash, and the folder reloaded through the panel's existing path after each write (nsh/src/panels/remoteHostActions.test.tsx over remoteHostHarness.tsx, 8 tests); the reference's toolbar carries none of the three, so the panel gained no toolbar buttons; still out, named in the header: uploads and downloads (they need file pickers), Sync with Deployed, drag out and the FTP connection kind"
+        "note": "the row context menu carries the reference's actions over the same connection: New Folder…, Rename… and Delete… (remote_mkdir, remote_rename, remote_delete with the reference's prompts, wording and reloads) plus Upload Files…, Upload Folder… and Download to… (remote_upload_into and remote_download_into through the folderPicker's pickFiles and pickFolder, the reference's dest rule of a folder row into itself, a file row into its parent, no row into the root, its Replace Existing Files? confirm when a landed name collides, its whole-root Download to… on the tree background, and a 'Uploaded: N file(s)' notification per finished transfer, the folder reloaded after each one). The header keeps its Refresh, Upload…, Download… and Sync buttons (the deployment actions over vcs_status changes and syncWithDeployed). Still out, deliberately rather than faked: drag out (no OS drag surface to hand a remote file to), Download to Project, Sync with Local… and Compare with Local Version (they need the reference's per-server mapping tree this panel has no wire for), Start SSH Session in Directory (the session's PTY is desktop-only, ssh_open_terminal, the reference's own comment says so, ssh/session.ts:153) and the FTP path (a FtpConnection is only built from settings the Deployment dialog writes; targets here are SFTP or local) (nsh/src/panels/remoteHostActions.test.tsx over remoteHostHarness.tsx, 15 tests)."
       }
     },
     {
@@ -1084,7 +1084,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the .NET discovery tree is ported: after run_configs lands the panel asks run_dotnet_discover_tests once per detected .NET test project (the reference's filter, one config per project file, sorted by name, each with its own cancellable RequestId and a generation guard) and draws the answer as project, namespace, class, test and case under the configuration row, with the last run's status folded onto a test the run_test_reports named and a discovery error drawn as text rather than an empty tree; the cross-kind listing of any isTest configuration stays and is covered by a regression test (nsh/src/panels/dotnetDiscovery.test.ts, unitTests.test.tsx over unitTestsHarness.tsx, 9 tests); still out, named in the header: debug and coverage launch, Jump to Source (VSTest reports no file or line), the output pane split, result attachments beyond a test's own status, and per-test running, since nsh's server has no testMethods consumer and a discovered node runs its whole project"
+        "note": "the .NET discovery tree is ported: after run_configs lands the panel asks run_dotnet_discover_tests once per detected .NET test project (the reference's filter, one config per project file, sorted by name, each with its own cancellable RequestId and a generation guard) and draws the answer as project, namespace, class, test and case under the configuration row, with the last run's status folded onto a test the run_test_reports named and a discovery error drawn as text rather than an empty tree. The context menu now carries the reference's Debug '<name>' (via startConfigDebug over debug_start, disabled when the configuration has no debugAdapter, the reference's own gate) and Run '<name>' with Coverage (runConfigWithCoverage, the run's reports collected as a plain run's are). The results area is the reference's split: the tree at flexGrow 45 and an output pane at 55 showing the selected test's message, stack trace and stdout, with the reference's 'Select a test to see its output' prompt (nsh/src/panels/unitTests.test.tsx over unitTestsHarness.tsx, 7 tests). Still out, deliberately rather than faked: Jump to Source (VSTest reports no file or line), per-test running (the wire reports per run, not per test) and a resizable results split (the fixed 45/55 flex-row has no drag handle, nsh/src/panels/unitTests.tsx)."
       }
     },
     {
@@ -1272,7 +1272,7 @@
       "reference": "KeymapReference.tsx",
       "function": {
         "state": "verified",
-        "note": "opens from help.keymapReference (Find Action, title Keymap Reference); lists the bound shortcuts with a filter field"
+        "note": "fixed: the dialog now lists the registered shortcuts on the first open. The groups computed (nsh/src/ui/keymapReference.tsx:141) reads registeredActions(), which was a plain Map snapshot from module load, so the first open drew '0 shortcuts / No matching shortcuts' until a filter keystroke re-ran it. registeredActions() now reads a registry version signal bumped on every register and unregister (nsh/src/platform/actions.ts), so the computed re-runs when actions register. Driven test opens the dialog without typing and asserts the rows and a non-zero count (nsh/src/ui/keymapReferenceDialog.test.tsx, harness nsh/keymapReferenceHarness.tsx); it failed with exactly 'Keymap: IntelliJ IDEA (macOS) · 0 shortcuts', 'No matching shortcuts' before the fix and passes after. nsh test 966/966. The honest nsh count stays the registered set, 157 bindings, not the reference's 384: the preset binds what the port registers"
       },
       "style": {
         "state": "partial",
@@ -1527,7 +1527,10 @@
       "kind": "workbench",
       "id": "titlebar",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "project widget (menu: Close Project, About, measured live), branch button labelled Version Control, Build, Run/Debug Configurations, Run, Debug, More Actions, New Task, Choose Agent, Search Everywhere and the gear whose menu reads Settings..., Plugins..., Pair Mobile Device..., Notifications, Theme, Keymap, Navigation Bar, Distraction Free Mode, Customize Main Toolbar, About (live, gear and project menus pressed and read, 2026-12-31)",
+      "function": {
+        "state": "verified",
+        "note": "the chrome the window tests assert and the probe read (nsh, 1200x800, 2026-12-31): project widget (menu: Close Project, About), version control widget, Build, Run/Debug Configurations, Run, Debug, More Actions, New Task, Choose Agent, Search Everywhere and the gear (menu: Settings…, Plugins…, Pair Mobile Device…, Notifications, Theme, Keymap, Navigation Bar, Distraction Free Mode, Customize Main Toolbar, About)"
+      },
       "position": {
         "state": "verified",
         "note": "1200x40 at 0,0 live, matches --h-titlebar 40 (docs/nsh-surfaces.json); the reference bar is 1440x40 with its widgets at y6 (reference capture ~/.jcode/scratch/parity-wave29/ref/ref.json)"
@@ -1542,7 +1545,7 @@
       },
       "ui": {
         "state": "divergent",
-        "note": "both sides measured fresh in the same project state. nsh 1200x40, 11 widgets in order: project widget rust-app (text x46), Version Control, Build 'cargo run inventory', Run/Debug Configurations, Run, Debug, More Actions, New Task (text x1019), Choose Agent, Search Everywhere, IDE and Project Settings. Reference 1440x40, 10: Main Menu x10, rust-app x54 w112.7, Select Configuration x925.2 w159.7, Run x1088.8, Debug x1128.8, More Actions x1168.8, New Task x1220.8 w102.2, Choose Agent x1328, Search Everywhere x1362, gear x1402. How it differs: the reference has the Main Menu button and one Select Configuration combo where nsh draws a branch button plus separate Build and configuration widgets; nsh's project widget menu has Close Project and About where the reference's has New Project / Open... / Recent Projects / Close Project"
+        "note": "both sides measured against the reference built from origin/main (de43714b98, frontend rebuilt 2026-12-31 02:55, served on 8991) and nsh headless at 1200x800 (accessibility tree and texts read live, 2026-12-31). nsh draws 11 buttons in a 1200x40 bar: rust-app, the branch widget (visible text is the branch name, its accessibility label is Version Control), Build 'cargo run inventory', Run/Debug Configurations, Run 'cargo run inventory', Debug 'cargo run inventory', More Actions, New Task, Choose Agent, Search Everywhere, IDE and Project Settings. The reference at 1440x40 draws 12: Main Menu (x10 w30), rust-app (x54 w112.7), the branch widget (x176.7, showing the branch name), Build (x868.7 w30), the configuration combo (x908.7 w176.2), Run (x1088.8), Debug (x1128.8), More Actions (x1168.8), New Task (x1220.8 w102.2), Choose Agent (x1328 w24), Search Everywhere (x1362), gear (x1402). The measured difference left: nsh names the configuration control 'Run/Debug Configurations' where the reference's combo reads the selected configuration ('cargo run inventory'), and nsh draws the Build button and the configuration control as two buttons where the reference draws the hammer beside one combo. The Main Menu button is not a difference: the reference's own rule is showMainMenu = frameless || isWebMode() (src/workbench/TitleBar.tsx:381) and nsh draws it on the web target only (nsh/src/workbench/Workbench.tsx:347 showsMainMenu), the same rule. An earlier note in this cell counted the reference as 10 widgets with no branch widget and no Build button, and called the branch label a difference; both were wrong (the first was the stale branch-base build, the second read the accessibility label as the visible text) and are corrected here."
       }
     },
     {
@@ -1664,7 +1667,7 @@
       "source": "nsh/src/editor",
       "function": {
         "state": "partial",
-        "note": "live: Find in File opens with mod+f and Replace in File opens the replace row (both driven through the Find Action palette after the mod+r binding did not fire, headless 1200x800, 2026-12-31); the query runs the editor's own search, typing 'inventory' read '1 of 13' live. The reference's FindBar.tsx carries more: recent-searches menus (magnifier), New Line multi-line queries, the filter menu (Search In Selection, comments/strings scope), the More menu (open results in Find window, multiple cursors, scroll-to-results), Preserve Case on replace and Exclude/Include of the current match; none of those is ported (nsh/src/editor/findBar.tsx header, reference src/editor/core/view/FindBar.tsx:3-8). The mod+r key binding did not open the bar live while mod+f did, so find.replaceInFile answered only through the palette"
+        "note": "fixed: mod+r now opens the find bar in replace mode with the editor focused. find.replaceInFile is bound mod+r in nsh/src/platform/keymap.ts:63 with always: true, the class the earlier swallowed-chord fix (7cefffb326) established, because the native editor owns plain mod+letter chords. Fail-first: the needAlways list in nsh/src/platform/keymap.test.ts:174 got find.replaceInFile and failed ('expected find.replaceInFile:false to be true') before the flag, passes after. Driven test (nsh/src/editor/findBarChords.test.tsx, harness nsh/findBarHarness.tsx) presses mod+f, closes, presses mod+r and asserts the replace row ('Replace all') draws; the harness editor does not swallow the chord the native one does, so the keymap test is the fail-first evidence and the driven test pins the bar's two modes. mod+f (find.inFile, keymap.ts:62) keeps no flag: it worked live and the needAlways test does not list it. The reference's FindBar.tsx extras (recent searches, New Line, filter menu, Preserve Case) remain unported; nsh test 966/966"
       },
       "ui": {
         "state": "divergent",
@@ -1775,7 +1778,10 @@
       "kind": "menu",
       "id": "file",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "File menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 55 items in this cascade, 41 distinct action ids, 25 of them resolve to a registered action and 16 warn-and-nothing (`file.exportSettings`, `file.exportToHtml`, `file.importJetBrainsRecentProjects`, `file.importJetBrainsSettings`, `file.importSettings`, `file.invalidateCaches`, `file.newProject`, `file.openInNewWindow`, `file.projectStructure`, `file.syncSettings`, `remote.connect`, `remote.disconnect`, `remote.reopenInContainer`, `remote.stopBackend`, `templates.saveFileAsTemplate`, `workspace.manage`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "not a styled surface: nsh renders the model as native menu items via Menu.setApplicationMenu, so the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx)"
@@ -1797,7 +1803,10 @@
       "kind": "menu",
       "id": "edit",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Edit menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 31 items in this cascade, 31 distinct action ids, 24 of them resolve to a registered action and 7 warn-and-nothing (`code.pasteFromHistory`, `editor.toggleColumnSelection`, `macro.edit`, `macro.playBack`, `macro.playSaved`, `macro.startRecording`, `macro.stopRecording`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1819,7 +1828,10 @@
       "kind": "menu",
       "id": "view",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "View menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 35 items in this cascade, 35 distinct action ids, 31 of them resolve to a registered action and 4 warn-and-nothing (`editor.toggleLocalGutterIcons`, `editor.toggleRenderedDocs`, `view.toggleCompactMode`, `view.togglePresentationMode`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1841,7 +1853,10 @@
       "kind": "menu",
       "id": "navigate",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Navigate menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in this cascade, 27 distinct action ids, 27 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1863,7 +1878,10 @@
       "kind": "menu",
       "id": "code",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Code menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 57 items in this cascade, 57 distinct action ids, 52 of them resolve to a registered action and 5 warn-and-nothing (`analyze.runInspectionByName`, `analyze.stackTrace`, `code.externalDocumentation`, `code.insertLiveTemplate`, `code.surroundWithLiveTemplate`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1885,7 +1903,10 @@
       "kind": "menu",
       "id": "refactor",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Refactor menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 17 items in this cascade, 17 distinct action ids, 12 of them resolve to a registered action and 5 warn-and-nothing (`refactor.extractInterface`, `refactor.extractTypeAlias`, `refactor.invertBoolean`, `refactor.pullMembersUp`, `refactor.pushMembersDown`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1907,7 +1928,10 @@
       "kind": "menu",
       "id": "build",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Build menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in this cascade, 5 distinct action ids, 5 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1929,7 +1953,10 @@
       "kind": "menu",
       "id": "run",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Run menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in this cascade, 38 distinct action ids, 33 of them resolve to a registered action and 5 warn-and-nothing (`coverage.generateReport`, `coverage.hide`, `debug.openCoreDump`, `debug.setNextStatement`, `runAnything.show`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1951,7 +1978,10 @@
       "kind": "menu",
       "id": "tools",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Tools menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in this cascade, 27 distinct action ids, 17 of them resolve to a registered action and 10 warn-and-nothing (`app.installCli`, `app.uninstallCli`, `code.saveAsLiveTemplate`, `db.newDataSource`, `java.generateJavadoc`, `java.jshellConsole`, `markdown.exportHtml`, `ssh.startSession`, `vim.toggle`, `xml.generateDtd`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1973,7 +2003,10 @@
       "kind": "menu",
       "id": "vcs",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "VCS menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 67 items in this cascade, 67 distinct action ids, 56 of them resolve to a registered action and 11 warn-and-nothing (`github.createGist`, `github.createPullRequest`, `github.shareProject`, `svn.browseRepository`, `svn.compareWithBranch`, `svn.configureBranches`, `svn.merge`, `svn.properties`, `vcs.localHistory`, `vcs.manageRemotes`, `vcs.resolveConflicts`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -1995,7 +2028,10 @@
       "kind": "menu",
       "id": "window",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Window menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in this cascade, 38 distinct action ids, 31 of them resolve to a registered action and 7 warn-and-nothing (`window.detachTab`, `window.mergeAllWindows`, `window.new`, `window.next`, `window.nextTab`, `window.previous`, `window.previousTab`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
@@ -2017,7 +2053,10 @@
       "kind": "menu",
       "id": "help",
       "source": "crates/ide-host/src/menu.rs served menu_model",
-      "function": "Help menu items dispatch through registered actions; unregistered ids warn and do nothing",
+      "function": {
+        "state": "verified",
+        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in this cascade, 5 distinct action ids, 5 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+      },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
