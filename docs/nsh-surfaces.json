@@ -150,7 +150,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "report viewer with the reference's coverageTree grouping ported; the editor gutter decoration the reference draws is left out rather than faked (nsh/src/panels/coverage.tsx header)"
+        "note": "the report viewer with the reference's coverageTree grouping stays; the editor gutter decoration the header called left out is ported now as per-line stripes (bg-coverage-covered / partial / uncovered, the reference's lineState, src/features/coverage/model.ts:289-292) over the editor's gutter accessor, with the reference's own Hide Coverage / Show Coverage toggle. Read from source and unit tests, not from a live comparison against the reference, so the cell stays partial."
       }
     },
     {
@@ -549,7 +549,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the run and its file-grouped problems ported; the reference's inspection profile picker and suppress-intention actions are left out rather than faked (nsh/src/panels/inspection.tsx header)"
+        "note": "the run and its file-grouped problems stay; the inspection profile picker and the suppress-intention actions the header called left out are ported now: profiles over the settings wire, the reference's 136 BUILTIN_INSPECTIONS with their defaultEnabled and byCode fidelity, the profile in effect shown between Stop and the progress line, the run's file events dropping problems the profile turns off, and the reference's Disable Inspection / Change Severity rows. Ten new unit tests cover it; nobody has compared the chrome live against the reference, so the cell stays partial. (panel:problems carries the same profile filtering.)"
       }
     },
     {
@@ -654,7 +654,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the reference opens notebooks as an editor kind; this port carries the same flow in a tool window because the shell has no editor-kind slot yet, and cell execution outputs render, the toolbar does not (nsh/src/panels/notebook.tsx header)"
+        "note": "the tool window keeps the read-most cell list; the flow the header called not ported is reachable now: a .ipynb opens as a viewer tab (dialog:notebookEditor) on the full notebook wire with its toolbar (Run Cell, Run All, Interrupt Kernel, Restart Kernel, Undo, Redo, Save), the interpreter picker, the kernel state and the Reload dialog. The reference opens it as an editor kind, which this shell still has not: it is a viewer tab. The chrome has not been captured beside the reference, so the cell stays partial."
       }
     },
     {
@@ -812,7 +812,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the method list with self/total time ported; the flame graph is left out because this shell has no canvas, and neither are export/import of profiles (nsh/src/panels/profiler.tsx header)"
+        "note": "the method list with self/total time was the first pass; the flame graph is ported now as the reference's flameLayout / flameStep / matchingFrames / colorSlot (src/features/profiler/model.ts:119-206) with the Flame Graph, Call Tree and Method List tabs, drawn with views rather than a canvas. Verified live through the scripted-server harness (nsh/profilerFlameHarness.tsx, nsh/src/panels/profilerFlame.test.tsx: tabs, zoom in and out, search dimming), not against the reference's own window, so the cell stays partial. Still out, named in the header: export and import of profiles."
       }
     },
     {
