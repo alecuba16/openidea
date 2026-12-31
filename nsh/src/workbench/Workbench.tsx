@@ -748,9 +748,12 @@ function StatusBar() {
 /** One status item; a pressable one is a button, the rest are plain text. */
 function StatusEntry(props: { item: StatusItem }) {
   const text = () => statusText(props.item);
+  // An item that anchors a picker is pressable too, as the reference's own
+  // LineEndingStatus and EncodingStatus are buttons.
+  const pressable = () => !!(props.item.action || props.item.onPress);
   // The reference's `.item` is `--fg-muted` with a 4px inset per side and the
   // chrome font (`--fs-chrome` = `--fs-ui` = 13px), whatever the item's own font.
-  const tint = () => (props.item.action ? "text-[13px] text-fg-emphasis" : "text-[13px] text-fg-muted");
+  const tint = () => (pressable() ? "text-[13px] text-fg-emphasis" : "text-[13px] text-fg-muted");
   const icon = () => iconFor(props.item.icon ?? "");
   // The item's hint is its tooltip; a bar with nothing to say about an item
   // shows none.
@@ -765,7 +768,20 @@ function StatusEntry(props: { item: StatusItem }) {
     <If when={!!text()}>
       <View class="flex-row items-center gap-1 px-1" tooltip={tooltip()}>
         {icon() ? <Image src={icon()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} /> : null}
-        <If when={!!props.item.action}>
+        <If when={!!props.item.onPress}>
+          {/* A picker needs the press's position, which Button.onPress does not
+              carry, so an anchoring item is a pressable view as the header
+              buttons are. */}
+          <View
+            role="button"
+            accessibilityLabel={hint() ?? text()}
+            onPress={(e) => pressStatusItem(props.item, e.pagePosition)}
+            class="rounded-sm px-1"
+          >
+            <Text class={tint()}>{text()}</Text>
+          </View>
+        </If>
+        <If when={!props.item.onPress && !!props.item.action}>
           <Button
             accessibilityLabel={hint() ?? text()}
             onPress={() => pressStatusItem(props.item)}
@@ -774,7 +790,7 @@ function StatusEntry(props: { item: StatusItem }) {
             <Text class={tint()}>{text()}</Text>
           </Button>
         </If>
-        <If when={!props.item.action}>
+        <If when={!props.item.onPress && !props.item.action}>
           <Text class={tint()}>{text()}</Text>
         </If>
       </View>

@@ -19,6 +19,7 @@ import { focusedIndex, openDocuments } from "../editor/tabs";
 import type { OutlineItem } from "../panels/structureView";
 import { projectRoot } from "../panels/projectRoot";
 import { navigationBarPosition } from "./navigationBar";
+import { showContextMenu } from "../ui/contextMenu";
 
 export type StatusAlign = "left" | "right";
 
@@ -33,6 +34,12 @@ export type StatusItem = {
   hint?: () => string;
   /** Action to run when pressed. */
   action?: string;
+  /**
+   * A press that needs the click's own position, as an anchored menu does:
+   * the reference's line-ending, encoding and indent items open pickers at
+   * the item. Used instead of `action` when an item needs the anchor.
+   */
+  onPress?: (at: { x: number; y: number }) => void;
   /** Icon asset id from `icons.ts`, tinted like the stripe. */
   icon?: string;
 };
@@ -56,14 +63,16 @@ const items = signal<readonly StatusItem[]>([
       return `${place} (${at.selected} chars${breaks})`;
     },
   },
-  // The reference's LineEndingStatus opens a picker; this shell has none that
-  // changes the separator, so it is text, like the indent item below.
+  // The reference's LineEndingStatus opens a picker anchored at the item
+  // (`StatusItems.tsx:588-612`); the shell carries the three separator actions
+  // (`actions/shell.ts` file.lineSeparators.*), so the picker runs them.
   {
     id: "editor.lineEnding",
     align: "right",
     priority: 30,
     text: () => eolLabel(),
     hint: () => "Line Separator",
+    onPress: (at) => void lineEndingPicker(at),
   },
   {
     id: "editor.encoding",
@@ -147,6 +156,31 @@ const EOL_LABEL: Record<string, string> = { lf: "LF", crLf: "CRLF", cr: "CR" };
 function eolLabel() {
   const value = lineEnding();
   return value ? (EOL_LABEL[value] ?? value) : "";
+}
+
+/**
+ * The reference's Line Separator menu (`StatusItems.tsx:582-586`): its own
+ * labels, the current one checked, each entry running that separator's action.
+ */
+const EOL_CHOICES: Array<{ id: "crLf" | "lf" | "cr"; label: string; action: string }> = [
+  { id: "crLf", label: "Windows (\\r\\n)", action: "file.lineSeparators.crLf" },
+  { id: "lf", label: "Unix and macOS (\\n)", action: "file.lineSeparators.lf" },
+  { id: "cr", label: "Classic Mac OS (\\r)", action: "file.lineSeparators.cr" },
+];
+
+/** Opens the Line Separator picker at the item, as the reference's menu does. */
+async function lineEndingPicker(at: { x: number; y: number }) {
+  const current = lineEnding();
+  const picked = await showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: EOL_CHOICES.map((choice) => ({
+      value: choice.action,
+      label: choice.label,
+      checked: current === choice.id,
+    })),
+  });
+  if (picked) await runAction(picked);
 }
 
 /** The label the reference's IndentStatus shows: "4 spaces", or "Tab (2)". */
@@ -362,8 +396,15 @@ export function statusText(item: StatusItem): string {
   }
 }
 
-/** Pressing an item runs its action, as a clickable widget does. */
-export function pressStatusItem(item: StatusItem) {
+/**
+ * Pressing an item runs its action, as a clickable widget does; an item that
+ * anchors a picker gets the press's position instead.
+ */
+export function pressStatusItem(item: StatusItem, at?: { x: number; y: number }) {
+  if (item.onPress) {
+    if (at) item.onPress(at);
+    return;
+  }
   if (item.action) void runAction(item.action);
 }
 
