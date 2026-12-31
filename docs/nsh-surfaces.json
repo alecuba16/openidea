@@ -110,8 +110,8 @@
       "anchor": "left",
       "function": "one closable tab per comparison over vcs_diff_with_worktree, per-file vcs_file_at + fs_read_text/doc_open + vcs_diff_hunks; clipboard tabs over the same vcs_diff_hunks, deployed tabs carry pre-gathered texts (nsh/src/panels/compare.tsx)",
       "style": {
-        "state": "source",
-        "note": "side-by-side rows in bg-diff-inserted/deleted/modified with changed words in bg-diff-modified-stripe and 34px gutter columns, text-success/destructive counts (nsh/src/panels/compare.tsx, tokens only)"
+        "state": "partial",
+        "note": "state mismatch: the reference registers the Compare tool window only after a comparison is shown (compareTool.tsx:281 draws the header tabs once a comparison exists), so its empty state was not measurable; the nsh side was measured live (headless 8878): header 240x41 (metrics.toolwindowHeader), No comparisons at 12px, No file open at 12px, side-by-side rows in bg-diff-inserted/deleted/modified with changed words in bg-diff-modified-stripe and 34px gutter columns, text-success/destructive counts, all tokens (nsh/src/panels/compare.tsx). Reference source for the loaded state: compareHeaderTabs and compareToolActions in common.module.css with a Toolbar 32px; the nsh 41px toolbar carries the reference's 32px chrome (BuildTools.module.css:8 has the same 32px pattern), a numbered divergence to re-measure on the loaded state. The 12px empty text is below the reference's --fs-ui 13px empty-state pattern (tokens.css:390) measured on Problems and Notifications."
       },
       "view": {
         "state": "verified",
@@ -464,8 +464,8 @@
       "leftOut": "Not ported yet, deliberately rather than faked: the Dependency Analyzer",
       "function": "build_model gives the tree, run_start launches a task as a gradle run configuration with onOutput streaming the console, run_stop ends it, reload via build_sync scoped per buildDir, gradle_link_projects / gradle_unlink_projects link and unlink external builds after the reference's own confirm, the Execute Gradle Task popup completes task names and :project:task paths over the shared history key (nsh/src/panels/gradle.tsx)",
       "style": {
-        "state": "source",
-        "note": "Tree with rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar with Reload/Expand/Collapse, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)"
+        "state": "divergent",
+        "note": "both sides measured live in the same state (2026-12-31, kotlin-gradle fixture, reference cd81e7f76f server 8947, nsh headless 8879 over server 8948). Reference: island 300x536 radius 10, header 41, tree rows 24 tall at 13px (--h-list-row, tokens.css:432; --fs-ui, 390) with 0/18 padding-left indent (Tree.tsx:416 indent 18) and radius 4 (--radius-row, 448), toolbar 32px with 20x20 buttons (BuildTools.module.css:8,13; --size-icon-button-small), console height 40% min 96px (BuildTools.module.css:62-63), banner min-height 28px at --fs-small (29-31). nsh: rows pitch 22 (metrics.row, the compact value; reference default density is 24), labels 12px (below --fs-ui 13px), indent 8+12*depth (not 18), toolbar ~41px (not 32), console fixed 180px (not 40% of the island), Reload/Link/Execute Task/Offline at y558, console at y585. Numbered: 22 vs 24 rows, 12 vs 13 labels, 8+12*depth vs 18 indent, 41 vs 32 toolbar, 180 vs 40% console. Kept from the source cell: rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected rows, 41px border-t toolbar, 180px console on bg-bg-editor (nsh/src/panels/gradle.tsx)."
       },
       "view": {
         "state": "verified",
@@ -647,8 +647,8 @@
         "note": "the editor-kind port is in: a .ipynb opened from the project tree or an Open File lands in a NotebookEditor viewer tab (isNotebookPath routes it before fs_probe, nsh/src/editor/EditorArea.tsx), sessions keyed by path run the full wire, notebook_open/get/edit/execute/interrupt/restart/undo/redo/save (crates/ide-host/src/ops/notebook.rs:13-92), kernel state through the notebookKernel event (ide-core/src/event.rs:473), the interpreter picker through sdk_detect/sdk_python_effective, structural cell edits, output streaming with stream/execute_result/error, and the Reload Notebook from Disk dialog with the reference's Cancel / Discard Changes and Reload wording; the actions notebook.runCell, runCellSelectBelow, runCellInsertBelow, runAboveCells, runCellAndBelow carry the reference's ids and titles (src/features/notebook/runCell.ts:117-139) (nsh/src/ui/notebookEditor.tsx, nsh/src/actions/tasks.ts)"
       },
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, text-fg-muted, bg-bg-control, bg-bg-field, border-border), rows and header from metrics.ts, cell sources in --font-mono; one raw indent (20px marker column) (nsh/src/panels/notebook.tsx)"
+        "state": "partial",
+        "note": "state mismatch on the reference side: cd81e7f76f registers only Jupyter Variables (VariablesView.tsx:76, the list role is its whole surface), no notebook tree panel, so the nsh side was measured live (headless 8878, 2026-12-31) and the reference has no same-state chrome to number. nsh: tree panel with 11px empty title (No notebooks), 12px hint (The project has no .ipynb files), theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-control, bg-bg-field, border-border), header from metrics.toolwindowHeader 41, rows from metrics.ts, one raw indent (20px marker column, nsh/src/panels/notebook.tsx). The 11px empty title is below the reference's smallest text scale (--fs-small 12px, tokens.css:391) and would need re-checking against the reference's own empty-state pattern if that panel ever appears there."
       },
       "view": {
         "state": "partial",
@@ -671,8 +671,8 @@
       "anchor": "right",
       "function": "history of everything the balloons showed, newest first, reading the same in-process store platform/notifications.tsx the balloons read; no notification command or event on the wire, so it calls no backend, as the reference reads its notificationStore (nsh/src/panels/notifications.tsx)",
       "style": {
-        "state": "source",
-        "note": "theme classes only (text-fg, text-fg-secondary, text-destructive, text-accent, bg-popover, border-border), header from metrics.toolwindowHeader 41, rounded-md cards with px-2/py-1 padding; no raw width, height or colour values (nsh/src/panels/notifications.tsx)"
+        "state": "divergent",
+        "note": "both sides measured live in the same empty state (2026-12-31, rust-app fixture, reference 8945, nsh headless 8878). Reference: empty/history text 13px var(--fs-ui) in var(--fg-muted) #6c707e (Notifications.module.css:59-60; tokens.css:390,709), header 41. nsh: text 12px #5f6269, header 41 from metrics.toolwindowHeader (matches). Numbered: 12px vs 13px, #5f6269 (--fg-secondary) vs #6c707e (--fg-muted) for the same text. Kept from the source cell: theme classes only (text-fg, text-fg-secondary, text-destructive, text-accent, bg-popover, border-border), rounded-md cards with px-2/py-1 padding, no raw width, height or colour values (nsh/src/panels/notifications.tsx)."
       },
       "view": {
         "state": "verified",
@@ -750,8 +750,8 @@
         "note": "ports_forward / ports_stop / ports_forwarded over the SSH configuration the panel picks (settings_get); remembered ports are re-forwarded on open and remembered again on every change, per configuration, through Storage (live: the panel drew Forward Port, the config placeholder 'No SSH configuration' and 'No forwarded ports' with its hint, and a typed port left Forward Port disabled because no SSH configuration exists, live, 1200x800 headless, 2026-12-31)"
       },
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-bg-tree-hover, text-fg, text-fg-secondary, bg-bg-control, bg-bg-field, border-border, border-danger, bg-accent), rows from metrics.ts, gap-2/px-2 spacing; no raw width, height or colour values (nsh/src/panels/ports.tsx)"
+        "state": "partial",
+        "note": "state mismatch: the reference's Ports tool window exists only on a remote session (PortsView.tsx, remote-dev), it does not register in the rust-app local state the nsh panel was measured in, so the nsh side is live (headless 8878) and the reference side is from source. nsh: No forwarded ports at 12px #000000 (raw colour, not --fg-muted), Forward Port hint 11px, Forward a port... hint 11px, header 41 from metrics, rows from metrics.ts, theme classes elsewhere (bg-bg-tree-hover, text-fg-secondary, bg-bg-field, border-border, nsh/src/panels/ports.tsx). Reference source (Ports.module.css): .add bar padding 6px 8px with border-bottom (12-13), .row height 26px, padding 0 8px 0 12px (30-31), remote label fg-strong, local fg-muted, both in --font-mono, .actions revealed on hover. Two numbered divergences when a remote session gives a live reference: the nsh 11px hints sit below --fs-small 12px (tokens.css:391) and the 12px rows sit below the reference's 26px row."
       },
       "view": {
         "state": "verified",
@@ -778,8 +778,8 @@
         "note": "Analyze Stack Trace is ported: the reference's frontend-only feature runs without any backend command, as its own source shows (src/features/run/stackTrace.tsx:250-258, no invoke), and this port now registers analyze.stackTrace (Analyze Stack Trace or Thread Dump…, requireWindow(\"run\")), opens the dialog prefilled from the clipboard, and Analyze opens the trace as a run console tab whose frames link to sources through the run console's own link parser (nsh/src/actions/tasks.ts, nsh/src/panels/stackTrace.tsx, nsh/src/panels/run.tsx)"
       },
       "style": {
-        "state": "source",
-        "note": "theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, tree rows at metrics.row 22; raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)"
+        "state": "divergent",
+        "note": "both sides measured live in the same empty state (2026-12-31, rust-app fixture, reference server 8945, nsh headless 8878). Reference: empty text 13px in rgb(108,112,126) = --fg-muted #6c707e (tokens.css:709; the same fg-muted the file tabs carry, ProblemsView.module.css:49,52), rows 24 (--h-list-row, tokens.css:432). nsh: header 41 (metrics.toolwindowHeader), pills 11px #5f6269, empty text 12px #5f6269, tree rows at metrics.row 22. Numbered: 12px vs 13px text, #5f6269 (--fg-secondary, tokens.css:708) vs #6c707e (--fg-muted) for the same empty-state text, 22 vs 24 rows. Kept from the source cell: theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)."
       },
       "view": {
         "state": "verified",
@@ -1181,23 +1181,23 @@
       "source": "nsh/src/ui/cloneDialog.tsx",
       "function": {
         "state": "verified",
-        "note": "measured live on both sides, 2026-12-31. nsh (headless 1400x900): Search Everywhere to `Get from Version Control…` (Action vcs.clone) opens the dialog; nsh/src/ui/cloneDialog.tsx: Clone runs `vcs_clone` over invokeStream (`onOutput` progress, `cancel_request` to stop), then `openProject` opens the cloned folder; Browse opens `pickFolder`; the wire frames are pinned in nsh/src/ui/cloneDialog.test.tsx. The reference (8991): Find Action to the same `vcs.clone` opens its dialog live. Left out on purpose (header comment): SVN checkout options, GitHub account sources, shallow depth, Run-in-Background, recent URLs, hand-typed destination. Reference: src/features/vcs/clone.tsx showCloneDialog over the same vcs_clone wire."
+        "note": "re-measured live on both sides after this lane's port, 2026-12-31 (reference cd81e7f76f on 8992, nsh headless on 8993, rust-app fixture, both opened from the same `Get from Version Control…` action id). Same wire as before, now with the wider set: `vcs_clone` (commands.rs:2464-2473, request/url/dest/depth/github_login/on_output) over `invokeStream` with Cancel through `cancel_request`, `vcs_clone_background` (commands.rs:2504) behind Run in Background, `gh_account_repos` (github.rs:40) behind the GitHub pane (live: the pane listed the signed-in account's repositories, a pick set the URL and the derived Directory followed). Left out, named in the module header: the GitHub pane's Sign In / install flows (desktop-only `tools.install` and CliSignInDialog) and the SVN repository tree (svnCheckout.tsx's locations store, owned by the svnDialog row; the port keeps the reference's own empty state, `svn_checkout` svn.rs:402-413 is on the wire should that row take it). Earlier measurement kept: Clone runs `vcs_clone`, then `openProject` opens the cloned folder; Browse opens `pickFolder`; wire frames pinned in nsh/src/ui/cloneDialog.test.tsx."
       },
       "style": {
         "state": "verified",
-        "note": "both sides measured live, 2026-12-31. nsh (nsh/src/ui/cloneDialog.tsx): modal Dialog `bg-popover rounded-md border border-border`, a 500x189 island centred in the window, `text-[13px]` font-semibold title, `text-[11px]` labels, accent Clone button with `text-fg-on-accent`, destructive `text-destructive` failure line; measured title at (463,13) 476 wide, URL:/Parent directory:/Directory: labels at 14px line height, Cancel (832,156) 52x22 and Clone (892,156) 46x22. The reference: Dialog 920x660 at (140,70), radius 10, bg #f7f8f9, a 40px title bar with the app icon and the 13px Clone Repository heading. Tokens only on the port side."
+        "note": "the port now carries the reference's own chrome, both sides measured live in the same state (2026-12-31, dialog open from the palette, 1200x800). Card: the reference 920x660 at (140,70) in 1200x800 (`clone.tsx:211` min(920px, 100vw-48px), clone.module.css .dialog min(660px, 100vh-48px)); nsh the same clamped numbers (windowSize() clamps, min(920, w-48) x min(660, h-48)), tokens only. Sidebar: both 200 wide with Repository URL and GitHub rows 191x24 at the same 24px pitch (reference (145,119) and (145,143); nsh (145,115) and (145,139), a 4px title-bar difference). Fields: reference Version control select 138x28 at (481,127), URL input 528x28 at (481,167), Directory 528x28 at (481,207), checkbox 16x16 at (481,253), depth 84x28 at (762,247); nsh Version control 138 wide at x481, URL 539.5x17 at (482,168.5), Directory 536x17 at (482,212.5), checkbox 16x16 at (481,252), depth 84x26 at (759,247): the same columns and pitch at the port's own field metrics. Footer: both at the card's end in the mac order, reference Cancel 75x28 at (884,685) and Clone 72x28 at (971,685); nsh Cancel 60x22 at (922.5,701) and Clone 54.5x22 at (990.5,701). Earlier measurement kept: nsh modal Dialog bg-popover rounded-md border border-border, 13px semibold title, 11px footer labels, accent Clone with text-fg-on-accent, destructive failure line; reference radius 10, bg #f7f8f9, 40px title bar with app icon and 13px Clone Repository heading."
       },
       "view": {
         "state": "verified",
-        "note": "draws Clone Repository with the URL field, Parent directory showing None chosen and its Browse… button, the derived Directory showing None, and Cancel / Clone (live, 1200x800, 2026-12-30, opened from the Get from Version Control… action in the action palette, rust-app fixture)"
+        "note": "re-measured live on the port after this lane's port (2026-12-31, headless 8944 over probe server 8993, opened from Search Everywhere, 1200x800): the dialog draws Clone Repository, the clone-source sidebar (Repository URL selected, GitHub), Version control: with Git, URL: with its recent-URL history button (titled No recent repository URLs until one exists), Directory: with Browse, the shallow-clone checkbox with its depth field and 'commits', the failure line, and Cancel/Clone; the GitHub pane lists the account's repositories (measured live: the signed-in login and its rows, a pick filling URL and Directory), and the Subversion side draws the reference's empty state (Repositories:, No repository locations added., Check Out inert), pinned in nsh/src/ui/cloneDialog.test.tsx. Earlier measurement kept (2026-12-30): Clone Repository with URL field, Parent directory, derived Directory, Cancel/Clone."
       },
       "position": {
         "state": "verified",
-        "note": "both sides measured live, 2026-12-31: each is a modal centred over the workbench. nsh (nsh/src/ui/cloneDialog.tsx): centreLeft(500) puts the 500-wide island at x450 in the 1400-wide window, mounted once by App.tsx, accessibilityLabel Clone Repository. The reference: its 920-wide dialog sits at (140,70) in 1200x800, exactly centred, resizable, in its one window."
+        "note": "both sides re-measured live in the same state (2026-12-31, 1200x800): each is a modal centred over the workbench. The reference's 920x660 sits at (140,70), exactly centred. nsh: the port's centreMargin puts the same 920x660 card at (140,70) in the 1200x800 window, x and y both the exact (1200-920)/2 and (800-660)/2 arithmetic; the card clamps below the window (min(920, w-48), min(660, h-48)) as the reference's own min() rules do. Earlier measurement kept: centreLeft(500) put the 500-wide island at x450 in the 1400-wide window; the 500-wide card was this lane's starting point, replaced by the reference's own 920-wide geometry."
       },
       "ui": {
-        "state": "divergent",
-        "note": "the side-by-side capture the row lacked, both opened live from the same action id on 2026-12-31. Same title (Clone Repository) and the same two buttons (Cancel, Clone). nsh draws a one-column 500-wide form: URL:, Parent directory: with Browse… and the derived Directory: (None until a URL and a parent exist). The reference draws a 920-wide dialog: a clone-source sidebar (Repository URL, GitHub), Version control: selector (Git/Subversion), URL:, an editable Directory: field with Browse…, a shallow-clone checkbox with a depth spinner, recent-URL history and Run in Background. The wider set is the header's declared left-out list (SVN options, GitHub sources, shallow depth, Run-in-Background, recent URLs), and the port's pickFolder replaces the free-typed destination because that is how the port names a directory; the measured gap is deliberate, not missing chrome."
+        "state": "verified",
+        "note": "the numbered divergences this cell carried are closed, both sides measured live in the same state on 2026-12-31 (reference cd81e7f76f, CDP at 1200x800; nsh headless 8944 over own probe server 8993, layout introspection at the same 1200x800). Same title (Clone Repository), same sidebar sources (Repository URL, GitHub, both 191x24 at a 24px pitch), same Version control selector (Git/Subversion, 138 wide), same URL row with its history button, same editable Directory with Browse, same shallow row with depth, same footer order (Cancel then Clone at the end). The one-column 500-wide form is gone: the card is the reference's 920x660 with the 200-wide sidebar. Left as the function cell names, measured and not divergent: the GitHub pane's Sign In / install buttons (desktop-only flows the shell does not have) and the SVN repository tree (svnDialog row's store; the port draws the reference's own empty state with an inert Check Out). Run in Background appears only while a clone runs, on both sides (the reference's footerStart background button, the port's footer). Earlier measurement kept: nsh drew a one-column 500-wide form (URL:, Parent directory: with Browse, derived Directory:) against the reference's 920-wide dialog; that gap was this lane's work."
       }
     },
     {
@@ -1402,12 +1402,12 @@
         "note": "live at 1440x900: tab 'New Agent Task', heading, message box with placeholder 'Describe a task. @ for files, / for commands', Add Context menu with Attach File…, Compare Models… and, once compare is armed, Exit model comparison; Agent, Model, Start; the where row 'rust-app | Local | feat/nsh-shell' in local mode and 'rust-app | Worktree | from | feat/nsh-shell' in worktree mode; at two targets the row adds a '2 models' chip and Start reads 'Run 2 Attempts' (HomeEditor.tsx:664). Reference capture at 1440x900 shows the same row contents (body: What should the agent do?, the placeholder, Model, rust-app, Local, feat/nsh-shell)."
       },
       "position": {
-        "state": "divergent",
-        "note": "both sides measured at 1440x900, rust-app fixture, no side docks open. nsh live: Message x512 y151 662x43, Add Context x503 y211 23x24, Agent x530 y211 49.5x24, Model x583.5 y211 48.5x24, Start x1141 y211 42x24, where row at y243: Isolation x552.5 44x24 and Branch x600.5 88.5x24 (Local), Isolation x552.5 64x24 and Base branch x600.5 88.5x24 (Worktree). Reference: composer x503 y390.3 680x60.5, Add Context x511 y454.8 24x24, Agent x546 y454.8 44x24, Model x592 y454.8 65.3x24, Start x1151 y454.8 24x24, where row at y494.8: Isolation x591.6 60.6x24 (Local) and 81.9x24 (Worktree), Branch x656.2 125.5x24 (Local), Base branch x677.5 155.9x24 (Worktree). Same composition and order, same row heights, but the reference centres the composer in the full frame with wider chips (icon plus label) while nsh centres it in its editor area with slimmer chips; earlier 1200x800 live capture (titlebar New Task button) confirmed the tab draws. (nsh/src/ui/newTaskPage.tsx)"
+        "state": "verified",
+        "note": "both sides re-measured live in the same state after this lane's geometry port, 2026-12-31 at 1440x900 on the rust-app fixture (reference cd81e7f76f dist on 8920, nsh headless on 8916 over its own probe server 8918). The reference's centring rules are now the port's: the block is centred in the editor area against the reference's `.home` padding `24px 24px 12vh` (Home.module.css:15), so nsh Message x503 y390.5 680x60.5 against reference x503 y390.3 680x60.5, and the bar sits inside the composer box (reference fieldWrap 70.5 = `calc(4.5em + 12px)` at 13px, bar `padding: 4px 8px 8px` gap 4, Composer.module.css:36,233): both sides Add Context at x511 y455 vs 454.8, 24x24, 64.5 below the composer's top. Start is the reference's `SubmitButton` square, 24x24 at x1151 on both sides (SubmitButton.module.css `.submit`: `width: var(--h-control); padding: 0`). The where row at y495 vs 494.8, 24 tall: Isolation x592 60 wide vs x591.6 60.6 (Local), x592 82 vs x591.6 81.9 (Worktree); Branch x656 74.5 vs x656.2 74.3 on main (the note's 125.5 was a different branch's name width); Base branch x678 105 vs x677.5 104.7 in Worktree mode. The remaining deltas (0.2-0.7px in y, 0.2-0.6px in chip width) are font-metric residues: the two sides' 12px UI fonts advance 'Local'/'main' differently, which no layout rule can close. Earlier measurement kept: port Message x512 y151 662x43, Add Context x503 y211 23x24, Start x1141 y211 42x24, row y243, because the port centred its own 61-tall box in the editor area with the bar outside it; that gap was this lane's work."
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured at 1440x900, rust-app. Same states, same labels, same behaviour: menu items Attach File…/Compare Models…/Exit model comparison match the reference's menu (its Stash Draft, Swarm, MCP Servers…, Skills…, Memory…, New Agent Automation… remain out of scope of this port), the compare chip 'N models' and Start 'Run N Attempts' appear at two or more targets exactly as HomeEditor.tsx:574-575,664 draws them, isolation and branch pickers answer with the reference's rendered values (Local/Worktree, from base). Differs in position metrics: chips 24 tall on both, but widths (nsh Isolation 44 vs ref 60.6 Local, 64 vs 81.9 Worktree; nsh Branch 88.5 vs ref 125.5) and rows sit higher in nsh (y211/243 vs ref y454.8/494.8) because the reference pads its home column to the frame's centre. Earlier note kept: reference capture at 1440x900 measured the composer; @ and / completion in the message box is not ported. (nsh/src/ui/newTaskPage.tsx)"
+        "state": "verified",
+        "note": "both sides re-measured live in the same state (same day, same window, both in Local and Worktree isolation): same composition and order, same states and labels. The numbered divergences this cell carried are closed. Start is now the reference's icon-only 24x24 square with a 14px arrow-up (HomeEditor.tsx:664 routes through SubmitButton; its icon-only shape is SubmitButton.tsx:51), not a 42-wide text button; at two or more compare targets both sides switch to the same `Run N Attempts` primary (HomeEditor.tsx:574-575,664). The chips are now the reference's ghost `Select` shape (Select.module.css:31-34: height 24, `padding: 0 4px 0 6px`, 12px text, 14px chevron): Agent x546 44 wide (its provider's own 14px glyph), Model x592 65 vs 65.3 with its placeholder grey 'Model' text (`.placeholder`), Add Context a 24x24 icon button with a 16px plus (`.composerButton`), the where row's project with its 14px folder glyph and the branch chip its 13px branch glyph plus `from` in Worktree mode (AgentBranchPicker.tsx:203-209). The refusal note ('claude was not found on PATH' live on both sides) sits under the box in a slot that takes no part in centring, as HomeEditor.tsx:807 lays it. Widths differ from the note's 60.6/125.5 only by font advance (the port's 12px font is not the reference's); the note's earlier slimmer 44/64/88.5 chips were the old `bg-bg-control` pill, gone. The Model chip now picks through `providerModelValues` (the same refreshed catalog the panel's picker uses), and @ and / completion in the message box remains the not-ported item the view cell names. Earlier measurement kept: chips 24 tall but widths 44/64/88.5 and Start 42x24, before this lane's geometry port."
       }
     },
     {
@@ -1878,8 +1878,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 55 items in the File cascade, 41 distinct action ids, 25 resolve to a registered action and 16 warn-and-nothing (`file.exportSettings`, `file.exportToHtml`, `file.importJetBrainsRecentProjects`, `file.importJetBrainsSettings`, `file.importSettings`, `file.invalidateCaches`, `file.newProject`, `file.openInNewWindow`, `file.projectStructure`, `file.syncSettings`, `remote.connect`, `remote.disconnect`, `remote.reopenInContainer`, `remote.stopBackend`, `templates.saveFileAsTemplate`, `workspace.manage`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "not a styled surface: nsh renders the model as native menu items via Menu.setApplicationMenu, so the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "the nsh side has no styled menu surface to compare: on macOS headless the items go native through Menu.setApplicationMenu (showsMainMenu(os) = os === web, so the Main Menu button is not drawn either) and on the web target Menu.popup is a stub that opens nothing (~/.nsh/runtime/web/browser/scope.js:60), so the reference's popup chrome was measured live and numbered with no nsh counterpart (2026-12-31, reference server 8945, File opened through the Main Menu button). Reference: rows 24 tall (Menu.module.css:37, --h-list-row), margin 0 6px (38), padding 0 8px 0 6px (39), radius var(--radius-selection) 4 (40), font 13px var(--fs-ui) (23,29), popup 234x776 at (10,37) on --bg-popup with radius 10 (Popup.module.css:49-51, --radius-popup-large, tokens.css:445), separators 1px margin 4px 14px bg rgb(209,211,217) (Menu.module.css:142-144), 28 items. Kept from the source cell: nsh renders the model as native items, the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
@@ -1903,8 +1903,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 31 items in the Edit cascade, 31 distinct action ids, 24 resolve to a registered action and 7 warn-and-nothing (`code.pasteFromHistory`, `editor.toggleColumnSelection`, `macro.edit`, `macro.playBack`, `macro.playSaved`, `macro.startRecording`, `macro.stopRecording`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same measurement session and same verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144), 16 items. nsh has no styled counterpart: macOS headless goes native via Menu.setApplicationMenu, web Menu.popup is a stub (scope.js:60), Main Menu button not drawn on macOS (showsMainMenu(os) = os === web). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
@@ -1928,8 +1928,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 35 items in the View cascade, 35 distinct action ids, 31 resolve to a registered action and 4 warn-and-nothing (`editor.toggleLocalGutterIcons`, `editor.toggleRenderedDocs`, `view.toggleCompactMode`, `view.togglePresentationMode`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
@@ -1978,8 +1978,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 57 items in the Code cascade, 57 distinct action ids, 52 resolve to a registered action and 5 warn-and-nothing (`analyze.runInspectionByName`, `analyze.stackTrace`, `code.externalDocumentation`, `code.insertLiveTemplate`, `code.surroundWithLiveTemplate`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
@@ -2003,8 +2003,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 17 items in the Refactor cascade, 17 distinct action ids, 12 resolve to a registered action and 5 warn-and-nothing (`refactor.extractInterface`, `refactor.extractTypeAlias`, `refactor.invertBoolean`, `refactor.pullMembersUp`, `refactor.pushMembersDown`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
@@ -2153,8 +2153,8 @@
         "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in the Help cascade, 5 distinct action ids, 5 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
-        "state": "source",
-        "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "same measurement session and verdict shape as menu:file (2026-12-31, reference 8945, Main Menu hover): reference rows 24 tall, margin 0 6px, padding 0 8px 0 6px, radius 4, 13px var(--fs-ui) (Menu.module.css:23,29,37-40), popup on --bg-popup radius 10 (Popup.module.css:49-51), separators 1px margin 4px 14px (Menu.module.css:142-144). nsh has no styled counterpart: macOS headless native via Menu.setApplicationMenu, web Menu.popup stub (scope.js:60). Kept: native items, no shell styling (nsh/src/workbench/MenuBar.tsx)."
       },
       "view": {
         "state": "verified",
