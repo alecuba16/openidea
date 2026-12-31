@@ -3,7 +3,7 @@
  * `src/features/logcat/model.ts` (its `LEVELS` order and `filterLines`), over
  * the query language `logcatQuery.ts` carries.
  */
-import { compileQuery as compileQueryFor } from "./logcatQuery";
+import { compileQuery as compileQueryFor, withMine, mineUse } from "./logcatQuery";
 
 /** A logcat level, as `android_logcat`'s `onLines` batches carry it (camelCase over the wire). */
 export type LogcatLevel = "verbose" | "debug" | "info" | "warn" | "error" | "fatal" | "unknown";
@@ -42,4 +42,4 @@ export function filterLines(
   }
   return kept;
 }
-export { compileQueryFor as compileQuery };
+export { compileQueryFor as compileQuery, withMine, mineUse };

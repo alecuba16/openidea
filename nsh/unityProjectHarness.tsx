@@ -19,8 +19,49 @@ const MODEL = {
   editorVersion: "2022.3.10f1",
   packageSource: "lockfile",
   packages: [{ name: "com.unity.collections", version: "1.5.1", source: "lockfile", depth: 0 }],
-  assemblies: [],
-  asmrefs: [],
+  assemblies: [
+    {
+      name: "Game.Core",
+      rootNamespace: "Game.Core",
+      path: "Assets/Core/Game.Core.asmdef",
+      guid: "1000000000000000c0ffee0000000001",
+      references: [
+        {
+          reference: "UnityEngine.CoreModule",
+          kind: "name",
+          resolved: true,
+          path: null,
+          assembly: "UnityEngine.CoreModule",
+          guid: null,
+        },
+        {
+          reference: "0000000000000000f00d00000000000f",
+          kind: "guid",
+          resolved: false,
+          path: null,
+          assembly: null,
+          guid: null,
+        },
+      ],
+      includePlatforms: ["Editor"],
+      excludePlatforms: [],
+      autoReferenced: true,
+    },
+  ],
+  asmrefs: [
+    {
+      path: "Assets/Tests/Game.Core.Tests.asmref",
+      guid: "2000000000000000c0ffee0000000002",
+      reference: {
+        reference: "Game.Core",
+        kind: "name",
+        resolved: true,
+        path: "Assets/Core/Game.Core.asmdef",
+        assembly: "Game.Core",
+        guid: "1000000000000000c0ffee0000000001",
+      },
+    },
+  ],
   diagnostics: [],
 };
 

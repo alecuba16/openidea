@@ -15,13 +15,11 @@
  * keeps it in the toolbar): the same two tabs over the same model, the JSON
  * one printing it pretty with the reference's two-space indent.
  *
- * Not ported yet, deliberately rather than faked: the
- * assembly-reference and .asmref cards' full detail (paths and GUIDs are
- * rendered as plain lines), `unity_editor_state`'s transport commands
- * (`unity_editor_command`, `unity_recompile_scripts`,
- * `unity_capture_screenshot`, `unity_add_package`, `debug_unity_processes`):
- * they belong to the desktop's toolbar / status-item and debugger surfaces,
- * not to this window.
+ * Not ported yet, deliberately rather than faked:
+ * `unity_editor_state`'s transport commands (`unity_editor_command`,
+ * `unity_recompile_scripts`, `unity_capture_screenshot`, `unity_add_package`,
+ * `debug_unity_processes`): they belong to the desktop's toolbar / status-item
+ * and debugger surfaces, not to this window.
  */
 import { effect, signal, List, Scroll, Text, token, View } from "nsh";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
@@ -146,11 +144,12 @@ function pipelineLabel(state: UnityPipelineState | null): string {
 
 type Row =
   | { kind: "header"; key: string; text: string }
-  | { kind: "field"; key: string; label: string; value: string }
-  | { kind: "package"; key: string; text: string; detail: string | null }
-  | { kind: "assembly"; key: string; text: string; detail: string | null }
-  | { kind: "reference"; key: string; depth: number; text: string; detail: string }
-  | { kind: "asmref"; key: string; text: string; detail: string }
+  | { kind: "field"; key: string; label: string; value: string; mono?: boolean }
+  | { kind: "package"; key: string; name: string; version: string; detail: string | null }
+  | { kind: "assembly"; key: string; text: string }
+  | { kind: "reference"; key: string; depth: number; text: string; detail: string; resolved: boolean }
+  | { kind: "asmref"; key: string; text: string }
+  | { kind: "empty"; key: string; text: string }
   | { kind: "diagnostic"; key: string; text: string };
 
 const isUnityProject = signal(false);
@@ -221,21 +220,42 @@ function rows(): Row[] {
     out.push({
       kind: "package",
       key: `package:${pkg.name}`,
-      text: `${pkg.name} ${pkg.version}`,
+      name: pkg.name,
+      version: pkg.version,
       detail: detail.join(" ") || null,
     });
   }
+  if (!m.packages.length)
+    out.push({ kind: "empty", key: "packages:empty", text: "No installed packages were resolved." });
   out.push({ kind: "header", key: "assemblies", text: `Assembly definitions (${m.assemblies.length})` });
   for (const assembly of m.assemblies) {
-    const detail = [
-      assembly.path,
-      assembly.rootNamespace ? `Namespace ${assembly.rootNamespace}` : null,
-      platformsText(assembly.includePlatforms, assembly.excludePlatforms),
-      assembly.autoReferenced ? "Auto referenced" : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    out.push({ kind: "assembly", key: `assembly:${assembly.path}`, text: assembly.name, detail });
+    out.push({ kind: "assembly", key: `assembly:${assembly.path}`, text: assembly.name });
+    out.push({ kind: "field", key: `assembly:${assembly.path}:path`, label: "Path", value: assembly.path, mono: true });
+    out.push({
+      kind: "field",
+      key: `assembly:${assembly.path}:namespace`,
+      label: "Root namespace",
+      value: assembly.rootNamespace ?? "—",
+    });
+    out.push({
+      kind: "field",
+      key: `assembly:${assembly.path}:guid`,
+      label: "GUID",
+      value: assembly.guid ?? "—",
+      mono: true,
+    });
+    out.push({
+      kind: "field",
+      key: `assembly:${assembly.path}:platforms`,
+      label: "Platforms",
+      value: platformsText(assembly.includePlatforms, assembly.excludePlatforms),
+    });
+    out.push({
+      kind: "field",
+      key: `assembly:${assembly.path}:autoreferenced`,
+      label: "Auto referenced",
+      value: assembly.autoReferenced ? "Yes" : "No",
+    });
     for (const reference of assembly.references)
       out.push({
         kind: "reference",
@@ -243,19 +263,29 @@ function rows(): Row[] {
         depth: 2,
         text: reference.reference,
         detail: `→ ${referenceTarget(reference)}`,
+        resolved: reference.resolved,
       });
+    if (!assembly.references.length)
+      out.push({ kind: "empty", key: `assembly:${assembly.path}:norefs`, text: "No references." });
   }
-  out.push({ kind: "header", key: "asmrefs", text: `.asmref files (${m.asmrefs.length})` });
-  for (const file of m.asmrefs)
+  if (!m.assemblies.length) out.push({ kind: "empty", key: "assemblies:empty", text: "No .asmdef files were found." });
+  out.push({ kind: "header", key: "asmrefs", text: ".asmref files" });
+  for (const file of m.asmrefs) {
+    out.push({ kind: "asmref", key: `asmref:${file.path}`, text: file.path });
+    out.push({ kind: "field", key: `asmref:${file.path}:guid`, label: "GUID", value: file.guid ?? "—", mono: true });
     out.push({
-      kind: "asmref",
-      key: `asmref:${file.path}`,
-      text: file.path,
-      detail: `${file.reference.reference} → ${referenceTarget(file.reference)}`,
+      kind: "field",
+      key: `asmref:${file.path}:reference`,
+      label: "Reference",
+      value: `${file.reference.reference} → ${referenceTarget(file.reference)}`,
+      mono: true,
     });
+  }
+  if (!m.asmrefs.length) out.push({ kind: "empty", key: "asmrefs:empty", text: "No .asmref files were found." });
   out.push({ kind: "header", key: "diagnostics", text: `Diagnostics (${m.diagnostics.length})` });
   for (let i = 0; i < m.diagnostics.length; i++)
     out.push({ kind: "diagnostic", key: `diagnostic:${i}`, text: diagnosticText(m.diagnostics[i]) });
+  if (!m.diagnostics.length) out.push({ kind: "empty", key: "diagnostics:empty", text: "No diagnostics." });
   return out;
 }
 
@@ -264,19 +294,27 @@ function RowView(props: { row: Row }) {
   const indent = row.kind === "reference" ? row.depth : 0;
   if (row.kind === "header")
     return (
-      <View style={{ height: metrics.toolwindowHeader }} class="flex-row items-center border-b border-border">
-        {/* Section headers: `.section h4` inherits the base --fs-ui 13px and
-             takes the 600 weight (ProjectModel.module.css:55-60). */}
-        <Text class="text-[13px] text-fg-secondary uppercase px-2 truncate">{row.text}</Text>
+      <View class="px-2" style={{ height: metrics.row, marginTop: 8 }}>
+        {/* Section headers: `.section h3` inherits the base --fs-ui 13px and takes
+            the 600 weight, in --fg-strong (ProjectModel.module.css:55-60). */}
+        <Text class="text-[13px] font-semibold text-fg-strong truncate">{row.text}</Text>
       </View>
     );
   if (row.kind === "field")
     return (
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
-        {/* Field rows: fs-small 12px, dt fg-subtle / dd fg-secondary
-             (ProjectModel.module.css:61-69). */}
-        <Text class="text-[12px] text-fg-muted">{row.label}</Text>
-        <Text class="text-[12px] text-fg truncate">{row.value}</Text>
+      <View class="flex-row items-baseline gap-2 px-2" style={{ paddingLeft: 8 + indent * 12, marginBottom: 2 }}>
+        {/* Field rows: fs-small 12px with the base 1.4 leading (16.8pt), dt
+             fg-subtle / dd fg-secondary (ProjectModel.module.css:61-69), the
+             mono values fs-code (.mono, ProjectModel.module.css:101-104). */}
+        <Text class="text-[12px] text-fg-subtle" style={{ lineHeight: 16.8 }}>
+          {row.label}
+        </Text>
+        <Text
+          class="text-[12px] text-fg-secondary"
+          style={{ lineHeight: 16.8, ...(row.mono ? { fontFamily: token("font-mono") } : {}) }}
+        >
+          {row.value}
+        </Text>
       </View>
     );
   if (row.kind === "diagnostic")
@@ -286,16 +324,54 @@ function RowView(props: { row: Row }) {
         <Text class="text-[12px] text-warning truncate">{row.text}</Text>
       </View>
     );
-  return (
-    <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
-      {/* Package / reference rows: fs-small 12px, the trailing detail muted
-           (ProjectModel.module.css:77-130). */}
-      <Text class="text-[12px] truncate text-fg">{row.text}</Text>
-      <If when={row.detail}>
-        <Text class="text-[12px] text-fg-muted truncate">{row.detail}</Text>
-      </If>
-    </View>
-  );
+  if (row.kind === "empty")
+    return (
+      <View class="flex-row items-center px-2 py-1" style={{ paddingLeft: 8 + indent * 12 }}>
+        {/* Empty paragraphs: fs-small 12px fg-subtle (ProjectModel.module.css:150-153). */}
+        <Text class="text-[12px] text-fg-subtle truncate">{row.text}</Text>
+      </View>
+    );
+  if (row.kind === "reference")
+    return (
+      <View class="flex-row items-center gap-1 px-2" style={{ height: metrics.row, paddingLeft: 8 + indent * 12 }}>
+        <Text class="text-[12px] truncate text-fg-secondary" style={{ fontFamily: token("font-mono") }}>
+          {row.text}
+        </Text>
+        <Text class={`text-[12px] truncate ${row.resolved ? "text-fg-subtle" : "text-warning"}`}>{row.detail}</Text>
+      </View>
+    );
+  if (row.kind === "package")
+    return (
+      <View class="flex-col px-2 py-1 border-b border-border">
+        {/* Package rows: the name in mono, the version pulled to the row's end
+             (`.packageLine`, ProjectModel.module.css:77-93). */}
+        <View class="flex-row items-baseline justify-between gap-2">
+          <Text class="text-[12px] text-fg truncate" style={{ fontFamily: token("font-mono") }}>
+            {row.name}
+          </Text>
+          <Text class="text-[12px] text-fg">{row.version}</Text>
+        </View>
+        <If when={row.detail}>
+          <Text class="text-[12px] text-fg-subtle truncate">{row.detail}</Text>
+        </If>
+      </View>
+    );
+  if (row.kind === "assembly")
+    return (
+      <View class="px-2 py-1">
+        {/* Card titles: `.section h4` / `.card h4.mono`, 13px 600
+             (ProjectModel.module.css:61-65, 105-108). */}
+        <Text class="text-[13px] font-semibold text-fg truncate">{row.text}</Text>
+      </View>
+    );
+  if (row.kind === "asmref")
+    return (
+      <View class="px-2 py-1">
+        <Text class="text-[13px] font-semibold text-fg truncate" style={{ fontFamily: token("font-mono") }}>
+          {row.text}
+        </Text>
+      </View>
+    );
 }
 
 function UnityProjectPanel() {

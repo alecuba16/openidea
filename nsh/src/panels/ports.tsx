@@ -7,23 +7,29 @@
  * wherever `openidea-server` runs. `open in browser` opens the proxy URL of
  * the page's own origin: the server streams it to the tunnel.
  *
- * The forwarded ports are remembered per SSH configuration, as the reference
- * remembers them per host and folder (`savedPorts`,
+ * The forwarded ports are remembered per SSH configuration and project
+ * folder, as the reference remembers them per host and folder (`savedPorts`,
  * `src/features/remote-dev/ports.ts:13-51`, its key the session's
  * `config:root`): a served client has no session, so the configuration stands
- * for it, and the ports are re-forwarded through `ports_forward` when the
- * panel opens, as the reference's `restorePorts` re-forwards them on
- * reconnect (ports.ts:95-104). nsh's `Storage` is the same persistent
- * key-value store the reference's `localStorage` is. Not ported, deliberately
- * rather than faked: the dev-container `forwardPorts` of the reference, which
- * belongs to its own container sessions.
+ * for the host and the project root is the folder, and the ports are
+ * re-forwarded through `ports_forward` when the panel opens, as the
+ * reference's `restorePorts` re-forwards them on reconnect (ports.ts:95-104).
+ * nsh's `Storage` is the same persistent key-value store the reference's
+ * `localStorage` is. Not ported, deliberately rather than faked: the
+ * dev-container `forwardPorts` of the reference, which belongs to its own
+ * container sessions, and WSL targets, which have no configuration here.
  */
 import { cleanup, Clipboard, computed, effect, List, openUrl, signal, Storage, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { metrics } from "../ui/metrics";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
+import closeIcon from "../../assets/icons/close.svg";
+import copyIcon from "../../assets/icons/copy.svg";
+import externalLinkIcon from "../../assets/icons/external-link.svg";
 
 /** A forwarded port, as the wire carries it (`ports_forwarded`, camelCase). */
 type ForwardedPort = { config: string; remotePort: number; localPort: number };
@@ -35,11 +41,11 @@ type Settings = { ssh: { configs: SshConfiguration[] } | undefined };
 /** The reference's own key prefix (`SAVED_KEY`, ports.ts:13), the configuration standing for its `config:root`. */
 const SAVED_KEY = "openidea.remote.ports:";
 
-/** The ports remembered for `config`, as the reference's `savedPorts` reads them (ports.ts:29-38). */
-async function savedPorts(config: string): Promise<number[]> {
-  if (!config) return [];
+/** The ports remembered for `config` and `root`, as the reference's `savedPorts` reads them (ports.ts:29-38). */
+async function savedPorts(config: string, root: string): Promise<number[]> {
+  if (!config || !root) return [];
   try {
-    const raw = await Storage.getItem(SAVED_KEY + config);
+    const raw = await Storage.getItem(`${SAVED_KEY}${config}:${root}`);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter((p): p is number => Number.isInteger(p) && p > 0 && p < 65536) : [];
   } catch {
@@ -49,15 +55,15 @@ async function savedPorts(config: string): Promise<number[]> {
 
 /**
  * Remembers the ports the configuration itself forwards, as the reference's
- * `save` does (ports.ts:40-51): every port of this config, an empty list
- * removing the entry.
+ * `save` does (ports.ts:40-51) under the session's `config:root` key: every
+ * port of this config, an empty list removing the entry.
  */
-async function rememberPorts(config: string, ports: readonly ForwardedPort[]): Promise<void> {
-  if (!config) return;
+async function rememberPorts(config: string, root: string, ports: readonly ForwardedPort[]): Promise<void> {
+  if (!config || !root) return;
   const own = ports.filter((p) => p.config === config).map((p) => p.remotePort);
   try {
-    if (own.length) await Storage.setItem(SAVED_KEY + config, JSON.stringify(own));
-    else await Storage.removeItem(SAVED_KEY + config);
+    if (own.length) await Storage.setItem(`${SAVED_KEY}${config}:${root}`, JSON.stringify(own));
+    else await Storage.removeItem(`${SAVED_KEY}${config}:${root}`);
   } catch {
     /* storage unavailable; this session still forwards */
   }
@@ -73,7 +79,7 @@ const failure = signal("");
 let seq = 0;
 
 /** A port number typed by the user, or null when it is not one. */
-function parsePort(text: string): number | null {
+export function parsePort(text: string): number | null {
   const t = text.trim();
   if (!/^\d+$/.test(t)) return null;
   const n = Number(t);
@@ -110,7 +116,7 @@ async function refresh(remember = false): Promise<void> {
   try {
     const list = await call(invoke<ForwardedPort[]>("ports_forwarded", {}));
     if (mine === seq) ports.set(list);
-    if (remember) await rememberPorts(configId(), list);
+    if (remember) await rememberPorts(configId(), projectRoot() ?? "", list);
   } catch (e) {
     if (mine === seq) failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -156,38 +162,40 @@ function RowView(props: { p: ForwardedPort }) {
   const p = props.p;
   const addr = `localhost:${String(p.localPort)}`;
   return (
-    <View class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row }}>
-      <Text
-        class="text-[13px] text-fg shrink-0"
-        style={{ fontFamily: "var(--font-mono)" }}
-      >{`${String(p.remotePort)} → ${addr}`}</Text>
+    <View
+      class="group flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
+      style={{ height: 26, paddingLeft: 12, paddingRight: 8 }}
+    >
+      <Text class="text-[13px] text-fg-strong shrink-0" style={{ fontFamily: "var(--font-mono)", minWidth: 48 }}>
+        {String(p.remotePort)}
+      </Text>
+      <Text class="text-[13px] text-fg-faint shrink-0" accessibilityElementsHidden>
+        →
+      </Text>
+      <Text class="text-[13px] text-fg-muted shrink-0" style={{ fontFamily: "var(--font-mono)" }}>
+        {addr}
+      </Text>
       <If when={showConfig()}>
         <Text class="flex-1 text-[13px] text-fg-muted truncate">{nameOf()(p.config)}</Text>
       </If>
-      <View class="flex-row items-center gap-1">
-        <Button
-          accessibilityLabel={`Open localhost:${String(p.localPort)} in Browser`}
+      <View class="ml-auto flex-row items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+        <ToolWindowIconButton
+          label={`Open ${addr} in Browser`}
+          icon={externalLinkIcon}
           onPress={() => openInBrowser(p)}
-          class="rounded-md px-2 py-0.5 bg-bg-control"
-        >
-          <Text class="text-[13px] text-fg">Open</Text>
-        </Button>
-        <Button
-          accessibilityLabel={`Copy localhost:${String(p.localPort)}`}
+        />
+        <ToolWindowIconButton
+          label={`Copy ${addr}`}
+          icon={copyIcon}
           onPress={() => {
             void Clipboard.writeText(addr);
           }}
-          class="rounded-md px-2 py-0.5 bg-bg-control"
-        >
-          <Text class="text-[13px] text-fg">Copy</Text>
-        </Button>
-        <Button
-          accessibilityLabel={`Stop Forwarding Port ${String(p.remotePort)}`}
+        />
+        <ToolWindowIconButton
+          label={`Stop Forwarding Port ${String(p.remotePort)}`}
+          icon={closeIcon}
           onPress={() => void stop(p.remotePort)}
-          class="rounded-md px-2 py-0.5 bg-bg-control"
-        >
-          <Text class="text-[13px] text-fg">Stop</Text>
-        </Button>
+        />
       </View>
     </View>
   );
@@ -215,12 +223,13 @@ function PortsPanel() {
         configs.set(list);
         if (!list.some((c) => c.id === configId())) configId.set(list[0]?.id ?? "");
         await refresh();
-        // The ports remembered for this configuration are forwarded again, as
-        // the reference's `restorePorts` re-forwards its saved list on
-        // reconnect (ports.ts:95-104); a port the server already forwards
+        // The ports remembered for this configuration and folder are forwarded
+        // again, as the reference's `restorePorts` re-forwards its saved list
+        // on reconnect (ports.ts:95-104); a port the server already forwards
         // just answers with the tunnel it has.
         const config = configId();
-        for (const port of await savedPorts(config)) {
+        const root = projectRoot() ?? "";
+        for (const port of await savedPorts(config, root)) {
           if (mine !== seq) return;
           await call(invoke<ForwardedPort>("ports_forward", { config, remotePort: port })).catch(() => null);
         }

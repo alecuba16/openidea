@@ -12,17 +12,20 @@
  * `ProjectAssetsFile` MSBuild reports), which exist once the project is
  * restored. `fs_read_dir` / `fs_read_text` are the only commands used.
  *
- * Not ported, deliberately rather than faked: the update check's audit
- * companion (`dotnet list package --vulnerable --deprecated`; the update check
- * itself runs), central package management, sources, per-project framework /
- * configuration selection (MSBuild evaluation), and transitive-package
- * pinning. Install / update / remove and search run the same `dotnet package
- * search|add|remove` the desktop runs through `run_start`
+ * Not ported, deliberately rather than faked: central package management
+ * (`dotnet msbuild -getProperty -getItem`, MSBuild evaluation), sources
+ * (`dotnet nuget list source` and its config hierarchy), per-project
+ * framework / configuration selection (MSBuild evaluation), and
+ * transitive-package pinning. Install / update / remove and search run the
+ * same `dotnet package search|add|remove` the desktop runs through `run_start`
  * (`store.ts:338`, `store.ts:352`), each followed by a rescan of the project
- * the change touched, as the desktop re-evaluates it after its restore.
+ * the change touched, as the desktop re-evaluates it after its restore. The
+ * audit (`audit.ts`'s `dotnet list package --vulnerable --deprecated`), the
+ * project picker and Include prereleases are ported: the audit over the same
+ * `--format json` the reference parses, one run per selected project.
  */
 import { computed, effect, signal, Text, View } from "nsh";
-import { Button, Input, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { Button, Checkbox, Input, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
@@ -99,6 +102,13 @@ export function buildPackageTree(projects: readonly Project[]): TreeItem[] {
 }
 
 const projects = signal<readonly Project[]>([]);
+/** The project the picker selected, the reference's `selectedProject`; the first until one is picked. */
+const selectedProjectPath = signal<string | null>(null);
+/** The audit's last findings per project path, as the reference keeps them in `useAudit.results`. */
+const auditResults = signal<Record<string, Audit>>({});
+const auditing = signal(false);
+/** The reference's `central.prerelease`, read by its update check. */
+const prerelease = signal(false);
 const loaded = signal(false);
 const failure = signal("");
 /** The expanded project paths. */
@@ -270,6 +280,8 @@ async function load() {
     const found = await scan(root);
     if (mine !== scanSeq) return;
     projects.set(found);
+    // The picker keeps a valid selection, the reference's select holding the first project until one is chosen.
+    if (!found.some((p) => p.path === selectedProjectPath())) selectedProjectPath.set(found[0]?.path ?? null);
   } catch (e) {
     if (mine !== scanSeq) return;
     failure.set(msg(e));
@@ -316,6 +328,91 @@ function compareVersions(a: string, b: string): number {
   return (a.includes("-") ? -1 : 0) - (b.includes("-") ? -1 : 0);
 }
 
+/** A `dotnet list package --vulnerable|--deprecated --format json` report, as `dotnet` writes it (audit.ts:58-64). */
+export type ListJson = {
+  projects?: Array<{
+    frameworks?: Array<{
+      topLevelPackages?: AuditPackageJson[];
+      transitivePackages?: AuditPackageJson[];
+    }>;
+  }>;
+};
+
+interface AuditPackageJson {
+  id: string;
+  resolvedVersion?: string;
+  requestedVersion?: string;
+  vulnerabilities?: Array<{ severity?: string; advisoryurl?: string }>;
+  deprecationReasons?: string[];
+  alternativePackage?: { id: string };
+}
+
+/** One advisory of a vulnerable package (audit.ts:11-15). */
+export interface Advisory {
+  severity: string;
+  url: string;
+}
+
+/** The audit's findings, keyed `id:version` lowercased (audit.ts:16-22). */
+export interface Audit {
+  vulnerable: Record<string, { id: string; version: string; transitive: boolean; advisories: Advisory[] }>;
+  deprecated: Record<string, { id: string; version: string; reasons: string[]; alternative?: string }>;
+}
+
+/** `auditPackageKey` (audit.ts:72-74): findings are keyed by id and resolved version. */
+export function auditPackageKey(id: string, version: string): string {
+  return `${id.toLowerCase()}:${version}`;
+}
+
+/** Every package of a report, direct and transitive (audit.ts:66-70). */
+function auditPackages(data: ListJson): Array<AuditPackageJson & { transitive: boolean }> {
+  return (data.projects ?? []).flatMap((p) =>
+    (p.frameworks ?? []).flatMap((f) => [
+      ...(f.topLevelPackages ?? []).map((x) => ({ ...x, transitive: false })),
+      ...(f.transitivePackages ?? []).map((x) => ({ ...x, transitive: true })),
+    ]),
+  );
+}
+
+/** `parseVulnerable` (audit.ts:91-110): findings by key, a package direct in one framework direct for the project. */
+export function parseVulnerable(data: ListJson): Audit["vulnerable"] {
+  const result: Audit["vulnerable"] = {};
+  for (const p of auditPackages(data)) {
+    if (!p.vulnerabilities?.length) continue;
+    const version = p.resolvedVersion ?? p.requestedVersion ?? "";
+    const key = auditPackageKey(p.id, version);
+    const entry = (result[key] ??= {
+      id: p.id,
+      version,
+      transitive: p.transitive,
+      advisories: [],
+    });
+    entry.transitive &&= p.transitive;
+    for (const v of p.vulnerabilities) {
+      const advisory = { severity: v.severity ?? "Unknown", url: v.advisoryurl ?? "" };
+      if (!entry.advisories.some((a) => a.url === advisory.url && a.severity === advisory.severity))
+        entry.advisories.push(advisory);
+    }
+  }
+  return result;
+}
+
+/** `parseDeprecated` (audit.ts:111-122). */
+export function parseDeprecated(data: ListJson): Audit["deprecated"] {
+  const result: Audit["deprecated"] = {};
+  for (const p of auditPackages(data)) {
+    if (!p.deprecationReasons?.length) continue;
+    const version = p.resolvedVersion ?? p.requestedVersion ?? "";
+    result[auditPackageKey(p.id, version)] = {
+      id: p.id,
+      version,
+      reasons: p.deprecationReasons,
+      alternative: p.alternativePackage?.id,
+    };
+  }
+  return result;
+}
+
 /** Runs `dotnet list package --outdated` per project and records the newest latest per package. */
 async function checkUpdates() {
   const root = projectRoot();
@@ -327,7 +424,17 @@ async function checkUpdates() {
     for (const project of projects()) {
       // One dotnet invocation per project, as the desktop's refresh does.
       // oxlint-disable-next-line no-await-in-loop -- invocations are sequential; each report is parsed before the next starts.
-      const out = await runDotnet(["list", dirName(project.path), "package", "--outdated", "--format:json"], root);
+      const out = await runDotnet(
+        [
+          "list",
+          dirName(project.path),
+          "package",
+          "--outdated",
+          "--format:json",
+          ...(prerelease() ? ["--include-prerelease"] : []),
+        ],
+        root,
+      );
       for (const [id, version] of Object.entries(parseOutdated(out))) found[id] = version;
     }
     outdated.set(found);
@@ -338,8 +445,45 @@ async function checkUpdates() {
   }
 }
 
-/** `dotnet` through `run_start`, its stdout collected; the Run window's configuration shape. */
+/**
+ * `runAudit` (audit.ts:211-251) over the selected project: vulnerable
+ * (transitive included) and deprecated packages from the same
+ * `--format json` reports the reference parses.
+ */
+async function runAudit(): Promise<void> {
+  const root = projectRoot();
+  const project = projects().find((p) => p.path === selectedProjectPath()) ?? null;
+  if (!root || !project || auditing()) return;
+  auditing.set(true);
+  failure.set("");
+  try {
+    const cwd = dirName(project.path);
+    const list = async (flag: string, extra: string[] = []) => {
+      const out = await runDotnet(["list", project.path, "package", flag, ...extra, "--format", "json"], cwd);
+      return JSON.parse(jsonOutput(out)) as ListJson;
+    };
+    const audit: Audit = {
+      vulnerable: parseVulnerable(await list("--vulnerable", ["--include-transitive"])),
+      deprecated: parseDeprecated(await list("--deprecated")),
+    };
+    auditResults.set({ ...auditResults(), [project.path]: audit });
+  } catch (e) {
+    failure.set(msg(e));
+  } finally {
+    auditing.set(false);
+  }
+}
+
+/** The request ids of the runs in flight, so Cancel can stop them as the reference's `cancel` does. */
+let runningRequests: ReadonlySet<number> = new Set();
+
+function cancelWork(): void {
+  for (const id of runningRequests) void call(invoke<null>("cancel_request", { id })).catch(() => {});
+  runningRequests = new Set();
+}
+
 async function runDotnet(args: string[], cwd: string): Promise<string> {
+  const request = nextRequestId();
   const config: ShellConfig = {
     id: `nuget-outdated:${crypto.randomUUID()}`,
     name: `dotnet ${args[0]}`,
@@ -353,13 +497,18 @@ async function runDotnet(args: string[], cwd: string): Promise<string> {
     debugAdapter: null,
   };
   let out = "";
-  const result = await invokeStream<unknown>("run_start", { config, request: null }, "onOutput", (chunk) => {
-    const c = chunk as { kind?: string; text?: string };
-    // `--format:json` output only stays parseable without the run's own chatter.
-    if (typeof c?.text === "string" && c.kind === "stdout") out += c.text;
-  });
-  if (result.status === "error") throw new Error(result.error.message);
-  return out;
+  runningRequests = new Set([...runningRequests, request]);
+  try {
+    const result = await invokeStream<unknown>("run_start", { config, request }, "onOutput", (chunk) => {
+      const c = chunk as { kind?: string; text?: string };
+      // `--format:json` output only stays parseable without the run's own chatter.
+      if (typeof c?.text === "string" && c.kind === "stdout") out += c.text;
+    });
+    if (result.status === "error") throw new Error(result.error.message);
+    return out;
+  } finally {
+    runningRequests = new Set([...runningRequests].filter((id) => id !== request));
+  }
 }
 
 /** The results of the last search, the reference's `found` (`store.ts:338`). */
@@ -545,6 +694,12 @@ function RowView(props: { row: TreeEntry }) {
       <If when={pkg()}>
         <Text class="text-[12px] truncate text-fg">{pkg()!.id}</Text>
         <View class="flex-1" />
+        <If when={vulnerable()}>
+          <Text class="text-[11px] text-danger truncate">{`Vulnerable (${topSeverity()})`}</Text>
+        </If>
+        <If when={deprecatedNote()}>
+          <Text class="text-[11px] text-warning truncate">{deprecatedNote()}</Text>
+        </If>
         <If when={!!pkg()!.version}>
           <Text class="text-[11px] text-fg-secondary truncate">{pkg()!.version}</Text>
         </If>
@@ -562,6 +717,40 @@ function RowView(props: { row: TreeEntry }) {
     const p = pkg();
     return p ? (outdated()[p.id.toLowerCase()] ?? null) : null;
   }
+
+  /** The audit's findings for the selected project, the reference's `findings` (`NugetView.tsx:31`). */
+  function auditOfSelected() {
+    return auditResults()[selectedProjectPath() ?? ""] ?? null;
+  }
+
+  function vulnerable() {
+    const p = pkg();
+    const audit = auditOfSelected();
+    if (!p || !audit) return null;
+    return audit.vulnerable[auditPackageKey(p.id, p.version)] ?? null;
+  }
+
+  /** The reference's sorted top advisory severity (`audit.ts:159`). */
+  function topSeverity(): string {
+    const v = vulnerable();
+    if (!v) return "";
+    const rank = ["low", "moderate", "high", "critical"];
+    return (
+      [...v.advisories].sort(
+        (a, b) => rank.indexOf(b.severity.toLowerCase()) - rank.indexOf(a.severity.toLowerCase()),
+      )[0]?.severity ?? ""
+    );
+  }
+
+  /** The reference's deprecation note, its alternative named when there is one (`NugetView.tsx:39-45`). */
+  function deprecatedNote(): string | null {
+    const p = pkg();
+    const audit = auditOfSelected();
+    if (!p || !audit) return null;
+    const d = audit.deprecated[auditPackageKey(p.id, p.version)];
+    if (!d) return null;
+    return d.alternative ? `Deprecated, use ${d.alternative}` : "Deprecated";
+  }
 }
 
 function NugetPanel() {
@@ -569,118 +758,189 @@ function NugetPanel() {
     void projectRoot();
     void load();
   });
+  const project = projects().find((p) => p.path === selectedProjectPath()) ?? null;
+  const working = auditing() || changing() || checking();
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+      {/* The reference's toolbar (`NugetView.tsx:66-86`): the four controls
+          the panel owns, plus Cancel while a task runs. Buttons are the
+          secondary primitive: 28 tall, 16px side padding, fs-ui 13px
+          (Button.module.css:2-31, 44-49). */}
+      <View class="flex-row flex-wrap items-center gap-2 p-3">
         <Button
-          accessibilityLabel="Refresh"
+          accessibilityLabel="Refresh packages"
           disabled={loading()}
           onPress={() => {
             expandedPaths.set(new Set());
             void load();
           }}
-          class="h-6 rounded-md bg-bg-control px-2"
+          class="h-7 min-w-18 rounded-md border border-border-button bg-bg-button px-4 hover:brightness-95 disabled:border-border disabled:bg-transparent"
         >
-          <Text class="text-[11px] text-fg">Refresh</Text>
+          <Text class={`text-[13px] ${loading() ? "text-fg-faint" : "text-fg-strong"}`}>Refresh packages</Text>
         </Button>
-        <If when={loading()}>
-          <Text class="text-[11px] text-fg-secondary">Loading…</Text>
-        </If>
-        <View class="flex-1" />
-        <If when={!!failure()}>
-          <Text class="text-[11px] text-danger truncate">{failure()}</Text>
-        </If>
-      </View>
-      {/* The reference's search row (`NugetView.tsx:114`): a query, its Search, its results. */}
-      <View class="flex-row items-center gap-1 px-2 pb-1">
-        <Input
-          accessibilityLabel="Search NuGet packages"
-          value={query()}
-          placeholder="Search NuGet packages"
-          onChange={(e) => query.set(e.value)}
-          onSubmit={() => void runSearch()}
-          class="h-6 flex-1 rounded-md bg-bg-field border border-border px-2"
-        />
         <Button
-          accessibilityLabel="Search"
-          disabled={changing() || !query().trim()}
-          onPress={() => void runSearch()}
-          class="h-6 rounded-md bg-bg-control px-2"
+          accessibilityLabel="Check for updates"
+          disabled={working || !project}
+          onPress={() => void checkUpdates()}
+          class="h-7 min-w-18 rounded-md border border-border-button bg-bg-button px-4 hover:brightness-95 disabled:border-border disabled:bg-transparent"
         >
-          <Text class="text-[11px] text-fg">{changing() ? "Searching…" : "Search"}</Text>
+          <Text class={`text-[13px] ${working || !project ? "text-fg-faint" : "text-fg-strong"}`}>
+            {checking() ? "Checking…" : "Check for updates"}
+          </Text>
         </Button>
+        <Checkbox
+          checked={prerelease()}
+          accessibilityLabel="Include prereleases"
+          onChange={(e: { checked: boolean }) => prerelease.set(e.checked)}
+          disabled={working}
+          class="gap-1"
+        >
+          <Text class="text-[13px] text-fg">Include prereleases</Text>
+        </Checkbox>
+        <Button
+          accessibilityLabel="Audit packages"
+          disabled={working || !project}
+          onPress={() => void runAudit()}
+          class="h-7 min-w-18 rounded-md border border-border-button bg-bg-button px-4 hover:brightness-95 disabled:border-border disabled:bg-transparent"
+        >
+          <Text class={`text-[13px] ${working || !project ? "text-fg-faint" : "text-fg-strong"}`}>
+            {auditing() ? "Auditing…" : "Audit packages"}
+          </Text>
+        </Button>
+        <If when={working}>
+          <Button
+            accessibilityLabel="Cancel"
+            onPress={() => cancelWork()}
+            class="h-7 min-w-18 rounded-md border border-border-button bg-bg-button px-4 hover:brightness-95"
+          >
+            <Text class="text-[13px] text-fg-strong">Cancel</Text>
+          </Button>
+        </If>
       </View>
-      <If when={!!found().length}>
-        <View class="max-h-32 border-b border-border">
-          <Each of={found()}>
-            {(entry: () => FoundPackage) => (
-              <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-                <Text class="text-[11px] text-fg flex-1 truncate">{entry().id}</Text>
-                <Text class="text-[11px] text-fg-secondary truncate">{entry().versions[0] ?? ""}</Text>
-                <Button
-                  accessibilityLabel={`Install ${entry().id}`}
-                  disabled={changing() || !projects().length}
-                  onPress={() => {
-                    const project = projects()[0];
-                    if (project) void changePackage(project.path, entry().id, entry().versions[0] || "");
-                  }}
-                  class="h-5 rounded-md bg-bg-control px-2"
-                >
-                  <Text class="text-[11px] text-fg">Install / Update</Text>
-                </Button>
-              </View>
-            )}
-          </Each>
-        </View>
+      <If when={!!failure()}>
+        <Text class="px-3 pb-1 text-[13px] text-danger">{failure()}</Text>
       </If>
-      <If when={!!versionsOf()}>
-        <View class="max-h-32 border-b border-border">
-          <View class="flex-row items-center gap-2 px-2 pt-1">
-            <Text class="text-[11px] text-fg-secondary">{`Versions of ${versionsOf()!.id}`}</Text>
-            <View class="flex-1" />
-            <Button
-              accessibilityLabel="Close versions"
-              onPress={() => versionsOf.set(null)}
-              class="h-5 rounded-md px-2 hover:bg-bg-hover"
-            >
-              <Text class="text-[11px] text-fg-secondary">×</Text>
-            </Button>
-          </View>
-          <Each of={versionsOf()!.versions.slice(0, 10)}>
-            {(version: () => string) => (
-              <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-                <Text class="text-[11px] text-fg flex-1 truncate">{version()}</Text>
-                <Button
-                  accessibilityLabel={`Install ${version()}`}
-                  disabled={changing() || !projects().length}
-                  onPress={() => {
-                    const project = projects()[0];
-                    if (project) void changePackage(project.path, versionsOf()!.id, version());
-                  }}
-                  class="h-5 rounded-md bg-bg-control px-2"
-                >
-                  <Text class="text-[11px] text-fg">Install / Update</Text>
-                </Button>
-              </View>
-            )}
-          </Each>
+      {/* The reference's project label and select (`NugetView.tsx:106-119`):
+          the label above, and a "Select a .NET project" entry while nothing
+          is picked. */}
+      <View class="flex-col gap-2 px-3">
+        <Text class="text-[13px] text-fg">.NET project</Text>
+        <Select
+          items={[
+            ...(selectedProjectPath() ? [] : [{ title: "Select a .NET project", value: "" }]),
+            ...projects().map((p) => ({ title: p.name, value: p.path })),
+          ]}
+          value={selectedProjectPath()}
+          placeholder="Select a .NET project"
+          onChange={(e) => selectedProjectPath.set(e.value ? String(e.value) : null)}
+          disabled={loading()}
+          class="flex-1 rounded-md bg-bg-elev border border-border px-2 py-2"
+          accessibilityLabel=".NET project"
+          trigger={
+            <View class="flex-1 flex-row items-center justify-between" style={{ height: 20 }}>
+              <Text class="text-[13px] text-fg truncate">
+                {projects().find((p) => p.path === selectedProjectPath())?.name ?? "Select a .NET project"}
+              </Text>
+              <Text class="text-[13px] text-fg-secondary">⌄</Text>
+            </View>
+          }
+        />
+      </View>
+      <If when={project}>
+        {/* The search row, only with a picked project (the reference draws it
+            behind `project &&`, NugetView.tsx:120-136). */}
+        <View class="flex-row items-center gap-2 px-3 pt-3">
+          <Input
+            accessibilityLabel="Search NuGet packages"
+            value={query()}
+            placeholder="Search NuGet packages"
+            onChange={(e) => query.set(e.value)}
+            onSubmit={() => void runSearch()}
+            class="h-6 flex-1 rounded-md bg-bg-field border border-border px-2"
+          />
+          <Button
+            accessibilityLabel="Search"
+            disabled={changing() || !query().trim()}
+            onPress={() => void runSearch()}
+            class="h-7 min-w-18 rounded-md border border-border-button bg-bg-button px-4 hover:brightness-95 disabled:border-border disabled:bg-transparent"
+          >
+            <Text class={`text-[13px] ${changing() || !query().trim() ? "text-fg-faint" : "text-fg-strong"}`}>
+              {changing() ? "Searching…" : "Search"}
+            </Text>
+          </Button>
         </View>
-      </If>
-      <Tree
-        class="flex-1"
-        items={treeItems()}
-        expanded={[...expandedPaths()]}
-        onExpandedChange={(e) => expandedPaths.set(new Set(e.expanded))}
-        selected={selected()}
-        onSelectedChange={(e) => selected.set(e.selected)}
-        renderItem={(row) => <RowView row={row} />}
-        accessibilityLabel="NuGet packages"
-        empty={
-          <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[13px] text-fg-muted text-center">{loading() ? "Loading…" : "No .NET project"}</Text>
+        <If when={!!found().length}>
+          <View class="max-h-32 border-b border-border">
+            <Each of={found()}>
+              {(entry: () => FoundPackage) => (
+                <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+                  <Text class="text-[11px] text-fg flex-1 truncate">{entry().id}</Text>
+                  <Text class="text-[11px] text-fg-secondary truncate">{entry().versions[0] ?? ""}</Text>
+                  <Button
+                    accessibilityLabel={`Install ${entry().id}`}
+                    disabled={changing() || !projects().length}
+                    onPress={() => {
+                      const project = projects()[0];
+                      if (project) void changePackage(project.path, entry().id, entry().versions[0] || "");
+                    }}
+                    class="h-5 rounded-md bg-bg-control px-2"
+                  >
+                    <Text class="text-[11px] text-fg">Install / Update</Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
           </View>
-        }
-      />
+        </If>
+        <If when={!!versionsOf()}>
+          <View class="max-h-32 border-b border-border">
+            <View class="flex-row items-center gap-2 px-2 pt-1">
+              <Text class="text-[11px] text-fg-secondary">{`Versions of ${versionsOf()!.id}`}</Text>
+              <View class="flex-1" />
+              <Button
+                accessibilityLabel="Close versions"
+                onPress={() => versionsOf.set(null)}
+                class="h-5 rounded-md px-2 hover:bg-bg-hover"
+              >
+                <Text class="text-[11px] text-fg-secondary">×</Text>
+              </Button>
+            </View>
+            <Each of={versionsOf()!.versions.slice(0, 10)}>
+              {(version: () => string) => (
+                <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+                  <Text class="text-[11px] text-fg flex-1 truncate">{version()}</Text>
+                  <Button
+                    accessibilityLabel={`Install ${version()}`}
+                    disabled={changing() || !projects().length}
+                    onPress={() => {
+                      const project = projects()[0];
+                      if (project) void changePackage(project.path, versionsOf()!.id, version());
+                    }}
+                    class="h-5 rounded-md bg-bg-control px-2"
+                  >
+                    <Text class="text-[11px] text-fg">Install / Update</Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+        <Tree
+          class="flex-1"
+          items={treeItems()}
+          expanded={[...expandedPaths()]}
+          onExpandedChange={(e) => expandedPaths.set(new Set(e.expanded))}
+          selected={selected()}
+          onSelectedChange={(e) => selected.set(e.selected)}
+          renderItem={(row) => <RowView row={row} />}
+          accessibilityLabel="NuGet packages"
+          empty={
+            <View class="flex-1 items-center justify-center px-4">
+              <Text class="text-[13px] text-fg-muted text-center">{loading() ? "Loading…" : "No packages"}</Text>
+            </View>
+          }
+        />
+      </If>
     </View>
   );
 }
@@ -688,14 +948,4 @@ function NugetPanel() {
 export const panel: Panel = {
   id: "nuget",
   render: () => <NugetPanel />,
-  header: () => (
-    <Button
-      accessibilityLabel="Check for package updates"
-      disabled={!projects().length || checking() || loading()}
-      onPress={() => void checkUpdates()}
-      class="h-6 rounded-md px-2 hover:bg-bg-hover"
-    >
-      <Text class="text-[11px] text-fg-secondary">{checking() ? "Checking…" : "Check Updates"}</Text>
-    </Button>
-  ),
 };

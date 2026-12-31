@@ -391,3 +391,51 @@ export function compileQuery(query: string, mine: readonly string[] = []): LogFi
   cache.set(key, filter);
   return filter;
 }
+
+/** How `package:mine` sits in `query`, as the reference's `mineUse` (query.ts:372-391). */
+export function mineUse(query: string): "filter" | "negated" | "other" | "none" {
+  let node: QueryNode | null;
+  try {
+    node = new Parser(query.trim()).parse();
+  } catch {
+    return "none";
+  }
+  const isMine = (n: QueryNode) =>
+    n.kind === "term" && n.term.field === "package" && !n.term.regex && n.term.value.toLowerCase() === "mine";
+  const anyMine = (n: QueryNode): boolean =>
+    isMine(n) ||
+    (n.kind === "not" ? anyMine(n.node) : n.kind === "and" || n.kind === "or" ? n.nodes.some(anyMine) : false);
+  const negated = (n: QueryNode): boolean =>
+    n.kind === "not" ? anyMine(n.node) : (n.kind === "and" || n.kind === "or") && n.nodes.some(negated);
+  // Every line must pass a term reached through ANDs only.
+  const required = (n: QueryNode): boolean => isMine(n) || (n.kind === "and" && n.nodes.some(required));
+  if (!node) return "none";
+  // A query that does not compile passes every line, whatever it names.
+  if (required(node)) return compileQuery(query).error ? "other" : "filter";
+  if (negated(node)) return "negated";
+  return anyMine(node) ? "other" : "none";
+}
+
+/** Closes a quote left open at the end, which would otherwise swallow the closing parenthesis. */
+function closeQuote(query: string): string {
+  let open: string | null = null;
+  for (const c of query) {
+    if (open) {
+      if (c === open) open = null;
+    } else if (c === '"' || c === "'") open = c;
+  }
+  return open ? query + open : query;
+}
+
+/**
+ * The query restricted to the project's app, the reference's `withMine`
+ * (query.ts:399-403): the rest of it in parentheses, unless it leaves the
+ * app out (`-package:mine`), which the app filter replaces.
+ */
+export function withMine(query: string): string {
+  const use = mineUse(query);
+  if (use === "filter") return query;
+  const rest = query.trim();
+  const grouped = `package:mine (${closeQuote(rest)})`;
+  return rest && use !== "negated" && !compileQuery(grouped).error ? grouped : "package:mine";
+}

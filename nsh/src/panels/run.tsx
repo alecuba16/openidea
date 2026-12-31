@@ -8,7 +8,11 @@
  * resets the buttons.
  *
  * Not ported yet, deliberately rather than faked: PTY configurations
- * rendered as a terminal, rerun, and build output routing. Stdin input is
+ * rendered as a terminal, and build output routing. Rerun repeats the
+ * console's own session launch (the reference's `rerunSession`,
+ * store.ts:2488-2491, over its `rerunConfig`: this port keeps each session's
+ * own config, so the repeat needs no lookup) and keeps its tab, as the
+ * reference's rerun adopts the session's tab. Stdin input is
  * the input row at the console's end: Enter sends the line through
  * `run_stdin`, echoed in green as IDEA does (the reference's `sendStdin`,
  * store.ts:2682-2695), while the run lives (`acceptsInput`, store.ts:2670).
@@ -199,6 +203,7 @@ async function start(config: RunConfig | null): Promise<StartOutcome> {
     return "failed";
   }
   runId = result.data.id;
+  launches.set(runId, config);
   tabs.openTab({
     id: runId,
     name: result.data.name || config.name,
@@ -247,6 +252,23 @@ async function stopSession(id: number) {
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
+}
+
+/** Each session's own launch config, kept for its rerun as the reference's session holds its config. */
+const launches = new Map<number, RunConfig>();
+
+/**
+ * The reference's `rerunSession` (store.ts:2488-2491): repeats the console's
+ * own session. Its `startRun` stops the configuration's live instances
+ * itself, so this repeat needs no stop of its own: `start` sends the one
+ * stop, and the new run takes its own tab, as every `start` does.
+ */
+async function rerun(): Promise<void> {
+  const tab = tabs.activeTab();
+  if (!tab || tab.trace) return;
+  const config = launches.get(tab.id);
+  if (!config) return;
+  await start(config);
 }
 
 /** The panel's own Stop, on the console's session. */
@@ -435,11 +457,21 @@ function LineView(props: { line: Line; cwd: string }) {
 }
 
 function EmptyConsole() {
+  // IDEA's empty Run tool window: the three ways to run something (RunView.tsx:762-783).
   return (
-    <View class="flex-1 items-center justify-center">
-      <Text class="text-[13px] text-fg-subtle">
-        {configs().length ? "Run a configuration to see its output" : "No run configurations found"}
-      </Text>
+    <View class="flex-1 items-center justify-center px-6 py-6">
+      <View class="items-start gap-1" style={{ maxWidth: 320 }}>
+        <Text class="text-[13px] text-fg-subtle">To run your code, do one of the following:</Text>
+        <Text class="text-[13px] text-fg-subtle">— Click the Run icon in the editor gutter</Text>
+        <Text class="text-[13px] text-fg-subtle">{'— Select "Run…" in the editor context menu'}</Text>
+        <View class="flex-row">
+          <Text class="text-[13px] text-fg-subtle">— Launch a </Text>
+          <Text class="text-[13px] text-link" onPress={() => void editConfigs()}>
+            run configuration
+          </Text>
+          <Text class="text-[13px] text-fg-subtle"> (⌃⌥R)</Text>
+        </View>
+      </View>
     </View>
   );
 }
@@ -481,8 +513,9 @@ function RunTabs() {
  * not faked here.
  */
 async function closeRunTab(id: number) {
-  if (tabs.liveOf(id)) await stopSession(id);
-  tabs.closeTab(id);
+  const closed = tabs.closeTab(id);
+  if (closed.running) await stopSession(id);
+  launches.delete(id);
   pending.delete(id);
   streams.delete(id);
 }
@@ -514,7 +547,9 @@ function RunPanel() {
   const cwd = runDirectory(active()?.cwd ?? null);
   return (
     <View class="flex-1">
-      <If when={!isTrace()}>
+      {/* The reference's RunView draws no toolbar in its empty state
+          (RunView.tsx:758-783): only the three hints. */}
+      <If when={!isTrace() && !!active()}>
         <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
           <Select
             items={items()}
@@ -539,6 +574,16 @@ function RunPanel() {
             class="px-2 py-1 rounded-md bg-accent"
           >
             <Text class="text-[11px] text-fg-on-accent">Run</Text>
+          </Button>
+          {/* The reference's toolbar Rerun (RunView.tsx:387-390): repeats the
+              console's own session, live or finished. */}
+          <Button
+            accessibilityLabel="Rerun"
+            disabled={!active() || !!active()?.trace || !launches.has(active()?.id ?? -1)}
+            onPress={() => void rerun()}
+            class="px-2 py-1 rounded-md bg-bg-control"
+          >
+            <Text class="text-[11px] text-fg">Rerun</Text>
           </Button>
           <Button
             accessibilityLabel="Stop"
