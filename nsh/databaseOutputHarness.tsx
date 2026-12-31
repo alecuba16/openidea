@@ -3,10 +3,13 @@
  * Output panel against a scripted backend over a fake WebSocket, the unity
  * harness's shape. `db_sources` answers one data source and `db_consoles`
  * two consoles, so the Select draws from the same list the real server
- * sends. No harness mounts an editor area, so the tab model's own signals
- * carry the documents and the buttons move the focus the follow reads; the
- * pick button takes the Select's own `onChange` hand, which a headless run
- * cannot reach through the popup itself.
+ * sends; `db_execute_stream` streams two statements' outcomes over the
+ * request's own channel, the way the real server does, and the Tx commands
+ * record what the panel asked for. No harness mounts an editor area, so the
+ * tab model's own signals carry the documents and the buttons move the
+ * focus the follow reads; the run and Tx buttons take the panel's own
+ * exported hands, which a headless run cannot drive through the Select's
+ * popup or the stream itself.
  */
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
@@ -14,15 +17,68 @@ import { connect } from "./src/platform/ipc";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { appendAndFocus, focusTab, indexOfPath, type DocumentInfo } from "./src/editor/tabs";
-import { panel as databaseOutput, pickConsole, selectedConsole } from "./src/panels/databaseOutput";
+import { panel as databaseOutput, pickConsole, selectedConsole, testHooks } from "./src/panels/databaseOutput";
 import "./src/panels";
 
 type Frame = { type: string; id?: number; cmd?: string; args?: Record<string, unknown> };
 
+/** What the Tx commands were last called with, as the readouts report. */
+const txCalls = signal("");
+
 const answers: Record<string, { data?: unknown; error?: { kind: string; message: string } }> = {
   db_sources: { data: [{ id: "db:shop", name: "shop", driver: "sqlite" }] },
   db_consoles: { data: ["/proj/consoles/db/shop/console.sql", "/proj/scratch/notes.sql"] },
+  db_connected: { data: [] },
+  db_statements: {
+    data: [
+      { from: 0, to: 22, text: "select * from items where id = :id" },
+      { from: 23, to: 44, text: "update items set name = 'x' where id = :id" },
+    ],
+  },
+  db_set_console_manual_commit: { data: null },
+  db_finish_console_transaction: {
+    data: null,
+  },
 };
+
+/** The outcome `db_execute_stream` streams for statement `i` of what the panel
+ * sent: the first statement answers two rows, anything else writes one, both
+ * carrying the bound text the run sent (so the test sees the parameter in). */
+function outcomeOf(i: number, text: string) {
+  return i === 0
+    ? {
+        statement: { from: 0, to: text.length, text },
+        result: {
+          statement: text,
+          columns: [
+            { name: "id", typeName: "INTEGER" },
+            { name: "name", typeName: "TEXT" },
+          ],
+          rows: [
+            ["1", "mug"],
+            ["2", "plate"],
+          ],
+          affected: null,
+          hasMore: false,
+          elapsedMs: 1,
+          executionMs: 1,
+        },
+        error: null,
+      }
+    : {
+        statement: { from: 0, to: text.length, text },
+        result: {
+          statement: text,
+          columns: [],
+          rows: [],
+          affected: 1,
+          hasMore: false,
+          elapsedMs: 1,
+          executionMs: 1,
+        },
+        error: null,
+      };
+}
 
 const socket = {
   onopen: null as ((event: unknown) => void) | null,
@@ -36,6 +92,27 @@ const socket = {
       return;
     }
     if (frame.type !== "invoke" || !frame.cmd) return;
+    if (frame.cmd === "db_execute_stream") {
+      const channelId = (frame.args?.onProgress as { $channel?: number } | undefined)?.$channel;
+      const id = frame.id!;
+      const statements = (frame.args?.statements as { text: string }[] | undefined) ?? [];
+      queueMicrotask(() => {
+        socket.onmessage?.({ data: JSON.stringify({ type: "prepared", total: statements.length }) });
+        for (const [i, st] of statements.entries())
+          socket.onmessage?.({
+            data: JSON.stringify({
+              type: "channel",
+              id: channelId,
+              data: { type: "completed", index: i, outcome: outcomeOf(i, st.text) },
+            }),
+          });
+        socket.onmessage?.({ data: JSON.stringify({ type: "response", id, ok: true, data: null }) });
+      });
+      return;
+    }
+    if (frame.cmd === "db_set_console_manual_commit" || frame.cmd === "db_finish_console_transaction") {
+      txCalls.set(`${frame.cmd} manual=${frame.args?.manual} commit=${frame.args?.commit}`);
+    }
     const answer = answers[frame.cmd];
     queueMicrotask(() => {
       socket.onmessage?.({
@@ -107,6 +184,37 @@ function Harness() {
         >
           <Text class="text-[11px] text-fg-secondary">Pick</Text>
         </Button>
+        <Button
+          accessibilityLabel="Run query"
+          onPress={() => {
+            testHooks.setQuery("select * from items where id = :id; update items set name = 'x' where id = :id");
+            void testHooks.runConsole();
+          }}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">Run</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Set manual tx"
+          onPress={() => void testHooks.setConsoleMode(true)}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">Tx manual</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Set auto tx"
+          onPress={() => void testHooks.setConsoleMode(false)}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">Tx auto</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Commit tx"
+          onPress={() => void testHooks.finishTransaction(true)}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">Commit</Text>
+        </Button>
       </View>
       <NotificationStack />
       <ContextMenuHost />
@@ -114,6 +222,24 @@ function Harness() {
       <Text testID="database-output-harness-focused">{last()}</Text>
       {/* The Select is a native component, so its trigger text is not on screen; the console it shows is. */}
       <Text testID="database-output-harness-selected">{selectedConsole() ?? "none"}</Text>
+      <Text testID="database-output-harness-results">
+        {testHooks
+          .results()
+          .map((r) => `${r.id}:${r.title}${r.pinned ? "*" : ""}`)
+          .join(" ")}
+      </Text>
+      <Text testID="database-output-harness-active">{String(testHooks.activeResult())}</Text>
+      <Text testID="database-output-harness-tx">
+        {testHooks.consoleModes().size > 0 ? "manual" : "auto"}/
+        {testHooks.consolePendingTx().size > 0 ? "pending" : "clear"}
+      </Text>
+      <Text testID="database-output-harness-txcalls">{txCalls()}</Text>
+      <Text testID="database-output-harness-output">
+        {testHooks
+          .outputLines()
+          .map((l) => l.text)
+          .join(" | ")}
+      </Text>
     </View>
   );
 }

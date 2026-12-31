@@ -10,7 +10,7 @@ import { Button } from "nsh/base";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
-import { showDeployedComparison } from "./src/panels/compare";
+import { showDeployedComparison, testHooks as compareTestHooks } from "./src/panels/compare";
 import "./src/panels";
 
 active.update((a) => ({ ...a, left: "compare" }));
@@ -41,6 +41,12 @@ function Harness() {
         Open deployed comparison
       </Button>
       <Text testID="deployed-harness-ready">{opened() || "ready"}</Text>
+      <Text testID="deployed-harness-rows">
+        {compareTestHooks
+          .diffRows()
+          .map((r) => `${r.left ?? "x"}:${r.leftText}|${r.right ?? "x"}:${r.rightText}:${r.kind}`)
+          .join(" ")}
+      </Text>
     </View>
   );
 }

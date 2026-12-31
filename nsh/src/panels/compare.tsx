@@ -17,26 +17,32 @@
  * each side at its own revision through `vcs_file_at`.
  *
  * A second tab kind compares the clipboard against a file (or the editor's
- * selection of it), as the reference's `diff.compareWithClipboard` opens: the
- * same `diffRows` layout over `vcs_diff_hunks(oldText, newText)`, which needs
- * no revision, so `clipboardDiff.ts` carries that tab's own naming and reads.
+ * selection of it), as the reference's `diff.compareWithClipboard` opens:
+ * the same `ideaDiffRows` layout over the two texts, which needs no revision,
+ * so `clipboardDiff.ts` carries that tab's own naming and reads.
  *
  * A third tab kind compares one local file with its copy on a deployment
  * server, the reference's `deployment.compareWith[Default]` (its `openPreview`
  * over `deploy_compare`): `deployedDiff.ts` owns the pure rules and
- * `deployedCompare.ts` the reads, the tab here draws the same `diffRows`.
- * The reference opens this in its diff viewer; this port has no editor diff
+ * `deployedCompare.ts` the reads, the tab here draws the same rows. The
+ * reference opens this in its diff viewer; this port has no editor diff
  * surface, so the Compare window's tab is where its own diff kinds live.
+ *
+ * The rows themselves are the reference's alignment: `ideaDiff.ts` folds the
+ * reference's `src/features/vcs/comparison/` (Myers and patience LCS, chunk
+ * optimizer, by-line / by-word / by-char comparison) into one module, and its
+ * `ideaDiffRows` builds the same side-by-side pairing the reference's diff
+ * viewer draws over `ideaDiffConfig`, word highlighting included, from the two
+ * texts the pane already reads. `vcs_diff_hunks` no longer feeds this pane.
  *
  * Ported: the header's closable comparison tabs with the reference's titles,
  * choosing a revision, the list of changed files with their change kind,
  * the counts, opening a file, the two-revision comparison, the clipboard
- * comparison, and the deployed comparison. A fourth tab kind carries a pull
- * request's two revisions, fetched by the Pull Requests window through
- * `gh_pr_prepare_diff`, which also answers the changed files so the tab needs
- * no second wire call. Not ported yet: the side-by-side
- * text diff beyond the two rows this port already draws, and the swapped
- * sides the reference's diff surface turns, which these rows cannot express.
+ * comparison, the deployed comparison, and Swap Sides, which turns the two
+ * texts around as the reference's `swapped` state does. A fourth tab kind
+ * carries a pull request's two revisions, fetched by the Pull Requests window
+ * through `gh_pr_prepare_diff`, which also answers the changed files so the
+ * tab needs no second wire call.
  */
 import { computed, effect, signal, Image, List, Text, token, View } from "nsh";
 import { Button, Input, Tab, Tabs } from "nsh/base";
@@ -44,7 +50,7 @@ import { call, invoke } from "../platform/ipc";
 import { openDocument } from "../editor/EditorArea";
 import { showToolWindowById } from "../workbench/Workbench";
 import { iconFor } from "../workbench/icons";
-import { diffCounts, diffRows, type DiffHunk, type DiffRow } from "./diffView";
+import { ideaDiffCounts, ideaDiffRows, type IdeaDiffRow, type Range } from "./ideaDiff";
 import { comparisonTitle, nextActiveAfterClose, prefillRevisions, revisionLabel, revisionsTitle } from "./compareTabs";
 import { CLIPBOARD_LABEL, clipboardFileText, clipboardRightLabel, gatherClipboardComparison } from "./clipboardDiff";
 import { metrics } from "../ui/metrics";
@@ -152,9 +158,20 @@ export function activeComparisonId(): number | null {
 const openPath = signal<string | null>(null);
 /** The file the pane diffs, absolute: `vcs_diff_text` resolves it against the repository. */
 const openAbs = signal<string | null>(null);
-const diffRowsState = signal<readonly DiffRow[]>([]);
+/** The two texts the open comparison of a file reads, or null with no pane open. */
+const diffTexts = signal<{ left: string; right: string } | null>(null);
+const diffRowsState = signal<readonly IdeaDiffRow[]>([]);
 const diffFailure = signal("");
 const diffLoading = signal(false);
+/** Whether the right side stands on the left, as the reference's `swapped`. */
+const swapped = signal(false);
+
+/** Test-only readouts of the diff state, for the driven tests. */
+export const testHooks = {
+  swapped: () => swapped(),
+  diffRows: () => diffRowsState(),
+  diffTexts: () => diffTexts(),
+};
 
 /** Reveals the Compare tool window, as the reference's `ensureCompareWindow` does. */
 function showCompareWindow() {
@@ -356,6 +373,7 @@ export function activateComparison(id: number) {
   activeId.set(id);
   openPath.set(null);
   openAbs.set(null);
+  diffTexts.set(null);
   diffRowsState.set([]);
   diffFailure.set("");
   const tab = tabs().find((t) => t.id === id);
@@ -384,6 +402,7 @@ export function closeComparison(id: number) {
   );
   openPath.set(null);
   openAbs.set(null);
+  diffTexts.set(null);
   diffRowsState.set([]);
 }
 
@@ -421,6 +440,7 @@ export function resetComparisons() {
   activeId.set(null);
   openPath.set(null);
   openAbs.set(null);
+  diffTexts.set(null);
   diffRowsState.set([]);
   diffFailure.set("");
 }
@@ -443,9 +463,9 @@ const activeSorted = computed(() => {
 /**
  * Two texts to diff for one file: the worktree comparison reads the revision's
  * side from `vcs_file_at` and the working tree's from the backend's own read; a
- * two-revision comparison reads each side at its own revision. The hunks
- * `vcs_diff_hunks` computes between them, and the backend does the diffing, so
- * the view only lays the answer out.
+ * two-revision comparison reads each side at its own revision. The alignment
+ * `ideaDiffRows` computes between them is the reference's own comparison module,
+ * so the pane lays the same rows out that the reference's diff viewer does.
  */
 async function openDiff(file: ChangedFile) {
   openPath.set(file.path);
@@ -465,9 +485,7 @@ async function openDiff(file: ChangedFile) {
     const current = revs
       ? ((await call(invoke<string | null>("vcs_file_at", { path: abs, rev: revs.toRev }))) ?? "")
       : await workingText(abs, file.path);
-    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText, newText: current }));
-    const currentLines = current.split("\n");
-    diffRowsState.set(diffRows(hunks, currentLines, oldText.split("\n")));
+    diffTexts.set({ left: oldText, right: current });
   } catch (e) {
     // A deleted or binary file has no text to show; the pane says which.
     diffFailure.set(e instanceof Error ? e.message : String(e));
@@ -496,49 +514,94 @@ async function workingText(abs: string, listed: string): Promise<string> {
 function closeDiff() {
   openPath.set(null);
   openAbs.set(null);
+  diffTexts.set(null);
   diffRowsState.set([]);
   diffFailure.set("");
 }
 
-const DIFF_INK: Record<DiffRow["kind"], string> = {
+// The pane's rows follow the two texts and the sides they stand on, so a
+// swap redraws immediately.
+effect(() => {
+  const texts = diffTexts();
+  if (!texts) return;
+  diffRowsState.set(swapped() ? ideaDiffRows(texts.right, texts.left) : ideaDiffRows(texts.left, texts.right));
+});
+
+const DIFF_INK: Record<IdeaDiffRow["kind"], string> = {
   same: "text-fg-secondary",
   added: "text-success",
   deleted: "text-destructive",
   modified: "text-warning",
 };
 
-/** One row of the side-by-side diff: the revision's line on the left, the working tree's on the right. */
-function DiffRowView(props: { row: DiffRow }) {
-  const ink = () => DIFF_INK[props.row.kind];
+/** The changed words of one side's line, its pieces as spans with the theme's stripe paint. */
+function HighlightedText(props: { text: string; marks: readonly Range[] }) {
+  if (!props.marks.length) return <Text class="text-[11px] px-1 truncate">{props.text}</Text>;
+  const pieces: string[] = [];
+  let at = 0;
+  for (const m of props.marks) {
+    if (m.start1 > at) pieces.push(props.text.slice(at, m.start1));
+    pieces.push(props.text.slice(m.start1, m.end1));
+    at = m.end1;
+  }
+  if (at < props.text.length) pieces.push(props.text.slice(at));
+  return (
+    <Text class="text-[11px] px-1 truncate">
+      <Each of={pieces}>
+        {(piece: () => string, i) =>
+          i() % 2 === 1 ? <Text class="bg-diff-modified-stripe rounded-sm">{piece()}</Text> : <Text>{piece()}</Text>
+        }
+      </Each>
+    </Text>
+  );
+}
+
+/** One row of the side-by-side diff: the left revision's line, the right side's. The rows themselves were swapped when `swapped` is on, so nothing turns them around here. */
+function DiffRowView(props: { row: IdeaDiffRow }) {
+  const row = () => props.row;
+  const shown = () => row();
+  const ink = () => DIFF_INK[shown().kind];
   // The theme's own diff backgrounds: the reference paints these rows with
   // --diff-inserted / --diff-deleted / --diff-modified, not a leftover success
   // or warning tint.
   const bg = () =>
-    props.row.kind === "added"
+    shown().kind === "added"
       ? "bg-diff-inserted"
-      : props.row.kind === "deleted"
+      : shown().kind === "deleted"
         ? "bg-diff-deleted"
-        : props.row.kind === "modified"
+        : shown().kind === "modified"
           ? "bg-diff-modified"
           : "";
+  const leftSide = () => ({
+    text: shown().leftText,
+    marks: shown().inner.map((m): Range => ({ start1: m.start1, end1: m.end1, start2: 0, end2: 0 })),
+  });
+  const rightSide = () => ({
+    text: shown().rightText,
+    marks: shown().inner.map((m): Range => ({ start1: m.start2, end1: m.end2, start2: 0, end2: 0 })),
+  });
+  const leftNo = () => shown().left;
+  const rightNo = () => shown().right;
   return (
     <View class={`flex-row ${bg()}`} style={{ minHeight: metrics.row }}>
       <Text class="text-[10px] text-fg-secondary text-right px-1" style={{ width: 34 }}>
-        {props.row.left === null ? "" : String(props.row.left + 1)}
+        {leftNo() === null ? "" : String(leftNo()! + 1)}
       </Text>
-      <Text class={`text-[11px] ${ink()} px-1 truncate`} style={{ width: "44%" }}>
-        {props.row.leftText}
-      </Text>
+      <View class={`shrink-0 ${ink()}`} style={{ width: "44%" }}>
+        <HighlightedText text={leftSide().text} marks={leftSide().marks} />
+      </View>
       <Text class="text-[10px] text-fg-secondary text-right px-1" style={{ width: 34 }}>
-        {props.row.right === null ? "" : String(props.row.right + 1)}
+        {rightNo() === null ? "" : String(rightNo()! + 1)}
       </Text>
-      <Text class={`flex-1 text-[11px] ${ink()} px-1 truncate`}>{props.row.rightText}</Text>
+      <View class="flex-1">
+        <HighlightedText text={rightSide().text} marks={rightSide().marks} />
+      </View>
     </View>
   );
 }
 
 function DiffPane() {
-  const counts = computed(() => diffCounts(diffRowsState()));
+  const counts = computed(() => ideaDiffCounts(diffRowsState()));
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -550,6 +613,13 @@ function DiffPane() {
           <Text class="text-[11px] text-fg-secondary">‹ Files</Text>
         </Button>
         <Text class="flex-1 text-[12px] text-fg truncate">{openPath() ?? ""}</Text>
+        <Button
+          accessibilityLabel="Swap Sides"
+          onPress={() => swapped.set(!swapped())}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Swap Sides</Text>
+        </Button>
         <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
         <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
       </View>
@@ -566,7 +636,7 @@ function DiffPane() {
       <List
         class="flex-1"
         each={diffRowsState()}
-        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}:${row.leftText}:${row.rightText}`}
         empty={
           <View class="px-2 py-1">
             <Text class="text-[11px] text-fg-secondary">No text to compare</Text>
@@ -669,45 +739,32 @@ function EmptyCompare() {
   );
 }
 
-/** The clipboard comparison's diff rows: `vcs_diff_hunks` between the two
- * texts the tab carries, laid out with the same `diffRows` the revision pane uses. */
+/** The clipboard comparison's diff rows: `ideaDiffRows` between the two
+ * texts the tab carries, laid out the same as the revision pane's. */
 async function loadClipboardDiff(tab: ClipboardTab) {
   diffLoading.set(true);
   diffFailure.set("");
   diffRowsState.set([]);
-  try {
-    const newText = tab.selection ?? tab.fileText;
-    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: tab.clipboard, newText }));
-    diffRowsState.set(diffRows(hunks, newText.split("\n"), tab.clipboard.split("\n")));
-  } catch (e) {
-    diffFailure.set(e instanceof Error ? e.message : String(e));
-  } finally {
-    diffLoading.set(false);
-  }
+  diffTexts.set({ left: tab.clipboard, right: tab.selection ?? tab.fileText });
+  diffLoading.set(false);
 }
 
-/** The deployed comparison's diff rows: the same `vcs_diff_hunks` over the
+/** The deployed comparison's diff rows: the same `ideaDiffRows` over the
  * two texts the tab carries, the local side left, the remote copy right, as the
  * reference's preview sides stand. */
 async function loadDeployedDiff(tab: DeployedTab) {
   diffLoading.set(true);
   diffFailure.set("");
   diffRowsState.set([]);
-  try {
-    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: tab.local, newText: tab.remote }));
-    diffRowsState.set(diffRows(hunks, tab.remote.split("\n"), tab.local.split("\n")));
-  } catch (e) {
-    diffFailure.set(e instanceof Error ? e.message : String(e));
-  } finally {
-    diffLoading.set(false);
-  }
+  diffTexts.set({ left: tab.local, right: tab.remote });
+  diffLoading.set(false);
 }
 
 /** The clipboard comparison's pane: the reference's `Clipboard ↔ file` view, this
  * port's rows over the same `diffRows` the revision pane draws. */
 function ClipboardPane() {
   const tab = () => activeTab()?.clipboard;
-  const counts = computed(() => diffCounts(diffRowsState()));
+  const counts = computed(() => ideaDiffCounts(diffRowsState()));
   const rightLabel = () => (tab() ? clipboardRightLabel(tab()!.path, tab()!.selection) : "");
   return (
     <View class="flex-1">
@@ -716,6 +773,13 @@ function ClipboardPane() {
           {CLIPBOARD_LABEL}
         </Text>
         <Text class="flex-1 text-[12px] text-fg truncate text-right">{rightLabel()}</Text>
+        <Button
+          accessibilityLabel="Swap Sides"
+          onPress={() => swapped.set(!swapped())}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Swap Sides</Text>
+        </Button>
         <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
         <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
       </View>
@@ -737,7 +801,7 @@ function ClipboardPane() {
       <List
         class="flex-1"
         each={diffRowsState()}
-        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}:${row.leftText}:${row.rightText}`}
         empty={
           <View class="px-2 py-1">
             <Text class="text-[11px] text-fg-secondary">No text to compare</Text>
@@ -755,14 +819,19 @@ function ClipboardPane() {
  * the tab's own side labels, the same rows the clipboard pane draws. */
 function DeployedPane() {
   const tab = () => activeTab()?.deployed;
-  const counts = computed(() => diffCounts(diffRowsState()));
+  const counts = computed(() => ideaDiffCounts(diffRowsState()));
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-        <Text class="text-[11px] text-fg-secondary truncate" style={{ maxWidth: 180 }}>
-          {tab()?.localLabel ?? ""}
-        </Text>
+        <Text class="flex-1 text-[11px] text-fg-secondary truncate">{tab()?.localLabel ?? ""}</Text>
         <Text class="flex-1 text-[12px] text-fg truncate text-right">{tab()?.remoteLabel ?? ""}</Text>
+        <Button
+          accessibilityLabel="Swap Sides"
+          onPress={() => swapped.set(!swapped())}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Swap Sides</Text>
+        </Button>
         <Text class="text-[11px] text-success">{`+${counts().added}`}</Text>
         <Text class="text-[11px] text-destructive">{`-${counts().removed}`}</Text>
       </View>
@@ -784,7 +853,7 @@ function DeployedPane() {
       <List
         class="flex-1"
         each={diffRowsState()}
-        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}`}
+        keyExtractor={(row) => `${row.left ?? "x"}:${row.right ?? "x"}:${row.kind}:${row.leftText}:${row.rightText}`}
         empty={
           <View class="px-2 py-1">
             <Text class="text-[11px] text-fg-secondary">No text to compare</Text>

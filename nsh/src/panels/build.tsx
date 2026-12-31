@@ -14,18 +14,26 @@
  * (`invokeStream`) and answers with the `BuildResult` once the build ends;
  * `cancel_request(request)` stops it mid-run.
  *
- * Not ported yet, deliberately rather than faked: Build Module (the module of
- * the active file), the CMake and .NET variants, clickable file links, rerun
- * and the status-bar title item. The message tree is ported: `build_run`
+ * Not ported, deliberately rather than faked: the CMake and .NET variants,
+ * clickable file links, rerun and the status-bar title item. Build Module is
+ * ported (`src/actions/tasks.ts`'s `build.buildModule` runs this console over
+ * the open document's file, as the reference's Build › Build Module builds the
+ * module of the active file). The message tree is ported: `build_run`
  * streams full `BuildMessage`s (path and range included) and the finished
  * `BuildResult` carries them, so the panel draws the reference's root > file >
- * message tree beside the console. The Sync body's split preview of a step's
- * file is left out: this shell has no editor preview primitive the reference's
- * `SourcePreview` is.
+ * message tree beside the console, and the reference's Build › Show Warnings
+ * filters it (warnings and files with only warnings left out), kept across
+ * restarts under the reference's own storage key. The build's finish reaches
+ * the notifications the reference's `store.ts` sends: the `finishSummary`
+ * text as a balloon with a Show Build action. The Sync body's split preview of
+ * a step's file is left out: this shell has no editor preview primitive the
+ * reference's `SourcePreview` is.
  */
-import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, List, Storage, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { notify } from "../platform/notifications";
+import { showToolWindowById } from "../workbench/Workbench";
 import { metrics } from "../ui/metrics";
 import { TabStrip, type HeaderTab } from "./panelTabs";
 import { ROOT_ID, buildItems, fileGroups, messageId, type BuildMessage } from "./buildTree";
@@ -87,6 +95,33 @@ const messages = signal<readonly BuildMessage[]>([]);
 const syncRun = signal<SyncRun | null>(null);
 /** The tab the window shows: Sync once a sync ran, Build Output until then. */
 const buildTab = signal<"build" | "sync">("build");
+
+/** The reference's key for the tree's Show Warnings filter (`BuildView.tsx`'s `FILTERS_KEY`). */
+const FILTERS_KEY = "openidea.build.treeFilters";
+/** IDEA's Build › Show Warnings: on by default, kept across builds and restarts. */
+const showWarnings = signal(true);
+let warningsLoaded = false;
+
+effect(() => {
+  if (warningsLoaded) return;
+  warningsLoaded = true;
+  void (async () => {
+    try {
+      const raw = await Storage.getItem(FILTERS_KEY);
+      const v = raw ? (JSON.parse(raw) as { showWarnings?: boolean }) : {};
+      showWarnings.set(v.showWarnings !== false);
+    } catch {
+      // Storage unavailable: the filter stays on, as the reference's fallback.
+    }
+  })();
+});
+
+/** Keeps the filter, as the reference's `useBuildFilters` subscribe writes it back. */
+function persistWarnings() {
+  void Storage.setItem(FILTERS_KEY, JSON.stringify({ showWarnings: showWarnings() })).catch(() => {
+    // Storage unavailable: the filter holds for this session anyway.
+  });
+}
 
 /** The Build strip's tabs, in the reference's order. */
 const BUILD_TABS: readonly HeaderTab[] = [
@@ -321,6 +356,17 @@ function finishSummary(result: BuildResult): string {
     : `Build failed: ${plural(result.errors, "error")}`;
 }
 
+/** The build's end, as the reference's `store.ts` notifies it: the summary as
+ * a balloon, Show Build beside it when the output is worth a look, errors red. */
+function notifyBuildFinished(result: BuildResult) {
+  const offerOutput = !result.success || result.warnings > 0;
+  notify({
+    kind: result.success ? (result.warnings ? "warn" : "info") : "error",
+    text: finishSummary(result),
+    actions: offerOutput ? [{ label: "Show Build", run: () => showToolWindowById("build") }] : undefined,
+  });
+}
+
 function stop() {
   if (request === null) return;
   const id = request;
@@ -425,6 +471,7 @@ async function build(
     } else {
       summary.set({ text: finishSummary(result.data), success: result.data.success });
       messages.set(result.data.messages);
+      notifyBuildFinished(result.data);
     }
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
@@ -434,19 +481,25 @@ async function build(
   }
 }
 
-/** The tree: root > file > message, with the finished summary as the root's title. */
-const treeItems = computed(() =>
-  messages().length ? buildItems(summary()?.text ?? buildTitle() ?? "Build", messages()) : [],
-);
+/** The tree: root > file > message, with the finished summary as the root's title,
+ * over the messages the Show Warnings filter leaves (the reference's `rootChildren`). */
+const treeItems = computed(() => {
+  const all = messages();
+  if (!all.length) return [];
+  const shown = showWarnings() ? all : all.filter((m) => m.severity !== "warning");
+  return buildItems(summary()?.text ?? buildTitle() ?? "Build", shown);
+});
 
 /** Every message by id, as `buildItems` numbered them, so a row can colour itself. */
 const messageById = computed(() => {
+  const all = messages();
+  const shown = showWarnings() ? all : all.filter((m) => m.severity !== "warning");
   const rows = new Map<string, BuildMessage>();
-  for (const group of fileGroups(messages())) {
+  for (const group of fileGroups(shown)) {
     group.messages.forEach((m, at) => rows.set(messageId(group.path, at), m));
   }
   let generalAt = 0;
-  for (const m of messages()) {
+  for (const m of shown) {
     if (!m.path) rows.set(messageId(null, generalAt++), m);
   }
   return rows;
@@ -699,6 +752,18 @@ function BuildRunView() {
             <Text class="text-[11px] text-danger">Stop</Text>
           </Button>
         </If>
+        <View class="flex-1" />
+        <Button
+          accessibilityLabel="Show Warnings"
+          accessibilityState={{ checked: showWarnings() }}
+          onPress={() => {
+            showWarnings.set(!showWarnings());
+            persistWarnings();
+          }}
+          class="px-2 py-1 rounded-md bg-bg-control"
+        >
+          <Text class={`text-[11px] ${showWarnings() ? "text-fg" : "text-fg-muted"}`}>Show Warnings</Text>
+        </Button>
       </View>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
