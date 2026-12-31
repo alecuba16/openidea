@@ -78,10 +78,15 @@ const items = signal<readonly StatusItem[]>([
     id: "editor.encoding",
     align: "right",
     priority: 20,
-    text: () => encoding(),
+    text: () => encodingLabel(),
+    hint: () => "File Encoding",
+    onPress: (at) => void encodingPicker(at),
   },
-  // The file's indentation, as the reference's IndentStatus labels it; no
-  // action, because this shell has none that changes it.
+  // The file's indentation, as the reference's IndentStatus labels it. The
+  // wire has no indent write (crates/ide-host/src/ops/doc/commands.rs has no
+  // such command; `doc_commands` lists only bom, encoding and line ending,
+  // lines 350-368), so the item stays text, the reference's `setIndent`
+  // being a local model override there (document.ts:848).
   {
     id: "editor.indent",
     align: "right",
@@ -137,14 +142,22 @@ const items = signal<readonly StatusItem[]>([
 /** The open document's line ending, encoding and indentation, and its read-only attribute, set by the editor when it opens one. */
 const lineEnding = signal("");
 const encoding = signal("");
+const hasBom = signal(false);
 const indent = signal<IndentInfo | null>(null);
 const readOnly = signal(false);
 
 export function setStatusDocument(
-  document: { lineEnding?: string; encoding?: string; indent?: IndentInfo | null; readOnly?: boolean } | null,
+  document: {
+    lineEnding?: string;
+    encoding?: string;
+    hasBom?: boolean;
+    indent?: IndentInfo | null;
+    readOnly?: boolean;
+  } | null,
 ) {
   lineEnding.set(document?.lineEnding ?? "");
   encoding.set(document?.encoding ?? "");
+  hasBom.set(document?.hasBom ?? false);
   indent.set(document?.indent ?? null);
   readOnly.set(document?.readOnly ?? false);
 }
@@ -188,6 +201,68 @@ function indentLabel() {
   const at = indent();
   if (!at) return "";
   return at.style === "space" ? `${at.size} ${at.size === 1 ? "space" : "spaces"}` : `Tab (${at.size})`;
+}
+
+/**
+ * The reference's ENCODING_CHOICES (`src/platform/editorSettings.ts:559-571`):
+ * the WHATWG label the wire takes and the display name the picker shows.
+ */
+const ENCODINGS: Array<{ value: string; label: string }> = [
+  { value: "utf-8", label: "UTF-8" },
+  { value: "utf-16le", label: "UTF-16LE" },
+  { value: "utf-16be", label: "UTF-16BE" },
+  { value: "gbk", label: "GBK" },
+  { value: "gb18030", label: "GB18030" },
+  { value: "big5", label: "Big5" },
+  { value: "shift_jis", label: "Shift_JIS" },
+  { value: "euc-kr", label: "EUC-KR" },
+  { value: "windows-1252", label: "windows-1252" },
+  { value: "iso-8859-1", label: "ISO-8859-1" },
+  { value: "iso-8859-15", label: "ISO-8859-15" },
+  { value: "koi8-r", label: "KOI8-R" },
+];
+
+/**
+ * The item's label, as the reference's EncodingPicker builds it: the choice's
+ * display name, then " BOM" when the buffer carries one (`StatusItems.tsx:671,709`).
+ */
+function encodingLabel() {
+  const value = encoding();
+  if (!value) return "";
+  const label = ENCODINGS.find((c) => c.value === value.toLowerCase())?.label ?? value;
+  return hasBom() ? `${label} BOM` : label;
+}
+
+/**
+ * Opens the encoding picker at the item: the reference's twelve choices with
+ * the current one checked, then its "Add/Remove UTF-8 BOM" command
+ * (`StatusItems.tsx:729-741`) while the buffer is UTF-8, as the wire's
+ * `doc_set_bom` answers it.
+ */
+async function encodingPicker(at: { x: number; y: number }) {
+  const current = encoding().toLowerCase();
+  const picked = await showContextMenu({
+    x: at.x,
+    y: at.y,
+    items: [
+      ...ENCODINGS.map((choice) => ({
+        value: `encoding:${choice.value}` as const,
+        label: choice.label,
+        checked: choice.value === current,
+      })),
+      { kind: "separator" as const },
+      {
+        value: "bom" as const,
+        label: hasBom() ? "Remove UTF-8 BOM" : "Add UTF-8 BOM",
+        disabled: current !== "utf-8" || readOnly(),
+      },
+    ],
+  });
+  if (picked === "bom") {
+    await runAction("file.toggleUtf8Bom");
+    return;
+  }
+  if (picked?.startsWith("encoding:")) await runAction("file.setEncoding", picked.slice("encoding:".length));
 }
 
 const branch = signal("");

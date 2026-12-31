@@ -39,6 +39,8 @@ export type DocumentInfo = {
   viewer?: ViewerKind;
   /** The buffer's encoding name, as `doc_open` reports it. */
   encoding?: string;
+  /** Whether the buffer starts with a UTF-8 BOM, as `doc_open` reports it. */
+  hasBom?: boolean;
   /** The buffer's line separator, serialized as `lf`, `crLf` or `cr`. */
   lineEnding?: string;
   /** The file's effective indentation from its editorconfig, when one applies. */

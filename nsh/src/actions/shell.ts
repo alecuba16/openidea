@@ -62,11 +62,12 @@ import { openPageTab } from "../editor/EditorArea";
 import { Clipboard, colorScheme, setColorScheme } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { promptText } from "../editor/promptText";
-import { openDocument, openFile } from "../editor/EditorArea";
-import { appendAndFocus, type DocumentInfo } from "../editor/tabs";
+import { openDocument, openFile, setOpenDocument } from "../editor/EditorArea";
+import { appendAndFocus, isPageTab, isViewerDocument, openDocuments, type DocumentInfo } from "../editor/tabs";
 import { applyProjectInfo, openRecentProject, projectName } from "../platform/session";
 import { projectRoot } from "../panels/projectRoot";
 import { showToolWindowById } from "../workbench/Workbench";
+import { setStatusDocument } from "../workbench/statusBar";
 import { createFileAt, folderForNew, revealInTree, selectedPath } from "../panels/project";
 import { selectedPullRequest } from "../panels/pullRequests";
 import { openUrl } from "nsh";
@@ -78,6 +79,48 @@ type Branch = { name: string; current: boolean; remote: boolean };
 type Stash = { index: number; message: string; timeMs: number | null; id: string };
 type Shelf = { name: string };
 type Worktree = { branch: string | null; main: boolean };
+
+/** The reference's ENCODING_CHOICES values (`src/platform/editorSettings.ts:559-571`). */
+const ENCODING_CHOICES = [
+  "utf-8",
+  "utf-16le",
+  "utf-16be",
+  "gbk",
+  "gb18030",
+  "big5",
+  "shift_jis",
+  "euc-kr",
+  "windows-1252",
+  "iso-8859-1",
+  "iso-8859-15",
+  "koi8-r",
+] as const;
+
+type EncodingChoice = (typeof ENCODING_CHOICES)[number];
+
+/** Whether `value` is one of the reference's ENCODING_CHOICES labels. */
+function isEncodingChoice(value: string): value is EncodingChoice {
+  return (ENCODING_CHOICES as readonly string[]).includes(value);
+}
+
+/**
+ * Lands a `DocumentEncoding` answer in the open document and the status bar,
+ * as the reference's `model.setMeta` does (`StatusItems.tsx:649`); `dirty`
+ * marks a converted buffer, which the next save writes in the new encoding.
+ */
+function applyEncoding(docId: number, encoding: string, hasBom: boolean, dirty: boolean) {
+  const doc = openDocuments().find((d) => d.id === docId);
+  if (doc) {
+    setOpenDocument({ ...doc, encoding, hasBom, dirty: dirty || doc.dirty });
+    setStatusDocument({
+      lineEnding: doc.lineEnding ?? "",
+      encoding,
+      hasBom,
+      indent: doc.indent ?? null,
+      readOnly: doc.readOnly,
+    });
+  }
+}
 
 /** Reveals a tool window, as `navigate.ts` does for its menu ids. */
 function showWindow(id: string) {
@@ -233,6 +276,60 @@ const actions: Action[] = [
     id: "file.lineSeparators.crLf",
     title: "CRLF",
     run: () => void setLineEnding("crLf"),
+  },
+  {
+    id: "file.setEncoding",
+    title: "Set File Encoding",
+    // The reference's EncodingPicker has no action id of its own (its popup
+    // calls `backend.setEncoding` directly, `StatusItems.tsx:647`), so this
+    // carries the port's convention over the same wire command. `arg` is one
+    // of the reference's ENCODING_CHOICES labels (editorSettings.ts:559-571);
+    // a dirty buffer reloads only after the user saves or reverts, as the
+    // backend itself refuses (`commands.rs:57`), so convert is the honest
+    // single-step choice and a refused encoding is reported, not guessed.
+    run: async ({ arg }) => {
+      const doc = openDocument();
+      if (!doc || isPageTab(doc) || isViewerDocument(doc)) {
+        notify({ kind: "info", text: "No file open" });
+        return;
+      }
+      const encoding = typeof arg === "string" ? arg : "";
+      if (!isEncodingChoice(encoding)) return;
+      const enc = await call(
+        invoke<{ encoding: string; hasBom: boolean }>("doc_set_encoding", {
+          doc: doc.id,
+          encoding,
+          reload: false,
+        }),
+      );
+      applyEncoding(doc.id, enc.encoding, enc.hasBom, true);
+      // The reference keeps the chosen encoding for the file's next open
+      // (`commands.rs:88`); a refused keep is only warned about, never fatal.
+      await call(invoke("doc_remember_encoding", { doc: doc.id })).catch(() =>
+        notify({ kind: "warn", text: "The encoding was not saved to the project settings" }),
+      );
+      notify({ kind: "info", text: `Encoding set to ${enc.encoding}` });
+    },
+  },
+  {
+    id: "file.toggleUtf8Bom",
+    title: "Add or Remove UTF-8 BOM",
+    // The reference's "Add/Remove UTF-8 BOM" command (`StatusItems.tsx:729-741`),
+    // over the wire's `doc_set_bom` (`commands.rs:130`), which adds or removes
+    // the BOM on a UTF-8 document and is written on save. The backend refuses
+    // a non-UTF-8 buffer itself, so the action does not gate it twice.
+    run: async () => {
+      const doc = openDocument();
+      if (!doc || isPageTab(doc) || isViewerDocument(doc)) {
+        notify({ kind: "info", text: "No file open" });
+        return;
+      }
+      const enc = await call(
+        invoke<{ encoding: string; hasBom: boolean }>("doc_set_bom", { doc: doc.id, hasBom: !doc.hasBom }),
+      );
+      applyEncoding(doc.id, enc.encoding, enc.hasBom, true);
+      notify({ kind: "info", text: enc.hasBom ? "UTF-8 BOM added" : "UTF-8 BOM removed" });
+    },
   },
   {
     id: "file.reloadAllFromDisk",

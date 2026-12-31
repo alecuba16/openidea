@@ -67,6 +67,7 @@ import { surfaceDecorations } from "./gutterMarks";
 import { executionDecoration } from "./executionMark";
 import { executionPoint } from "./executionPoint";
 import { breakpoints as breakpointStore, toggleAt, writeBreakpoints } from "../panels/breakpoints";
+import { inlineDecorations } from "../panels/dbInlineResults";
 import { fileCoverageOf, isCoverageVisible } from "../panels/coverage";
 import {
   appendAndFocus,
@@ -1210,7 +1211,7 @@ function ActivePaneBody() {
               diagnostics={diagnostics()}
               // The hints are the decorations; the diagnostics above are the
               // editor's own prop, so neither list replaces the other.
-              decorations={[...inlayDecorations(), ...gutterAndRuler()]}
+              decorations={[...inlayDecorations(), ...inlineDecorations(), ...gutterAndRuler()]}
               gutterDecorationsWidth={12}
               onLineNumberPress={(e) => {
                 const path = doc()?.path;
@@ -1392,9 +1393,15 @@ export function EditorArea() {
     // `docEncoding`; the status items read them off the open documents.
     cleanup(
       onEvent("docEncoding", (raw) => {
-        const event = raw as { doc: number; encoding: string; lineEnding: string };
+        const event = raw as { doc: number; encoding: string; hasBom: boolean; lineEnding: string };
         const current = openDocuments().find((d) => d.id === event.doc);
-        if (current) setOpenDocument({ ...current, encoding: event.encoding, lineEnding: event.lineEnding });
+        if (current)
+          setOpenDocument({
+            ...current,
+            encoding: event.encoding,
+            hasBom: event.hasBom,
+            lineEnding: event.lineEnding,
+          });
       }),
     );
   });
@@ -1414,6 +1421,7 @@ export function EditorArea() {
         ? {
             lineEnding: current.lineEnding ?? "",
             encoding: current.encoding ?? "",
+            hasBom: current.hasBom ?? false,
             indent: current.indent ?? null,
             readOnly: current.readOnly,
           }

@@ -125,16 +125,20 @@ function ItemRow(props: { item: ContextMenuChoice<unknown> }) {
 export function ContextMenuHost() {
   const open = computed(() => pending() !== null);
   const view = () => pending();
-  // The reference caps its popup at the space the screen leaves below the
-  // anchor and scrolls what overflows (`Popup.tsx`: maxHeight = available
-  // height, `overflow-y: scroll`); an uncapped menu would run past the window
-  // and its tail rows would be unreachable, as the More Tool Windows list does
-  // on a short window. 120 is the reference's floor for that space.
-  const maxHeight = () => Math.max(120, windowSize().height - (view()?.y ?? 0) - 8);
+  // The reference's popup goes where it fits (`Popup.tsx`: below the anchor,
+  // above it when the window has no room below, capped at the space that side
+  // leaves). An anchor near the window's bottom, as the status bar's pickers
+  // are, would otherwise scroll its tail rows out of reach.
+  const placement = () => (windowSize().height - (view()?.y ?? 0) < windowSize().height / 2 ? "top" : "bottom");
+  const maxHeight = () =>
+    placement() === "top"
+      ? Math.max(120, (view()?.y ?? 0) - 8)
+      : Math.max(120, windowSize().height - (view()?.y ?? 0) - 8);
   return (
     <If when={open()}>
       <Overlay
         anchor={view() ? { x: view()!.x, y: view()!.y } : null}
+        placement={placement()}
         onPressOutside={() => close(null)}
         onCancel={() => close(null)}
       >

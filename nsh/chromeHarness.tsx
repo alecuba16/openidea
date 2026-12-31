@@ -43,7 +43,7 @@ openDocuments.set([
 function Harness() {
   return (
     <View class="flex-1 bg-background">
-      <Workbench project="fixture" branch="main" info="connected" />
+      <Workbench project="fixture" branch="main" ahead={1} behind={0} info="connected" />
       <NotificationStack />
       <ContextMenuHost />
       <MainToolbarDialog />
