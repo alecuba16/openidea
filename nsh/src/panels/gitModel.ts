@@ -21,19 +21,36 @@ export type LogCommit = {
   refs?: string[];
 };
 
+/**
+ * The log row the wire returns beyond what the row draws: the fields the
+ * details pane and the parent navigation read, as the reference's `Commit`
+ * carries them (src/bindings.ts `Commit_Serialize`).
+ */
+export type LogCommitMeta = {
+  parents: string[];
+  email: string | null;
+  timeMs: number | null;
+};
+
 export type CommitPick =
   | "copy-revision"
+  | "maximize-message"
   | "copy-message"
   | "create-patch"
   | "cherry-pick"
   | { kind: "checkout-branch"; name: string }
   | "checkout-revision"
+  | "show-repository-at-revision"
+  | "compare-with-local"
   | "create-branch"
   | "reset"
   | "revert"
   | "undo-commit"
   | "edit-message"
-  | "new-tag";
+  | "new-tag"
+  | "go-to-parent"
+  | "go-to-child"
+  | "view-in-browser";
 
 /**
  * The local branches whose tip is this commit, for the Checkout submenu the
@@ -47,7 +64,9 @@ export function containingBranches(refs: string[] | undefined): string[] {
 /**
  * The commit menu, in the reference's order, named as the reference names the
  * actions. With no containing branch the single Checkout row takes the
- * reference's `Checkout Revision '<id>'` label.
+ * reference's `Checkout Revision '<id>'` label. The entries this port runs sit
+ * where `commitMenu.ts` puts them; the ones it cannot are absent, each refused
+ * in `git.tsx`'s header with the reason.
  */
 export function commitMenuItems(shortId: string, branches: string[]): Array<ContextMenuItem<CommitPick>> {
   const checkout: Array<ContextMenuItem<CommitPick>> = branches.length
@@ -66,11 +85,14 @@ export function commitMenuItems(shortId: string, branches: string[]): Array<Cont
     : [{ label: `Checkout Revision '${shortId}'`, value: "checkout-revision" }];
   return [
     { value: "copy-revision", label: "Copy Revision Number" },
+    { value: "maximize-message", label: "Maximize Commit Message" },
     { value: "copy-message", label: "Copy Commit Message" },
-    { value: "create-patch", label: "Create Patch" },
+    { value: "create-patch", label: "Create Patch…" },
     { value: "cherry-pick", label: "Cherry-Pick" },
     { kind: "separator" },
     ...checkout,
+    { value: "show-repository-at-revision", label: "Show Repository at Revision" },
+    { value: "compare-with-local", label: "Compare with Local" },
     { kind: "separator" },
     { value: "reset", label: "Reset Current Branch to Here…" },
     { value: "revert", label: "Revert Commit" },
@@ -79,14 +101,65 @@ export function commitMenuItems(shortId: string, branches: string[]): Array<Cont
     { kind: "separator" },
     { value: "create-branch", label: "New Branch…" },
     { value: "new-tag", label: "New Tag…" },
+    { kind: "separator" },
+    { value: "go-to-child", label: "Go to Child Commit" },
+    { value: "go-to-parent", label: "Go to Parent Commit" },
+    { kind: "separator" },
+    { value: "view-in-browser", label: "View in Browser" },
   ];
 }
 
-/** What `vcs_log_details` answers; only the fields this port shows. */
+/** What `vcs_log_details` answers. */
 export type LogDetails = {
   message: string;
   containingBranches: string[];
+  /** Git's verification code: G/U good, B bad, E error, N unsigned, X/Y expired, R revoked. */
+  signature: string;
+  signer: string;
+  key: string;
+  fingerprint: string;
 };
+
+/**
+ * The signature code as the reference's `signatureLabel` words it
+ * (src/features/vcs/log/CommitMessage.tsx:293).
+ */
+export function signatureLabel(code: string): string {
+  return (
+    (
+      {
+        G: "Verified",
+        U: "Good signature with unknown trust",
+        B: "Bad signature",
+        E: "Could not verify",
+        N: "Unsigned",
+        X: "Expired signature",
+        Y: "Expired signing key",
+        R: "Revoked signing key",
+      } as Record<string, string>
+    )[code] ?? "Could not verify"
+  );
+}
+
+/** The details pane's signature line, as `CommitMessage` words it: label, then the signer. */
+export function signatureText(details: LogDetails): string {
+  const label = signatureLabel(details.signature);
+  return details.signer ? `${label} · ${details.signer}` : label;
+}
+
+/**
+ * The tooltip of the signature line, as the reference's `signatureDescription`
+ * words it: the label, the signer, then the fingerprint or the key.
+ */
+export function signatureDescription({ signature, signer, fingerprint, key }: LogDetails): string {
+  return [
+    signatureLabel(signature),
+    signer && `Signed by ${signer}`,
+    fingerprint ? `Key fingerprint ${fingerprint}` : key && `Signing key ${key}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** What `vcs_commit_files` answers. */
 export type CommitFile = {
@@ -97,19 +170,25 @@ export type CommitFile = {
 
 /** The detail view of one commit, shaped from three commands' answers. */
 export type CommitDetails = {
-  commit: LogCommit;
+  commit: LogCommit & LogCommitMeta;
   message: string;
   branches: string[];
   files: CommitFile[];
+  signature: string | null;
 };
 
 /** Collates the log row's commit with `vcs_log_details` and `vcs_commit_files`. */
-export function commitDetails(commit: LogCommit, details: LogDetails | null, files: CommitFile[]): CommitDetails {
+export function commitDetails(
+  commit: LogCommit & LogCommitMeta,
+  details: LogDetails | null,
+  files: CommitFile[],
+): CommitDetails {
   return {
     commit,
     message: details?.message ?? commit.message ?? commit.summary,
     branches: details?.containingBranches ?? [],
     files,
+    signature: details ? signatureText(details) : null,
   };
 }
 
@@ -129,6 +208,8 @@ export type Branch = {
   name: string;
   remote: boolean;
   current: boolean;
+  /** The upstream's full tracking name, `origin/main`; null when the branch tracks none. */
+  upstream: string | null;
 };
 
 /** The picker rows for branch switching: local first, the current one marked. */
@@ -141,4 +222,89 @@ export function branchPickItems(branches: Branch[]) {
       detail: b.current ? "current" : b.remote ? "remote" : undefined,
       value: b,
     }));
+}
+
+/**
+ * The branch rows' menu, in `branchMenu`'s order for a local branch the wire
+ * can act on, named as the reference names them (src/features/vcs/branchMenu.ts).
+ */
+export type BranchPick =
+  | "checkout"
+  | { kind: "new-branch"; name: string }
+  | "show-diff"
+  | "update"
+  | "push"
+  | "rename"
+  | "copy-name"
+  | "favorite"
+  | "history"
+  | "delete";
+
+export function branchMenuItems(branch: Branch): Array<ContextMenuItem<BranchPick>> {
+  const ref = branch.name;
+  if (branch.current) {
+    return [
+      { label: `New Branch from '${ref}'…`, value: { kind: "new-branch", name: ref } },
+      { kind: "separator" },
+      { value: "show-diff", label: "Show Diff with Working Tree" },
+      { kind: "separator" },
+      { value: "update", label: "Update", disabled: !branch.upstream },
+      { value: "push", label: "Push…" },
+      { kind: "separator" },
+      { value: "rename", label: "Rename…" },
+      { value: "copy-name", label: "Copy Branch Name" },
+      { value: "favorite", label: "Remove from Favorites" },
+      { value: "history", label: "Show History" },
+    ];
+  }
+  return [
+    { value: "checkout", label: "Checkout" },
+    { label: `New Branch from '${ref}'…`, value: { kind: "new-branch", name: ref } },
+    { kind: "separator" },
+    { value: "show-diff", label: "Show Diff with Working Tree" },
+    { value: "history", label: "Show History" },
+    { kind: "separator" },
+    { value: "update", label: "Update", disabled: !branch.upstream },
+    { value: "push", label: "Push…" },
+    { kind: "separator" },
+    { value: "rename", label: "Rename…" },
+    { value: "copy-name", label: "Copy Branch Name" },
+    { value: "favorite", label: "Add to Favorites" },
+    { value: "delete", label: "Delete" },
+  ];
+}
+
+/**
+ * The Date filter's presets, as the reference's `DATE_OPTIONS` label them
+ * (src/features/vcs/log/FilterBar.tsx:44).
+ */
+export const DATE_OPTIONS: { label: string; days: number }[] = [
+  { label: "Last 24 Hours", days: 1 },
+  { label: "Last 7 Days", days: 7 },
+  { label: "Last 30 Days", days: 30 },
+  { label: "Last Year", days: 365 },
+];
+
+/** A day, as the Date filter's presets count it. */
+export const DAY_MS = 86_400_000;
+
+/**
+ * The filter set the Recent Filters menu lists and reapplies, shaped as the
+ * reference's `recentLogFilters` keeps it.
+ */
+export type RecentFilters = {
+  text: string;
+  author: string | null;
+  branch: string | null;
+  date: string | null;
+  paths: string[];
+};
+
+/**
+ * The Recent Filters row's label, as the reference's `FilterBar` joins the set
+ * filters with " · " and words an empty set "All commits".
+ */
+export function recentFiltersLabel(f: RecentFilters): string {
+  const parts = [f.branch, f.author, f.text, f.date, f.paths.join(", ")].filter(Boolean);
+  return parts.join(" · ") || "All commits";
 }

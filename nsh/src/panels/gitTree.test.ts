@@ -10,7 +10,7 @@ import {
   type ChangeKind,
 } from "./gitTree";
 
-const b = (name: string, remote = false, current = false) => ({ name, remote, current });
+const b = (name: string, remote = false, current = false) => ({ name, remote, current, upstream: null });
 
 test("buildBranchTree draws HEAD, Local folders and Remote per remote, as the reference does", () => {
   const nodes = buildBranchTree(

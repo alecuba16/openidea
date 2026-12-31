@@ -1,6 +1,6 @@
 /**
  * The Git tool window: working-copy changes as the reference's change tree,
- * recent commits, a commit box, a commit detail view and the branch tree.
+ * the log with its Branches pane, filters, commit details, and the worktrees.
  *
  * Ported from the desktop app's VCS tool window: the changes draw as the
  * reference's `buildChangeTree` (Merge Conflicts, Staged Changes, Unstaged
@@ -11,27 +11,72 @@
  * backend's `vcsChanged` event refreshes them, so no polling.
  *
  * Pressing a log row opens that commit's details (`vcs_log_details` for the
- * message, `vcs_commit_files` for the changed files), as the reference's log
- * does in its details pane. The commit row's context menu copies the
- * reference's `commitMenu.ts` names, reduced to the commands this port's
- * backend answers; refused, because no command or dialog backs them here:
- * Maximize Commit Message, Show Repository at Revision, Compare with Local,
- * Compare Versions, Show in Git Log, Drop Commit, Squash/Fixup, Push All up to
- * Here, Interactive Rebase, Rebase Current Branch onto Selected Commit (the
- * reference runs it through a rebase plan dialog this port has no surface
- * for), Go to Child/Parent Commit (log graph navigation), Toggle Commit
- * Bookmark and View in Browser (no browser surface, no `vcs_web_url`
- * command). The `vcs.log.newBranch` and `vcs.log.newTag` actions exist in
- * `shell.ts` as `vcs.newBranch` / `vcs.newTag`, so the menu runs those action
- * ids instead of inventing new ones.
+ * message, signature and containing branches, `vcs_commit_files` for the changed
+ * files), as the reference's log does in its details pane: the message with the
+ * author, date, parent and signature line, the containing branches as links,
+ * beside a tree of the changed files grouped by directory. The commit row's
+ * context menu copies the reference's `commitMenu.ts` names, reduced to the
+ * commands this port's backend answers; refused, because no command or dialog
+ * backs them here: Compare Versions (no multi-selection and no two-commit
+ * compare entry point on the log row; the details pane's files open the
+ * reference's own diff instead), Show in Git Log (the Log tab is the only log
+ * this port has, `gitTabs.ts` header), Drop Commits (the reference runs it
+ * through a rebase plan editor; `vcs_operation`'s dropCommitChanges needs an
+ * expected history tip this port does not track), Squash/Fixup (they prepare a
+ * `fixup!` commit of the working changes, which needs the Commit window's flow),
+ * Interactively Rebase from Here and Rebase Current Branch onto Selected Commit
+ * (the reference runs them through a rebase plan dialog; `vcs_rebase_with_editor`
+ * needs a streaming editor surface this port has no surface for), Push All up to
+ * Here (the reference's push dialog resolves the branch and remote from the
+ * commit; `vcs_remote`'s pushBranch needs an explicit target), Toggle Commit
+ * Bookmark and its filter (the Bookmarks window this port has keeps line
+ * bookmarks of open files only, `bookmarks.tsx`, with no path-shaped
+ * `git-log:<repo>#<id>` entry and no way to jump one back into the log). The
+ * `vcs.log.newBranch` and `vcs.log.newTag` actions exist in `shell.ts` as
+ * `vcs.newBranch` / `vcs.newTag`, so the menu runs those action ids instead of
+ * inventing new ones.
  *
- * The branch rows reduce the reference's branch menu to what this wire runs:
- * checkout (a double press, as the reference's double click), delete, copy
- * name, new branch from here. New Branch Here and the branch picker share
- * `vcs_create_branch` / `vcs_checkout`. The reference's Update Selected
- * (fetch + fast-forward), favorites (no `vcs_favorite_branches` command),
- * Rename Branch (`vcs_rename_branch` exists, no dialog surface wired for it
- * here) and its filter-to-log behaviour are left out.
+ * The branch rows copy the reference's `branchMenu.ts` for a local branch:
+ * Checkout, New Branch from '<name>'…, Show Diff with Working Tree, Show
+ * History, Update (fetch and fast-forward through `vcs_update_branches`), Push…
+ * (the current branch, through the same `vcs_remote` push the window header's
+ * Push runs), Rename…, Copy Branch Name, Add to / Remove from Favorites and
+ * Delete. Favorites are kept in this shell's own `Storage` key, as the
+ * reference keeps its own in `localStorage` (branchOps.ts:1902) rather than a
+ * wire command. Not ported: the reference's Checkout and Update, Checkout and
+ * Rebase, Compare with '<current>', Rebase / Merge into current (the reference
+ * confirms each with a dialog this port has no surface for; the actions are
+ * destructive and the reference's `vcs_merge_with` / `vcs_rebase` accept them
+ * but the confirmation flow is part of the surface), New Worktree from
+ * '<name>'… (the Worktrees tab's New Worktree covers the same flow), remote
+ * branch rows (Pull into '<current>' entries need a pull dialog; the wire's
+ * `vcs_remote` pullFrom needs an explicit remote and branch), tracked branch
+ * and multi-selection entries (single-row selection only). Show History
+ * switches to the Log tab with that branch's filter set, as the reference's
+ * `vcs.showLog` opens the branch's log.
+ *
+ * The Log tab carries the reference's Branches pane (`BranchesPanel.tsx`):
+ * the branch tree beside the commits with its own toolbar (Hide Branches, New
+ * Branch…, Update Selected, Delete Branch, Navigate Log to Selected Branch, Add
+ * to Favorites, Fetch, Refresh, Expand All, Collapse All) and the branch or tag
+ * filter field, as the reference's 18%-wide pane. Not ported from its toolbar:
+ * Group by Repository and Group by Directory (this port lists the one
+ * repository's branches in the reference's fixed groups), the pane's
+ * multi-selection (single-row selection only), and its per-row sync markers.
+ *
+ * The Log tab's filter bar copies the reference's `FilterBar.tsx`: the Text or
+ * hash field with the Regex and Match Case toggles (the `LogQuery` wire carries
+ * `textRegex` and `textMatchCase`, src/bindings.ts:16527), the Branch, User,
+ * Date and Paths filter buttons with their clear buttons, Bookmarked Commits
+ * (absent when this port has no commit bookmarks, so the button is not drawn
+ * either), Open Another Log Tab (the Log tab is the one log this port has,
+ * `gitTabs.ts` header), Recent Filters, Refresh, and Go to Hash/Branch/Tag.
+ * Not ported: the Date filter's custom range dialog (the presets are kept;
+ * the reference's `chooseDateRange` has no counterpart here) and the paths
+ * filter's tree picker (Paths offers the reference's Select… text editor flow).
+ * Cherry-Pick, Graph Options and View Options stay out: the first needs a
+ * commit selection the log rows do not keep, the others need option stores
+ * (graph drawing, columns, highlighting) this port has no surface for.
  *
  * The window's header carries the reference's content tabs (`GitTabs` over
  * `gitTabs.ts`, here in `gitTabs.ts`): Local Changes, Log, Worktrees, in
@@ -42,8 +87,21 @@
  * Open in New Window (one window is all this shell has) and the worktree
  * review column (no GitHub review surface) are left out.
  */
-import { computed, effect, signal, Clipboard, Image, List, Text, token, View } from "nsh";
-import { Button, Input, Tooltip, Tree, AlertDialog, type TreeEntry, type TreeItem } from "nsh/base";
+import {
+  computed,
+  effect,
+  signal,
+  Clipboard,
+  Image,
+  List,
+  Text,
+  token,
+  View,
+  Storage,
+  openUrl,
+  type ImageAsset,
+} from "nsh";
+import { Button, Dialog, Input, Tooltip, Tree, AlertDialog, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
@@ -52,22 +110,39 @@ import { promptText } from "../editor/promptText";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { pickOne } from "../ui/pickOne";
 import { metrics } from "../ui/metrics";
-import { iconFor } from "../workbench/icons";
+import { fileIconFor, folderIcon, iconFor } from "../workbench/icons";
+import arrowLeft from "../../assets/icons/arrow-left.svg";
+import downloadIcon from "../../assets/icons/download.svg";
+import locateIcon from "../../assets/icons/locate.svg";
+import pinIcon from "../../assets/icons/pin.svg";
+import gitIcon from "../../assets/icons/git.svg";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import { centreMargin } from "../ui/dialogPlacement";
 import { deletePath } from "./project";
 import { projectRoot } from "./projectRoot";
 import { TabStrip } from "./panelTabs";
 import { gitTabs, shownTab, worktreeName, type GitTab } from "./gitTabs";
 import {
+  branchMenuItems,
   branchPickItems,
   commitDetails,
   commitMenuItems,
   containingBranches,
+  DATE_OPTIONS,
+  DAY_MS,
   FILE_BADGE,
+  recentFiltersLabel,
+  signatureText,
   type Branch,
+  type BranchPick,
   type CommitDetails,
   type CommitFile,
   type CommitPick,
+  type LogCommit,
+  type LogCommitMeta,
   type LogDetails,
+  type RecentFilters,
 } from "./gitModel";
 import {
   buildBranchTree,
@@ -80,14 +155,8 @@ import {
 } from "./gitTree";
 import type { Panel } from "./types";
 
-type Commit = {
-  id: string;
-  shortId: string;
-  author: string;
-  summary: string;
-  message?: string;
-  refs?: string[];
-};
+/** One commit of the log, the row's fields plus the wire's metadata fields. */
+type Commit = LogCommit & LogCommitMeta;
 
 const KIND_BADGE: Record<ChangeKind, string> = {
   added: "A",
@@ -126,6 +195,45 @@ const detailsLoading = signal(false);
 const branches = signal<readonly Branch[]>([]);
 const tags = signal<readonly string[]>([]);
 
+/** Whether the Log tab shows its Branches pane, as the reference's `showBranches` option. */
+const logShowBranches = signal(true);
+
+/** The Branches pane's own filter, as the reference's SearchField keeps it. */
+const branchQuery = signal("");
+
+/**
+ * The branch or tag names this port keeps as favorites, in the reference's own
+ * spirit (`localStorage`, branchOps.ts:1902) but this shell's `Storage`, per
+ * project root so two projects keep their own.
+ */
+const favoriteBranches = signal<ReadonlySet<string>>(new Set());
+const favoritesKey = () => `openidea.vcs.favoriteBranches:${projectRoot() ?? ""}`;
+
+let favoritesLoaded = false;
+async function loadFavorites() {
+  if (favoritesLoaded) return;
+  favoritesLoaded = true;
+  try {
+    const raw = await Storage.getItem(favoritesKey());
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(list)) favoriteBranches.set(new Set(list.filter((x): x is string => typeof x === "string")));
+  } catch {
+    // Favorites last for the session only when storage refuses.
+  }
+}
+
+async function toggleFavorite(name: string) {
+  const next = new Set(favoriteBranches());
+  if (next.has(name)) next.delete(name);
+  else next.add(name);
+  favoriteBranches.set(next);
+  try {
+    await Storage.setItem(favoritesKey(), JSON.stringify([...next]));
+  } catch {
+    // The signal keeps the change for this session.
+  }
+}
+
 /** A worktree of the repository, `vcs_worktrees`' `Worktree`. */
 type Worktree = {
   path: string;
@@ -157,28 +265,98 @@ export function currentGitTab(): GitTab {
 }
 
 /**
- * The log filters, as the reference's FilterBar keeps them. Only the ones the
- * backend's `LogQuery` really has a field for; the reference's Date and Paths
- * filters are left out (no dialog to pick a range or a tree with) and its
- * Regex / Match Case toggles come with the message field once a control for
- * them exists. Kept lowercase-free: the backend matches as it is told.
+ * The log filters, as the reference's FilterBar keeps them. The message field
+ * carries the Regex and Match Case toggles (the wire's `textRegex` /
+ * `textMatchCase`), the Date filter one of the reference's presets or a custom
+ * range, and Paths a list of repository-relative paths.
  */
 const logText = signal("");
-const logAuthor = signal("");
+const logRegex = signal(false);
+const logMatchCase = signal(false);
+const logAuthor = signal<string | null>(null);
 const logBranch = signal<string | null>(null);
+const logDate = signal<{ label: string; sinceMs: number; untilMs: number | null } | null>(null);
+const logPaths = signal<readonly string[]>([]);
+
+/** The recent filter sets, as the reference's `recentLogFilters` remembers them. */
+const recentFilters = signal<readonly RecentFilters[]>([]);
+const RECENT_FILTERS_MAX = 10;
+const recentFiltersKey = () => `openidea.vcs.recentLogFilters:${projectRoot() ?? ""}`;
+
+let recentLoaded = false;
+async function loadRecentFilters() {
+  if (recentLoaded) return;
+  recentLoaded = true;
+  try {
+    const raw = await Storage.getItem(recentFiltersKey());
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(list)) {
+      recentFilters.set(
+        list.filter(
+          (x): x is RecentFilters => !!x && typeof x === "object" && typeof (x as RecentFilters).text === "string",
+        ),
+      );
+    }
+  } catch {
+    // Recent filters last for the session only when storage refuses.
+  }
+}
+
+function snapshotFilters(): RecentFilters {
+  return {
+    text: logText(),
+    author: logAuthor(),
+    branch: logBranch(),
+    date: logDate()?.label ?? null,
+    paths: [...logPaths()],
+  };
+}
+
+function sameFilters(a: RecentFilters, b: RecentFilters): boolean {
+  return (
+    a.text === b.text &&
+    a.author === b.author &&
+    a.branch === b.branch &&
+    a.date === b.date &&
+    a.paths.length === b.paths.length &&
+    a.paths.every((p, i) => p === b.paths[i])
+  );
+}
+
+async function rememberFilters() {
+  const next = snapshotFilters();
+  if (recentFilters().some((f) => sameFilters(f, next))) return;
+  recentFilters.set([next, ...recentFilters()].slice(0, RECENT_FILTERS_MAX));
+  try {
+    await Storage.setItem(recentFiltersKey(), JSON.stringify(recentFilters()));
+  } catch {
+    // The signal keeps the change for this session.
+  }
+}
 
 /** The `LogQuery` the log runs with, built from the filters above. */
 export function logQuery(): {
   text: string | null;
+  textRegex?: boolean;
+  textMatchCase?: boolean;
   author: string | null;
   branch: string | null;
+  paths?: string[];
+  sinceMs?: number | null;
+  untilMs?: number | null;
   skip: number;
   limit: number;
 } {
+  const date = logDate();
   return {
     text: logText() || null,
-    author: logAuthor() || null,
+    textRegex: logRegex() || undefined,
+    textMatchCase: logMatchCase() || undefined,
+    author: logAuthor(),
     branch: logBranch(),
+    paths: logPaths().length ? [...logPaths()] : undefined,
+    sinceMs: date?.sinceMs ?? undefined,
+    untilMs: date?.untilMs ?? undefined,
     skip: 0,
     limit: 20,
   };
@@ -187,6 +365,7 @@ export function logQuery(): {
 /** Sets the branch filter and reloads, as the reference's Branch picker does. */
 export async function setLogBranchFilter(branch: string | null) {
   logBranch.set(branch);
+  await rememberFilters();
   await refresh();
 }
 
@@ -194,12 +373,51 @@ export async function setLogBranchFilter(branch: string | null) {
 let textFilterTimer: ReturnType<typeof setTimeout> | null = null;
 export function setLogTextFilter(field: "text" | "author", value: string) {
   if (field === "text") logText.set(value);
-  else logAuthor.set(value);
+  else logAuthor.set(value || null);
   if (textFilterTimer) clearTimeout(textFilterTimer);
   textFilterTimer = setTimeout(() => {
     textFilterTimer = null;
+    void rememberFilters();
     void refresh();
   }, 300);
+}
+
+/** Toggles Regex or Match Case and reloads, as the reference's SearchField toggles do. */
+export async function setLogTextOption(option: "regex" | "matchCase", on: boolean) {
+  if (option === "regex") logRegex.set(on);
+  else logMatchCase.set(on);
+  await refresh();
+}
+
+/** Sets the Date filter from one of the reference's presets and reloads. */
+export async function setLogDateFilter(days: number | null) {
+  if (days === null) logDate.set(null);
+  else {
+    const label = DATE_OPTIONS.find((o) => o.days === days)?.label ?? "Date";
+    logDate.set({ label, sinceMs: Date.now() - days * DAY_MS, untilMs: null });
+  }
+  await rememberFilters();
+  await refresh();
+}
+
+/** Sets the Paths filter and reloads, as the reference's Paths filter does. */
+export async function setLogPathsFilter(paths: readonly string[]) {
+  logPaths.set(paths);
+  await rememberFilters();
+  await refresh();
+}
+
+/** Re-applies a remembered filter set, as the reference's Recent Filters menu does. */
+export async function applyRecentFilters(f: RecentFilters) {
+  logText.set(f.text);
+  logRegex.set(false);
+  logMatchCase.set(false);
+  logAuthor.set(f.author);
+  logBranch.set(f.branch);
+  logPaths.set(f.paths);
+  const preset = f.date ? DATE_OPTIONS.find((o) => o.label === f.date) : undefined;
+  logDate.set(preset ? { label: preset.label, sinceMs: Date.now() - preset.days * DAY_MS, untilMs: null } : null);
+  await refresh();
 }
 
 /** Deletes the row's file through the project tree's flow; the vcsChanged event reloads the status. */
@@ -488,6 +706,420 @@ async function newBranchAt(commit: Commit) {
   }
 }
 
+/**
+ * Creates a branch starting at a branch's tip and checks it out, as the
+ * reference's New Branch from '<name>'… does.
+ */
+async function newBranchFrom(node: BranchTreeNode) {
+  if (!node.ref) return;
+  const name = await askText("New Branch", `Starting at ${node.ref}`, "branch name");
+  if (!name) return;
+  try {
+    await call(
+      invoke("vcs_create_branch", {
+        repo: null,
+        name,
+        start: node.ref,
+        checkout: true,
+        overwrite: null,
+        expectedTip: null,
+        options: null,
+        shelfBatch: null,
+      }),
+    );
+    notify({ kind: "info", text: `Branch ${name} checked out` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/**
+ * Show Repository at Revision, as the reference's `browseRepositoryAt` does:
+ * the repository's file tree at the commit, over `vcs_revision_children` with
+ * lazy directory loading and `vcs_file_at` for the selected file's content.
+ */
+async function showRepositoryAt(commit: Commit) {
+  await openRevisionBrowser(commit.id, commit.shortId);
+}
+
+/**
+ * Compare with Local, as the reference's `showCompareWithLocal` does: the
+ * commit against the working tree, a tab of the Compare window.
+ */
+async function compareWithLocal(commit: Commit) {
+  const { showWorktreeComparison } = await import("./compare");
+  showWorktreeComparison(commit.id, commit.shortId);
+}
+
+/** The commit's first parent, or null when it has none. */
+function parentOf(commit: Commit): string | null {
+  return commit.parents[0] ?? null;
+}
+
+/**
+ * Go to Parent Commit: opens the parent's details when the log holds it, else
+ * asks the wire whether it exists and opens it by id, as the reference's
+ * `goToParent` selects it in the log.
+ */
+async function goToParent(commit: Commit) {
+  const parent = parentOf(commit);
+  if (!parent) return;
+  await goToRevision(parent);
+}
+
+/** Go to Child Commit: the nearest newer loaded commit having `commit` as a parent. */
+async function goToChild(commit: Commit) {
+  const children = commits().filter((c) => c.parents.includes(commit.id));
+  if (!children.length) {
+    notify({ kind: "info", text: "No loaded commit has this one as a parent" });
+    return;
+  }
+  const chosen =
+    children.length > 1
+      ? await pickOne({
+          title: "Select Child Commit",
+          items: children.map((c) => ({ key: c.id, label: `${c.shortId} ${c.summary}`, value: c })),
+          empty: "No child commits",
+        })
+      : children[0]!;
+  if (chosen) await openDetails(chosen.id);
+}
+
+/**
+ * Opens a revision's details when the log holds it; otherwise asks the wire
+ * (`vcs_has_commit`) and builds a details view from `vcs_log_details` alone,
+ * as the reference's `goToRef` pages the log until the commit is loaded.
+ */
+async function goToRevision(id: string) {
+  const known = commitOf(id);
+  if (known) {
+    await openDetails(id);
+    return;
+  }
+  let exists = false;
+  try {
+    exists = await call(invoke<boolean>("vcs_has_commit", { repo: null, revision: id }));
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    notify({ kind: "info", text: `'${id}' was not found in the log` });
+    return;
+  }
+  const shortId = id.slice(0, 7);
+  detailsFor.set(id);
+  details.set(null);
+  detailsLoading.set(true);
+  try {
+    const logDetails = await call(invoke<LogDetails | null>("vcs_log_details", { repo: null, revision: id }));
+    let commitFiles: CommitFile[] = [];
+    try {
+      commitFiles = await call(invoke<CommitFile[]>("vcs_commit_files", { repo: null, commit: id }));
+    } catch {
+      // A root commit's files still load; a missing pair leaves the tree empty.
+    }
+    if (detailsFor() !== id) return;
+    const fallback: Commit = {
+      id,
+      shortId,
+      author: "",
+      summary: logDetails?.message.split("\n")[0] ?? "",
+      message: logDetails?.message,
+      parents: [],
+      email: null,
+      timeMs: null,
+    };
+    details.set({
+      commit: fallback,
+      message: logDetails?.message ?? "",
+      branches: logDetails?.containingBranches ?? [],
+      files: commitFiles,
+      signature: logDetails ? signatureText(logDetails) : null,
+    });
+  } catch (e) {
+    if (detailsFor() === id) error.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (detailsFor() === id) detailsLoading.set(false);
+  }
+}
+
+/** Go to Hash/Branch/Tag: asks for a revision and goes to it, as the reference's `vcs.log.goToRef` does. */
+async function goToRef() {
+  const value = await askText("Go to Hash/Branch/Tag", "A hash, branch or tag name", "revision");
+  if (!value) return;
+  await goToRevision(value);
+}
+
+/**
+ * View in Browser, as the reference's `openCommitInBrowser` does: the commit
+ * page of the web UI of the current branch's remote, or `origin`, opened with
+ * the shell's own `openUrl`. The URL is built from the remote's fetch URL the
+ * same way the reference builds it (`remoteWebUrl`, model.ts:239); there is no
+ * wire command for it, and none is needed.
+ */
+async function viewInBrowser(commit: Commit) {
+  try {
+    const remotes = await call(
+      invoke<Array<{ name: string; url: string; resolvedUrl?: string | null }>>("vcs_remotes", { repo: null }),
+    );
+    const branch = branches().find((b) => b.current);
+    const upstream = branch?.upstream;
+    const remoteName = upstream ? upstream.slice(0, upstream.indexOf("/")) : "origin";
+    const remote = remotes.find((r) => r.name === remoteName) ?? remotes.find((r) => r.name === "origin");
+    const url = remote ? (remote.resolvedUrl ?? remote.url) : null;
+    const page = url ? commitWebUrl(url, commit.id) : null;
+    if (!page) {
+      notify({ kind: "warn", text: `No web URL for remote '${remoteName}'` });
+      return;
+    }
+    const result = await openUrl(page);
+    if (!result.opened) notify({ kind: "warn", text: `No app handles ${page}` });
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Hosts that serve `git@host:/o/r.git` as the repository `o/r`; elsewhere it is a folder of the server. */
+const SERVICE_HOST = /(?:^|\.)(?:github|gitlab|gitee|gitcode|bitbucket)\./i;
+
+/** SSH front hosts that serve the same service as the web host in the value, as the reference's aliases. */
+const WEB_HOST_ALIASES: Record<string, string> = {
+  "ssh.bitbucket.org": "bitbucket.org",
+  "ssh.github.com": "github.com",
+  "altssh.gitlab.com": "gitlab.com",
+};
+
+/**
+ * Web page of a git remote URL, as the reference's `remoteWebUrl` builds it
+ * (src/features/vcs/model.ts:239): an http(s) remote keeps its scheme and
+ * port, an ssh or git one opens on https without its port; null for folders.
+ */
+function remoteWebUrl(url: string): string | null {
+  const u = url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "");
+  let scheme = "https";
+  let host: string;
+  let port = "";
+  let path: string;
+  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/\/)(.+)$/.exec(u);
+  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(:\d+)?\/(.+)$/.exec(u);
+  if (full) {
+    [, , host, , path] = full as unknown as [string, string, string, string, string];
+    if (full[1]!.startsWith("http")) [scheme, port] = [full[1]!, full[3] ?? ""];
+  } else if (scp) {
+    [, host, path] = scp as unknown as [string, string, string];
+    if (/^[\\/]/.test(path) && !SERVICE_HOST.test(host)) return null;
+  } else return null;
+  host = WEB_HOST_ALIASES[host.toLowerCase()] ?? host;
+  return `${scheme}://${host}${port}/${path.replace(/^\/+/, "")}`;
+}
+
+/** Commit page on the remote's web UI (Bitbucket uses `/commits/`), as the reference's `commitWebUrl`. */
+function commitWebUrl(remoteUrl: string, sha: string): string | null {
+  const base = remoteWebUrl(remoteUrl);
+  if (!base) return null;
+  return `${base}/${/bitbucket\.org\//.test(base) ? "commits" : "commit"}/${sha}`;
+}
+
+// --- the revision browser --------------------------------------------------------
+
+/** The revision the browser shows, and the lazily loaded directories' children. */
+const browserFor = signal<string | null>(null);
+const browserShortId = signal("");
+const browserDirs = signal<Readonly<Record<string, string[]>>>({});
+const browserQuery = signal("");
+const browserSelected = signal<string | null>(null);
+const browserFile = signal<{ path: string; text: string } | null>(null);
+const browserLoading = signal(false);
+const browserError = signal("");
+
+/** Opens the repository browser at a revision, as the reference's `browseRepositoryAt` does. */
+async function openRevisionBrowser(id: string, shortId: string) {
+  browserFor.set(id);
+  browserShortId.set(shortId);
+  browserDirs.set({});
+  browserQuery.set("");
+  browserSelected.set(null);
+  browserFile.set(null);
+  browserError.set("");
+  browserLoading.set(true);
+  try {
+    const roots = await call(invoke<string[]>("vcs_revision_children", { repo: null, revision: id, directory: "" }));
+    browserDirs.set({ "": roots });
+  } catch (e) {
+    browserError.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    browserLoading.set(false);
+  }
+}
+
+/** Loads a directory's children, as the reference's browser does on expand. */
+async function loadBrowserDir(path: string) {
+  const revision = browserFor();
+  if (!revision) return;
+  try {
+    const children = await call(
+      invoke<string[]>("vcs_revision_children", {
+        repo: null,
+        revision,
+        directory: path.replace(/\/$/, ""),
+      }),
+    );
+    browserDirs.set({ ...browserDirs(), [path]: children });
+  } catch (e) {
+    browserError.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The repository version of a file at the revision, as the reference's browser previews it. */
+async function openBrowserFile(path: string) {
+  const revision = browserFor();
+  if (!revision) return;
+  browserSelected.set(path);
+  browserFile.set(null);
+  try {
+    const abs = await absPath(path);
+    const text = await call(invoke<string | null>("vcs_file_at", { path: abs, rev: revision }));
+    browserFile.set({ path, text: text ?? "" });
+  } catch (e) {
+    browserError.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** The browser's tree items: the loaded directories, filtered by the query. */
+const browserItems = computed((): TreeItem[] => {
+  const dirs = browserDirs();
+  const query = browserQuery().trim().toLowerCase();
+  const matches = (path: string) => !query || path.toLowerCase().includes(query);
+  const build = (dir: string): TreeItem[] =>
+    (dirs[dir] ?? [])
+      .filter((child) => !query || subtreeMatches(child, dirs))
+      .map((child) => ({
+        id: child,
+        label: child.replace(/\/$/, "").split("/").at(-1) ?? child,
+        children: dirs[child] ? build(child) : undefined,
+      }));
+  const subtreeMatches = (path: string, all: Readonly<Record<string, string[]>>): boolean => {
+    if (matches(path)) return true;
+    return (all[path] ?? []).some((child) => subtreeMatches(child, all));
+  };
+  return build("");
+});
+
+/** Every directory key of the browser's loaded tree. */
+function browserFolderKeys(): string[] {
+  const keys: string[] = [];
+  const walk = (dir: string) => {
+    for (const child of browserDirs()[dir] ?? []) {
+      if (child.endsWith("/")) {
+        keys.push(child);
+        if (browserDirs()[child]) walk(child);
+      }
+    }
+  };
+  walk("");
+  return keys;
+}
+
+const browserCollapsed = signal<ReadonlySet<string>>(new Set());
+const browserExpanded = computed(() => browserFolderKeys().filter((k) => !browserCollapsed().has(k)));
+
+/** The revision browser dialog, the reference's `RevisionBrowser` reduced to this port's primitives. */
+function RevisionBrowserDialog() {
+  const width = 720;
+  const height = 480;
+  return (
+    <Dialog
+      open={browserFor() !== null}
+      onOpenChange={(e) => {
+        if (!e.open) browserFor.set(null);
+      }}
+      accessibilityLabel="Repository at Revision"
+      class="bg-popover rounded-md border border-border"
+      style={{ width, height, ...centreMargin(width, height) }}
+    >
+      <View class="flex-1 gap-2 p-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="text-[13px] font-medium text-fg">{`Repository at ${browserShortId()}`}</Text>
+          <Button
+            accessibilityLabel="Close"
+            onPress={() => browserFor.set(null)}
+            class="ml-auto h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Close</Text>
+          </Button>
+        </View>
+        <Input
+          value={browserQuery()}
+          placeholder="Search repository files"
+          accessibilityLabel="Search repository files"
+          onChange={(e) => browserQuery.set(e.value)}
+          class="bg-bg-field border border-border rounded-md px-2 text-[12px] text-fg"
+          style={{ height: 24 }}
+        />
+        <If when={browserLoading()}>
+          <Text class="text-[11px] text-fg-secondary">Loading…</Text>
+        </If>
+        <If when={!!browserError()}>
+          <Text class="text-[11px] text-danger">{browserError()}</Text>
+        </If>
+        <View class="flex-1 flex-row gap-2 min-h-0">
+          <View class="min-w-0" style={{ width: 240 }}>
+            <Tree
+              class="flex-1"
+              items={browserItems()}
+              expanded={browserExpanded()}
+              onExpandedChange={(e) =>
+                browserCollapsed.set(new Set(browserFolderKeys().filter((k) => !e.expanded.includes(k))))
+              }
+              onExpand={(e) => {
+                if (!browserDirs()[e.id]) void loadBrowserDir(e.id);
+              }}
+              onItemPress={(e) => {
+                if (!e.id.endsWith("/")) void openBrowserFile(e.id);
+              }}
+              accessibilityLabel="Repository files"
+              itemClass="rounded-sm hover:bg-bg-hover"
+              renderItem={(row) => <BrowserRowView row={row} />}
+              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No files</Text>}
+            />
+          </View>
+          <View class="flex-1 border-l border-border pl-2 min-w-0">
+            <If
+              when={!!browserFile()}
+              else={<Text class="text-[11px] text-fg-secondary">Select a file to view its repository version</Text>}
+            >
+              <Text class="text-[11px] text-fg-secondary pb-1">{browserFile()?.path}</Text>
+              <Each of={(browserFile()?.text ?? "").split("\n")}>
+                {(line: () => string) => <Text class="text-[12px] text-fg">{line() || " "}</Text>}
+              </Each>
+            </If>
+          </View>
+        </View>
+      </View>
+    </Dialog>
+  );
+}
+
+function BrowserRowView(props: { row: TreeEntry }) {
+  const isFolder = () => props.row.id.endsWith("/");
+  const iconSrc = () => (isFolder() ? folderIcon() : fileIconFor(props.row.label));
+  return (
+    <View class="flex-row items-center gap-2" style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}>
+      <If when={isFolder()}>
+        <Chevron open={browserExpanded().includes(props.row.id)} />
+      </If>
+      <Image src={iconSrc()} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
+      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+    </View>
+  );
+}
+
+// --- the commit context menu ------------------------------------------------------
+
 /** A commit row's menu, as the reference's log has, reduced to the commands nsh can run. */
 function showCommitMenu(id: string, at: { x: number; y: number }) {
   const commit = commitOf(id);
@@ -502,17 +1134,38 @@ function showCommitMenu(id: string, at: { x: number; y: number }) {
       return;
     }
     if (picked === "copy-revision") void Clipboard.writeText(id);
+    else if (picked === "maximize-message") void maximizeMessage(commit);
     else if (picked === "copy-message") void Clipboard.writeText(commit.message ?? commit.summary);
     else if (picked === "create-patch") void createCommitPatch(id);
     else if (picked === "cherry-pick")
       void runOperation({ op: "cherryPick", commits: [id] }, `Cherry-picked ${commit.shortId}`);
     else if (picked === "checkout-revision") void checkoutRevision(commit);
+    else if (picked === "show-repository-at-revision") void showRepositoryAt(commit);
+    else if (picked === "compare-with-local") void compareWithLocal(commit);
     else if (picked === "create-branch") void newBranchAt(commit);
     else if (picked === "reset") void resetTo(commit, at);
     else if (picked === "revert") void runOperation({ op: "revert", commits: [id] }, `Reverted ${commit.shortId}`);
     else if (picked === "undo-commit") void undoCommit(commit);
     else if (picked === "edit-message") void editMessage(commit);
     else if (picked === "new-tag") void newTagAt(commit);
+    else if (picked === "go-to-parent") void goToParent(commit);
+    else if (picked === "go-to-child") void goToChild(commit);
+    else if (picked === "view-in-browser") void viewInBrowser(commit);
+  });
+}
+
+/**
+ * Maximize Commit Message, as the reference's `openCommitMessages` does: the
+ * full message in a dialog, here the shell's own AlertDialog-shaped prompt
+ * with no input, the closest surface this port has to the reference's dialog.
+ */
+async function maximizeMessage(commit: Commit) {
+  const detailsOf = detailsFor() === commit.id ? details() : null;
+  const text = detailsOf?.message ?? commit.message ?? commit.summary;
+  await AlertDialog.show({
+    title: commit.parents.length > 1 ? "Commit Messages" : "Commit Message",
+    description: `${commit.shortId} ${commit.author}\n\n${text}`,
+    actions: [{ id: "close", label: "Close", role: "cancel" }],
   });
 }
 
@@ -624,7 +1277,7 @@ async function createCommitPatch(id: string) {
   }
 }
 
-// --- the panel's trees ------------------------------------------------------------
+// --- the change tree ------------------------------------------------------------
 
 /** The change tree, rebuilt per status as the reference's `buildChangeTree` builds it. */
 const changeRoots = computed(() => buildChangeTree(files()));
@@ -739,6 +1392,8 @@ function ChangeRowView(props: { row: TreeEntry }) {
   );
 }
 
+// --- the branch tree ------------------------------------------------------------
+
 /** The branch tree, as the reference's `buildBranchTree` shapes it. */
 const branchRoots = computed(() => buildBranchTree(branches(), null, tags()));
 
@@ -760,6 +1415,42 @@ const branchItems = computed((): TreeItem[] => {
   const toItems = (nodes: readonly BranchTreeNode[]): TreeItem[] =>
     nodes.map((n) => ({ id: n.key, label: n.label, children: n.children ? toItems(n.children) : undefined }));
   return toItems(branchRoots());
+});
+
+/**
+ * The branch tree filtered by the Branches pane's own filter, as the
+ * reference's `filterBranchTree` narrows its pane.
+ */
+const filteredBranchRoots = computed(() => {
+  const query = branchQuery().trim().toLowerCase();
+  if (!query) return branchRoots();
+  const matches = (n: BranchTreeNode): BranchTreeNode | null => {
+    const hit = (n.label ?? "").toLowerCase().includes(query) || (n.ref ?? "").toLowerCase().includes(query);
+    const children = (n.children ?? []).map(matches).filter((c): c is BranchTreeNode => c !== null);
+    if (hit || children.length) return { ...n, children: children.length ? children : n.children };
+    return null;
+  };
+  return branchRoots()
+    .map(matches)
+    .filter((n): n is BranchTreeNode => n !== null);
+});
+
+const filteredBranchItems = computed((): TreeItem[] => {
+  const toItems = (nodes: readonly BranchTreeNode[]): TreeItem[] =>
+    nodes.map((n) => ({ id: n.key, label: n.label, children: n.children ? toItems(n.children) : undefined }));
+  return toItems(filteredBranchRoots());
+});
+
+const filteredBranchById = computed(() => {
+  const map = new Map<string, BranchTreeNode>();
+  const walk = (nodes: readonly BranchTreeNode[]) => {
+    for (const n of nodes) {
+      map.set(n.key, n);
+      if (n.children) walk(n.children);
+    }
+  };
+  walk(filteredBranchRoots());
+  return map;
 });
 
 /**
@@ -797,49 +1488,91 @@ async function deleteBranchRow(node: BranchTreeNode) {
   }
 }
 
-/** New Branch starting at the selected branch, checked out as `vcs_create_branch` does. */
-async function newBranchFrom(node: BranchTreeNode) {
-  if (!node.ref) return;
-  const name = await askText("New Branch", `Starting at ${node.ref}`, "branch name");
-  if (!name) return;
+/**
+ * Update, as the reference's `updateSelection` runs it: fetch and fast-forward
+ * the branch through `vcs_update_branches`.
+ */
+async function updateBranchRow(name: string) {
   try {
     await call(
-      invoke("vcs_create_branch", {
-        repo: null,
-        name,
-        start: node.ref,
-        checkout: true,
-        overwrite: null,
-        expectedTip: null,
-        options: null,
-        shelfBatch: null,
-      }),
+      invokeStream<unknown>(
+        "vcs_update_branches",
+        { request: nextRequestId(), repo: null, branches: [name], shelfBatch: null },
+        "onOutput",
+        () => {},
+      ),
     );
-    notify({ kind: "info", text: `Branch ${name} checked out` });
+    notify({ kind: "info", text: `Updated ${name}` });
     await refresh();
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   }
 }
 
-type BranchPick = "checkout" | "new-branch" | "delete" | "copy-name";
+/** Push…, as the reference's Push pushes the branch to its upstream. */
+async function pushBranchRow(name: string) {
+  try {
+    await call(
+      invokeStream<unknown>(
+        "vcs_remote",
+        {
+          request: nextRequestId(),
+          repo: null,
+          op: { op: "pushBranch", branch: name, revision: null, force_with_lease: false, set_upstream: false },
+          shelfBatch: null,
+        },
+        "onOutput",
+        () => {},
+      ),
+    );
+    notify({ kind: "info", text: `Pushed ${name}` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
 
-/** A branch row's menu, the reference's branch menu reduced to the commands this wire runs. */
+/** Rename…, the new name asked for as the reference's rename dialog does. */
+async function renameBranchRow(node: BranchTreeNode) {
+  if (!node.branch) return;
+  const to = await askText("Rename Branch", `Rename ${node.ref} to`, "branch name");
+  if (!to || to === node.ref) return;
+  try {
+    await call(invoke("vcs_rename_branch", { repo: null, from: node.ref, to, unsetUpstream: false }));
+    notify({ kind: "info", text: `Renamed ${node.ref} to ${to}` });
+    await refresh();
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Show History, as the reference's `vcs.showLog` opens the branch's log. */
+async function showBranchHistory(node: BranchTreeNode) {
+  if (!node.ref) return;
+  await setLogBranchFilter(node.ref);
+  setGitTab("log");
+}
+
+/**
+ * A branch row's menu, the reference's `branchMenu` for a local branch,
+ * reduced to the commands this wire runs.
+ */
 function showBranchMenu(node: BranchTreeNode, at: { x: number; y: number }) {
-  const items: Array<ContextMenuItem<BranchPick>> = [
-    { value: "checkout", label: "Checkout", disabled: !node.branch || node.branch.current },
-    { kind: "separator" },
-    { value: "new-branch", label: "New Branch from…", disabled: !node.ref },
-    { value: "delete", label: "Delete", disabled: !node.branch || node.branch.current },
-    { kind: "separator" },
-    { value: "copy-name", label: "Copy", disabled: !node.ref },
-  ];
-  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+  if (!node.branch) return;
+  const items = branchMenuItems(node.branch);
+  void showContextMenu<BranchPick>({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     if (picked === "checkout" && node.branch && !node.branch.current) void checkoutBranch(node.branch.name);
-    else if (picked === "new-branch") void newBranchFrom(node);
-    else if (picked === "delete") void deleteBranchRow(node);
+    else if (typeof picked === "object") void newBranchFrom(node);
+    else if (picked === "show-diff" && node.ref) {
+      void import("./compare").then(({ showWorktreeComparison }) => showWorktreeComparison(node.ref!, node.ref!));
+    } else if (picked === "update" && node.branch?.upstream) void updateBranchRow(node.branch.name);
+    else if (picked === "push" && node.branch) void pushBranchRow(node.branch.name);
+    else if (picked === "rename") void renameBranchRow(node);
     else if (picked === "copy-name" && node.ref) void Clipboard.writeText(node.ref);
+    else if (picked === "favorite" && node.ref) void toggleFavorite(node.ref);
+    else if (picked === "history") void showBranchHistory(node);
+    else if (picked === "delete") void deleteBranchRow(node);
   });
 }
 
@@ -1110,11 +1843,13 @@ function BranchRowView(props: { row: TreeEntry }) {
     const n = node();
     if (!n) return "branch";
     if (n.kind === "head") return "commit";
-    if (n.kind === "tag") return "tag";
+    // No tag asset exists; the reference's tag rows carry the label's shape.
+    if (n.kind === "tag") return "history";
     if (n.kind === "group" || n.kind === "remote" || n.kind === "folder") return "folder";
-    return n.branch?.current ? "current-branch" : "branch";
+    return "branch";
   };
   const isCurrent = () => node()?.branch?.current ?? false;
+  const isFavorite = () => !!node()?.ref && favoriteBranches().has(node()!.ref!);
   return (
     <View
       class="flex-row items-center gap-2"
@@ -1129,6 +1864,9 @@ function BranchRowView(props: { row: TreeEntry }) {
       </If>
       <Image src={iconFor(icon())} style={{ width: 13, height: 13, tintColor: token("fg-icon") }} />
       <Text class={`text-[12px] truncate ${isCurrent() ? "font-medium text-fg" : "text-fg"}`}>{props.row.label}</Text>
+      <If when={isFavorite()}>
+        <Text class="text-[10px] text-fg-secondary">★</Text>
+      </If>
     </View>
   );
 }
@@ -1161,6 +1899,18 @@ function LogRowView(props: { row: TreeEntry }) {
   );
 }
 
+/** The date of a commit, as the reference's details pane words it. */
+function commitDate(commit: Commit): string {
+  return commit.timeMs ? new Date(commit.timeMs).toLocaleString() : "";
+}
+
+/** The author line, as the reference's details pane words it: name, email and date. */
+function commitAuthorLine(commit: Commit): string {
+  const date = commitDate(commit);
+  const who = commit.email ? `${commit.author} <${commit.email}>` : commit.author;
+  return date ? `${who}, ${date}` : who;
+}
+
 /** One changed file of the commit detail view. */
 function CommitFileRow(props: { file: CommitFile }) {
   const file = props.file;
@@ -1179,10 +1929,11 @@ function CommitFileRow(props: { file: CommitFile }) {
   );
 }
 
-/** The commit detail view: message, containing branches and changed files. */
+/** The commit detail view: message, author, parent, branches, signature, changed files. */
 function CommitDetailsView() {
   const shown = computed(() => details());
   const commit = () => shown()?.commit;
+  const fileCount = () => shown()?.files.length ?? 0;
   return (
     <View class="flex-1 bg-card">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
@@ -1203,16 +1954,50 @@ function CommitDetailsView() {
       </If>
       <If when={!!shown()}>
         <View class="gap-1 px-2 pb-2">
-          <Text class="text-[11px] text-fg-secondary">{commit()?.author}</Text>
+          <Text class="text-[11px] text-fg-secondary">{commitAuthorLine(commit()!)}</Text>
+          <If when={!!commit()?.parents.length}>
+            <View class="flex-row items-center gap-1">
+              <Text class="text-[11px] text-fg-secondary">{commit()!.parents.length > 1 ? "Merge of" : "Parent"}</Text>
+              <Each of={commit()!.parents}>
+                {(parent: () => string) => (
+                  <Button
+                    accessibilityLabel={`Go to ${parent().slice(0, 8)}`}
+                    onPress={() => void goToRevision(parent())}
+                    class="rounded-sm hover:bg-bg-hover"
+                  >
+                    <Text class="text-[11px] text-fg">{parent().slice(0, 8)}</Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </If>
           <If when={!!shown()?.branches.length}>
-            <Text class="text-[11px] text-fg-secondary">{`In ${shown()?.branches.join(", ")}`}</Text>
+            <View class="flex-row items-center gap-1 flex-wrap">
+              <Text class="text-[11px] text-fg-secondary">{`Containing branches (${shown()?.branches.length}):`}</Text>
+              <Each of={shown()?.branches ?? []}>
+                {(branch: () => string) => (
+                  <Button
+                    accessibilityLabel={`Filter to ${branch()}`}
+                    onPress={() => void setLogBranchFilter(branch())}
+                    class="rounded-sm hover:bg-bg-hover"
+                  >
+                    <Text class="text-[11px] text-fg">{branch()}</Text>
+                  </Button>
+                )}
+              </Each>
+            </View>
+          </If>
+          <If when={!!shown()?.signature}>
+            <Text class="text-[11px] text-fg-secondary">{`Signature: ${shown()?.signature}`}</Text>
           </If>
           <Each of={(shown()?.message ?? "").split("\n")}>
             {(line: () => string) => <Text class="text-[12px] text-fg">{line() || " "}</Text>}
           </Each>
         </View>
         <View class="px-2 py-1">
-          <Text class="text-[11px] font-semibold text-fg-secondary">{`${shown()?.files.length ?? 0} changed files`}</Text>
+          <Text class="text-[11px] font-semibold text-fg-secondary">{`${fileCount()} ${
+            fileCount() === 1 ? "file" : "files"
+          }`}</Text>
         </View>
         <List
           each={shown()?.files ?? []}
@@ -1267,20 +2052,27 @@ function CommitBox() {
   );
 }
 
-function HeaderButton(props: { label: string; title: string; onPress: () => void }) {
+/**
+ * The header's own button: the base `Button` drops the press position, so the
+ * menus (the Date filter, Recent Filters) need this shape instead, as
+ * `project.tsx`'s `HeaderIconButton` is for the same reason.
+ */
+function HeaderButton(props: { label: string; title: string; onPress: (at: { x: number; y: number }) => void }) {
   return (
-    <Button
+    <View
+      role="button"
       accessibilityLabel={props.label}
-      onPress={props.onPress}
+      onPress={(e: { pagePosition: { x: number; y: number } }) => props.onPress(e.pagePosition)}
       tooltip={
         <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
           <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
         </Tooltip>
       }
-      class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover disabled:text-fg-secondary"
+      class="flex-row items-center justify-center rounded-md px-2 hover:bg-bg-hover"
+      style={{ height: metrics.toolwindowHeader - 8 }}
     >
       <Text class="text-[11px] text-fg-secondary">{props.label}</Text>
-    </Button>
+    </View>
   );
 }
 
@@ -1344,43 +2136,204 @@ async function pickLogBranch() {
   }
 }
 
-/** The log's filter row, as the reference's Log filters read: message and author fields, Branch pick, in that order. */
-function LogFilters() {
-  const branchLabel = () => logBranch() ?? "Branch";
+/** The Date filter's menu, the reference's presets and All, at the press point. */
+async function pickLogDate(at: { x: number; y: number }) {
+  const ALL = "\u0000all";
+  const picked = await showContextMenu<string>({
+    x: at.x,
+    y: at.y,
+    items: [
+      { value: ALL, label: "All", checked: logDate() === null },
+      ...DATE_OPTIONS.map((o) => ({
+        value: String(o.days),
+        label: o.label,
+        checked: logDate()?.label === o.label,
+      })),
+    ],
+  });
+  if (picked === null) return;
+  await setLogDateFilter(picked === ALL ? null : Number(picked));
+}
+
+/** The Paths filter's editor, the reference's Select… flow over a text field. */
+async function editLogPaths() {
+  const result = await promptText({
+    title: "Paths",
+    description: "Repository-relative paths, comma-separated",
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: {
+      placeholder: "src, docs",
+      selectTextOnFocus: true,
+      ...(logPaths().length ? { defaultValue: logPaths().join(", ") } : {}),
+    },
+  });
+  if (result.action !== "ok") return;
+  const raw = result.value ?? "";
+  const paths = raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  await setLogPathsFilter(paths);
+}
+
+/** The Recent Filters menu, the remembered sets at the press point. */
+async function pickRecentFilters(at: { x: number; y: number }) {
+  await loadRecentFilters();
+  const list = recentFilters();
+  if (!list.length) {
+    notify({ kind: "info", text: "No recent filters" });
+    return;
+  }
+  const picked = await showContextMenu<RecentFilters>({
+    x: at.x,
+    y: at.y,
+    items: list.map((f) => ({ value: f, label: recentFiltersLabel(f) })),
+  });
+  if (picked) await applyRecentFilters(picked);
+}
+
+/** One filter button of the log's filter row, as the reference's `FilterButton` reads. */
+function FilterButton(props: {
+  label: string;
+  value: string | null;
+  onOpen: (at: { x: number; y: number }) => void;
+  onClear: () => void;
+}) {
   return (
-    <View class="flex-row items-center gap-2">
-      <Input
-        value={logText()}
-        placeholder="Filter by message"
-        accessibilityLabel="Filter by message"
-        onChange={(e) => void setLogTextFilter("text", e.value)}
-        class="flex-1 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
-        style={{ height: 22 }}
-      />
-      <Input
-        value={logAuthor()}
-        placeholder="User"
-        accessibilityLabel="Filter by user"
-        onChange={(e) => void setLogTextFilter("author", e.value)}
-        class="w-24 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
-        style={{ height: 22 }}
-      />
-      <Button
-        accessibilityLabel="Filter by Branch"
-        onPress={() => void pickLogBranch()}
-        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover"
+    <View class="flex-row items-center">
+      <View
+        role="button"
+        accessibilityLabel={props.label}
+        onPress={(e: { pagePosition: { x: number; y: number } }) => props.onOpen(e.pagePosition)}
+        class={`flex-row items-center justify-center rounded-md px-2 hover:bg-bg-hover ${
+          props.value ? "text-fg" : "text-fg-secondary"
+        }`}
+        style={{ height: metrics.toolwindowHeader - 8 }}
       >
-        <Text class="text-[11px] text-fg-secondary">{branchLabel()}</Text>
-      </Button>
+        <Text class="text-[11px] text-fg-secondary">
+          {props.value ? `${props.label}: ` : props.label}
+          {props.value ? <Text class="text-fg">{props.value}</Text> : null}
+        </Text>
+        <If when={!props.value}>
+          <Text class="text-[10px] text-fg-secondary">▾</Text>
+        </If>
+      </View>
+      <If when={!!props.value}>
+        <Button
+          accessibilityLabel={`Clear ${props.label} filter`}
+          onPress={props.onClear}
+          class="h-6 rounded-md px-1 hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">✕</Text>
+        </Button>
+      </If>
     </View>
   );
 }
 
+/**
+ * The log's filter row, as the reference's FilterBar reads: the Text or hash
+ * field with its Regex and Match Case toggles, the Branch, User, Date and
+ * Paths filter buttons, then Recent Filters, Refresh and Go to
+ * Hash/Branch/Tag.
+ */
+function LogFilters() {
+  const dateLabel = () => logDate()?.label ?? null;
+  const pathsLabel = () => (logPaths().length ? logPaths().join(", ") : null);
+  return (
+    <View class="flex-row items-center gap-2 flex-wrap">
+      <View class="flex-row items-center gap-1">
+        <Input
+          value={logText()}
+          placeholder="Text or hash"
+          accessibilityLabel="Filter by message"
+          onChange={(e) => void setLogTextFilter("text", e.value)}
+          class="bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
+          style={{ height: 22, width: 140 }}
+        />
+        <Button
+          accessibilityLabel="Regex"
+          onPress={() => void setLogTextOption("regex", !logRegex())}
+          class={`h-6 rounded-md px-2 text-[11px] hover:bg-bg-hover ${logRegex() ? "text-fg" : "text-fg-secondary"}`}
+        >
+          <Text class="text-[11px]">.*</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Match Case"
+          onPress={() => void setLogTextOption("matchCase", !logMatchCase())}
+          class={`h-6 rounded-md px-2 text-[11px] hover:bg-bg-hover ${
+            logMatchCase() ? "text-fg" : "text-fg-secondary"
+          }`}
+        >
+          <Text class="text-[11px]">Cc</Text>
+        </Button>
+      </View>
+      <FilterButton
+        label="Branch"
+        value={logBranch()}
+        onOpen={() => void pickLogBranch()}
+        onClear={() => void setLogBranchFilter(null)}
+      />
+      <FilterButton
+        label="User"
+        value={logAuthor()}
+        onOpen={() => void pickLogUser()}
+        onClear={() => void setLogAuthorFilter(null)}
+      />
+      <FilterButton
+        label="Date"
+        value={dateLabel()}
+        onOpen={(at) => void pickLogDate(at)}
+        onClear={() => void setLogDateFilter(null)}
+      />
+      <FilterButton
+        label="Paths"
+        value={pathsLabel()}
+        onOpen={() => void editLogPaths()}
+        onClear={() => void setLogPathsFilter([])}
+      />
+      <HeaderButton label="Recent Filters" title="Recent Filters" onPress={(e) => void pickRecentFilters(e)} />
+      <HeaderButton label="Refresh" title="Refresh" onPress={() => void refresh()} />
+      <HeaderButton label="Go to Hash/Branch/Tag" title="Go to Hash/Branch/Tag" onPress={() => void goToRef()} />
+    </View>
+  );
+}
+
+/** The User filter's menu, as the reference's openUser offers the log's authors. */
+async function pickLogUser() {
+  try {
+    const users = await call(invoke<string[]>("vcs_log_users", { repo: null }));
+    const picked = await pickOne<string>({
+      title: "Filter by User",
+      items: users.map((u) => ({ key: u, label: u, value: u })),
+      empty: "No users",
+    });
+    if (picked === null) return;
+    await setLogAuthorFilter(picked);
+  } catch (e) {
+    error.set(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Sets the author filter and reloads, as the reference's User filter does. */
+export async function setLogAuthorFilter(author: string | null) {
+  logAuthor.set(author);
+  await rememberFilters();
+  await refresh();
+}
+
 function GitPanel() {
   void refresh();
+  void loadFavorites();
+  void loadRecentFilters();
   effect(() => onEvent("vcsChanged", () => void refresh()));
   return (
     <View class="flex-1 gap-2 bg-card p-2">
+      {/* The revision browser is the Git window's own dialog, mounted once as the reference mounts it. */}
+      <RevisionBrowserDialog />
       {/* The tab switch is a signal read in JSX, so each change re-renders the body; a component body runs once. */}
       {currentGitTab() === "changes" ? (
         <LocalChangesBody />
@@ -1393,7 +2346,136 @@ function GitPanel() {
   );
 }
 
-/** The Log tab's body: the commits tree with the filters, the log pane the reference's Log tab is. */
+/**
+ * The Branches pane of the Log tab, the reference's `BranchesPanel` reduced to
+ * this port's tree: its vertical tool rail (the reference's `branchesTools`,
+ * a `toolWindowRail` column), its own filter bar and the branch tree.
+ */
+function BranchRailButton(props: { title: string; icon: ImageAsset; onPress: () => void }) {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.title}
+      onPress={() => props.onPress()}
+      tooltip={
+        <Tooltip class="bg-bg-tooltip border border-border-tooltip rounded-md px-2 py-1">
+          <Text class="text-[11px] text-fg-tooltip">{props.title}</Text>
+        </Tooltip>
+      }
+      class="items-center justify-center rounded-md hover:bg-bg-hover"
+      style={{ width: 24, height: 24 }}
+    >
+      <Image src={props.icon} style={{ width: 16, height: 16, tintColor: token("fg-icon") }} />
+    </View>
+  );
+}
+
+function LogBranchesPane() {
+  const selected = () => filteredBranchById().get(branchSelected() ?? "");
+  return (
+    <View class="flex-row flex-1 min-h-0 min-w-0" style={{ width: 220 }}>
+      {/*
+       * The tool rail on the pane's left edge, as the reference's own
+       * `branchesTools` stands its `toolWindowRail` column of icon buttons.
+       */}
+      <View
+        class="flex-col items-center gap-0.5 py-1 border-r border-border"
+        style={{ width: 32 }}
+        accessibilityLabel="Branches"
+      >
+        <BranchRailButton title="Hide Branches" icon={arrowLeft} onPress={() => logShowBranches.set(false)} />
+        <BranchRailButton title="New Branch…" icon={iconFor("plus")!} onPress={() => void newBranchAtSelected()} />
+        <BranchRailButton
+          title="Update Selected"
+          icon={downloadIcon}
+          onPress={() => {
+            const name = selected()?.branch?.name;
+            if (name) void updateBranchRow(name);
+          }}
+        />
+        <BranchRailButton
+          title="Delete Branch"
+          icon={iconFor("trash")!}
+          onPress={() => {
+            const node = selected();
+            if (node) void deleteBranchRow(node);
+          }}
+        />
+        <BranchRailButton
+          title="Navigate Log to Selected Branch"
+          icon={locateIcon}
+          onPress={() => {
+            const node = selected();
+            if (node) void showBranchHistory(node);
+          }}
+        />
+        <BranchRailButton
+          title={
+            selected()?.ref && favoriteBranches().has(selected()!.ref!) ? "Remove from Favorites" : "Add to Favorites"
+          }
+          icon={pinIcon}
+          onPress={() => {
+            const ref = selected()?.ref;
+            if (ref) void toggleFavorite(ref);
+          }}
+        />
+        <BranchRailButton title="Fetch" icon={gitIcon} onPress={() => void runAction("vcs.fetch")} />
+        <BranchRailButton title="Refresh" icon={iconFor("refresh")!} onPress={() => void refresh()} />
+        <BranchRailButton title="Expand All" icon={expandAllIcon} onPress={() => branchCollapsed.set(new Set())} />
+        <BranchRailButton
+          title="Collapse All"
+          icon={collapseAllIcon}
+          onPress={() => branchCollapsed.set(new Set(defaultExpandedKeys(branchRoots(), currentBranch())))}
+        />
+      </View>
+      <View class="flex-col flex-1 min-w-0">
+        <View class="flex-none flex-row items-center px-1.5" style={{ height: 32 }}>
+          <Input
+            value={branchQuery()}
+            placeholder="Branch or tag"
+            accessibilityLabel="Filter branches and tags"
+            onChange={(e) => branchQuery.set(e.value)}
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 text-[11px] text-fg"
+            style={{ height: 22 }}
+          />
+        </View>
+        <Tree
+          class="flex-1"
+          items={filteredBranchItems()}
+          expanded={branchExpanded()}
+          selected={branchSelected()}
+          onSelectedChange={(e) => branchSelected.set(e.selected)}
+          onExpandedChange={(e) =>
+            branchCollapsed.set(
+              new Set(defaultExpandedKeys(branchRoots(), currentBranch()).filter((k) => !e.expanded.includes(k))),
+            )
+          }
+          onAction={(e) => {
+            const node = branchById().get(e.id);
+            if (node?.branch && !node.branch.current) void checkoutBranch(node.branch.name);
+          }}
+          accessibilityLabel="Branch tree"
+          itemClass="rounded-sm hover:bg-bg-hover"
+          renderItem={(row) => <BranchRowView row={row} />}
+          empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No matching branches</Text>}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** New Branch… of the Branches pane, starting at the selected branch's tip. */
+async function newBranchAtSelected() {
+  const node = filteredBranchById().get(branchSelected() ?? "");
+  if (node?.ref) await newBranchFrom(node);
+  else {
+    // No selection: the reference's action starts at HEAD.
+    const head = commits()[0];
+    if (head) await newBranchAt(head);
+  }
+}
+
+/** The Log tab's body: the Branches pane beside the commits, with the filters. */
 function LogBody() {
   const renderItem = (row: TreeEntry) => {
     if (commitById().has(row.id)) return <LogRowView row={row} />;
@@ -1404,24 +2486,37 @@ function LogBody() {
       {detailsFor() ? (
         <CommitDetailsView />
       ) : (
-        <Tree
-          class="flex-1"
-          items={logItems()}
-          expanded={changeExpanded()}
-          selected={changeSelected()}
-          onSelectedChange={(e) => changeSelected.set(e.selected)}
-          onExpandedChange={(e) =>
-            changeCollapsed.set(new Set(changeFolderKeys().filter((k) => !e.expanded.includes(k))))
-          }
-          onItemPress={(e) => {
-            if (e.clicks > 1) return;
-            if (commitById().has(e.id)) void openDetails(e.id.slice("commit:".length));
-          }}
-          accessibilityLabel="Log"
-          itemClass="rounded-sm hover:bg-bg-hover"
-          renderItem={renderItem}
-          empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No commits</Text>}
-        />
+        <View class="flex-1 flex-row gap-2 min-h-0">
+          {/*
+           * The branches pane sits beside the commits and can be hidden, as
+           * the reference's own horizontal split holds it (18%, 120 points at
+           * least) behind its Hide Branches / Show Branches toggle.
+           */}
+          {logShowBranches() ? <LogBranchesPane /> : null}
+          <View class="flex-1 min-w-0">
+            <Tree
+              class="flex-1"
+              items={logItems()}
+              expanded={changeExpanded()}
+              selected={changeSelected()}
+              onSelectedChange={(e) => changeSelected.set(e.selected)}
+              onExpandedChange={(e) =>
+                changeCollapsed.set(new Set(changeFolderKeys().filter((k) => !e.expanded.includes(k))))
+              }
+              onItemPress={(e) => {
+                if (e.clicks > 1) return;
+                if (commitById().has(e.id)) void openDetails(e.id.slice("commit:".length));
+              }}
+              accessibilityLabel="Log"
+              itemClass="rounded-sm hover:bg-bg-hover"
+              renderItem={renderItem}
+              empty={<Text class="px-2 py-1 text-[11px] text-fg-secondary">No commits</Text>}
+            />
+          </View>
+          <If when={!logShowBranches()}>
+            <HeaderButton label="Show" title="Show Branches" onPress={() => logShowBranches.set(true)} />
+          </If>
+        </View>
       )}
       {/* The Log tab owns the filters; the commit box stays with the local changes, as the reference's modal layout keeps it. */}
       <LogFilters />
