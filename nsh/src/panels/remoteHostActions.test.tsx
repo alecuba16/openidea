@@ -2,11 +2,12 @@
  * The Remote Host tree's file actions, as the reference's `remoteHost.ts`
  * runs them: the pure join and name helpers first, then the driven half over
  * `remoteHostHarness.tsx`, a scripted `openidea-server` whose fake WebSocket
- * answers the root and the listings and echoes the three write wires. The
- * name prompts go through the panel's test seam, because a headless run
+ * answers the root and the listings and echoes the write and transfer wires.
+ * The name prompts go through the panel's test seam, because a headless run
  * auto-cancels an `AlertDialog` the test cannot type into; the delete
  * confirmation is answered through `onDialog`, as `tabs.test.tsx` answers
- * close asks.
+ * close asks, and the file pickers through the panel's picker seam, since a
+ * headless run cannot open a native picker.
  */
 import { expect, open, test } from "nsh/test";
 import { joinRemote, remoteName, remoteNameIssue } from "./remoteHost";
@@ -65,6 +66,118 @@ test("the row menu offers the reference's three actions", async () => {
   await a.rightClick("text:README.md");
   await a.waitFor("text:Rename…");
   await expect(a.press("text:New Folder…")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+});
+
+test("the row menu offers the reference's transfers", async () => {
+  const a = await app();
+  await a.waitFor("text:docs");
+  await a.rightClick("text:docs");
+  await a.waitFor("text:Upload Files…");
+  expect(a.texts()).toContain("Upload Folder…");
+  expect(a.texts()).toContain("Download to…");
+  // The background menu keeps the transfers too: no row under the pointer
+  // uploads into the root and downloads a copy of it.
+  await a.press("label:Off menu");
+  a.rightClick("label:Off menu");
+  await a.waitFor("text:Upload Files…");
+  await expect(a.press("text:Download to…")).resolves.toBe(undefined);
+});
+
+test("Upload Files… sends the picked paths into the row's folder and reloads it", async () => {
+  const a = await app();
+  await a.waitFor("text:README.md");
+  // A file row uploads into its parent, the reference's `dest`.
+  await a.rightClick("text:README.md");
+  await a.waitFor("text:Upload Files…");
+  await a.press("text:Upload Files…");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "remote_upload_into"));
+  const upload = wire(a).find((c) => c.cmd === "remote_upload_into");
+  expect(upload?.args.paths).toEqual(["/tmp/pick-a.txt", "/tmp/pick-b.txt"]);
+  expect(upload?.args.target).toBe("/");
+  expect(upload?.args.replace).toBe(false);
+  await a.waitFor("text:Uploaded: 2 file(s)");
+  // The folder reloads after the transfer, so the uploaded names show.
+  await a.waitFor("text:pick-a.txt");
+});
+
+test("Upload Files… asks Replace Existing Files? when a name collides", async () => {
+  const refused = await app();
+  await refused.waitFor("text:README.md");
+  // Land the picked names once, so the next upload of them collides.
+  await refused.rightClick("text:README.md");
+  await refused.waitFor("text:Upload Files…");
+  await refused.press("text:Upload Files…");
+  await refused.waitUntil(() => wire(refused).some((c) => c.cmd === "remote_upload_into"));
+  let asked = 0;
+  refused.onDialog((dialog) => {
+    asked += 1;
+    expect(dialog.title).toBe("Replace Existing Files?");
+    return "Cancel";
+  });
+  await refused.rightClick("text:README.md");
+  await refused.waitFor("text:Upload Files…");
+  await refused.press("text:Upload Files…");
+  // The ask itself is what the test waits for: a cancelled upload sends
+  // nothing further to observe.
+  await refused.waitUntil(() => asked > 0);
+  const uploads = wire(refused).filter((c) => c.cmd === "remote_upload_into");
+  expect(uploads).toHaveLength(1);
+  expect(uploads.every((c) => c.args.replace === false)).toBe(true);
+});
+
+test("Replace confirms the upload and sends replace", async () => {
+  const a = await app();
+  await a.waitFor("text:README.md");
+  await a.rightClick("text:README.md");
+  await a.waitFor("text:Upload Files…");
+  await a.press("text:Upload Files…");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "remote_upload_into"));
+  a.onDialog(() => "Replace");
+  await a.rightClick("text:README.md");
+  await a.waitFor("text:Upload Files…");
+  await a.press("text:Upload Files…");
+  await a.waitUntil(() => wire(a).filter((c) => c.cmd === "remote_upload_into").length >= 2);
+  const uploads = wire(a).filter((c) => c.cmd === "remote_upload_into");
+  expect(uploads[1]?.args.replace).toBe(true);
+});
+
+test("Upload Folder… sends the picked folder as its one path", async () => {
+  const a = await app();
+  await a.waitFor("text:docs");
+  // A folder row uploads into itself.
+  await a.rightClick("text:docs");
+  await a.waitFor("text:Upload Folder…");
+  await a.press("text:Upload Folder…");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "remote_upload_into"));
+  const upload = wire(a).find((c) => c.cmd === "remote_upload_into");
+  expect(upload?.args.paths).toEqual(["/tmp/pick-folder"]);
+  expect(upload?.args.target).toBe("/docs");
+  await a.waitFor("text:Uploaded: 1 file(s)");
+});
+
+test("Download to… sends the row's path into the picked local folder", async () => {
+  const a = await app();
+  await a.waitFor("text:README.md");
+  await a.rightClick("text:README.md");
+  await a.waitFor("text:Download to…");
+  await a.press("text:Download to…");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "remote_download_into"));
+  const download = wire(a).find((c) => c.cmd === "remote_download_into");
+  expect(download?.args.paths).toEqual(["/README.md"]);
+  expect(download?.args.target).toBe("/tmp/downloads");
+  await a.waitFor("text:Downloaded: 1 file(s)");
+});
+
+test("a background Download to… downloads a copy of the whole root", async () => {
+  const a = await app();
+  await a.waitFor("text:README.md");
+  a.rightClick("label:Off menu");
+  await a.waitFor("text:Download to…");
+  await a.press("text:Download to…");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "remote_download_into"));
+  const download = wire(a).find((c) => c.cmd === "remote_download_into");
+  expect(download?.args.paths).toEqual(["/"]);
+  expect(download?.args.target).toBe("/tmp/downloads");
 });
 
 test("New Folder asks a name and sends remote_mkdir with the joined path", async () => {

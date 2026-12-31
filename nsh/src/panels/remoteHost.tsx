@@ -10,11 +10,19 @@
  * on demand, a file opens in the editor through `remote_open`. The row menu
  * carries the reference's New Folder (`remote_mkdir`), Rename
  * (`remote_rename`) and Delete (`remote_delete`) over the same connection,
- * each one reloading the folder it touched.
+ * its Upload Files… / Upload Folder… (`remote_upload_into`, local files the
+ * picker chooses, with the reference's Replace Existing Files? confirm) and
+ * its Download to… (`remote_download_into`, into a local folder the picker
+ * chooses), each one reloading the folder it touched. The header's Sync runs
+ * the deployment sync (`deploy_compare` + `deploy_sync` with the reference's
+ * default actions) on the current deployment target.
  *
- * Not ported yet, deliberately rather than faked: uploads and downloads
- * (`remote_upload_into` / `remote_download_into` need file pickers this shell
- * does not expose), Sync with Deployed, drag out, and the FTP path (a
+ * Not ported yet, deliberately rather than faked: drag out (no OS drag
+ * surface to hand a remote file to), Download to Project, Sync with Local…
+ * and Compare with Local Version (they need the reference's per-server
+ * mapping tree this panel has no wire for), Start SSH Session in Directory
+ * (the session's PTY is desktop-only, `ssh_open_terminal`; the reference's
+ * own comment says so, ssh/session.ts:153) and the FTP path (a
  * `FtpConnection` is only built from settings the Deployment dialog writes;
  * targets here are SFTP or local).
  */
@@ -25,6 +33,7 @@ import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
 import { promptText } from "../editor/promptText";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { pickFiles, pickFolder } from "../ui/folderPicker";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -288,9 +297,18 @@ function collapseFolder(path: string) {
   });
 }
 
-/** One row's menu, the reference's own three actions; a null entry serves the tree background. */
+/** One row's menu, the reference's transfers plus its own three actions; a null entry serves the tree background. */
 export function showRowMenu(entry: RemoteEntry | null, at: { x: number; y: number }) {
-  const items: Array<ContextMenuItem<"newFolder" | "rename" | "delete">> = [
+  // The reference's `dest`: a folder row uploads into itself, a file row into
+  // its parent, no row into the root.
+  const dest = entry ? (entry.isDir ? entry.path : parent(entry.path)) : root();
+  // Nothing under the pointer downloads a copy of the whole root, as the
+  // reference's menu does.
+  const downloads = entry ? [entry] : [];
+  const items: Array<ContextMenuItem<"upload" | "uploadFolder" | "download" | "newFolder" | "rename" | "delete">> = [
+    { value: "upload", label: "Upload Files…", disabled: !dest },
+    { value: "uploadFolder", label: "Upload Folder…", disabled: !dest },
+    { value: "download", label: "Download to…", disabled: !downloads.length && !root() },
     { value: "newFolder", label: "New Folder…", disabled: !entry?.isDir },
     { value: "rename", label: "Rename…", disabled: !entry },
     { value: "delete", label: "Delete…", disabled: !entry },
@@ -298,7 +316,10 @@ export function showRowMenu(entry: RemoteEntry | null, at: { x: number; y: numbe
   void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     const folder = entry ? (entry.isDir ? entry.path : parent(entry.path)) : root();
-    if (picked === "newFolder" && folder) void newFolder(folder);
+    if (picked === "upload" && dest) void uploadFiles(dest);
+    else if (picked === "uploadFolder" && dest) void uploadFolder(dest);
+    else if (picked === "download") void downloadTo(downloads);
+    else if (picked === "newFolder" && folder) void newFolder(folder);
     else if (picked === "rename" && entry) void renameEntry(entry);
     else if (picked === "delete" && entry) void deleteEntry(entry);
   });
@@ -362,6 +383,140 @@ async function deleteEntry(entry: RemoteEntry) {
     await loadFolder(parent(entry.path));
   } catch (e) {
     notify({ kind: "error", text: `Cannot delete ${entry.name}: ${message(e)}` });
+  }
+}
+
+/**
+ * The pickers' seam, so harnesses can script what a headless run cannot
+ * choose. The defaults are the real pickers.
+ */
+let chooseUploadFiles: (title: string) => Promise<string[]> = async (title) => pickFiles(title);
+let chooseUploadFolder: (title: string) => Promise<string | null> = (title) => pickFolder(title);
+let chooseDownloadFolder: (title: string) => Promise<string | null> = (title) => pickFolder(title);
+
+/** Swaps every picker at once, the harness's one call. */
+export function setPickersForTests(pickers: {
+  uploadFiles: (title: string) => Promise<string[]>;
+  uploadFolder: (title: string) => Promise<string | null>;
+  downloadFolder: (title: string) => Promise<string | null>;
+}): void {
+  chooseUploadFiles = pickers.uploadFiles;
+  chooseUploadFolder = pickers.uploadFolder;
+  chooseDownloadFolder = pickers.downloadFolder;
+}
+
+/** Reports a finished transfer the way the reference's `showReport` does. */
+function reportTransfer(report: TransferReport, done: string) {
+  const failed = report.errors.length;
+  notify(
+    failed
+      ? { kind: "warn", text: `${done}: ${report.files} file(s), ${failed} failed` }
+      : { kind: "info", text: `${done}: ${report.files} file(s)` },
+  );
+}
+
+/**
+ * Uploads local files into a remote folder, the reference's `uploadLocalInto`:
+ * ad-hoc uploads deliberately consult no project mapping. A name that exists
+ * in the folder asks Replace Existing Files? first, exactly as the reference
+ * words it, and the folder reloads after the transfer whatever it did.
+ */
+async function uploadInto(paths: string[], targetDir: string) {
+  const target = selected();
+  if (!target || !paths.length) return;
+  try {
+    const entries = await call(
+      invoke<RemoteEntry[]>("remote_list", { connection: target.connection, path: targetDir }),
+    );
+    const names = new Set(
+      paths.map((path) =>
+        path
+          .replace(/[\\/]+$/, "")
+          .split(/[\\/]/)
+          .pop(),
+      ),
+    );
+    const count = entries.filter((entry) => names.has(entry.name)).length;
+    let replace = false;
+    if (count) {
+      const answer = await AlertDialog.show({
+        title: "Replace Existing Files?",
+        description:
+          count === 1
+            ? `An item with the same name already exists in ${targetDir}. Replace files and merge folders?`
+            : `${count} items already exist in ${targetDir}. Replace files and merge folders?`,
+        actions: [
+          { id: "replace", label: "Replace", role: "default" },
+          { id: "cancel", label: "Cancel", role: "cancel" },
+        ],
+      });
+      if (answer.action !== "replace") return;
+      replace = true;
+    }
+    const report = await call(
+      invoke<TransferReport>("remote_upload_into", {
+        connection: target.connection,
+        paths,
+        target: targetDir,
+        replace,
+        request: nextRequestId(),
+      }),
+    );
+    reportTransfer(report, "Uploaded");
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot upload files: ${message(e)}` });
+  } finally {
+    await loadFolder(targetDir);
+  }
+}
+
+/** Upload Files…: the picker's local files into the destination folder. */
+async function uploadFiles(dest: string) {
+  const paths = await chooseUploadFiles("Upload Files");
+  await uploadInto(paths, dest);
+}
+
+/** Upload Folder…: the picker's local folder into the destination folder. */
+async function uploadFolder(dest: string) {
+  const path = await chooseUploadFolder("Upload Folder");
+  if (path) await uploadInto([path], dest);
+}
+
+/**
+ * Download to…: the remote entries into the local folder the picker chooses,
+ * the reference's `downloadTo` without the server path above them. Nothing
+ * selected downloads a copy of the whole root, as the reference's menu does.
+ */
+async function downloadTo(entries: RemoteEntry[]) {
+  const target = selected();
+  if (!target) return;
+  const list: RemoteEntry[] = entries.length
+    ? entries
+    : [
+        {
+          name: remoteName(root()),
+          path: root(),
+          isDir: true,
+          isSymlink: false,
+          size: 0,
+          mtime: null,
+          permissions: "",
+        },
+      ];
+  const local = await chooseDownloadFolder("Download to");
+  if (!local) return;
+  try {
+    const report = await call(
+      invoke<TransferReport>("remote_download_into", {
+        connection: target.connection,
+        paths: list.map((e) => e.path),
+        target: local,
+        request: nextRequestId(),
+      }),
+    );
+    reportTransfer(report, "Downloaded");
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot download files: ${message(e)}` });
   }
 }
 

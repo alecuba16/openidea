@@ -11,7 +11,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { connect } from "./src/platform/ipc";
-import { setAskNameForTests, showRowMenu } from "./src/panels/remoteHost";
+import { setAskNameForTests, setPickersForTests, showRowMenu } from "./src/panels/remoteHost";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
@@ -55,6 +55,22 @@ const socket = {
     if (frame.cmd === "settings_get") return reply(true, {});
     if (frame.cmd === "remote_resolve_root") return reply(true, "/");
     if (frame.cmd === "remote_list") return reply(true, folders[String(args.path)] ?? []);
+    if (frame.cmd === "remote_upload_into") {
+      // The panel lists the destination first; an upload landing in the root
+      // counts as colliding only when its name is already listed there.
+      const target = String(args.target);
+      const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+      const names = (args.paths as string[]).map(base).filter(Boolean);
+      for (const name of names) {
+        // A replace upload lands the same names again; keep the listing at one
+        // row per name, as a real listing always is.
+        const listed = (folders[target] ?? []).filter((e) => e.name !== name);
+        folders[target] = [...listed, { name, path: target === "/" ? `/${name}` : `${target}/${name}`, isDir: false }];
+      }
+      return reply(true, { files: names.length, skipped: 0, errors: [] });
+    }
+    if (frame.cmd === "remote_download_into")
+      return reply(true, { files: (args.paths as string[]).length, skipped: 0, errors: [] });
     if (frame.cmd === "remote_mkdir" || frame.cmd === "remote_rename" || frame.cmd === "remote_delete") {
       // A refused write never touches the scripted listings, so the reload
       // the panel does after it stays honest.
@@ -105,6 +121,16 @@ shown.update((s) => ({ ...s, right: true }));
 // The name prompt seam, scripted per title: the folder ask answers "notes",
 // the rename ask "docs2".
 setAskNameForTests(async (title) => (title === "New Folder" ? "notes" : title === "Rename" ? "docs2" : null));
+
+// The picker seam, the same trick as the name prompt: a headless run cannot
+// open a native picker, so the harness answers what the tests upload and
+// where they download. Every title answers, so a test that does not script
+// its pick fails loudly instead of hanging.
+setPickersForTests({
+  uploadFiles: async (title) => (title === "Upload Files" ? ["/tmp/pick-a.txt", "/tmp/pick-b.txt"] : []),
+  uploadFolder: async (title) => (title === "Upload Folder" ? "/tmp/pick-folder" : null),
+  downloadFolder: async (title) => (title === "Download to" ? "/tmp/downloads" : null),
+});
 
 function Harness() {
   return (
