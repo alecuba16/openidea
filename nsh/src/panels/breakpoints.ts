@@ -20,6 +20,12 @@ export type BreakpointEntry = {
   enabled: boolean;
   /** Removed when a suspend hits it, as IDEA's temporary breakpoint is. */
   temporary: boolean;
+  /** IDEA's Condition: suspends only when it holds. Absent when none. */
+  condition?: string;
+  /** IDEA's Hit count (`5`, `>= 3`), as the adapter reads it. Absent when none. */
+  hitCondition?: string;
+  /** A logpoint message with `{expression}` placeholders; logs instead of suspending. Absent when none. */
+  logMessage?: string;
 };
 
 /** The breakpoints by file path, each list sorted by line. */
@@ -58,6 +64,38 @@ export function toggleAt(map: BreakpointMap, path: string, line: number): Breakp
       list.filter((b) => b.line !== line),
     );
   return setFile(map, path, [...list, { line, enabled: true, temporary: false }]);
+}
+
+export type BreakpointFields = Partial<Pick<BreakpointEntry, "condition" | "hitCondition" | "logMessage">>;
+
+/**
+ * Sets `fields` on the breakpoint of `line`: an explicit `undefined` clears
+ * one, dropping its key, so the wire sends null again. A line with no
+ * breakpoint keeps the map unchanged.
+ */
+export function setBreakpointFields(
+  map: BreakpointMap,
+  path: string,
+  line: number,
+  fields: BreakpointFields,
+): BreakpointMap {
+  const list = breakpointsOf(map, path);
+  if (!list.some((b) => b.line === line)) return map;
+  return setFile(
+    map,
+    path,
+    list.map((b) => {
+      if (b.line !== line) return b;
+      const next: BreakpointEntry = { ...b };
+      for (const key of ["condition", "hitCondition", "logMessage"] as const) {
+        if (!(key in fields)) continue;
+        const value = fields[key];
+        if (value === undefined || !value.trim()) delete next[key];
+        else next[key] = value;
+      }
+      return next;
+    }),
+  );
 }
 
 /** Replaces one file's list, dropping the key when it empties and sorting otherwise. */
@@ -135,9 +173,9 @@ export async function writeBreakpoints(next: BreakpointMap, path: string) {
 export function toBackend(b: BreakpointEntry) {
   return {
     line: b.line,
-    condition: null,
-    hitCondition: null,
-    logMessage: null,
+    condition: b.condition?.trim() || null,
+    hitCondition: b.hitCondition?.trim() || null,
+    logMessage: b.logMessage?.trim() || null,
     enabled: b.enabled,
   };
 }

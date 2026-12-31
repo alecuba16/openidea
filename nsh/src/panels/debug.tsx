@@ -11,27 +11,29 @@
  * the settings the nsh shell does not hold).
  *
  * Not ported yet, deliberately rather than faked: editor breakpoint gutter
- * marks and their condition/logpoint editing (no editor integration here;
- * the breakpoint list toggles at the caret's line and shows states), watches,
- * expression evaluation input for non-attached adapters,
- * memory/disassembly/streams/exception filter panes, session rerun,
- * child-session re-parenting beyond display, a browser launch's own session
- * hiding behind its page's tab, and ANSI styling of console output (plain
- * text only). Breakpoints live in this window's store for the session, not
- * in localStorage, so a restart starts with none.
+ * marks (no editor integration here; the breakpoint list toggles at the
+ * caret's line and shows states), watches, expression evaluation input for
+ * non-attached adapters, memory/disassembly/streams/exception filter panes,
+ * session rerun, child-session re-parenting beyond display, a browser launch's
+ * own session hiding behind its page's tab, and ANSI styling of console
+ * output (plain text only). Breakpoints live in this window's store for the
+ * session, not in localStorage, so a restart starts with none.
  */
 import { effect, signal, computed, List, Text, View } from "nsh";
 import { Button, Select, Tree } from "nsh/base";
 import { call, invoke, onEvent } from "../platform/ipc";
 import { caretPosition, openDocument, openFile, revealLine } from "../editor/EditorArea";
+import { promptText } from "../editor/promptText";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import { pathOf, variableItems, type DebugVariable } from "./debugTree";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import {
   breakpointStates,
   breakpoints,
   breakpointsOf,
   consumeTemporary,
+  setBreakpointFields,
   toggleAt,
   toggleTemporaryAt,
   writeBreakpoints,
@@ -620,6 +622,82 @@ async function consumeTemporaryAtStop(top: Frame | null) {
   await writeAndReport(map, top.path);
 }
 
+/** The reference's row marks: "if" a condition, "log" a logpoint, as its `isConditional` row shows. */
+function breakpointMark(b: { condition?: string; hitCondition?: string; logMessage?: string }): string | null {
+  if (b.logMessage?.trim()) return "log";
+  if (b.condition?.trim() || b.hitCondition?.trim()) return "if";
+  return null;
+}
+
+/** The reference's breakpoint text: its condition or log text, else the hit count. */
+function breakpointText(b: { condition?: string; hitCondition?: string; logMessage?: string }): string {
+  return b.condition?.trim() || b.logMessage?.trim() || b.hitCondition?.trim() || "";
+}
+
+/** The field labels, the reference's BreakpointFields rows in order. */
+const FIELD_TITLES: { key: BreakpointField; label: string; placeholder: string }[] = [
+  { key: "condition", label: "Condition", placeholder: "e.g. order.total > 100" },
+  { key: "hitCondition", label: "Hit count", placeholder: "e.g. 5 or >= 3" },
+  { key: "logMessage", label: "Evaluate and log", placeholder: "Expression" },
+];
+
+type BreakpointField = "condition" | "hitCondition" | "logMessage";
+
+/** The field ask's seam, so harnesses can script what a headless run cannot type. */
+let askField: (line: number, key: BreakpointField) => Promise<string | null> = askFieldDialog;
+
+export function setAskBreakpointFieldForTests(fn: typeof askField): void {
+  askField = fn;
+}
+
+/** One field of the breakpoint on `line`, null on cancel, as the ask dialog answers. */
+async function askFieldDialog(line: number, key: BreakpointField): Promise<string | null> {
+  const doc = openDocument();
+  if (!doc) return null;
+  const current = breakpointsOf(breakpoints(), doc.path).find((b) => b.line === line);
+  const field = FIELD_TITLES.find((f) => f.key === key)!;
+  const result = await promptText({
+    title: `${field.label} for ${fileName(doc.path)}:${line + 1}`,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { defaultValue: current?.[key] ?? "", placeholder: field.placeholder, selectTextOnFocus: true },
+  });
+  if (result.action !== "ok") return null;
+  return result.value?.trim() ?? "";
+}
+
+/**
+ * Asks for one field of the breakpoint on `line` of the open file, as the
+ * reference's BreakpointFields row does; an empty answer clears it, so the
+ * wire sends null again.
+ */
+async function editBreakpointField(line: number, key: BreakpointField) {
+  const doc = openDocument();
+  if (!doc) return;
+  const text = await askField(line, key);
+  if (text === null) return;
+  await writeAndReport(setBreakpointFields(breakpoints(), doc.path, line, { [key]: text || undefined }), doc.path);
+}
+
+/**
+ * The row's own menu, the reference's three fields one ask away each. A
+ * plain click keeps the quickest edit, the condition, as the reference's
+ * gutter popover opens on the condition first.
+ */
+async function breakpointMenu(line: number, position: { x: number; y: number }) {
+  const doc = openDocument();
+  if (!doc) return;
+  const bp = breakpointsOf(breakpoints(), doc.path).find((b) => b.line === line);
+  const items: ContextMenuItem<"condition" | "hitCondition" | "logMessage">[] = FIELD_TITLES.map((f) => ({
+    label: bp?.[f.key]?.trim() ? `${f.label} (${bp[f.key]})` : f.label,
+    value: f.key,
+  }));
+  const picked = await showContextMenu({ x: position.x, y: position.y, items });
+  if (picked) await editBreakpointField(line, picked);
+}
+
 const fileName = (path: string) => path.split("/").pop() ?? path;
 
 function sessionLabel(s: Pick<Session, "name" | "status">) {
@@ -946,21 +1024,37 @@ function BreakpointList() {
         accessibilityLabel="Breakpoints"
         empty={<Text class="px-2 text-[11px] text-fg-secondary">No breakpoints in the open file</Text>}
       >
-        {(b) => (
-          <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-            <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
-              {`:${b().line + 1}`}
-            </Text>
-            <If when={b().temporary}>
-              <Text class="text-[11px] text-fg-secondary">temporary</Text>
-            </If>
-            <If when={!!b().state} else={<Text class="text-[11px] text-fg-secondary">not verified yet</Text>}>
-              <Text class={`text-[11px] ${b().state!.verified ? "text-fg-secondary" : "text-destructive"}`}>
-                {b().state!.message ?? (b().state!.verified ? "verified" : "unverified")}
+        {(b) => {
+          const mark = () => breakpointMark(b());
+          const text = () => breakpointText(b());
+          return (
+            <View
+              class="flex-row items-center gap-2 px-2"
+              style={{ height: metrics.row }}
+              accessibilityLabel={`Edit breakpoint at ${":"}${b().line + 1}`}
+              onPress={() => void editBreakpointField(b().line, "condition")}
+              onContextMenu={(e) => void breakpointMenu(b().line, e.pagePosition)}
+            >
+              <Text class="text-[11px] text-fg-secondary" style={{ width: 44 }}>
+                {`:${b().line + 1}`}
               </Text>
-            </If>
-          </View>
-        )}
+              <If when={mark()}>
+                <Text class="text-[11px] text-accent">{mark()}</Text>
+              </If>
+              <If when={!!text()}>
+                <Text class="flex-1 text-[11px] text-fg-secondary truncate">{text()}</Text>
+              </If>
+              <If when={b().temporary}>
+                <Text class="text-[11px] text-fg-secondary">temporary</Text>
+              </If>
+              <If when={!!b().state} else={<Text class="text-[11px] text-fg-secondary">not verified yet</Text>}>
+                <Text class={`text-[11px] ${b().state!.verified ? "text-fg-secondary" : "text-destructive"}`}>
+                  {b().state!.message ?? (b().state!.verified ? "verified" : "unverified")}
+                </Text>
+              </If>
+            </View>
+          );
+        }}
       </List>
     </View>
   );

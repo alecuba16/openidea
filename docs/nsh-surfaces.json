@@ -220,8 +220,8 @@
         "note": "bottom anchor, 280 high with a 41px header, as the reference, and the dock now spans the content width under both side docks: the Debug header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn (40 each, so the span is 1200 - 80), and the side docks shrank to 436 high from 722; the reference is 1360x280 at x40 y585 with project at 240x536 on 1440x900, the same arithmetic with its 1440 width and 900 height (ref2/ref2-iso.json Debug, ref/ref-views.json git and terminal). Workbench lays the docks row and a spanned bottom dock in one column between the stripes, so the stripes keep the full frame height. The span follows the reference settings leaf appearance.widescreenToolWindows (src/features/settings/model/behaviorSchema.ts:297, default false, hint that a bottom window fits between the side ones), read in nsh/src/workbench/appearance.ts: only when it is turned on does the bottom dock sit in the centre column as before"
       },
       "ui": {
-        "state": "divergent",
-        "note": "no editor breakpoint gutter marks or condition/logpoint editing, no watches, no expression input for non-attached adapters, no memory/disassembly/exception panes; breakpoints live in the window's store, not localStorage; console is plain text, no ANSI (nsh/src/panels/debug.tsx header)"
+        "state": "partial",
+        "note": "a breakpoint now carries the reference's Condition, Hit count and Evaluate and log fields: BreakpointEntry gained the three optional fields, setBreakpointFields edits them and an empty answer drops the key so the wire sends null again, toBackend trims and sends them where it used to hardcode null, and the Debug panel's breakpoint row offers each field with its current value and marks the row if or log as the reference's row does (nsh/src/panels/debugBreakpoints.test.tsx over debugBreakpointsHarness.tsx, 5 tests); the fields are edited through promptText, the reference's inline form has no equivalent here; still out, named in the header: editor gutter marks, watches, the expression input for non-attached adapters, the memory, disassembly, streams and exception filter panes, session rerun, child-session re-parenting, the browser launch's hidden session and ANSI styling of the console, and breakpoints still live in this window's store rather than localStorage"
       }
     },
     {
@@ -908,8 +908,8 @@
         "note": "right dock, 300 wide: the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe (nsh DEFAULT_SIZES.right 300, nsh/src/workbench/Workbench.tsx:76); the reference draws it 300x822 at x1100 y43 in 1440x900, the same inset from its stripe (ref-views.json / ref2-iso.json)"
       },
       "ui": {
-        "state": "divergent",
-        "note": "New Folder, rename, delete, upload/download, Sync with Deployed, drag out and the FTP path are not ported: they need prompts, pickers or settings this shell does not expose; targets are SFTP or local only (nsh/src/panels/remoteHost.tsx header)"
+        "state": "partial",
+        "note": "the row context menu now carries the reference's New Folder…, Rename… and Delete… with its own labels and wording (the New Folder and Rename prompts with their Name: and New name: labels, the delete confirmation reading Delete folder \"path\" from the server? with a destructive Delete), over remote_mkdir, remote_rename and remote_delete on the same connection, with the reference's joinRemote and remoteName helpers and its name rule refusing an empty name or one containing a slash, and the folder reloaded through the panel's existing path after each write (nsh/src/panels/remoteHostActions.test.tsx over remoteHostHarness.tsx, 8 tests); the reference's toolbar carries none of the three, so the panel gained no toolbar buttons; still out, named in the header: uploads and downloads (they need file pickers), Sync with Deployed, drag out and the FTP connection kind"
       }
     },
     {
@@ -1108,8 +1108,8 @@
         "note": "right dock, 300 wide, pinned to the stripe on the unity-app fixture whose Assets/ plus ProjectSettings/ProjectVersion.txt light the gate (title Unity Project, 79 wide): the header measured 300x41 at x860 y43 live on 1200x800, 40 clear of the 40px right stripe, the Project dock on the left at 240x41 (nsh DEFAULT_SIZES.left 240 / right 300, nsh/src/workbench/Workbench.tsx:76); the reference registers Unity Project right (src/features/unity/index.ts), the same anchor, but its idle capture never opened it, so the reference rect is unmeasured"
       },
       "ui": {
-        "state": "divergent",
-        "note": "the Model/JSON tab pair is model-only here (the JSON dump is a desktop tab), assembly-reference and .asmref card detail is plain lines, and unity_editor_state transport commands (recompile, screenshot, add package) belong to the reference's toolbar/status surfaces, not this window (nsh/src/panels/unityProject.tsx header)"
+        "state": "partial",
+        "note": "the Model / JSON tab pair is now the reference's own, two tabs in the panel header before Refresh with the same ids, labels, order and accessible name, the JSON one printing the model two-space indented in a focusable mono view, and the tab switch sits inside the model branch so the failure, No Unity project, No model and loading states are unchanged (nsh/src/panels/unityProject.test.tsx over unityProjectHarness.tsx, 3 tests); left out, still named in the header: the assembly-reference and .asmref cards' full detail and the unity_editor_state transport commands (recompile, screenshot, add package), which belong to the reference's toolbar and debugger surfaces"
       }
     },
     {
