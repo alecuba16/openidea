@@ -574,7 +574,9 @@ function RowView(props: { row: TreeEntry }) {
 function EmptyView() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">{root() ? "Empty folder" : "Select a target to browse"}</Text>
+      <Text class={root() ? "text-[13px] text-fg-faint" : "text-[13px] text-fg-muted"}>
+        {root() ? "Empty folder" : "Select a target to browse"}
+      </Text>
     </View>
   );
 }

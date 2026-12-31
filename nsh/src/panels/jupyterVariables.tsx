@@ -194,7 +194,7 @@ function VariablesPanel() {
         keyExtractor={(p) => p}
         empty={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">
+            <Text class="text-[13px] text-fg-muted text-center">
               {failure() ? failure() : listing() ? "Looking for notebooks…" : "No notebook open"}
             </Text>
           </View>
@@ -219,9 +219,9 @@ function VariablesPanel() {
               : "No variables";
     return (
       <View class="flex-1 items-center justify-center px-4">
-        <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+        <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
         {rows() === null && open() && kernelState() !== "dead" && (
-          <Text class="text-[11px] text-fg-secondary">Run a cell to start the kernel.</Text>
+          <Text class="text-[13px] text-fg-muted">Run a cell to start the kernel.</Text>
         )}
       </View>
     );

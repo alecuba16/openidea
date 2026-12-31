@@ -382,7 +382,7 @@ function OutputPane() {
         when={outputLines().length}
         else={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">
+            <Text class="text-[13px] text-fg-subtle">
               {selectedReport() ? "No output" : "Select a test to see its output"}
             </Text>
           </View>
@@ -564,7 +564,7 @@ function DiscoveryRowView(props: { row: TreeEntry }) {
 function EmptyView() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">
+      <Text class="text-[13px] text-fg-subtle">
         {configs().length ? "No test configurations found" : "No run configurations found"}
       </Text>
     </View>
@@ -663,7 +663,7 @@ function UnitTestsPanel() {
         accessibilityLabel="Unit Tests console"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">Run a test to see its output</Text>
+            <Text class="text-[13px] text-fg-subtle">Run a test to see its output</Text>
           </View>
         }
       >

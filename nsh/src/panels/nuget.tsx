@@ -677,7 +677,7 @@ function NugetPanel() {
         accessibilityLabel="NuGet packages"
         empty={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">{loading() ? "Loading…" : "No .NET project"}</Text>
+            <Text class="text-[13px] text-fg-muted text-center">{loading() ? "Loading…" : "No .NET project"}</Text>
           </View>
         }
       />

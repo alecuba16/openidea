@@ -547,7 +547,7 @@ function IssuesEmpty() {
   };
   return (
     <View class="flex-1 items-center justify-center gap-2 px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
       <If when={!loading() && !blocker() && filtered()}>
         <Button
           accessibilityLabel="Clear issue filters"

@@ -613,8 +613,8 @@ function RowView(props: { row: () => Exclude<Row, { kind: "section" }> }) {
 function NoInterpreter() {
   return (
     <View class="flex-1 items-center justify-center gap-2 px-4">
-      <Text class="text-[12px] font-semibold text-fg">No Python interpreter</Text>
-      <Text class="text-[12px] text-fg-secondary text-center">
+      <Text class="text-[13px] text-fg-muted">No Python interpreter</Text>
+      <Text class="text-[13px] text-fg-muted text-center">
         Select an interpreter for this project to manage its packages.
       </Text>
       <Button onPress={() => void loadInterpreter()} class="h-6 rounded-md bg-bg-control px-2">
@@ -1100,7 +1100,7 @@ function PackagesBody() {
         accessibilityLabel="Python packages"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">{emptyText()}</Text>
+            <Text class="text-[13px] text-fg-faint">{emptyText()}</Text>
           </View>
         }
       >

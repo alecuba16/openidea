@@ -721,7 +721,7 @@ function LogView() {
       accessibilityLabel="Database output"
       empty={
         <View class="flex-1 items-center justify-center">
-          <Text class="text-[12px] text-fg-secondary">Run a console to see its output</Text>
+          <Text class="text-[13px] text-fg-faint">Run a console to see its output</Text>
         </View>
       }
     >
@@ -763,7 +763,7 @@ function ResultGrid(props: { tab: ResultTab }) {
         accessibilityLabel="Result grid"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">No rows</Text>
+            <Text class="text-[13px] text-fg-faint">No rows</Text>
           </View>
         }
       />

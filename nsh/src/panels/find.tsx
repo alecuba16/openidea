@@ -420,7 +420,7 @@ function ForSegments(props: { text: string; ranges: Array<[number, number]> }) {
 function EmptyFind() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">Search the project for text</Text>
+      <Text class="text-[13px] text-fg-faint">Search the project for text</Text>
     </View>
   );
 }

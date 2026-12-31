@@ -77,17 +77,17 @@ export function PairMobileDialog() {
         <If when={!!pairingError()}>
           <Text class="text-[12px] text-destructive py-2">{pairingError()}</Text>
         </If>
-        <Text class="text-[12px] text-fg-secondary">
+        <Text class="text-[13px] text-fg-muted">
           The phone works with this computer's projects, agents, databases and repositories.
         </Text>
-        <Text class="text-[12px] text-fg-secondary">Paired Devices</Text>
+        <Text class="text-[13px] text-fg-muted">Paired Devices</Text>
         <Scroll class="flex-1">
           <View class="gap-0.5">
             <If when={!!deviceError()}>
               <Text class="text-[12px] text-destructive py-2">{deviceError()}</Text>
             </If>
             <Each of={deviceNames()} key={(name: string) => name}>
-              {(name: () => string) => <Text class="text-[12px] text-fg">{name()}</Text>}
+              {(name: () => string) => <Text class="text-[13px] font-medium text-fg">{name()}</Text>}
             </Each>
           </View>
         </Scroll>
