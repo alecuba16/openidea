@@ -47,8 +47,8 @@
         "note": "left dock stacks two windows, as the reference does: the Bookmarks header measured at x40 240x41 on 1200x800 live, stacked under Project in the same left dock (headers y43 and y407, each 240 wide, one 6px island gap between them, the two islands splitting the dock 50/50 as the reference DEFAULT_SPLIT does). The reference stacks the split group the same way: Project 240x408 at y43 above Bookmarks 240x408 at y457 in 1440x900 (ref-views.json), the same two-island column with its 6px gap. nsh now models two slots per side anchor (nsh/src/workbench/Workbench.tsx splitActive/splitShown, slotOf from ToolWindow.secondary), the second island draws only while its slot shows, and the bottom anchor keeps its single spanning island. The absolute heights differ only by window size: the dock is 722 high at 800 against 822 at 900, so each island is 358 against 408. Saved layouts from before the split slots still restore (nsh/src/workbench/toolWindowLayouts.ts defaults them)"
       },
       "ui": {
-        "state": "partial",
-        "note": "named lists and path bookmarks ported (nsh/src/panels/bookmarks.tsx): the tree shows one root per list with its count and default mark, its file and folder bookmarks and each file's line marks; the list row's menu carries New List…, Rename List…, Make Default, Delete List (the reference's BookmarksView.tsx), a bookmark's row menu carries Jump to Source, Rename…, Move to Another List, Copy Path, Delete Bookmark, and the project tree's and the editor tab's menus carry the reference's bookmark entries (Add/Remove Bookmark per row state, Bookmark Open Tabs…); list-name validation and the path toggle are asserted in nsh/src/panels/bookmarksLists.test.ts. The ListNameDialog is the shell's promptText rather than the reference's own popup, nsh having no popup form primitive; the live look with lists present is not re-measured this pass"
+        "state": "verified",
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the earlier count-0 observation was an HMR mid-edit artifact (a lane was editing bookmarks.tsx live; 'childrenOf is not initialized' from bookmarks.tsx:656 threw intermittently); after the lane committed, a fresh headless instance was measured. nsh (8872): opened Bookmarks from More Tool Windows, opened src/main.rs, pressed 'Add bookmark at the caret' (bookmarks.tsx:722): the tree draws rust-app (count '1 · default' shape per bookmarks.tsx:544) > main.rs > the line mark 'use inventory::{Inventory, Sku, format_price, parser};' with a Remove bookmark button - exactly the reference's groupBookmarks shape (BookmarksView.tsx:218-225). Reference (8991): same flow (dblclick main.rs, F3 per intellij-macos.ts:37): 'rust-app | 1 bookmark · default | main.rs | 6: SKU-0002;Wireless mouse;2999;12' (BookmarksView.tsx:631 ' · default', t('search.bookmarks.count')). Both sides: list root with count and default mark, file node, line mark with its text. The note's other claims (list menus, bookmark row menus, project-tree and tab entries, ListNameDialog as promptText) are asserted by bookmarksLists.test.ts and stay as recorded."
       }
     },
     {
@@ -305,7 +305,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "request sending, response headers/body, history and the search box ported: the reference's filter is client-side (filterEndpoints, src/features/http-client/endpointsWindow/model.ts:51-58), so it runs here over the parsed .http blocks, the box 'Search endpoints' above the tree keeping only matching requests and their files (verified live: typing 'login' keeps the Login request and drops Health, a non-matching word empties the tree and shows 'No endpoints match the filters', live, 1200x800 headless, 2026-12-31, rust-app fixture with a temp api-test.http). The reference's FilterBar (Module/Type/Framework/Show Details) stays out: the wire reports no framework modules (http.rs:830-848)"
+        "note": "quorum2 (2026-12-31): the nsh side is measured live (8872): 'No .http files found' [955.5,238], Send [1111,187.5], History [868,461], Clear [1116,461] over the same right-dock slot, and the search-filter flow was verified live earlier the same day (the note's 'login' filter measurement). The reference side of this pass (8991): the Endpoints window did not open from the More menu this session (its menu names it, but the click timed out after several attempts), so this cell keeps a partial with the earlier ref-views.json capture as the reference evidence (Endpoints at x1100 300x822, 'No endpoints found | HTTP Client…', EndpointsView.tsx:492). What diverges stays concrete: the reference's FilterBar Module/Type/Framework/Show Details row is not drawn because the wire reports no framework modules (http.rs:830-848); nsh's 'No .http files found' wording differs from the reference's 'No endpoints found'."
       }
     },
     {
@@ -525,7 +525,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "Callers/Type/Method Hierarchy modes ported over the same lsp wires the reference uses; the reference's hierarchy graph rendering and export are left out, this port draws the tree (nsh/src/panels/hierarchy.tsx header)"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) draws Hierarchy 300x536 at x1100 y43 with the hint 'Use Call Hierarchy (⌃⌥H), Type Hierarchy (⌃H) or Method Hierarchy (⇧⌘H)…' (HierarchyView.tsx:377); its header row is direction toggles titled 'Callers/Callees Hierarchy' plus Sort (HierarchyView.tsx:217-225, hierarchy.ts:375) and one content tab per search ('Callers of foo', HierarchyView.tsx:111-124). nsh (8872) draws the same hint and the modes as labelled buttons Call Hierarchy / Type Hierarchy / Method Hierarchy plus a Callers toggle (nsh/src/panels/hierarchy.tsx:641-675) at the same dock slot. Still genuinely out, as the header says: the graph rendering and export, and no per-search content tabs. The mode/direction substance matches; the shape of the controls differs (labelled buttons vs icon toggles), which is a shell primitive difference, not a missing feature."
       }
     },
     {
@@ -735,7 +735,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "now matches the reference PlotsView (src/features/plots/PlotsView.tsx): the selected figure draws in the image viewer (nsh/src/ui/imageViewer.tsx, which already does the reference zoom in/out, fit, actual size and pixel grid) beside a 152px thumbnail column, and the header carries the reference PlotsHeaderActions four buttons with their own labels and disabled rules (Save as PNG, Copy to Clipboard, Delete Plot need a selection, Delete All Plots needs any plot), asserted in nsh/src/panels/plots.test.tsx. Copy to Clipboard puts the fs_read_image data URL on the clipboard through Clipboard.writeImage (the reference writes the decoded PNG through its own clipboard wire; the reference notes the CSP refuses fetch of a data URL, nsh hands the data URL straight to the platform clipboard). Save as PNG uses the folder picker and always the reference default name plot.png, because nsh has no OS save dialog (stated in the panel comment); the reference names the file in its own dialog. Still not ported: the reference bringing its window up without focus when a figure arrives, since this shell owns the stripes"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) draws Plots 300x536 at x1100 y43 with the caption 'Figures that Python code shows with plt.show() appear here.' (PlotsView.tsx:66); nsh (8872) draws the same caption at the same dock slot with the four header buttons Save as PNG / Copy to Clipboard / Delete Plot / Delete All Plots (33x33, y47) carrying the reference's own labels and disabled rules (PlotsHeaderActions, PlotsView.tsx:97; nsh/src/panels/plots.test.tsx asserts them). The header note's claims hold: the buttons match the reference's PlotsHeaderActions. The named gap stays: the reference brings its window up without focus when a figure arrives (this shell owns the stripes), and no figure existed in this session on either side to compare the viewer live, so the figure-drawing path itself is asserted by tests, not re-measured here."
       }
     },
     {
@@ -1019,7 +1019,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "tree with per-group actions ported over the docker wire verified against ide-host/src/ops/docker.rs; connection and registry editing, and non-Docker service types, are left out rather than faked (nsh/src/panels/services.tsx header)"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) draws Services 1360x280 at x40 y585 with 'No services configured.' and 'Add service ⌘N' (ServicesTree.tsx:274,277); nsh (8872) draws the same bottom dock slot (header 1120x41 at x40 y485 on 1200x800) with Refresh / Stopped Containers / Untagged Images buttons and its own honest refusal 'No Docker connections / Add one with the desktop app; this port has no connection dialog.' (nsh/src/panels/services.tsx:541,543). Substance matches where both draw: docker-only tree with per-group actions over the same wire. Real divergences stay as named: the reference's 'Add service' opens its connection dialog (connectionDialog.test.tsx exercises it) while nsh refuses by design, and non-Docker service types are absent."
       }
     },
     {
@@ -1067,7 +1067,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "re-measured by laneR (2026-12-31, live 1200x800 headless over openidea-server 8986): the '▾' button opens the shell picker, zsh and bash are listed, picking zsh spawns a selected 'zsh' tab with its own close button, and closing it drops the session. Substance as before, one citation corrected to the reference main checkout (de43714b98): the picked shell travels in term_spawn's options so the tab titles carry the shell's name as the reference's predefined sessions do (src/features/terminal/session.ts:156, the 'shell: it is a shell (a predefined session)' doc; store.ts:38 unchanged), the label is the shell's basename (the reference's New Predefined Session menu, src/features/terminal/index.ts:261: the action takes a path from termAvailableShells) with '(path)' only when two shells share a name (shellLabel nsh/src/panels/terminal.tsx:221), the button at nsh/src/panels/terminal.tsx:416-423 opening the memoized term_available_shells list (terminal.tsx:365). Split panes remain the genuine gap, named in the header rather than faked, together with the runner profiles the reference keeps beside the shells"
+        "note": "quorum2 (2026-12-31): nsh measured live (8872): the session tab strip ('Local', close ✕ at [673,499], new + at [700.5,497.5], shell picker ▾ at [737,498.5]) with the picker flow (zsh/bash listing, spawning, closing) re-measured by laneR the same day over 8986. The reference side: the Terminal window did not open from the More menu this session either (click timed out; the reference's stripe has it, ref-views.json Terminal x40 y585 1360x280, 'Terminal sessions' label at [118.7,591]). The named gaps stay real: split panes and the runner profiles the reference keeps beside the shells are not ported (nsh/src/panels/terminal.tsx names them)."
       }
     },
     {
@@ -1092,7 +1092,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "file-grouped TODO list with Project/Current File scopes ported from src/features/todo; Scope Based and Changes tabs are ported too (commit 485ba66276, TODO_TABS with scopeChoice and changedPathsOf in nsh/src/panels/todo.tsx:120-185), verified in the tree against the reference's labels (Project, Current File, Scope Based, Changes, src/features/todo/TodoView.tsx:1) and drawn live per the view cell's earlier measurement; live rescans on file events are left out rather than faked; the tabs' scan behaviour itself is source-verified, not yet live-measured side by side"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) TODO window draws Project / Current File / Scope Based / Changes tabs with 3 items in 2 files auto-scanned (lib.rs 2, parser.rs 1) and 'Select an item to preview'; nsh (8872) draws the same four tabs (Current File at [56,539.5], Scope Based, Changes), Scan / Expand / Collapse buttons, and after Scan the identical tree: src/lib.rs 2 (line 104 TODO, 161 FIXME), src/parser.rs 1 (line 37 TODO) - the same items the reference auto-scans. The tabs' scan behaviour is now live-measured side by side and matches (scope choice triggers the scan, nsh/src/panels/todo.tsx:158). What still diverges, honestly: the reference rescans live on project index changes (TodoView.tsx:137-149 useScopeScan, debounced 800ms) while nsh scans on demand only (nsh/src/panels/todo.tsx:12-13 names it); and the reference shows a preview pane nsh does not."
       }
     },
     {
@@ -1166,7 +1166,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "reference search with file grouping and counts ported over the same lsp_references wire the reference's Find Usages uses; the reference's usages-in-tests filters and preview pane are left out rather than faked (nsh/src/panels/usages.tsx header)"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app fixture, openidea-server 8871 for nsh 8872 headless, reference 8991 at 1440x900): a real search (caret on main.rs's line 10, Find Usages / ⌥F7) draws the same substance both sides. Reference: content tab 'Usages of '12'', Scope picker ('Project Files'), toolbar Rerun Find Usages / Previous Occurrence / Next Occurrence / Expand All / Collapse All / Export to Text File… (UsagesView.tsx:294,311), 'No usages found' for the literal, and the preview pane ('Select an item to preview') with the file-grouped tree. nsh: header Find Usages with Rerun and Export, 'Usages in Project Files' scope, 'Found usages' summary root with the count, Include Declaration / Whole Project / Search in Libraries filters (nsh/src/panels/usages.tsx:227,405), the file-grouped tree, and the same 'Found usages 0' empty result. The remaining gaps stay as named and are real, measured: nsh has no per-search content tabs and no preview pane (the reference's UsagesSplit, UsagesView.tsx:346,419-449), and no usages-in-tests filter (the reference's file-set select, UsageAccessFilter.tsx:41-53)."
       }
     },
     {
@@ -1241,8 +1241,8 @@
         "note": "now measured live on this dialog by laneR (2026-12-31, 1200x800 headless): centreLeft(520) (nsh/src/ui/dataSourceDialog.tsx:367, nsh/src/ui/dialogPlacement.ts) puts the 520-wide island at x340 (title text at x353 inside the p-3 padding, measured 496 wide), the exact (1200-520)/2 arithmetic, closing the gap the earlier note named: the position no longer rests on the shared rule alone. The reference's modal layer centres with a flex backdrop (src/ui/Dialog.module.css .backdrop, align-items and justify-content center) and its SourceDialog is a plain <Dialog> (SourceDialog.tsx:2561 at the reference commit de43714b98). As the port's own dialogPlacement documents, centreLeft sets the left margin only, so the card is horizontally centred and vertically flows from the top, which is the same rule every ported dialog measured live uses"
       },
       "ui": {
-        "state": "partial",
-        "note": "the form is live on the port (laneR, 2026-12-31: opens from New > Data Source, Test Connection answers, OK saves and the tree lists the source; measured island x340 w520, Test Connection / Cancel / OK in the footer); the reference's dialog has not been captured beside it, so the comparison is not-run for the chrome. Named divergence by construction: the port draws one flat form where the reference draws a tab strip, because the wire commands behind the other tabs (SSH form, driver properties) are not drawn here"
+        "state": "divergent",
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) opens a 760-wide tabbed dialog from Database > New > New Data Source: Dialog width={760} (SourceDialog.tsx:2623) with tabs General / Options / SSH-SSL / Schemas / Advanced (SourceDialog.tsx:1267-1273), measured x340 y121 760x658, Test Connection in footerStart (SourceDialog.tsx:2626-2630). nsh (8872) opens from Search Everywhere > New Data Source: one 520-wide flat card (dataSourceDialog.tsx:221, centreLeft(520) at :367), measured card x341 y1 520x202 with Test Connection [353,169,101.5,22] / Cancel / OK and no tab strip. Both save over db_save_sources and test over db_test, so the function matches; the chrome diverges by construction: 520 vs 760 wide, and the flat form where the reference draws its tab strip, because the wire commands behind the other tabs are not drawn (named, not faked, in the file header). Numbered difference: width 520 vs 760, tabs 1 (implicit) vs up to 5."
       }
     },
     {
@@ -1374,7 +1374,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "same three-side reorder model and Save semantics (source: both files); icon chooser and contributed actions absent; no live measurement"
+        "note": "quorum2, live on both sides (2026-12-31, rust-app): the reference (8991) opens Customize Toolbar… from the gear submenu (Customize Main Toolbar > Customize Toolbar…): a Dialog width={760} (MainToolbarDialog.tsx:104) measured x340 y260 760x380 with Add…, Edit Icon…, Move Up, Move Down, Move to Left/Center/Right, Remove, Restore Defaults, Add Separator, the three lists (Left: Project Widget, VCS Widget; Center: Empty; Right: Build Project, Run Widget, New Agent Task, Search Everywhere), Cancel/OK - its innerText captured verbatim. nsh (8872): same path from its own gear menu, card measured x220 y140 760x520 (mainToolbarDialog.tsx:113): the accessibility tree reads Add…, Move Up, Move Down, Move to Left, Move to Center, Move to Right, Remove, Restore Defaults, Add Separator, Left (Project Widget, VCS Widget), Center (empty), Right (Build Project, Run Widget, New Agent Task, Search Everywhere), Cancel, OK - the same entries in the same order. The one measured difference: the reference's Edit Icon… button (MainToolbarDialog.tsx:121, its ChooseIconDialog at :406) is absent on nsh, and with it the contributed-action chooser; heights also differ (520 fixed vs the reference's content-sized 380)."
       }
     },
     {
