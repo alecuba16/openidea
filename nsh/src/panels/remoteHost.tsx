@@ -7,21 +7,24 @@
  * same way the Ports window is blocked: `iroh_hosts` is a desktop-only
  * `#[desktop_command]` (src-tauri/src/remote_iroh.rs), not registered on the
  * server. Browsing is `remote_resolve_root` + `remote_list`, folders expand
- * on demand, a file opens in the editor through `remote_open`.
+ * on demand, a file opens in the editor through `remote_open`. The row menu
+ * carries the reference's New Folder (`remote_mkdir`), Rename
+ * (`remote_rename`) and Delete (`remote_delete`) over the same connection,
+ * each one reloading the folder it touched.
  *
- * Not ported yet, deliberately rather than faked: New Folder (`remote_mkdir`
- * exists but this panel has no name prompt), rename (`remote_rename`), delete
- * (`remote_delete`), uploads and downloads (`remote_upload_into` /
- * `remote_download_into` need file pickers this shell does not expose), Sync
- * with Deployed, drag out, and the FTP path (a `FtpConnection` is only built
- * from settings the Deployment dialog writes; targets here are SFTP or
- * local).
+ * Not ported yet, deliberately rather than faked: uploads and downloads
+ * (`remote_upload_into` / `remote_download_into` need file pickers this shell
+ * does not expose), Sync with Deployed, drag out, and the FTP path (a
+ * `FtpConnection` is only built from settings the Deployment dialog writes;
+ * targets here are SFTP or local).
  */
 import { effect, signal, computed, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
+import { AlertDialog, Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
 import { runAction } from "../platform/actions";
 import { notify } from "../platform/notifications";
+import { promptText } from "../editor/promptText";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
 import type { Panel } from "./types";
@@ -107,6 +110,63 @@ function parent(path: string): string {
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
   const at = trimmed.lastIndexOf("/");
   return at <= 0 ? "/" : trimmed.slice(0, at);
+}
+
+/** Joins an absolute remote folder and a name, the reference's `joinRemote`. */
+export function joinRemote(dir: string, rel: string): string {
+  const r = rel.replace(/^\/+|\/+$/g, "");
+  if (!r) return dir;
+  return dir.endsWith("/") ? `${dir}${r}` : `${dir}/${r}`;
+}
+
+/** The basename of a remote path, the reference's `remoteName`. */
+export function remoteName(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || "/";
+}
+
+/**
+ * The reference's prompt validation: a non-empty name with no path separator. The
+ * alert has no inline validation, so a bad name is refused after it closes.
+ */
+export function remoteNameIssue(name: string): string | null {
+  if (!name.trim()) return "Enter a name";
+  if (name.includes("/")) return "A name cannot contain “/”";
+  return null;
+}
+
+/** The name prompt's seam, so harnesses can script what a headless run cannot type. */
+let askName: (title: string, label: string, placeholder: string, defaultValue?: string) => Promise<string | null> =
+  askNameDialog;
+
+export function setAskNameForTests(fn: typeof askName): void {
+  askName = fn;
+}
+
+/** One line of text through the same alert the VCS actions use; null on cancel or empty. */
+async function askNameDialog(
+  title: string,
+  label: string,
+  placeholder: string,
+  defaultValue?: string,
+): Promise<string | null> {
+  const result = await promptText({
+    title,
+    description: label,
+    actions: [
+      { id: "ok", label: "OK", role: "default" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+    input: { placeholder, required: true, selectTextOnFocus: true, ...(defaultValue ? { defaultValue } : {}) },
+  });
+  if (result.action !== "ok") return null;
+  const text = result.value?.trim() ?? "";
+  return text || null;
+}
+
+/** A wire's error as text, the panel's own reads. */
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 async function loadFolder(path: string) {
@@ -228,6 +288,83 @@ function collapseFolder(path: string) {
   });
 }
 
+/** One row's menu, the reference's own three actions; a null entry serves the tree background. */
+export function showRowMenu(entry: RemoteEntry | null, at: { x: number; y: number }) {
+  const items: Array<ContextMenuItem<"newFolder" | "rename" | "delete">> = [
+    { value: "newFolder", label: "New Folder…", disabled: !entry?.isDir },
+    { value: "rename", label: "Rename…", disabled: !entry },
+    { value: "delete", label: "Delete…", disabled: !entry },
+  ];
+  void showContextMenu({ x: at.x, y: at.y, items }).then((picked) => {
+    if (picked === null) return;
+    const folder = entry ? (entry.isDir ? entry.path : parent(entry.path)) : root();
+    if (picked === "newFolder" && folder) void newFolder(folder);
+    else if (picked === "rename" && entry) void renameEntry(entry);
+    else if (picked === "delete" && entry) void deleteEntry(entry);
+  });
+}
+
+/** Asks a name, then creates the folder and reloads the listing it joins. */
+async function newFolder(folder: string) {
+  const target = selected();
+  if (!target) return;
+  const name = await askName("New Folder", "Name:", "folder name");
+  if (!name) return;
+  const issue = remoteNameIssue(name);
+  if (issue) {
+    notify({ kind: "error", text: issue });
+    return;
+  }
+  try {
+    await call(invoke("remote_mkdir", { connection: target.connection, path: joinRemote(folder, name) }));
+    // The reference expands the parent and reloads it, so the new folder shows.
+    expandFolder(folder);
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot create folder: ${message(e)}` });
+  }
+}
+
+/** Asks the new name, then renames and reloads the folder above the entry. */
+async function renameEntry(entry: RemoteEntry) {
+  const target = selected();
+  if (!target) return;
+  const name = await askName("Rename", "New name:", "new name", entry.name);
+  if (!name || name === entry.name) return;
+  const issue = remoteNameIssue(name);
+  if (issue) {
+    notify({ kind: "error", text: issue });
+    return;
+  }
+  const dir = parent(entry.path);
+  try {
+    await call(invoke("remote_rename", { connection: target.connection, from: entry.path, to: joinRemote(dir, name) }));
+    await loadFolder(dir);
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot rename ${entry.name}: ${message(e)}` });
+  }
+}
+
+/** Confirms with the reference's wording, then deletes and reloads the folder above. */
+async function deleteEntry(entry: RemoteEntry) {
+  const target = selected();
+  if (!target) return;
+  const confirmed = await AlertDialog.show({
+    title: "Delete",
+    description: `Delete ${entry.isDir ? "folder" : "file"} “${entry.path}” from the server?`,
+    actions: [
+      { id: "delete", label: "Delete", role: "destructive" },
+      { id: "cancel", label: "Cancel", role: "cancel" },
+    ],
+  });
+  if (confirmed.action !== "delete") return;
+  try {
+    await call(invoke("remote_delete", { connection: target.connection, path: entry.path }));
+    await loadFolder(parent(entry.path));
+  } catch (e) {
+    notify({ kind: "error", text: `Cannot delete ${entry.name}: ${message(e)}` });
+  }
+}
+
 /**
  * Every loaded folder as the Tree primitive nests it: a folder's children
  * under it while it is expanded, an unloaded one a folder that expands (its
@@ -267,6 +404,10 @@ function RowView(props: { row: TreeEntry }) {
     <View
       class="flex-row items-center gap-1 rounded-sm px-2 hover:bg-bg-tree-hover"
       style={{ height: metrics.row, paddingLeft: 4 + 12 * props.row.depth }}
+      onContextMenu={(e) => {
+        const current = entry();
+        if (current) showRowMenu(current, e.pagePosition);
+      }}
     >
       {props.row.folder ? <Chevron open={expandedPaths().has(props.row.id)} /> : <View class="w-[10px]" />}
       <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
@@ -339,26 +480,28 @@ function RemoteHostPanel() {
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
-      <Tree
-        class="flex-1"
-        items={treeItems()}
-        expanded={[...expandedPaths()]}
-        onExpandedChange={(e) => {
-          const open = new Set(e.expanded);
-          for (const path of [...expandedPaths()].filter((p) => !open.has(p))) collapseFolder(path);
-          for (const path of [...open].filter((p) => !expandedPaths().has(p))) expandFolder(path);
-        }}
-        onItemPress={(e) => {
-          // A file opens on a single press, as before; folders the tree itself expands.
-          if (e.clicks < 2) {
-            const entry = byPath().get(e.id);
-            if (entry && !entry.isDir) void openFile(entry);
-          }
-        }}
-        renderItem={(row) => <RowView row={row} />}
-        accessibilityLabel="Remote files"
-        empty={<EmptyView />}
-      />
+      <View class="flex-1" onContextMenu={(e) => showRowMenu(null, e.pagePosition)}>
+        <Tree
+          class="flex-1"
+          items={treeItems()}
+          expanded={[...expandedPaths()]}
+          onExpandedChange={(e) => {
+            const open = new Set(e.expanded);
+            for (const path of [...expandedPaths()].filter((p) => !open.has(p))) collapseFolder(path);
+            for (const path of [...open].filter((p) => !expandedPaths().has(p))) expandFolder(path);
+          }}
+          onItemPress={(e) => {
+            // A file opens on a single press, as before; folders the tree itself expands.
+            if (e.clicks < 2) {
+              const entry = byPath().get(e.id);
+              if (entry && !entry.isDir) void openFile(entry);
+            }
+          }}
+          renderItem={(row) => <RowView row={row} />}
+          accessibilityLabel="Remote files"
+          empty={<EmptyView />}
+        />
+      </View>
     </View>
   );
 }
