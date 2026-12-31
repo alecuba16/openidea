@@ -15,9 +15,6 @@
  * annotation list", was false: `src/features/github/actions/` at the
  * reference commit has no annotation surface at all, so nothing was ported
  * for it.
- *
- * Not ported, and not faked: the 15 s poll while a run is active (manual
- * Refresh only, per this port's rule).
  */
 import { cleanup, computed, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
@@ -357,11 +354,6 @@ function openSelectedInBrowser() {
  * currently shows count, the same list the user is watching.
  */
 const POLL_MS = 15_000;
-effect(() => {
-  if (!runs().some(isActive)) return;
-  const timer = setInterval(() => void refreshRuns(), POLL_MS);
-  cleanup(() => clearInterval(timer));
-});
 
 function RunRow(props: { run: WorkflowRun }) {
   const run = props.run;
@@ -555,6 +547,13 @@ function GithubActionsPanel() {
       jobsSeq++;
       logSeq++;
     });
+  });
+  effect(() => {
+    // The 15 s poll lives and dies with the panel, as the reference's does:
+    // a module effect would keep calling `gh_api` after the window closed.
+    if (!runs().some(isActive)) return;
+    const timer = setInterval(() => void refreshRuns(), POLL_MS);
+    cleanup(() => clearInterval(timer));
   });
   return (
     <View class="flex-1">

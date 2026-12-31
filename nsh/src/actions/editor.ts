@@ -54,6 +54,10 @@ import {
   splitShown,
   anchorShown,
   hideAnchor,
+  hideSlot,
+  activeInSlot,
+  slotIsShown,
+  slotOf,
 } from "../workbench/Workbench";
 import {
   layoutNameIssue,
@@ -474,11 +478,15 @@ const actions: Action[] = [
     id: "toolwindow.closeContent",
     title: "Close Tool Window Tab",
     // No closable content tabs exist in this port, so it hides the window, as
-    // the reference does when the selected tab is not closable.
+    // the reference does when the selected tab is not closable: only the
+    // focused window's own slot, never its whole anchor's.
     run: () => {
-      const anchor = activeAnchor();
-      if (!anchor) return;
-      hideAnchor(anchor);
+      const id = lastUsed();
+      const window = id ? byId(id) : undefined;
+      if (!window) return;
+      if (activeInSlot(window.anchor, slotOf(window)) !== window.id || !slotIsShown(window.anchor, slotOf(window)))
+        return;
+      hideSlot(window.anchor, slotOf(window));
     },
   },
   {

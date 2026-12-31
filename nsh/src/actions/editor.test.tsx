@@ -98,3 +98,21 @@ test("view.toggleZenMode flips the panels and its title follows the mode", async
   undo();
   expect(getAction("view.toggleZenMode")).toBeUndefined();
 });
+
+test("Close Tool Window Tab hides only the focused window's slot", async () => {
+  const undo = registerEditorActions2();
+  const { DEFAULT_ACTIVE, DEFAULT_SHOWN, DEFAULT_SPLIT_ACTIVE, DEFAULT_SPLIT_SHOWN, splitActive, splitShown } =
+    await import("../workbench/Workbench");
+  // The left anchor shows a primary window and a split one, as a dock with
+  // Project beside Structure does; the split is the window used last.
+  active.set({ ...DEFAULT_ACTIVE, left: "project" });
+  shown.set({ ...DEFAULT_SHOWN, left: true });
+  splitActive.set({ ...DEFAULT_SPLIT_ACTIVE, left: "structure" });
+  splitShown.set({ ...DEFAULT_SPLIT_SHOWN, left: true });
+  await getAction("toolwindow.closeContent")!.run({});
+  // The split the focused window took is hidden, the primary beside it stays:
+  // the reference's `hideToolWindow` hides one window, not the whole anchor.
+  expect(shown()).toEqual({ ...DEFAULT_SHOWN, left: true });
+  expect(splitShown()).toEqual({ ...DEFAULT_SPLIT_SHOWN, left: false });
+  undo();
+});

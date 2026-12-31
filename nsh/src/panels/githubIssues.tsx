@@ -131,6 +131,9 @@ const hasMore = signal(true);
 /** The history list, loaded once per project; the menu reads it. */
 const history = signal<readonly IssueSearchValue[]>([]);
 let seq = 0;
+/** The seed effect's own retirement counter: it must not invalidate a page
+ * load in flight, and a page load must not retire the seed. */
+let seedSeq = 0;
 
 /** The current search as the history's own value, the reference's model of it. */
 function currentSearch(): IssueSearchValue {
@@ -231,11 +234,7 @@ async function loadPage(repo: GhRepo, viewerLogin: string | null, next: number, 
     rows = toRows(await ghApi<unknown>(`repos/${owner}/${name}/issues?${params.join("&")}`));
     more = rows.length === PAGE_SIZE;
   }
-  if (mine !== seq) {
-    console.error("ghi: stale page result", mine, seq, next);
-    return;
-  }
-  console.error("ghi: page rows", next, rows.length, rows[0]?.number);
+  if (mine !== seq) return;
   page.set(next);
   if (next === 1) {
     issues.set(rows);
@@ -578,16 +577,16 @@ function IssuesPanel() {
   effect(() => {
     const root = projectRoot();
     void root;
-    const mine = ++seq;
+    const mine = ++seedSeq;
     void (async () => {
       if (!root) return;
       const last = await loadLastIssueSearch(root);
-      if (mine !== seq || !last) return;
+      if (mine !== seedSeq || !last) return;
       applySearch(last);
       history.set(await loadIssueSearchHistory(root));
     })();
     cleanup(() => {
-      seq++;
+      seedSeq++;
     });
   });
   return (

@@ -18,6 +18,7 @@ import {
   clearNotifications,
   dismiss,
   isMuted,
+  markAllRead,
   notify,
   notifications,
   removeNotification,
@@ -103,4 +104,21 @@ test("errors never offer Don't Show Again", async () => {
   // Newest first: the info notification is index 0, the error below it.
   expect(canSuppress(notifications()[0]!)).toBe(true);
   expect(canSuppress(notifications()[1]!)).toBe(false);
+});
+
+/*
+ * Read-on-view, as the window's effect drives it (panels/notifications.tsx):
+ * once everything is read, marking everything read again must not replace the
+ * list, or an effect that reads the store and calls markAllRead never settles
+ * ("an effect keeps changing what it reads", seen live opening the bell).
+ */
+test("marking all read twice keeps the same list objects", async () => {
+  clearNotifications();
+  notify({ text: "a" });
+  notify({ text: "b" });
+  markAllRead();
+  expect(unreadCount()).toBe(0);
+  const before = notifications();
+  markAllRead();
+  expect(notifications()).toBe(before);
 });

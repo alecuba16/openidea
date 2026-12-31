@@ -214,12 +214,17 @@ async function load(which: SettingsScope) {
 
 /** Writes one leaf back; `value` is already a JSON literal. */
 async function write(path: string, value: string) {
+  await writeLeaf(path, value);
+  notify({ kind: "info", text: `${label(path)} saved` });
+}
+
+/** The write itself, so a caller can report its own outcome: one write, one notification. */
+async function writeLeaf(path: string, value: string) {
   try {
     const tree = await call(invoke<Record<string, unknown>>("settings_set", { scope: scope(), key: path, value }));
     settings.set(tree);
     // `appearance.theme` is one of these leaves: re-read it so the choice shows.
     void refreshTheme();
-    notify({ kind: "info", text: `${label(path)} saved` });
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -231,7 +236,7 @@ async function write(path: string, value: string) {
  * lever the reference's per-page Reset pulls, without inventing a command.
  */
 async function resetLeaf(path: string) {
-  await write(path, "null");
+  await writeLeaf(path, "null");
   notify({ kind: "info", text: `${label(path)} reset to default` });
 }
 

@@ -56,3 +56,12 @@ test("a submitted search is remembered in the history list", async () => {
   // The pick is applied: its filters change the empty view again.
   await app.waitFor("text:No issues matching the filters");
 });
+
+test("the first load lands without a stored search", async () => {
+  // No seeded storage: the search-restore effect still retires its own work,
+  // but must not retire the first page load, whose `gh_availability` and
+  // `gh_api` answers then land and draw the empty view.
+  const app = await open("../../githubIssuesHarness.tsx", { width: 1000, height: 700 });
+  await app.waitFor("id:issues-harness-ready");
+  await app.waitFor("text:No issues matching the filters");
+});

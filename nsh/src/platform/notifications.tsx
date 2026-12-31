@@ -100,7 +100,12 @@ export function clearNotifications() {
 
 /** The reference's read-on-view (Notifications.tsx:148-150): a visible window marks everything read. */
 export function markAllRead() {
-  notifications.update((list) => list.map((n) => ({ ...n, read: true })));
+  // The reference's own map keeps an entry that needs no change, so the list
+  // stays the same objects when everything is read already: a read-on-view
+  // effect that re-reads the list must not see fresh references forever.
+  let changed = false;
+  const next = notifications().map((n) => (n.read ? n : ((changed = true), { ...n, read: true })));
+  if (changed) notifications.set(next);
 }
 
 /** A notification muted with "Don't Show Again": matched by `id`, listed by `title`. */
