@@ -36,6 +36,60 @@ export function summaryText(report: DuplicatesReport): string {
   return groups + extra;
 }
 
+/** The scope choices this panel offers, the reference's `SCOPE_LABELS` (`src/features/analysis/scope.ts:22-28`). */
+export type ScopeKind = "project" | "directory" | "file" | "changed";
+
+export const SCOPE_LABELS: Record<ScopeKind, string> = {
+  project: "Whole project",
+  directory: "Module or directory",
+  file: "Current file",
+  changed: "Uncommitted files",
+};
+
+/**
+ * The scope the wire takes (`analysis_locate_duplicates`'s `SearchScope`,
+ * `crates/ide-search/src/lib.rs:145-163`), from a choice and its argument:
+ * a directory's absolute path, a file's, or the paths `vcs_status` lists.
+ * `null` when the choice has nothing to scan yet.
+ */
+export function scopeOf(
+  choice: ScopeKind,
+  arg: { directory: string; file: string | null; changed: readonly string[] },
+): { kind: "project" } | { kind: "directory"; path: string } | { kind: "files"; paths: string[] } | null {
+  switch (choice) {
+    case "project":
+      return { kind: "project" };
+    case "directory":
+      return arg.directory.trim() ? { kind: "directory", path: arg.directory.trim() } : null;
+    case "file":
+      return arg.file ? { kind: "files", paths: [arg.file] } : null;
+    case "changed":
+      return arg.changed.length ? { kind: "files", paths: [...arg.changed] } : null;
+  }
+}
+
+/**
+ * The status line's scope name, the reference's `describeScope`
+ * (`src/features/analysis/scope.ts:83-99`), `relPath` cutting the root.
+ */
+export function describeScope(
+  choice: Exclude<ScopeKind, "project">,
+  scope: { kind: "directory"; path: string } | { kind: "files"; paths: string[] },
+  root: string | null,
+): string {
+  const rel = (p: string) => (root && p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p);
+  switch (choice) {
+    case "directory":
+      return `Directory ${rel(scope.kind === "directory" ? scope.path : "")}`;
+    case "file":
+      return `File ${rel(scope.kind === "files" ? (scope.paths[0] ?? "") : "")}`;
+    case "changed": {
+      const count = scope.kind === "files" ? scope.paths.length : 0;
+      return `${count} uncommitted file${count === 1 ? "" : "s"}`;
+    }
+  }
+}
+
 /**
  * The tree the panel draws: group > fragment. The reference opens a fragment's
  * file at the fragment itself, its row naming the fragment's first line.

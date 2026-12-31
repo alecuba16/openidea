@@ -5,27 +5,43 @@
  * a Channel one: the whole `DuplicatesReport` comes back in one reply, and the
  * panel cancels it with `cancel_request` while it runs. The options and their
  * defaults mirror the reference dialog in `src/features/analysis` (minTokens 60,
- * both anonymizations on).
+ * both anonymizations on). The scope is the reference's own picker (its
+ * `ScopeFields` radio group, `src/features/analysis/dialogs.tsx:33-138`, minus
+ * the custom-scope choice, which needs the custom-scope storage no command on
+ * this wire answers): the wire's `scope` is a full `SearchScope`
+ * (`crates/ide-search/src/lib.rs:145-163`), so Whole project, a directory, the
+ * current file and the uncommitted files (`vcs_status`) all run.
  *
- * Gaps, deliberately rather than faked: the reference's scope picker (only the
- * project scope is offered), its selected-group side-by-side preview and its
- * context-menu actions (compare, exclude) are not ported; fragments open their
+ * The reference's group context menu (`DuplicatesView.tsx:176-188`) has one
+ * action, "Show Diff", which compares a group's fragment with its first one
+ * (`diffPair`, `src/features/analysis/duplicates.ts:183-189`): this port has no
+ * editor diff viewer, so it opens the two fragments as a Compare window tab,
+ * the surface the reference's `diff.compareTexts` action serves. The
+ * reference's side-by-side fragment preview and its `Exclude` (an
+ * InspectionView action, not a duplicates one) stay out. Fragments open their
  * file at the top rather than at the fragment's line, because `openFile` takes
  * no line yet.
  */
 import { effect, signal, computed, cleanup, Text, View } from "nsh";
-import { Button, Checkbox, Input, Tree, type TreeEntry } from "nsh/base";
+import { Button, Checkbox, Input, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, nextRequestId } from "../platform/ipc";
-import { openFile } from "../editor/EditorArea";
+import { openDocument, openFile } from "../editor/EditorArea";
+import { showTextsComparison } from "./compare";
+import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { projectRoot } from "./projectRoot";
 import {
+  describeScope,
   duplicatesItems,
   fragmentId,
   groupId,
+  scopeOf,
+  SCOPE_LABELS,
   summaryText,
   type DuplicateGroup,
   type DuplicatesReport,
   type Fragment,
+  type ScopeKind,
 } from "./duplicatesTree";
 import type { Panel } from "./types";
 
@@ -37,7 +53,50 @@ const anonymizeLiterals = signal(true);
 const report = signal<DuplicatesReport | null>(null);
 const running = signal(false);
 const failure = signal("");
+/** The chosen scope kind, the reference dialog's radio group. */
+const scopeChoice = signal<ScopeKind>("project");
+/** The directory the `directory` choice scans, the reference's default: the open file's folder, else the project root. */
+const scopeDirectory = signal("");
+/** The uncommitted paths `vcs_status` listed, once read, so a rerun keeps the same scope. */
+let changedPaths: string[] | null = null;
+/** The scope label of the last run, the reference's `scopeLabel` state. */
+const scopeLabel = signal<string | null>(null);
 let request: number | null = null;
+
+/** The scope the current choice resolves to, or null when there is nothing to scan yet. */
+async function resolveScope(): Promise<
+  { kind: "project" } | { kind: "directory"; path: string } | { kind: "files"; paths: string[] } | null
+> {
+  const file = openDocument()?.path ?? null;
+  if (scopeChoice() === "directory" && !scopeDirectory()) {
+    // The reference's `defaultScope` pre-fills the open file's folder, else the project root.
+    const doc = openDocument();
+    const root = projectRoot();
+    scopeDirectory.set(doc ? dirname(doc.path) : (root ?? ""));
+  }
+  if (scopeChoice() === "changed" && changedPaths === null) {
+    try {
+      const status = await call<
+        Array<{ path: string; unstaged: string | null; staged: string | null; renamedFrom: string | null }>
+      >(invoke("vcs_status"));
+      // The reference's `changedFiles` drops deletions: a gone file has no text to compare.
+      changedPaths = status.filter((s) => s.unstaged !== "deleted" && s.staged !== "deleted").map((s) => s.path);
+    } catch {
+      changedPaths = [];
+    }
+  }
+  return scopeOf(scopeChoice(), {
+    directory: scopeDirectory(),
+    file: scopeChoice() === "file" ? file : null,
+    changed: changedPaths ?? [],
+  });
+}
+
+/** The reference's `dirname`: the folder of a path, the root for a top-level one. */
+function dirname(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i > 0 ? path.slice(0, i) : "/";
+}
 
 function stop() {
   if (request === null) return;
@@ -58,16 +117,26 @@ async function run() {
     failure.set("Minimum size must be an integer between 10 and 10000 tokens");
     return;
   }
+  const scope = await resolveScope();
+  if (!scope) {
+    const why = scopeChoice() === "changed" ? "There are no uncommitted files" : "Choose a directory";
+    failure.set(why);
+    return;
+  }
   stop();
   report.set(null);
   failure.set("");
+  const choice = scopeChoice();
+  scopeLabel.set(
+    choice === "project" || scope.kind === "project" ? "Project" : describeScope(choice, scope, projectRoot()),
+  );
   running.set(true);
   const id = nextRequestId();
   request = id;
   try {
     const result = await invoke<DuplicatesReport>("analysis_locate_duplicates", {
       request: id,
-      scope: { kind: "project" },
+      scope,
       options: {
         minTokens: min,
         anonymizeIdentifiers: anonymizeIdentifiers(),
@@ -94,10 +163,10 @@ async function run() {
 
 function Summary() {
   const text = () => {
-    if (running()) return "Looking for duplicates…";
+    if (running()) return `Looking for duplicates in ${scopeLabel() ?? ""}…`;
     const r = report();
     if (!r) return "Not run yet";
-    return summaryText(r);
+    return `${scopeLabel() ?? "Project"}: ${summaryText(r)}`;
   };
   return <Text class="text-[11px] text-fg-secondary">{text()}</Text>;
 }
@@ -136,6 +205,46 @@ const expandedIds = computed(() =>
 /** The selected row, owned here and set as the keyboard moves. */
 const selected = signal<string | null>(null);
 
+/** What the reference's `diffPair` compares: the fragment at `at` with the group's first one, else the group's first two. */
+function diffPair(group: DuplicateGroup | undefined, at: number | null): [Fragment, Fragment] | null {
+  const [first, second] = group?.fragments ?? [];
+  if (!first || !second) return null;
+  if (at === null) return [first, second];
+  const other = group!.fragments[at];
+  return other ? [first, other] : null;
+}
+
+/**
+ * The group row's context menu, the reference's own (`DuplicatesView.tsx:176-188`):
+ * one action, "Show Diff", comparing the right-clicked row's pair. This
+ * port's diff surface is a Compare window tab, as `diff.compareTexts` opens.
+ */
+function showRowMenu(row: TreeEntry, position: { x: number; y: number }): void {
+  const match = /^f:(\d+):(\d+)$/.exec(row.id);
+  const group = groupsById().get(groupId(match ? Number(match[1]) : Number(row.id.slice(2))));
+  if (!group) return;
+  const pair = diffPair(group, match ? Number(match[2]) : null);
+  if (!pair) return;
+  void showContextMenu({
+    x: position.x,
+    y: position.y,
+    items: [{ label: "Show Diff", value: "showDiff", disabled: false }],
+  }).then((picked) => {
+    if (picked === "showDiff") showGroupDiff(pair);
+  });
+}
+
+/** Opens the pair as the reference's `showDuplicatesDiff` does: each side labelled with its file and start line. */
+function showGroupDiff([left, right]: [Fragment, Fragment]): void {
+  showTextsComparison({
+    left: left.text,
+    right: right.text,
+    leftLabel: `${left.relPath}:${String(left.range.start.line + 1)}`,
+    rightLabel: `${right.relPath}:${String(right.range.start.line + 1)}`,
+    title: `${left.relPath}:${String(left.range.start.line + 1)} ↔ ${right.relPath}:${String(right.range.start.line + 1)}`,
+  });
+}
+
 function RowView(props: { row: TreeEntry }) {
   const pad = { paddingLeft: 4 + 12 * props.row.depth };
   const group = groupsById().get(props.row.id);
@@ -144,6 +253,7 @@ function RowView(props: { row: TreeEntry }) {
       <View
         class="flex-row items-center gap-2 rounded-sm hover:bg-bg-tree-hover"
         style={{ height: metrics.row, ...pad }}
+        onContextMenu={(e) => showRowMenu(props.row, e.pagePosition)}
       >
         <Text class="text-[12px] font-medium text-fg">{`${group.fragments.length} occurrences · ${group.lines} lines`}</Text>
         <Text class="text-[11px] text-fg-secondary">{`${group.tokens} tokens`}</Text>
@@ -154,7 +264,12 @@ function RowView(props: { row: TreeEntry }) {
   const f = fragmentsById().get(props.row.id);
   if (!f) return null;
   return (
-    <View class="rounded-sm hover:bg-bg-tree-hover" style={pad} onPress={() => void openFile(f.path)}>
+    <View
+      class="rounded-sm hover:bg-bg-tree-hover"
+      style={pad}
+      onPress={() => void openFile(f.path)}
+      onContextMenu={(e) => showRowMenu(props.row, e.pagePosition)}
+    >
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
         <Text class="text-[12px] font-medium text-fg truncate">{basename(f.path)}</Text>
         <Text class="text-[11px] text-fg-secondary">{`:${f.range.start.line + 1}`}</Text>
@@ -229,6 +344,34 @@ function DuplicatesPanel() {
         >
           <Text class="text-[11px] text-fg-secondary">Literals</Text>
         </Checkbox>
+        <Select
+          items={(Object.keys(SCOPE_LABELS) as ScopeKind[]).map((kind) => ({
+            value: kind,
+            title:
+              // The reference names the open file when there is one.
+              kind === "file" && openDocument()
+                ? `File '${openDocument()!.path.split("/").pop() ?? ""}'`
+                : SCOPE_LABELS[kind],
+            disabled: kind === "file" && !openDocument(),
+          }))}
+          value={scopeChoice()}
+          onChange={(e) => {
+            scopeChoice.set((e.value ?? "project") as ScopeKind);
+            if (e.value === "changed") changedPaths = null;
+          }}
+          accessibilityLabel="Scope"
+          class="bg-bg-field border border-border rounded-md px-2 py-1"
+        />
+        <If when={scopeChoice() === "directory"}>
+          <Input
+            value={scopeDirectory()}
+            placeholder="Directory"
+            onChange={(e) => scopeDirectory.set(e.value)}
+            onSubmit={() => void run()}
+            accessibilityLabel="Directory"
+            class="w-40 bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
+          />
+        </If>
         <View class="flex-1" />
         <Summary />
       </View>

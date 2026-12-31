@@ -287,6 +287,46 @@ export async function showClipboardComparison(arg?: unknown): Promise<"noFile" |
 }
 
 /**
+ * Opens two already-read texts side by side as a tab, the surface the
+ * reference's `diff.compareTexts` action opens in its diff viewer: the same
+ * rows the deployed comparison draws, with the caller's own side labels and
+ * title. Used by the Duplicates window's group "Show Diff".
+ */
+export function showTextsComparison(texts: {
+  left: string;
+  right: string;
+  leftLabel: string;
+  rightLabel: string;
+  title: string;
+}) {
+  const id = nextTabId++;
+  const tab: DeployedTab = {
+    local: texts.left,
+    remote: texts.right,
+    localLabel: texts.leftLabel,
+    remoteLabel: texts.rightLabel,
+  };
+  tabs.update((list) => [
+    ...list,
+    {
+      id,
+      title: texts.title,
+      rev: "",
+      files: [],
+      error: "",
+      loading: false,
+      clipboard: null,
+      deployed: tab,
+      revisions: null,
+      pr: null,
+    },
+  ]);
+  activateComparison(id);
+  showCompareWindow();
+  void loadDeployedDiff(tab);
+}
+
+/**
  * Opens the deployed comparison `preview` gathered its texts for, as the
  * reference's `openPreview` opens its answer in the diff viewer: this port's
  * diff surface is the Compare window, so the tab here carries the texts and

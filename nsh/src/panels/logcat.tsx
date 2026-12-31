@@ -1,18 +1,24 @@
 /**
- * The Logcat tool window: the device picker, the level and text filters, and
+ * The Logcat tool window: the device picker, the level and query filters, and
  * the streamed log below them, bounded and virtualised.
  *
- * Ported from `src/features/logcat`, reduced to Android devices: the query
- * language is a plain substring filter here, and the iOS simulator picker and
- * `package:mine` are not ported rather than faked. `android_logcat` streams
- * line batches through its `onLines` channel argument until cancelled, so
- * switching devices or closing the panel calls `cancel_request`, which frees
- * the adb process the backend spawned.
+ * Ported from `src/features/logcat`. The query language is the reference's
+ * own parser (`logcatQuery.ts`, its `query.ts` verbatim, self-contained), with
+ * `package:mine` reading the project's applicationIds from `android_modules`
+ * on this wire. The iOS simulator picker is not ported rather than faked: the
+ * reference reads booted simulators and their unified log through
+ * `ios_booted_simulators` / `ios_simulator_log`, desktop-only commands
+ * (`desktop_domain!`, `src-tauri/src/commands/android.rs:200-204`) this served
+ * client's protocol does not carry. `android_logcat` streams line batches
+ * through its `onLines` channel argument until cancelled, so switching
+ * devices or closing the panel calls `cancel_request`, which frees the adb
+ * process the backend spawned.
  */
 import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { compileQuery, filterLines, LEVELS, type LogcatLevel, type LogcatLine } from "./logcatModel";
 import type { Panel } from "./types";
 
 type AndroidDevice = {
@@ -24,19 +30,7 @@ type AndroidDevice = {
   transportId: string | null;
 };
 
-type LogcatLevel = "verbose" | "debug" | "info" | "warn" | "error" | "fatal" | "unknown";
-type LogcatLine = {
-  time: string;
-  pid: number;
-  tid: number;
-  level: LogcatLevel;
-  tag: string;
-  message: string;
-  processName?: string | null;
-};
-
 /** Severity order, least severe first; `unknown` always shows. */
-const LEVELS: readonly LogcatLevel[] = ["verbose", "debug", "info", "warn", "error", "fatal", "unknown"];
 const FILTER_LEVELS: readonly LogcatLevel[] = LEVELS.filter((level) => level !== "unknown");
 const LEVEL_LABELS: Record<LogcatLevel, string> = {
   verbose: "Verbose",
@@ -79,21 +73,21 @@ const follow = signal(true);
 const streaming = signal(false);
 const streamError = signal("");
 const lines = signal<readonly LogcatLine[]>([]);
+/** The project's applicationIds, what `package:mine` stands for. */
+const mine = signal<readonly string[]>([]);
+/** Bumped when the query is applied, so `age:` counts back from then, as the reference's `applied`. */
+const applied = signal(0);
+/** When the query was applied; `null` until it first is. */
+let appliedAt: number | null = null;
 
 let request: number | null = null;
 let listRef: { scrollToEnd: (options?: { animated?: boolean }) => void } | null = null;
 
 /** The rows the current filters keep, derived so a keystroke re-renders them. */
-const rows = computed(() => {
-  const floor = LEVELS.indexOf(level());
-  const needle = query().trim().toLowerCase();
-  if (floor === 0 && !needle) return lines();
-  return lines().filter(
-    (line) =>
-      LEVELS.indexOf(line.level) >= floor &&
-      (!needle || `${line.tag} ${line.message} ${line.processName ?? ""}`.toLowerCase().includes(needle)),
-  );
-});
+const rows = computed(() => filterLines(lines(), level(), query(), mine(), appliedAt ?? Date.now()));
+
+/** Why an invalid query was ignored, the reference's status-line error. */
+const queryError = computed(() => compileQuery(query(), mine()).error);
 
 function appendLines(batch: readonly LogcatLine[]) {
   if (!batch.length) return;
@@ -120,6 +114,17 @@ async function refreshDevices() {
     serial.set("");
   } finally {
     loadingDevices.set(false);
+  }
+}
+
+/** The project's applicationIds, `package:mine`'s own list, from the Gradle sync's cache. */
+async function loadMine() {
+  try {
+    const modules = await call<Array<{ applicationId: string | null }>>(invoke("android_modules"));
+    mine.set([...new Set(modules.flatMap((m) => (m.applicationId ? [m.applicationId] : [])))]);
+  } catch {
+    // No Gradle sync or no Android project: nothing is "mine", as the reference's empty list.
+    mine.set([]);
   }
 }
 
@@ -220,6 +225,7 @@ function EmptyLog() {
 function LogcatPanel() {
   effect(() => {
     void refreshDevices();
+    void loadMine();
     cleanup(stopStream);
   });
   // New lines land on the end while following, after the rows are laid out.
@@ -250,8 +256,14 @@ function LogcatPanel() {
         />
         <Input
           value={query()}
-          placeholder="Filter lines"
+          placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
           onChange={(e) => query.set(e.value)}
+          onSubmit={() => {
+            // Applying fixes `age:`'s reference point, as the reference's `applyFilter`.
+            appliedAt = Date.now();
+            applied.update((n) => n + 1);
+          }}
+          accessibilityLabel="Filter log lines"
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
         />
         <If
@@ -321,6 +333,9 @@ function LogcatPanel() {
             <Text class="text-[11px] text-destructive truncate flex-1">{streamError()}</Text>
           </If>
           <Text class="text-[11px] text-fg-muted ml-auto">{rows().length}</Text>
+          <If when={!!queryError()}>
+            <Text class="text-[11px] text-warning truncate">{`Filter ignored: ${queryError() ?? ""}`}</Text>
+          </If>
         </View>
       </If>
     </View>

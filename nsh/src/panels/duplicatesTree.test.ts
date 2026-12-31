@@ -1,6 +1,6 @@
 /** The Duplicates tree's pure shape: group > fragment, as the reference nests. */
 import { expect, test } from "nsh/test";
-import { duplicatesItems, fragmentId, groupId, summaryText } from "./duplicatesTree";
+import { describeScope, duplicatesItems, fragmentId, groupId, scopeOf, summaryText } from "./duplicatesTree";
 import type { DuplicateGroup, DuplicatesReport } from "./duplicatesTree";
 
 const range = (line: number) => ({ start: { line, col: 0 }, end: { line, col: 0 } });
@@ -48,5 +48,37 @@ test("summaryText pluralises and flags stopped and truncated runs", () => {
   );
   expect(summaryText({ ...base, groups: [group(1, [])], files: 1, tokens: 60, cancelled: true })).toBe(
     "1 duplicate group in 1 files (60 tokens) (stopped)",
+  );
+});
+
+test("scopeOf builds the wire's SearchScope from each choice, as the reference's resolveScope", () => {
+  expect(scopeOf("project", { directory: "", file: null, changed: [] })).toEqual({ kind: "project" });
+  expect(scopeOf("directory", { directory: "/proj/src", file: null, changed: [] })).toEqual({
+    kind: "directory",
+    path: "/proj/src",
+  });
+  // A blank directory is nothing to scan, the reference's "Choose a directory".
+  expect(scopeOf("directory", { directory: "   ", file: null, changed: [] })).toBeNull();
+  expect(scopeOf("file", { directory: "", file: "/proj/a.rs", changed: [] })).toEqual({
+    kind: "files",
+    paths: ["/proj/a.rs"],
+  });
+  expect(scopeOf("file", { directory: "", file: null, changed: [] })).toBeNull();
+  expect(scopeOf("changed", { directory: "", file: null, changed: ["/proj/a.rs", "/proj/b.rs"] })).toEqual({
+    kind: "files",
+    paths: ["/proj/a.rs", "/proj/b.rs"],
+  });
+  // No uncommitted files is nothing to scan, the reference's message.
+  expect(scopeOf("changed", { directory: "", file: null, changed: [] })).toBeNull();
+});
+
+test("describeScope names each scope as the reference's status line reads it", () => {
+  const root = "/proj";
+  expect(describeScope("directory", { kind: "directory", path: "/proj/src/app" }, root)).toBe("Directory src/app");
+  expect(describeScope("directory", { kind: "directory", path: "/elsewhere/x" }, root)).toBe("Directory /elsewhere/x");
+  expect(describeScope("file", { kind: "files", paths: ["/proj/src/a.rs"] }, root)).toBe("File src/a.rs");
+  expect(describeScope("changed", { kind: "files", paths: ["/proj/a.rs"] }, root)).toBe("1 uncommitted file");
+  expect(describeScope("changed", { kind: "files", paths: ["/proj/a.rs", "/proj/b.rs"] }, root)).toBe(
+    "2 uncommitted files",
   );
 });

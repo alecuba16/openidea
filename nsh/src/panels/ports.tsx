@@ -7,11 +7,18 @@
  * wherever `openidea-server` runs. `open in browser` opens the proxy URL of
  * the page's own origin: the server streams it to the tunnel.
  *
- * Not ported, deliberately rather than faked: remembering forwarded ports per
- * host and folder (`savedPorts` keys a `useRemote` session this shell has no
- * counterpart of) and the dev-container `forwardPorts` of the reference.
+ * The forwarded ports are remembered per SSH configuration, as the reference
+ * remembers them per host and folder (`savedPorts`,
+ * `src/features/remote-dev/ports.ts:13-51`, its key the session's
+ * `config:root`): a served client has no session, so the configuration stands
+ * for it, and the ports are re-forwarded through `ports_forward` when the
+ * panel opens, as the reference's `restorePorts` re-forwards them on
+ * reconnect (ports.ts:95-104). nsh's `Storage` is the same persistent
+ * key-value store the reference's `localStorage` is. Not ported, deliberately
+ * rather than faked: the dev-container `forwardPorts` of the reference, which
+ * belongs to its own container sessions.
  */
-import { cleanup, Clipboard, computed, effect, List, openUrl, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, List, openUrl, signal, Storage, Text, View } from "nsh";
 import { Button, Input, Select } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { notify } from "../platform/notifications";
@@ -24,6 +31,37 @@ type ForwardedPort = { config: string; remotePort: number; localPort: number };
 type SshConfiguration = { id: string; name: string; host: string };
 
 type Settings = { ssh: { configs: SshConfiguration[] } | undefined };
+
+/** The reference's own key prefix (`SAVED_KEY`, ports.ts:13), the configuration standing for its `config:root`. */
+const SAVED_KEY = "openidea.remote.ports:";
+
+/** The ports remembered for `config`, as the reference's `savedPorts` reads them (ports.ts:29-38). */
+async function savedPorts(config: string): Promise<number[]> {
+  if (!config) return [];
+  try {
+    const raw = await Storage.getItem(SAVED_KEY + config);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((p): p is number => Number.isInteger(p) && p > 0 && p < 65536) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Remembers the ports the configuration itself forwards, as the reference's
+ * `save` does (ports.ts:40-51): every port of this config, an empty list
+ * removing the entry.
+ */
+async function rememberPorts(config: string, ports: readonly ForwardedPort[]): Promise<void> {
+  if (!config) return;
+  const own = ports.filter((p) => p.config === config).map((p) => p.remotePort);
+  try {
+    if (own.length) await Storage.setItem(SAVED_KEY + config, JSON.stringify(own));
+    else await Storage.removeItem(SAVED_KEY + config);
+  } catch {
+    /* storage unavailable; this session still forwards */
+  }
+}
 
 const configs = signal<readonly SshConfiguration[]>([]);
 const configId = signal("");
@@ -67,11 +105,12 @@ function proxyUrl(remotePort: number): string {
   return `${origin}/api/port/${String(remotePort)}/`;
 }
 
-async function refresh(): Promise<void> {
+async function refresh(remember = false): Promise<void> {
   const mine = seq;
   try {
     const list = await call(invoke<ForwardedPort[]>("ports_forwarded", {}));
     if (mine === seq) ports.set(list);
+    if (remember) await rememberPorts(configId(), list);
   } catch (e) {
     if (mine === seq) failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -85,7 +124,7 @@ async function forward(): Promise<void> {
   try {
     await call(invoke<ForwardedPort>("ports_forward", { config: configId(), remotePort: remote }));
     input.set("");
-    await refresh();
+    await refresh(true);
   } catch (e) {
     failure.set(e instanceof Error ? e.message : String(e));
   } finally {
@@ -98,7 +137,7 @@ async function stop(remotePort: number): Promise<void> {
   failure.set("");
   try {
     await call(invoke<null>("ports_stop", { remotePort }));
-    if (mine === seq) await refresh();
+    if (mine === seq) await refresh(true);
   } catch (e) {
     if (mine === seq) failure.set(e instanceof Error ? e.message : String(e));
   }
@@ -173,6 +212,16 @@ function PortsPanel() {
         configs.set(list);
         if (!list.some((c) => c.id === configId())) configId.set(list[0]?.id ?? "");
         await refresh();
+        // The ports remembered for this configuration are forwarded again, as
+        // the reference's `restorePorts` re-forwards its saved list on
+        // reconnect (ports.ts:95-104); a port the server already forwards
+        // just answers with the tunnel it has.
+        const config = configId();
+        for (const port of await savedPorts(config)) {
+          if (mine !== seq) return;
+          await call(invoke<ForwardedPort>("ports_forward", { config, remotePort: port })).catch(() => null);
+        }
+        if (mine === seq) await refresh();
       } catch (e) {
         if (mine === seq) failure.set(e instanceof Error ? e.message : String(e));
       }
@@ -188,7 +237,12 @@ function PortsPanel() {
           items={configs().map((c) => ({ title: c.name || c.id, value: c.id }))}
           value={configId() || null}
           placeholder={configs().length > 0 ? "SSH configuration" : "No SSH configuration"}
-          onChange={(e) => configId.set(String(e.value))}
+          onChange={(e) => {
+            configId.set(String(e.value));
+            // Switching the host refreshes and re-remembers under it, as the
+            // reference's session key moves with the host it watches.
+            void refresh(true);
+          }}
           disabled={configs().length === 0}
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
           accessibilityLabel="SSH configuration"

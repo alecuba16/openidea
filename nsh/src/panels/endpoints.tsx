@@ -4,24 +4,33 @@
  *
  * The wire (`crates/ide-host/src/ops/http.rs` plus `web_server/commands.rs`,
  * which registers two more) carries requests as text, not files: there is no
- * `http_list_files` or `search_endpoints` on the web protocol, so the tree's
- * file level is built the way the GraphQL panel builds its list (the
- * reference's fallback module is the project name):
+ * `http_list_files` or endpoint listing command on it (the `http` domain names
+ * its commands at `crates/ide-host/src/ops/http.rs:830-848`, none lists
+ * endpoints), so the tree's file level is built the way the GraphQL panel
+ * builds its list (the reference's fallback module is the project name):
  * `find_files(".http")` finds the files, `fs_read_text` reads each and
  * `http_requests` parses it into blocks. Framework endpoint rows
- * (`searchEndpoints`) are a workbench-contribution API this port has not
- * built, so the request level comes from the `.http` files only. Request
+ * (`searchEndpoints`, `src/workbench/contributions`) are a desktop-contribution
+ * API, so the request level comes from the `.http` files only. The search is
+ * the reference's own client-side filter over rows it has already fetched
+ * (`filterEndpoints`, `src/features/http-client/endpointsWindow/model.ts:51-58:
+ * every whitespace-separated word against method, path, target and handler),
+ * so it filters this tree's already-fetched requests the same way. Request
  * text can also be typed here directly, and `http_requests` parses it into
  * blocks as the reference's gutter does.
  *
  * Ported: the request tree (module > file > request), writing request text,
- * parsing it into request blocks, picking one,
+ * parsing it into request blocks, picking one, the search filter over the
+ * fetched requests ("Search endpoints", the reference's own client-side
+ * `filterEndpoints`),
  * environments from `http_environments`, sending with `http_execute` and
  * cancelling with `cancel_request`, the response (status, headers, body,
  * timing, size) and its error states, history (`http_history`, replay,
  * `http_history_clear`) and the file's environments. Not ported, deliberately
  * rather than faked: framework endpoint rows (`searchEndpoints` is a
- * desktop-contribution API), per-variable navigation (`http_variable_definitions`
+ * desktop-contribution API, so no endpoint rows exist here to search), the
+ * Module / Type / Framework filter menus (they only have entries when
+ * framework providers report), per-variable navigation (`http_variable_definitions`
  * needs an editor surface), `run` expansion (`http_run_steps`), cURL
  * conversion (`http_curl`), environment file management
  * (`http_environment_file`), script results and redirects.
@@ -70,10 +79,28 @@ const exchange = signal<HttpExchange | null>(null);
 const history = signal<readonly HistoryItem[]>([]);
 const sending = signal(false);
 const failure = signal("");
+const search = signal("");
 
 /** One project `.http` file with its parsed request blocks, as the tree nests it. */
 export type HttpFile = { path: string; relPath: string; blocks: readonly RequestBlock[] };
 const files = signal<readonly HttpFile[]>([]);
+
+/**
+ * The blocks whose method, url or name matches every whitespace-separated word
+ * of `query`, the reference's own client-side `filterEndpoints`
+ * (`src/features/http-client/endpointsWindow/model.ts:51-58`) with the
+ * endpoint's method, path, target and handler standing for a request's method,
+ * url and name.
+ */
+export function filterBlocks(list: readonly RequestBlock[], query: string): RequestBlock[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [...list];
+  return list.filter((b) => {
+    const label = b.name ?? `${b.method} ${b.url}`;
+    const haystack = `${b.method} ${b.url} ${label}`.toLowerCase();
+    return words.every((w) => haystack.includes(w));
+  });
+}
 
 /**
  * The tree, as the reference's Endpoints window nests it: one module node
@@ -100,7 +127,16 @@ export function buildEndpointTree(files: readonly HttpFile[], project: string | 
   ];
 }
 
-const treeItems = computed(() => buildEndpointTree(files(), projectRoot()));
+/** The files the search keeps, a file holding only its matching requests, as the reference's tree redraws filtered. */
+const visibleFiles = computed(() => {
+  const query = search().trim();
+  if (!query) return files();
+  return files()
+    .map((f) => ({ ...f, blocks: filterBlocks(f.blocks, query) }))
+    .filter((f) => f.blocks.length > 0);
+});
+
+const treeItems = computed(() => buildEndpointTree(visibleFiles(), projectRoot()));
 /** The collapsed nodes; a node not in it is expanded, as the reference's `collapsed` set. */
 const collapsedIds = signal<ReadonlySet<string>>(new Set());
 const expandedIds = computed(() => [...collectIds(treeItems())].filter((id) => !collapsedIds().has(id)));
@@ -427,6 +463,15 @@ function EndpointsPanel() {
           <Text class="text-[11px] text-destructive">{failure()}</Text>
         </View>
       </If>
+      <View class="px-2 pb-1">
+        <Input
+          value={search()}
+          placeholder="Search endpoints"
+          onChange={(e) => search.set(e.value)}
+          accessibilityLabel="Search endpoints"
+          class="bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
+        />
+      </View>
       <View class="flex-1" style={{ minHeight: 96 }}>
         <Tree
           class="flex-1"
@@ -440,7 +485,9 @@ function EndpointsPanel() {
           accessibilityLabel="Endpoints"
           empty={
             <View class="flex-1 items-center justify-center">
-              <Text class="text-[12px] text-fg-secondary">No .http files found</Text>
+              <Text class="text-[12px] text-fg-secondary">
+                {files().length ? "No endpoints match the filters" : "No .http files found"}
+              </Text>
             </View>
           }
         />
