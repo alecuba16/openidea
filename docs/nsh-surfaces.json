@@ -1472,7 +1472,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "enriches two pages the reference writes by hand; the other opaque pages stay read-only (source: settingsPages.tsx header); no live measurement"
+        "note": "both sides measured live, 2026-12-31. nsh at 1200x800 (Settings…, headless attach): the Languages page draws the enriched rows live, not a generic schema list: Black then Dprint (Configuration Directory, Fix On Save, Languages, Path, Prefer, Run On Save), a Flutter group with Sdk, a Go group with Gofumpt and Gopath, every row a dotted key (languages.dprint.prefer, languages.dprint.runOnSave, languages.flutter.sdk, languages.go.gofumpt, languages.go.gopath) with its own Reset. Reference at 1440x900 (frontend rebuilt from origin/main, gear menu Settings…): its settings window measured 980x720 at x230 y90 with a hand-written page list naming Settings | Appearance & Behavior | Appearance | System Settings | File Colors | Scopes | Project Trust | Quick Lists | Notifications | Keymap | Editor | Plugins | Version Control | Build. The panels are the gap: nsh enriches two pages (languages and tools) out of the generated schema list, and its other 39 pages draw the schema leaves read-only where the reference writes each page by hand. This settles the cell's earlier 'no live measurement'."
       }
     },
     {
