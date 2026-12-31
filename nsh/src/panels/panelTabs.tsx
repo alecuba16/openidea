@@ -14,6 +14,7 @@ import { Image, Text, token, View, type JSX } from "nsh";
 import { Tab, Tabs, Tooltip } from "nsh/base";
 import { iconFor } from "../workbench/icons";
 import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
+import { metrics } from "../ui/metrics";
 
 export type HeaderTab = {
   id: string;
@@ -28,12 +29,14 @@ export type HeaderTab = {
 /**
  * One header tab: the label at the reference's `--fs-chrome` 13px in
  * --fg-strong (Tabs.module.css:21 .compact fs-chrome, :41-51 .tab fg-strong;
- * tokens.css:395), muted until selected. `onSelect` is the tab's own press,
- * not the strip's, so a tab without a handler still draws but does nothing.
- * The Tab owns the role and the selected state; the classes are computed here
- * because `selected:` variants on the content do not follow the Tab's state.
- * A pinned tab's button unpins, as the reference's pinned tab swaps its close
- * button for a pin one.
+ * tokens.css:395). The tab is the compact strip 28 minus 6 tall, as the
+ * reference's .tab (height calc(100% - 6px), min-height 22px, Tabs.module.css:41-51,
+ * metrics.headerTabStrip minus 6). Muted until selected. `onSelect` is the tab's own
+ * press, not the strip's, so a tab without a handler still draws but does
+ * nothing. The Tab owns the role and the selected state; the classes are
+ * computed here because `selected:` variants on the content do not follow the
+ * Tab's state. A pinned tab's button unpins, as the reference's pinned tab
+ * swaps its close button for a pin one.
  */
 function StripTab(props: {
   tab: HeaderTab;
@@ -70,7 +73,8 @@ function StripTab(props: {
   };
   return (
     <View
-      class="flex-row items-center gap-1 shrink-0"
+      class="flex-row items-center shrink-0"
+      style={{ height: metrics.headerTab, minHeight: metrics.headerTab, borderRadius: metrics.radiusTab }}
       // Middle-click closes the row, as the editor's strip does; `Tab` takes no `onAuxClick`.
       onAuxClick={(e) => {
         if (e.button === "middle" && props.onClose && !pinned) props.onClose(tab.id);
@@ -90,9 +94,10 @@ function StripTab(props: {
         onContextMenu={(e) => menu(e.pagePosition.x, e.pagePosition.y)}
       >
         <Text
-          class={`px-2 py-1 rounded-md text-[13px] ${
+          class={`self-stretch flex items-center text-[13px] ${
             props.selected ? "bg-bg-selected text-fg" : "text-fg-strong hover:bg-bg-hover"
           }`}
+          style={{ paddingLeft: 10, paddingRight: 2, borderRadius: metrics.radiusTab }}
         >
           {tab.label}
         </Text>
@@ -135,7 +140,7 @@ export function TabStrip(props: {
 }) {
   return (
     <Tabs orientation="horizontal" testID={props.testID} accessibilityLabel={props.accessibilityLabel}>
-      <View class="flex-row items-center gap-1">
+      <View class="flex-row items-center gap-0.5" style={{ height: metrics.headerTabStrip }}>
         <Each of={props.items} key={(t: HeaderTab) => t.id}>
           {(tab) => (
             <StripTab

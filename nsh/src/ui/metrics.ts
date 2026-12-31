@@ -18,6 +18,11 @@ export const metrics = {
   tabStrip: 40,
   /** `--h-tab` (tokens.css:430): the tab itself, 28 tall inside the 40 strip. */
   tab: 28,
+  /** `Tabs variant="compact"` in a tool window header: the strip `--h-tab` 28
+   *  (Tabs.module.css:27), each tab `calc(100% - 6px)` 22 with min-height 22
+   *  (Tabs.module.css:46-48, measured live on the TODO header: 28/22). */
+  headerTabStrip: 28,
+  headerTab: 22,
   /** `--radius-tab` (tokens.css): the reference's tab corner, 6px. */
   radiusTab: 6,
   /** `--h-field` (tokens.css:441): the find bar's rows, 28 tall. */
