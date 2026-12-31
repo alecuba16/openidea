@@ -56,6 +56,7 @@ import { indentGuides, lineNumbers, whitespaceMarks } from "./localAppearance";
 import { NewTaskPage } from "../ui/newTaskPage";
 import { HexViewer } from "../ui/hexViewer";
 import { ImageViewer } from "../ui/imageViewer";
+import { NotebookEditor } from "../ui/notebookEditor";
 import { editorSearch, FindBar, reportSearchResult, setFindTarget } from "./findBar";
 import { applyTextChanges, patchDocument, type DocPatchedEvent } from "./docPatch";
 import { fileIconFor, iconFor } from "../workbench/icons";
@@ -66,6 +67,7 @@ import { surfaceDecorations } from "./gutterMarks";
 import { executionDecoration } from "./executionMark";
 import { executionPoint } from "./executionPoint";
 import { breakpoints as breakpointStore, toggleAt, writeBreakpoints } from "../panels/breakpoints";
+import { fileCoverageOf, isCoverageVisible } from "../panels/coverage";
 import {
   appendAndFocus,
   closeAt,
@@ -805,6 +807,9 @@ const isImagePath = (path: string) => {
   return path.includes(".") && IMAGE_EXTENSIONS.has(ext);
 };
 
+/** The notebook files the reference's notebook editor kind takes (index.ts:138). */
+const isNotebookPath = (path: string) => /\.ipynb$/i.test(path);
+
 /** Opens `path` without touching the navigation history; `openFile` records it. */
 async function openTab(path: string) {
   const open = indexOfPath(path);
@@ -815,6 +820,14 @@ async function openTab(path: string) {
   }
   status.set("opening");
   try {
+    // The reference opens .ipynb files in its notebook editor kind, never as text.
+    if (isNotebookPath(path)) {
+      const doc = viewerTab(path, "notebook");
+      appendAndFocus(doc);
+      backendText = "";
+      status.set("");
+      return;
+    }
     // The reference opens binary and oversized files in viewers, not editors.
     const probe = await call(invoke<{ size: number; binary: boolean; tooLarge: boolean }>("fs_probe", { path }));
     if (probe.binary || probe.tooLarge) {
@@ -1132,6 +1145,7 @@ function ActivePaneBody() {
       breakpoints: breakpointStore,
       path: () => doc()?.path ?? "",
       diagnostics,
+      coverage: () => (isCoverageVisible() ? fileCoverageOf(doc()?.path ?? "") : null),
     })();
     const exec = executionPoint();
     return exec && exec.path === (doc()?.path ?? "") ? [executionDecoration(exec.line), ...marks] : marks;
@@ -1152,6 +1166,9 @@ function ActivePaneBody() {
         </If>
         <If when={doc()?.viewer === "hex"}>
           <HexViewer path={doc()?.path ?? ""} />
+        </If>
+        <If when={doc()?.viewer === "notebook"}>
+          <NotebookEditor path={doc()?.path ?? ""} />
         </If>
         <If when={!doc()?.page && !doc()?.viewer}>
           <View

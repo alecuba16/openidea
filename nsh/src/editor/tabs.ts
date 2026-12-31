@@ -17,7 +17,7 @@ export type IndentInfo = { style: "space" | "tab"; size: number };
 export type PageTabKind = "newTask";
 
 /** The read-only viewer a binary or oversized file opens in, instead of a text buffer. */
-export type ViewerKind = "image" | "hex";
+export type ViewerKind = "image" | "hex" | "notebook";
 
 /**
  * `file` is a document the backend holds a buffer for. A page tab carries its

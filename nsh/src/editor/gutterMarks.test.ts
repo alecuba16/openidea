@@ -14,6 +14,7 @@ import { openDocument } from "./EditorArea";
 import {
   breakpointDecoration,
   breakpointDecorations,
+  coverageDecorations,
   diagnosticDecoration,
   diagnosticDecorations,
   surfaceDecorations,
@@ -79,6 +80,38 @@ test("surfaceDecorations reads its accessors each call, not once at mount", () =
   expect(next.length).toBe(2);
   expect(next[0]!.gutter).toBeTruthy();
   expect(next[1]!.overviewRuler).toBeTruthy();
+});
+
+test("coverage lines become gutter stripes, one class per state", () => {
+  const file = {
+    lines: [
+      { line: 1, hits: 3, branchesTotal: 2, branchesCovered: 2 },
+      { line: 2, hits: 1, branchesTotal: 4, branchesCovered: 1 },
+      { line: 3, hits: 0, branchesTotal: 0, branchesCovered: 0 },
+    ],
+  };
+  const stripes = coverageDecorations(file);
+  expect(stripes.length).toBe(3);
+  expect(stripes[0]!.range).toEqual({ start: { line: 1, column: 0 }, end: { line: 2, column: 0 } });
+  expect(stripes[0]!.gutter!.class).toContain("bg-coverage-covered");
+  expect(stripes[1]!.gutter!.class).toContain("bg-coverage-partial");
+  expect(stripes[2]!.gutter!.class).toContain("bg-coverage-uncovered");
+  expect(coverageDecorations(null)).toEqual([]);
+});
+
+test("surfaceDecorations appends the coverage stripes after the breakpoints and problems", () => {
+  let file: { lines: { line: number; hits: number; branchesTotal: number; branchesCovered: number }[] } | null = null;
+  const decorations = surfaceDecorations({
+    breakpoints: () => ({}),
+    path: () => "/p/a.ts",
+    diagnostics: () => [],
+    coverage: () => file,
+  });
+  expect(decorations().length).toBe(0);
+  file = { lines: [{ line: 4, hits: 0, branchesTotal: 0, branchesCovered: 0 }] };
+  const next = decorations();
+  expect(next.length).toBe(1);
+  expect(next[0]!.gutter!.class).toContain("bg-coverage-uncovered");
 });
 
 type WireFrame = { type: string; id?: number; cmd?: string; args?: Record<string, unknown> };

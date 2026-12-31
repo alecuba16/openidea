@@ -1,13 +1,13 @@
 /**
- * The Notebook tool window: open a `.ipynb`, its cells and their outputs.
+ * The Notebook tool window: the project's `.ipynb` files, each one openable
+ * in full as an editor tab (the notebook editor kind, `src/ui/notebookEditor.tsx`).
  *
- * The reference opens notebooks as an editor kind (`src/features/notebook`),
- * which the nsh shell has no slot for yet, so this panel carries the flow a
- * tool window can: the project's `.ipynb` files, `notebook_open`, the cell
- * list with each cell's type, `notebook_edit` for a cell's source, and
- * `notebook_execute` streaming `NotebookOutputEvent`s on its `onOutput`
- * channel. A run allocates its `RequestId` itself, so a new run cancels the
- * one before it through `cancel_request`, as the protocol intends.
+ * This panel carries the project-level flow a tool window can: listing the
+ * project's `.ipynb` files, `notebook_open`, the cell list with each cell's
+ * type, `notebook_edit` for a cell's source, and `notebook_execute` streaming
+ * `NotebookOutputEvent`s on its `onOutput` channel. A run allocates its
+ * `RequestId` itself, so a new run cancels the one before it through
+ * `cancel_request`, as the protocol intends.
  *
  * Output events apply to the snapshot the same way the reference's reducer
  * does (`src/features/notebook/outputs.ts`), on the kinds that reach a plain
@@ -17,11 +17,11 @@
  * a revision gap or a cross-cell change refetches with `notebook_get`, never
  * a local guess, exactly as the reference flags those events.
  *
- * Not ported, deliberately rather than faked: editing as an editor tab with
- * the notebook's own CodeMirror cells, markdown rendering, cell insertion and
- * deletion, undo/redo, save, the kernel and interpreter pickers
- * (`sdk_detect` / `sdk_python_effective`), Debug Cell, interrupt and restart
- * state, the Jupyter Variables window and saved Jupyter servers.
+ * Not ported here, deliberately rather than faked: the panel keeps a read-most
+ * cell list without markdown rendering, cell insertion and deletion, undo/redo
+ * or save; those live in the notebook editor tab a `.ipynb` opens through the
+ * editor's own flow (`src/editor/EditorArea.tsx`). Debug Cell, the Jupyter
+ * Variables window and saved Jupyter servers are left out of the shell.
  */
 import { effect, signal, Text, View, List } from "nsh";
 import { Button, Input } from "nsh/base";

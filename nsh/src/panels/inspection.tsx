@@ -12,8 +12,8 @@
  * the whole project that reports its own progress.
  */
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
-import { Button, Tree, type TreeEntry } from "nsh/base";
-import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { Button, Select, Tree, type TreeEntry } from "nsh/base";
+import { call, invoke, invokeStream, nextRequestId, onEvent, status } from "../platform/ipc";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import {
@@ -24,6 +24,13 @@ import {
   type InspectionNode,
   type InspectedFile,
 } from "./inspectionTree";
+import {
+  activeProfile,
+  applyProfileMixed,
+  profileChoices,
+  refreshInspectionSettings,
+  setActiveProfile,
+} from "./inspectionProfiles";
 import type { Panel } from "./types";
 
 type InspectEvent =
@@ -93,7 +100,9 @@ async function inspect(scope: { kind: "project" } | { kind: "files"; paths: stri
       if (e.type === "started") total.set(e.total);
       else if (e.type === "file") {
         done.set(e.done);
-        if (e.file.diagnostics.length > 0) found.update((list) => [...list, e.file]);
+        // The profile in effect filters what the pass reports, the reference's `applyProfileMixed`.
+        const kept = applyProfileMixed(activeProfile().overrides, e.file.diagnostics);
+        if (kept.length > 0) found.update((list) => [...list, { ...e.file, diagnostics: kept }]);
       } else if (e.type === "done") {
         running.set(false);
         finished.set(true);
@@ -198,7 +207,14 @@ function InspectPanel() {
   // walking until it is told otherwise.
   effect(() => {
     cleanup(stop);
+    // The profile filters the results; re-read it whenever the settings change.
+    cleanup(onEvent("settingsChanged", () => void refreshInspectionSettings()));
   });
+  effect(() => {
+    if (status() !== "connected") return;
+    void refreshInspectionSettings();
+  });
+  const profileItems = () => profileChoices().map((p) => ({ value: p.id, title: p.label }));
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -215,6 +231,16 @@ function InspectPanel() {
             <Text class="text-[11px] text-danger">Stop</Text>
           </Button>
         </If>
+        <Select
+          items={profileItems()}
+          value={activeProfile().id}
+          placeholder="Default"
+          accessibilityLabel="Inspection profile"
+          onChange={(e) => {
+            if (e.value) void setActiveProfile(e.value);
+          }}
+          class="h-6 rounded-md bg-bg-field border border-border px-2"
+        />
         <View class="flex-1" />
         <Progress />
       </View>

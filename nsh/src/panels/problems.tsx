@@ -37,12 +37,28 @@ import {
   type ShowSeverities,
 } from "./problemsFilters";
 import { copyProblem, copyProblemWithLocation, quickFix } from "./problemsFixes";
+import {
+  applyProfile,
+  diagnosticInspection,
+  disableInspection,
+  INSPECTION_LEVELS,
+  refreshInspectionSettings,
+  setInspectionSeverity,
+  activeProfile,
+  type InspectionSettingsValid,
+  inspectionSettingsOf,
+} from "./inspectionProfiles";
 import type { Panel } from "./types";
 
 type DiagnosticsEvent = { type: "diagnostics"; path: string; source: string; items: Diagnostic[] };
 
 /** path → source → diagnostics, replaced per (file, producer) event. */
 const sources = signal<ReadonlyMap<string, ReadonlyMap<string, readonly Diagnostic[]>>>(new Map());
+
+/** The inspections settings of the last read, for the row menu's writes. */
+function currentSettings(): InspectionSettingsValid {
+  return inspectionSettingsOf();
+}
 
 function apply(event: unknown) {
   const e = event as DiagnosticsEvent;
@@ -65,8 +81,10 @@ export const files = computed((): readonly FileProblems[] => {
   const out: FileProblems[] = [];
   for (const [path, perSource] of sources()) {
     const seen = new Map<string, Diagnostic>();
-    for (const items of perSource.values()) {
-      for (const d of items) {
+    const profile = activeProfile().overrides;
+    for (const [source, reported] of perSource) {
+      // The profile in effect filters a producer's problems, the reference's `applyProfile`.
+      for (const d of applyProfile(profile, source, reported)) {
         const key = `${d.range.start.line}:${d.range.start.col}:${d.severity}:${d.message}`;
         if (!seen.has(key)) seen.set(key, d);
       }
@@ -173,32 +191,71 @@ function FileName(props: { file: FileProblems }) {
 }
 
 /**
- * The row's context menu: the reference's entries reduced to what this shell
- * can run, plus one this port added. The quick fix asks the servers for the
- * problem's own position (`problemsFixes`), jump opens the file at the
- * problem's line, and copy writes the description, or it with the location.
- * "Copy Problem with Location" is this port's own label; the reference has
- * only "Copy Problem Description". The reference's inspection entries (Disable
- * inspection, Change severity) and its menu-group entries are left out: both
- * resolve through commands this wire has none of, and the panel invents no
- * action id.
+ * The row's context menu: the reference's entries, as far as this shell can run
+ * them. The quick fix asks the servers for the problem's own position
+ * (`problemsFixes`), jump opens the file at the problem's line, and copy writes
+ * the description, or it with the location. "Copy Problem with Location" is
+ * this port's own label; the reference has only "Copy Problem Description".
+ * The inspection rows write to the profile in effect over the settings wire
+ * (`disableInspection`, `setInspectionSeverity`); the suppressed-rule submenus
+ * need the workbench prompt and are left out.
  */
 function showRowMenu(entry: RowEntry, at: { x: number; y: number }) {
   const d = entry.d ?? entry.file.items[0];
   if (!d) return;
   const path = entry.file.path;
-  const items: Array<ContextMenuItem<"fixes" | "jump" | "copy" | "copyLocation">> = [
+  const s = currentSettings();
+  const inspection = diagnosticInspection(d.source ?? "", { code: d.code ?? null });
+  const current = inspection ? activeProfile().overrides[inspection.id]?.severity : undefined;
+  const items: Array<
+    ContextMenuItem<"fixes" | "jump" | "copy" | "copyLocation" | "disable" | "severity" | `severity.${string}`>
+  > = [
     { value: "fixes", label: "Show Quick Fixes" },
     { value: "jump", label: "Jump to Source" },
     { kind: "separator" },
     { value: "copy", label: "Copy Problem Description", disabled: !entry.d },
     { value: "copyLocation", label: "Copy Problem with Location", disabled: !entry.d },
   ];
+  if (inspection && s) {
+    items.push({ kind: "separator" });
+    items.push({ value: "disable", label: `Disable Inspection '${inspection.name}'` });
+    items.push({
+      value: "severity",
+      label: "Change Severity",
+      submenu: [
+        { value: "severity.default", label: "Default", checked: current === undefined },
+        ...INSPECTION_LEVELS.map((l) => ({
+          value: `severity.${l.value}` as const,
+          label: l.label,
+          checked: current === l.value,
+        })),
+      ],
+    });
+  }
   void showContextMenu({ x: at.x, y: at.y, items }).then(async (picked) => {
     if (picked === null) return;
     if (picked === "copy") return copyProblem(path, d);
     if (picked === "copyLocation") return copyProblemWithLocation(path, d);
     if (picked === "fixes") return void quickFix(path, d);
+    if (picked === "disable" && s && inspection) {
+      try {
+        await disableInspection(s, inspection.id);
+        await refreshInspectionSettings();
+      } catch {
+        // The profile is unchanged; the next settingsChanged re-reads it.
+      }
+      return;
+    }
+    if (picked.startsWith("severity.") && s && inspection) {
+      const level = picked.slice("severity.".length);
+      try {
+        await setInspectionSeverity(s, inspection.id, level === "default" ? undefined : (level as never));
+        await refreshInspectionSettings();
+      } catch {
+        // Same as above.
+      }
+      return;
+    }
     // Jump: open the file if it is not the focused one, then reveal the line.
     if (openDocument()?.path !== path) await openFile(path);
     revealLine(d.range.start.line);
@@ -309,10 +366,13 @@ function ScopeTabs() {
 function ProblemsPanel() {
   effect(() => {
     cleanup(onEvent("diagnostics", apply));
+    // A settings write from anywhere re-reads the profile the panel filters through.
+    cleanup(onEvent("settingsChanged", () => void refreshInspectionSettings()));
   });
   effect(() => {
     if (status() !== "connected") return;
     void call(invoke<null>("lsp_resend_diagnostics")).catch(() => {});
+    void refreshInspectionSettings();
   });
   const filterInput = () =>
     query() ? (

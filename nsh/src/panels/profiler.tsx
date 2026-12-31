@@ -5,25 +5,23 @@
  * `profiler_prepare` resolves how to launch the configuration under the
  * profiler its language uses, or names the tool that is missing; `run_start`
  * runs the prepared launch, and `profiler_collect` reads the profile the
- * finished run left behind. The profile shows as the method list of the
- * desktop's Profiler: functions ranked by self time with their totals, in the
- * units and with the sample or byte count the profile itself carries.
- *
- * Not ported, because this shell has no canvas: the flame graph, which draws
- * rectangles of a tree layout. The call tree is ported: `profiler_collect`
- * answers the profile's nodes, so the tree nests them as the reference's Call
- * Tree tab does, hottest path expanded on open. The yappi thread selector and
- * the JVM live-objects mode stay out rather than faked.
+ * finished run left behind. The profile shows in the three views of the
+ * desktop's Profiler: the flame graph (rectangles of a tree layout, `flame.ts`),
+ * the call tree nesting the profile's nodes with the hottest path expanded,
+ * and the method list of functions ranked by self time, in the units and with
+ * the sample or byte count the profile itself carries. The yappi thread
+ * selector and the JVM live-objects mode stay out rather than faked.
  *
  * The reference's snapshot tabs are here: every opened `.cpuprofile` /
  * `.pstats` / `.jfr` file (`profiler.openSnapshot`) and every profiled run stay
  * open in the header's strip, one tab each, the newest active.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { Button, Select, Tree, type TreeEntry } from "nsh/base";
+import { Button, Input, Select, Tree, type TreeEntry } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
 import { TabStrip, type HeaderTab } from "./panelTabs";
+import { colorSlot, flameLayout, flameStep, frameLocation as flameFrameLocation, matchingFrames } from "./flame";
 import { callTreeItems, initiallyExpanded, type Profile as CallTreeProfile, type ProfileFrame } from "./profilerTree";
 import {
   activeSnapshot,
@@ -262,6 +260,22 @@ const expandedIds = computed(() => {
 /** The selected row of the call tree, owned here and set as the keyboard moves. */
 const selectedRow = signal<string | null>(null);
 
+/** The view the profile shows in, the reference's `ProfilerTab`; it opens on the flame graph. */
+const viewTab = signal<"flame" | "tree" | "methods">("flame");
+/** The flame graph's search, shared with the method list as the reference's `query`. */
+const query = signal("");
+/** The flame graph's zoom focus, 0 the whole profile. */
+const flameFocus = signal(0);
+/** The flame graph's current frame, the keyboard moves' anchor. */
+const flameCurrent = signal(0);
+
+/** The reference's view tabs: Flame Graph, Call Tree, Method List. */
+const VIEW_TABS: HeaderTab[] = [
+  { id: "flame", label: "Flame Graph" },
+  { id: "tree", label: "Call Tree" },
+  { id: "methods", label: "Method List" },
+];
+
 /** The node index a tree row's id carries. */
 function nodeIndex(id: string): number | null {
   const n = Number(id.slice(2));
@@ -442,7 +456,31 @@ function ProfilerPanel() {
           <Summary />
         </View>
       </If>
-      <If when={!!treeProfile()}>
+      <If when={!!shownProfile()}>
+        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+          <TabStrip
+            items={VIEW_TABS}
+            activeId={viewTab()}
+            onSelect={(id) => viewTab.set(id as "flame" | "tree" | "methods")}
+            accessibilityLabel="Profiler views"
+          />
+          <View class="flex-1" />
+          <If when={viewTab() !== "tree"}>
+            <Input
+              value={query()}
+              placeholder="Search frames"
+              accessibilityLabel="Search frames"
+              onChange={(e) => query.set(e.value)}
+              class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+              style={{ width: 160 }}
+            />
+          </If>
+        </View>
+      </If>
+      <If when={viewTab() === "flame" && !!shownProfile()}>
+        <FlameGraph profile={shownProfile()!} />
+      </If>
+      <If when={viewTab() === "tree" && !!treeProfile()}>
         <Tree
           class="flex-1"
           items={callTreeItems(treeProfile()!)}
@@ -458,16 +496,136 @@ function ProfilerPanel() {
           empty={<EmptyProfile />}
         />
       </If>
-      <List
-        class="flex-1"
-        each={shownProfile()?.methods ?? []}
-        keyExtractor={(m) => String(m.frame)}
-        estimatedItemSize={metrics.row}
-        accessibilityLabel="Functions by self time"
-        empty={<EmptyProfile />}
-      >
-        {(m) => <MethodRow method={m()} />}
-      </List>
+      <If when={viewTab() === "methods"}>
+        <List
+          class="flex-1"
+          each={shownProfile()?.methods ?? []}
+          keyExtractor={(m) => String(m.frame)}
+          estimatedItemSize={metrics.row}
+          accessibilityLabel="Functions by self time"
+          empty={<EmptyProfile />}
+        >
+          {(m) => <MethodRow method={m()} />}
+        </List>
+      </If>
+      <If when={!shownProfile()}>
+        <EmptyProfile />
+      </If>
+    </View>
+  );
+}
+
+/** Height of one flame graph row, as the reference's `ROW`. */
+const FLAME_ROW = 18;
+
+/**
+ * The flame graph: absolutely-positioned rectangles of the tree layout, no
+ * canvas, one per node with the search dimming the frames that do not match.
+ * A press zooms to a frame, a second press on the root zooms back out, the
+ * keyboard walks the tree as the reference's `flameStep` moves do.
+ */
+function FlameGraph(props: { profile: Profile }) {
+  const width = signal(0);
+  const layout = () => flameLayout(props.profile, flameFocus(), width() > 0 ? 1 / width() : 0.002);
+  const matches = () => matchingFrames(props.profile, query());
+  const current = () => {
+    const rects = layout().rects;
+    return rects.some((r) => r.node === flameCurrent()) ? flameCurrent() : (rects[0]?.node ?? 0);
+  };
+  const pick = (node: number) => {
+    if (node === flameFocus()) {
+      // Pressing the focused frame again zooms back out, as IDEA's does.
+      if (node !== 0) {
+        flameFocus.set(0);
+        flameCurrent.set(0);
+      }
+      return;
+    }
+    flameFocus.set(node);
+    flameCurrent.set(node);
+  };
+  const onKey = (e: { key: string }) => {
+    const moves: Record<string, "deeper" | "shallower" | "previous" | "next"> = {
+      ArrowUp: "shallower",
+      ArrowDown: "deeper",
+      ArrowLeft: "previous",
+      ArrowRight: "next",
+    };
+    const move = moves[e.key];
+    if (!move) return;
+    const next = flameStep(layout().rects, current(), move);
+    if (next !== current()) flameCurrent.set(next);
+  };
+  const rects = () => layout().rects;
+  return (
+    <View
+      class="flex-1 overflow-hidden"
+      onLayout={(e) => width.set(e.bounds.size.width)}
+      accessibilityLabel="Flame graph"
+      role="tree"
+      onKeyDown={(e) => onKey(e)}
+      focusable
+    >
+      {rects().map((r) => (
+        <FlameRectView
+          profile={props.profile}
+          rect={r}
+          width={width()}
+          current={r.node === current()}
+          match={(() => {
+            const set = matches();
+            return set === null ? undefined : set.has(props.profile.nodes[r.node]!.frame);
+          })()}
+          onPick={() => pick(r.node)}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** One rectangle of the flame graph: its slot's ink, the frame's name when it fits. */
+function FlameRectView(props: {
+  profile: Profile;
+  rect: { node: number; depth: number; x: number; width: number };
+  width: number;
+  current: boolean;
+  match: boolean | undefined;
+  onPick: () => void;
+}) {
+  const node = props.profile.nodes[props.rect.node]!;
+  const frame = props.profile.frames[node.frame]!;
+  const total = props.profile.total ?? 0;
+  const w = props.rect.width * props.width;
+  const location = flameFrameLocation(props.profile, node.frame);
+  const label = props.rect.node === 0 ? `all (${formatWeight(total, props.profile.unit)})` : frame.name;
+  const klass = [
+    `bg-flame-${colorSlot(frame.name)}`,
+    props.current ? "ring-1 ring-accent" : "",
+    frame.kind === "allocatedType" ? "bg-flame-type" : "",
+    props.match === undefined ? "" : props.match ? "" : "opacity-30",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <View
+      class={`absolute rounded-sm ${klass}`}
+      style={{
+        left: props.rect.x * props.width,
+        width: Math.max(w - 1, 1),
+        bottom: props.rect.depth * FLAME_ROW,
+        height: FLAME_ROW - 1,
+      }}
+      accessibilityLabel={label}
+      tooltip={
+        <View class="gap-0.5">
+          <Text class="text-[11px] text-fg-tooltip">{`${frame.name}${location ? ` (${location})` : ""}`}</Text>
+          <Text class="text-[11px] text-fg-tooltip">{`Total: ${formatWeight(node.total ?? 0, props.profile.unit)} (${share(node.total ?? 0, total)})`}</Text>
+          <Text class="text-[11px] text-fg-tooltip">{`Self: ${formatWeight(node.selfWeight ?? 0, props.profile.unit)}`}</Text>
+        </View>
+      }
+      onPress={props.onPick}
+    >
+      {w > 28 ? <Text class="text-[10px] text-flame-fg truncate px-0.5">{label}</Text> : null}
     </View>
   );
 }

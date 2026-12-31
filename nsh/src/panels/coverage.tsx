@@ -6,9 +6,9 @@
  * branches were covered, plus every executed line. This port is the report
  * viewer: pick a report file, see its files as the reference's directory
  * tree (`coverageTree.ts`), every directory summing its files, sorted by
- * name or a percentage.
- *
- * Not ported yet, and not faked: the per-line gutter decoration in the editor.
+ * name or a percentage, and the active suite's per-line stripes in the
+ * editor gutter (`gutterMarks.ts`), hidden by the Hide Coverage toggle as
+ * the reference's `coverage.hide` action does.
  */
 import { computed, signal, Text, View } from "nsh";
 import { Button, Input, Tree, type TreeEntry, type TreeItem } from "nsh/base";
@@ -22,6 +22,12 @@ import { projectRoot } from "./project";
 import type { Panel } from "./types";
 
 export type LineCoverage = { line: number; hits: number; branchesTotal: number; branchesCovered: number };
+
+/** The reference's `LineState`: a line's stripe colour class drives on hit count and branch coverage. */
+export function lineState(l: LineCoverage): "covered" | "partial" | "uncovered" {
+  if (l.hits === 0) return "uncovered";
+  return l.branchesCovered < l.branchesTotal ? "partial" : "covered";
+}
 
 export type FileCoverage = {
   path: string;
@@ -60,6 +66,9 @@ const suite = computed(() => suites.active()?.data ?? null);
 const reportPath = signal("");
 const loading = signal(false);
 const failure = signal("");
+
+/** Whether the active suite's stripes draw in the editors, the reference's `coverageVisible`. */
+const coverageVisible = signal(true);
 
 /** The sort the reference's view starts with: by name, directories first, ascending. */
 const sortKey = signal<"name" | "lines" | "branches">("name");
@@ -212,6 +221,30 @@ export async function runConfigWithCoverage(config: RunConfig): Promise<void> {
   }
 }
 
+/**
+ * The file's coverage of `path` in the suite shown, or null: what the editor's
+ * gutter stripes read, as the reference's `shownFileCoverage` does for its view.
+ */
+export function fileCoverageOf(path: string): FileCoverage | null {
+  const files = suite()?.files ?? [];
+  return files.find((f) => f.path === path) ?? null;
+}
+
+/** Whether the gutter stripes draw, the reference's `setCoverageVisible` action flag. */
+export function isCoverageVisible(): boolean {
+  return coverageVisible();
+}
+
+/** Turns the gutter stripes on, the reference's `coverage.show` action. */
+export function showCoverage(): void {
+  coverageVisible.set(true);
+}
+
+/** Turns the gutter stripes off, the reference's `coverage.hide` action. */
+export function hideCoverage(): void {
+  coverageVisible.set(false);
+}
+
 /** A bar as wide as the covered share, in the accent ink; empty when none. */
 function CoverageBar(props: { value: number }) {
   return (
@@ -324,6 +357,13 @@ function CoveragePanel() {
         />
         <Button accessibilityLabel="Import this report" onPress={() => void load()} class="px-2 rounded-md bg-bg-field">
           <Text class="text-[11px] text-fg">Import</Text>
+        </Button>
+        <Button
+          accessibilityLabel={coverageVisible() ? "Hide coverage data" : "Show coverage data"}
+          onPress={() => (coverageVisible() ? hideCoverage() : showCoverage())}
+          class="px-2 rounded-md bg-bg-field"
+        >
+          <Text class="text-[11px] text-fg">{coverageVisible() ? "Hide Coverage" : "Show Coverage"}</Text>
         </Button>
       </View>
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>

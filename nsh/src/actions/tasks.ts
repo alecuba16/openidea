@@ -55,6 +55,7 @@ import { projectRoot } from "../panels/project";
 import { chooseContext, debuggable, type CargoTargetLookup, type ContextRunConfig } from "../editor/contextRun";
 import { startSelected as startProfile } from "../panels/profiler";
 import { inspectScope } from "../panels/inspection";
+import { runFocusedCell, runFocusedNeighbours } from "../ui/notebookEditor";
 import { locateDuplicates } from "../panels/duplicates";
 import { runWithCoverage } from "../panels/coverage";
 
@@ -872,6 +873,33 @@ export function registerTaskActions(): () => void {
         requireWindow("debug");
         if (!(await chooseDebugConfig())) notify({ kind: "info", text: "No debug configurations found" });
       },
+    },
+    {
+      id: "notebook.runCell",
+      title: "Run Cell",
+      // The reference's ids from features/notebook/runCell.ts, all on the focused
+      // notebook tab's session.
+      run: () => runFocusedCell(),
+    },
+    {
+      id: "notebook.runCellSelectBelow",
+      title: "Run Cell and Select Below",
+      run: () => runFocusedCell("select"),
+    },
+    {
+      id: "notebook.runCellInsertBelow",
+      title: "Run Cell and Insert Below",
+      run: () => runFocusedCell("insert"),
+    },
+    {
+      id: "notebook.runAboveCells",
+      title: "Run Above Cells",
+      run: () => runFocusedNeighbours(true),
+    },
+    {
+      id: "notebook.runCellAndBelow",
+      title: "Run Cell and Below",
+      run: () => runFocusedNeighbours(false),
     },
     {
       id: "analyze.inspectCode",

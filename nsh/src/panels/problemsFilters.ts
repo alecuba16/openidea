@@ -11,6 +11,8 @@ export type Diagnostic = {
   severity: Severity;
   message: string;
   source: string | null;
+  /** The producer's own code, an inspection keyed `lsp:<server>:<code>`. */
+  code?: string | null;
 };
 
 export const SEVERITIES: readonly Severity[] = ["error", "warning", "info", "hint"];
