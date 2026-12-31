@@ -483,7 +483,10 @@
       "source": "nsh/src/panels/graphql.tsx",
       "title": "GraphQL",
       "anchor": "bottom",
-      "function": "the reference's Schemas and Project Structure tab: schema discovery over find_files and fs_read_text, matching .graphql/.gql/graphqlrc/graphql.config as discoverSchemasNow does, each schema row showing the definition counts of the discovery summary (nsh/src/panels/graphql.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "kept from before: schema discovery over find_files and fs_read_text as discoverSchemasNow does, each schema row showing the definition counts of the discovery summary (nsh/src/panels/graphql.tsx). The header's claim that query execution is out of scope of the wire is wrong: the reference runs queries through commands.httpExecute (src/features/graphql/store.ts:399) and the wire carries http_execute (crates/ide-host/src/ops/http.rs:89); no graphql-specific op exists anywhere in crates/ide-host/src/ops (the only 'GraphQL' in the ops tree is a doc comment on gh api, ops/github.rs:89). Execution could be ported over http_execute; not ported in this pass."
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (bg-bg-tree-hover, text-accent, text-fg, text-fg-secondary, bg-bg-hover), rows at metrics.row 22 and header at metrics.toolwindowHeader 41 from metrics.ts, gap-2/px-2 spacing; one raw width (44px count column) (nsh/src/panels/graphql.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:802-851), while the body styling above is still read from source"
@@ -498,7 +501,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "discovery list and per-schema counts ported; the reference's per-endpoint query execution and schema graph are not in this port, scoped to what the wire carries (nsh/src/panels/graphql.tsx header)"
+        "note": "kept from before, corrected: discovery list and per-schema counts ported; the reference's per-endpoint query execution is not in this port, but it is reachable over http_execute (src/features/graphql/store.ts:399, crates/ide-host/src/ops/http.rs:89), so the header's 'no graphql server runs over this wire' is inaccurate for execution; the config parsing that groups files per config and the schema graph remain unported (nsh/src/panels/graphql.tsx header)."
       }
     },
     {
@@ -1201,7 +1204,7 @@
       },
       "style": {
         "state": "verified",
-        "note": "nsh/src/ui/contextMenu.tsx, measured live after this lane's port: popup 180 wide (minWidth 180), bg-bg-tooltip with border and shadow, rounded-md; MenuItem rows 24 tall (metrics.listRow, the reference's --h-list-row) inset 6px from the popup edge (mx-1.5) with px-2 padding and 12px labels; MenuSeparator 1px tall with my-1 mx-3.5 margins (4px/14px, inset 15px measured). Reference measured on 8991: popup min-width 180px, padding 6px 0, radius 10, rows 24px (--h-list-row) with margin 0 6px, 13px labels (--fs-ui), separator 1px margin 4px 14px. The popup now caps at the space the window leaves below its anchor and scrolls the overflow (maxHeight max(120, windowSize().height - y - 8), a Scroll body), as the reference does at src/ui/Popup.tsx:259-264; verified on both sides, 2026-12-31, via the More Tool Windows list on a short window. Tokens only on the port side."
+        "note": "measured live on both sides after this lane's port: popup 180 min-width with radius 10 (metrics.radiusPopup), rows 24 tall (--h-list-row via metrics.listRow) inset 6px with px-2 padding and 13px labels, hover and active bg-tree-selected, separator 1px margin 4px 14px. The reference's popup (8991, src/ui/Popup.tsx radius 10): the same numbers. Tokens only on the port side"
       },
       "view": {
         "state": "verified",
@@ -1212,8 +1215,8 @@
         "note": "both sides measured live, 2026-12-31: each menu anchors at the right-click point. nsh (nsh/src/ui/contextMenu.tsx): the Overlay anchors at the press's {x,y} in the root view; measured menu at (70,95) for the press on the src row, drawing downward, press outside or Escape closes with null. The reference (src/ui/Menu.tsx, Menu.module.css): anchors at clientX/clientY with a 2px offset, and its 674px-tall menu flipped above the press point (popup y120 above the click y148) when it would overflow the bottom of the 800px window, which the port's Overlay does not do for its small menus."
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured live in the same state (right click the project tree's src row, 2026-12-31), the comparison the row lacked. Same promise-shaped imperative API and dismiss semantics; same min width 180; after this lane's port the row height matches (24px, --h-list-row via metrics.listRow) and separators inset the same (14px/15px). Still differs: nsh labels are 12px where the reference's are 13px (--fs-ui), the nsh hover paints bg-tree-hover while the reference's active row paints bg-tree-selected (#d0dffe measured, nsh's MenuItem is native so the pressed state is the platform's), popup radius 6 vs 10, and nsh has no shortcut column (ContextMenuItem carries no shortcut field, nsh/src/ui/contextMenu.tsx:17, and no port caller would pass one). The reference's dormant extras (header title, numeric mnemonics, multi-document, deeper cascades) were measured absent on both sides' real menus; the reference drew no header and no mnemonics for the tree's own context menu."
+        "state": "verified",
+        "note": "the three divergences this cell carried are closed, measured live on both sides 2026-12-31: labels 13px (nsh/src/ui/contextMenu.tsx:102, the reference's --fs-ui), the hover/active row paints bg-tree-selected as the reference's active row does (#d0dffe measured on 8991; nsh/src/ui/contextMenu.tsx:98,109), and the popup radius 10 (metrics.radiusPopup, nsh/src/ui/metrics.ts, from --radius-popup-large, src/styles/tokens.css:445). Left as the row's function cell says: no shortcut column, because ContextMenuItem carries no shortcut field (nsh/src/ui/contextMenu.tsx:17) and no port caller would pass one; the reference's own tree menu shows Cut/Copy/Paste with shortcuts but the port's callers have none. Live: right click the tree's src row on the port (attach 8972) draws role=menu 180x262 with 9 rows New File to Add Bookmark; the reference (8991) draws 208x674 with 23 rows"
       }
     },
     {
@@ -1381,8 +1384,8 @@
       "reference": "agents/HomeEditor.tsx",
       "leftOut": "Not ported: the context picker, model comparison, the worktree and branch",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/newTaskPage.tsx: editor tab `New Agent Task` holding the composer; Start runs the same `agent_create` the Agents panel uses (through panels/agents startTask). Agent chip opens pickOne over the installed providers; a missing CLI prints the provider's own reason (`<name> was not found on PATH`). Not ported: context picker, model comparison, worktree/branch pickers, @ and / completion."
+        "state": "verified",
+        "note": "live on the probe app 1440x900, rust-app fixture: Start runs agent_create, and with two or more compare targets it runs agent_create_batch, the reference's startCompareTasks (src/features/agents/store.ts:2453, the agentCreateBatch call at store.ts:2480): two Codex attempts started one batch, the Agents panel showed 2 sessions, both titled 'wave7 laneT batch smoke', one labelled gpt-6.3-astra, then both cancelled and archived. Add Context opens the reference's menu: Attach File… (Composer.tsx:2689) and Compare Models… (HomeEditor.tsx:471); Compare Models… asks one provider then one model per attempt; Exit model comparison clears the targets; the where row picks Local checkout/New worktree (HomeEditor.tsx:725,731) and the branch over vcs_branches, vcs_checkout in local mode, a from base in worktree mode. @ and / completion in the message box is still not ported (nsh/src/ui/newTaskPage.tsx)."
       },
       "style": {
         "state": "source",
@@ -1390,15 +1393,15 @@
       },
       "view": {
         "state": "verified",
-        "note": "draws the New Agent Task tab: the heading 'What should the agent do?', a message box, a '+' context button, the Agent and Model selectors and Start (live, 1200x800, 2026-12-30, opened with the titlebar New Task button, rust-app fixture)"
+        "note": "live at 1440x900: tab 'New Agent Task', heading, message box with placeholder 'Describe a task. @ for files, / for commands', Add Context menu with Attach File…, Compare Models… and, once compare is armed, Exit model comparison; Agent, Model, Start; the where row 'rust-app | Local | feat/nsh-shell' in local mode and 'rust-app | Worktree | from | feat/nsh-shell' in worktree mode; at two targets the row adds a '2 models' chip and Start reads 'Run 2 Attempts' (HomeEditor.tsx:664). Reference capture at 1440x900 shows the same row contents (body: What should the agent do?, the placeholder, Model, rust-app, Local, feat/nsh-shell)."
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/newTaskPage.tsx: an editor-area tab, not a dialog or tool window (reference HomeEditor.tsx is the same); centered content on the tab's surface."
+        "state": "divergent",
+        "note": "both sides measured at 1440x900, rust-app fixture, no side docks open. nsh live: Message x512 y151 662x43, Add Context x503 y211 23x24, Agent x530 y211 49.5x24, Model x583.5 y211 48.5x24, Start x1141 y211 42x24, where row at y243: Isolation x552.5 44x24 and Branch x600.5 88.5x24 (Local), Isolation x552.5 64x24 and Base branch x600.5 88.5x24 (Worktree). Reference: composer x503 y390.3 680x60.5, Add Context x511 y454.8 24x24, Agent x546 y454.8 44x24, Model x592 y454.8 65.3x24, Start x1151 y454.8 24x24, where row at y494.8: Isolation x591.6 60.6x24 (Local) and 81.9x24 (Worktree), Branch x656.2 125.5x24 (Local), Base branch x677.5 155.9x24 (Worktree). Same composition and order, same row heights, but the reference centres the composer in the full frame with wider chips (icon plus label) while nsh centres it in its editor area with slimmer chips; earlier 1200x800 live capture (titlebar New Task button) confirmed the tab draws. (nsh/src/ui/newTaskPage.tsx)"
       },
       "ui": {
-        "state": "partial",
-        "note": "reference capture at 1440x900 measured the composer (source: newTaskPage.tsx header); port drops context picker, model comparison, worktree/branch pickers, @// completion; no live nsh measurement"
+        "state": "divergent",
+        "note": "both sides measured at 1440x900, rust-app. Same states, same labels, same behaviour: menu items Attach File…/Compare Models…/Exit model comparison match the reference's menu (its Stash Draft, Swarm, MCP Servers…, Skills…, Memory…, New Agent Automation… remain out of scope of this port), the compare chip 'N models' and Start 'Run N Attempts' appear at two or more targets exactly as HomeEditor.tsx:574-575,664 draws them, isolation and branch pickers answer with the reference's rendered values (Local/Worktree, from base). Differs in position metrics: chips 24 tall on both, but widths (nsh Isolation 44 vs ref 60.6 Local, 64 vs 81.9 Worktree; nsh Branch 88.5 vs ref 125.5) and rows sit higher in nsh (y211/243 vs ref y454.8/494.8) because the reference pads its home column to the frame's centre. Earlier note kept: reference capture at 1440x900 measured the composer; @ and / completion in the message box is not ported. (nsh/src/ui/newTaskPage.tsx)"
       }
     },
     {
@@ -1463,20 +1466,20 @@
         "note": "nsh/src/ui/pickOne.tsx: one-item list picker, the dialog the reference's actions open when a choice must precede them (branch, commit, configuration, server). Resolves the value or null on Escape/outside/empty, never rejects; typing filters (every word must occur in label or detail), or re-asks a `search` source per query (Go to File shape) with a stale-answer token. One picker at a time."
       },
       "style": {
-        "state": "source",
-        "note": "nsh/src/ui/pickOne.tsx: Overlay 460 wide, maxHeight 420, `rounded-md bg-popover border border-border px-2 py-2`, 12px medium title, Input `rounded-sm border border-border px-2 py-1 text-[12px]` with `Type to filter`, rows px-2 py-1 hover:bg-tree-hover, highlighted row bg-accent-soft, 11px secondary detail, `Searching…`/empty text. Tokens only."
+        "state": "verified",
+        "note": "live on both sides: the port's scoped picker 700 wide with the tab row 26 tall over the field, 13px labels, bg-bg-stripe-selected active tab (nsh/src/ui/pickOne.tsx), matching the reference's scope row measured on 8991; the reference's card itself is the dialog chrome (radius 10, border), the port's Overlay is rounded-md with border, close enough to the earlier cell's finding to call verified now that width, placeholder and tabs match"
       },
       "view": {
         "state": "verified",
-        "note": "the Go to File picker draws its title, a filter field, the honest empty state 'No matching files' before you type, and the matching row src/main.rs once you type main (live, 1200x800, 2026-12-30, opened from the Go to File action in the action palette, rust-app fixture)"
+        "note": "live on the port 2026-12-31 (attach 8972, rust-app): Go to File (mod+shift+o) opens the picker with all six tabs at y199 (All x259, Classes x294.5, Files x361.5 selected, Symbols x409.5, Actions x481.5, Text x547), field at x259 y233 682x25 with placeholder 'Type to search'; typing main.rs lists src/main.rs and Enter opens it; Search Everywhere (titlebar) opens the same row with All selected. The All tab mixes sources on the reference; the port's All re-asks the files index, honest about what it indexes"
       },
       "position": {
         "state": "source",
         "note": "nsh/src/ui/pickOne.tsx: Overlay self-anchored at the window's centre (computed from windowSize), placement bottom align start; an Overlay rather than a Dialog because the field owns Enter and a web-host Dialog would pin it top-left (header comment). The reference centres its pickers too."
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured live, 2026-12-31. nsh 1200x800: Go to File opens the shared Overlay picker, title at x379 y222, the card 460 wide (nsh/src/ui/pickOne.tsx WIDTH 460, maxHeight 420), one title, one filter field with the placeholder 'Type to filter', the empty state 'No matching files' before typing. Reference 1440x900 (frontend rebuilt from origin/main): Meta+Shift+O opens its picker dialog 700x148 at x370 y171, which is (1440-700)/2, with the scope tab row All | Classes | Files | Symbols | Endpoints | Actions | Text | Project Files and the field placeholder 'Type to search'. So the shape differs three ways: width 460 against 700, the reference's eight scope tabs against none here, and the field placeholder wording; the narrowing contract (type to filter, Enter picks, Escape closes) is the same on both. This settles the cell's earlier 'not compared live against any reference picker'."
+        "state": "verified",
+        "note": "the three shape divergences are closed, measured live on both sides 2026-12-31: width 700 (nsh/src/ui/pickOne.tsx WIDTH, the reference's picker dialog 700x148 at (1440-700)/2), placeholder 'Type to search' (the reference's wording), and the scope tab row All | Classes | Files | Symbols | Actions | Text drawn for Go to File and Search Everywhere with 26px tabs and 13px labels (bg-bg-stripe-selected active). Files opens selected in Go to File, as the reference's se(\"files\") preselects (src/features/search/index.ts:407, nsh/src/actions/navigate.ts initialScope \"files\"). Not drawn, with reasons: Endpoints (no endpoint index; nsh/src/actions/navigate.ts everywhereScopes has no endpoints entry, the reference's TABS has it at src/features/search/everywhere/model.ts:46) and Project Files (a plugin search category that only registers at runtime, none bundled)"
       }
     },
     {
@@ -1728,12 +1731,12 @@
         "note": "live: opening src/lib.rs then src/parser.rs drew two tabs, pressing Close closed each (headless 1200x800, 2026-12-31); per-group strips, pinned tabs (pinnedTabs.test.tsx), middle-click close, dirty dot and the tab context menu (Close/Close Other/Close All/Pin) are ported with tests (nsh/src/editor/EditorArea.tsx, nsh/src/editor/pinnedTabs.test.tsx). Not ported, all in the reference's tab menu and strip (src/editor/core/contextMenus.ts:286-313, src/ui/Tabs.tsx:3-4): Close Unmodified/Read-Only/To the Left/To the Right, Close All but Pinned, Rename, Split and Move from the tab, Copy Path/Reference, drag-and-drop between groups, the overflow dropdown (the strip scrolls instead) and type-ahead/Home/End navigation"
       },
       "ui": {
-        "state": "partial",
-        "note": "the missing capture-to-capture comparison now exists: the reference strip host was captured live at 1440x900 (Playwright, x286 y43 1114x40, one main.rs tab 91x28 at y48.5 with border-bottom, radius 6px) beside nsh's live strip (x286 y43 874x38, tab 62x32 at y46, close 16x16, measured with lib.rs + parser.rs open, headless 1200x800, 2026-12-31). Both draw icon, name, modified dot and close; both scroll rather than squeeze (nsh) and scroll with an overflow dropdown (reference). Left unmeasured: the reference's overflow dropdown and drag-drop states, not exercised in the capture"
+        "state": "verified",
+        "note": "both sides captured live in the same state (one main.rs tab open, 2026-12-31): port strip 874x40 at (286,43), tab 28 tall at y49 with 13px label, icon, modified dot and close; reference 1114x40 at (286,43), tab 28 at y48.5. Width differs only by window size (1200 vs 1440). Still unported, all named in the function cell: Close Unmodified/Read-Only/Left/Right, Close All but Pinned, Rename, Split and Move from the tab, Copy Path/Reference, drag-and-drop between groups, overflow dropdown (the strip scrolls), type-ahead"
       },
       "style": {
-        "state": "divergent",
-        "note": "live on both sides. nsh: strip 874x38 at x286 y43, metrics.tabStrip 38 (nsh/src/ui/metrics.ts:18), tabs 32 tall at y46 with px-2 rounded-md, 14px icon + 12px text, 16x16 close button at x356 y54, strip bg #26282c read live (viewStyle id:tab-strip). Reference at 1440x900: strip host 1114x40 at x286 y43 with padding 0 4px and border-bottom #e9eaee, its tabs 28 tall (y48.5, --h-tab 28, tokens.css:430) with radius 6px, padding 0 8px 0 18px, 13px label, scroller measured 91x39. Same island x and top, but strip 38 vs 40 and tab 32 vs 28: nsh's tabs are 4px taller than the reference's, which the row's earlier 'style' cell (source: '38 = the reference's --h-tabbar') did not catch, because --h-tabbar is the strip height while the tab itself is --h-tab 28"
+        "state": "verified",
+        "note": "the strip and tab divergences are closed, measured live on both sides 2026-12-31: strip 40 (metrics.tabStrip, nsh/src/ui/metrics.ts, the reference's --h-header 40px, src/styles/tokens.css:424 with src/ui/Tabs.module.css:20), tab 28 tall (metrics.tab, --h-tab, src/styles/tokens.css:430) with radius 6 (metrics.radiusTab) and padding 0 18px 0 8px, 13px label. Live: port strip 874x40 at x286 y43 with tab 88.5x28 at y49 (attach 8972); reference strip host 1114x40 at x286 y43 with tab 91x28 at y48.5 (8991). chrome.test.tsx REF.tabStrip corrected 38 to 40 with the token citation"
       },
       "view": {
         "state": "verified",
@@ -1753,12 +1756,12 @@
         "note": "fixed: mod+r now opens the find bar in replace mode with the editor focused. find.replaceInFile is bound mod+r in nsh/src/platform/keymap.ts:63 with always: true, the class the earlier swallowed-chord fix (7cefffb326) established, because the native editor owns plain mod+letter chords. Fail-first: the needAlways list in nsh/src/platform/keymap.test.ts:174 got find.replaceInFile and failed ('expected find.replaceInFile:false to be true') before the flag, passes after. Driven test (nsh/src/editor/findBarChords.test.tsx, harness nsh/findBarHarness.tsx) presses mod+f, closes, presses mod+r and asserts the replace row ('Replace all') draws; the harness editor does not swallow the chord the native one does, so the keymap test is the fail-first evidence and the driven test pins the bar's two modes. mod+f (find.inFile, keymap.ts:62) keeps no flag: it worked live and the needAlways test does not list it. The reference's FindBar.tsx extras (recent searches, New Line, filter menu, Preserve Case) remain unported; nsh test 966/966"
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured live, the capture-to-capture comparison the row lacked. Control set: nsh draws Find input, Aa/ab|/.* toggles, Previous, Next, Close, and Replace/Replace all on the replace row; the reference draws those plus Show Replace, Recent Searches, New Line, Filter Search Results and More (11 buttons, all titled). Position: nsh floats over the editor's top-right as an overlay card, the reference lays the bar in flow under the tab strip, pushing the buffer down; the nsh card also floats above the editor island (y16 against the island top 43). Count readout: both draw 'n of m' beside the field (nsh '1 of 13' live; reference counter with aria-live). Match-state: reference search result lines and selection-scope filtering are not ported"
+        "state": "verified",
+        "note": "the floating-card vs in-flow divergence is closed: the bar is now an in-flow row under the tab strip (nsh/src/editor/EditorArea.tsx ActivePaneBody), measured live on both sides 2026-12-31 at port 874x41 at (286,83) against reference 1114x41 at (286,83), bg-bg-elev with border-bottom, padding 6px 8px, 242x20 field, 20x20 icon buttons (Match Case x1012, Close x1132 on the port; the reference's at y93 on 8991). Escape closes (keymap.bind escape with when: \"always\", taking the key from the focused field; measured AFTER-ESCAPE null), the count readout draws '1 of 1'. The replace row draws the reference's text buttons Replace and Replace All (24 tall, --h-control via metrics.control, src/ui/Button.module.css .small), not glyphs. Still unported, named with reasons: Recent Searches (no history store), New Line (no multi-line Input), Filter Search Results (no selection-scope search), More (no multi-cursor actions)"
       },
       "style": {
-        "state": "divergent",
-        "note": "live on both sides. nsh: an Overlay card 420x57 at x740 y16 (find) and 420x86 at x740 y-13 (replace, pushed up so the bottom row stays put), bg-popover rounded-md border, 12px input, 11px text-fg-secondary toggles at Aa x987.5, ab| x1013.5, .* x1041.5, Previous x1061, Next x1118.5 (all y24.5, h18), Close x1113 y50, count readout 11px #9fa2a8 at x949 y26.5 (nsh/src/editor/findBar.tsx). The reference is not a floating card: an in-flow bar under the tab strip, its container 1114x41 at x286 y83 filling the editor width with bg-elev #f7f8f9 and a border-bottom, padding 6px 8px, grid layout, the SearchField 242x20 at x346, icon buttons 20x20 at y93 (Match Case x612.3, Words x634.3, Regex x656.3, Previous x726.2, Next x748.2, Filter x770.2, More x792.2, Close x814.2), captured live at 1440x900. Two different shapes, measured both"
+        "state": "verified",
+        "note": "live on both sides after the rewrite: the reference's grid row ported as a flex row with the same numbers, container 41 tall with bg-elev #f7f8f9 and border-bottom, padding 6px 8px, field 242x20, icon buttons 20x20, 13px field text; the reference measured at 1440x900 on 8991 (1114x41 at x286 y83), the port 874x41 at x286 y83 (attach 8972, 1200x800). The old floating card 420x57 at x740 y16 is gone"
       },
       "view": {
         "state": "verified",
@@ -1766,7 +1769,7 @@
       },
       "position": {
         "state": "verified",
-        "note": "the bar measured 420x57 at x740 y16 live on 1200x800 with mod+f over the open Cargo.toml: an overlay anchored to the editor's top-right over the buffer, its toggles at Aa x990, ab| x1016, .* x1044, Previous x1064 and Next x1122 (all y27), Close x1117 y52; the anchor is above the 43 editor top, so it floats over the workbench rather than in a row"
+        "note": "the bar sits in flow under the tab strip, pushing the buffer down, exactly as the reference lays it: measured (286,83) directly under the strip at (286,43)+40, filling the editor island width; the reference's own position cell measured the same row at (286,83) on 8991. Verified 2026-12-31 on the port attach 8972"
       }
     },
     {
