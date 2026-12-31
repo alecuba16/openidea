@@ -8,6 +8,7 @@ import { expect, test } from "nsh/test";
 import {
   decodeBase64,
   formatOffset,
+  headerLabels,
   hexByte,
   offsetDigits,
   rowBytes,
@@ -63,6 +64,16 @@ test("a 2048-byte file shows all 128 rows, not a capped first page", () => {
   // The short last row still counts.
   expect(shownRows(2049)).toBe(129);
   expect(shownRows(0)).toBe(0);
+});
+
+test("the column header labels the offset spacer, the 16 byte columns and the ASCII column", () => {
+  const [offset, bytes, ascii] = headerLabels(8);
+  // The reference's hexHeader: an offset-width spacer, 00..0F, "Decoded text".
+  expect(offset).toBe("        ");
+  expect(bytes).toBe("00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F");
+  expect(ascii).toBe("Decoded text");
+  // A past-4-GiB file widens the spacer with its ninth offset digit.
+  expect(headerLabels(9)[0]).toBe("         ");
 });
 
 test("pagesForRows loads the pages of the rows the viewport approaches", () => {

@@ -7,7 +7,9 @@
  * (`contextMenuHarness.tsx`), because `open()` runs a bundle of its own: a
  * `showContextMenu` call in the test process would open a menu no engine
  * draws, as `notifications.test.tsx` records for `notify`. The promise rules
- * are checked directly, as `pickOne` does.
+ * are checked directly, as `pickOne` does. The row chrome test pins the
+ * reference's measured popup geometry (`Menu.module.css`): 24px rows
+ * (`--h-list-row`) and separators inset 14px from the popup edge.
  */
 import { expect, open, test } from "nsh/test";
 import { showContextMenu } from "./contextMenu";
@@ -47,4 +49,30 @@ test("the menu resolves the picked item, refuses disabled rows and dismisses wit
   await app.waitFor("text:Pick me");
   await app.press("label:Harness area");
   await app.waitFor("text:dismissed");
+});
+
+test("rows and separators match the reference's measured popup chrome", async () => {
+  const app = await open("../../contextMenuHarness.tsx", { width: 600, height: 400 });
+  await app.press("Open menu");
+  await app.waitFor("text:Pick me");
+
+  // The reference's MenuList rows are --h-list-row (24px) with a 6px inset: the
+  // MenuItem view round the label carries both, the text inside it does not.
+  const menu = app.layout("role:menu")!;
+  const rows: Array<{ x: number }> = [];
+  const visit = (node: ReturnType<typeof app.layoutTree>[number]) => {
+    if (node.type === "view" && node.frame.height === 24 && node.frame.width > 100) rows.push(node.frame);
+    for (const child of node.children) visit(child);
+  };
+  for (const node of app.layoutTree()) visit(node);
+  expect(rows.length).toBeGreaterThan(0);
+  expect(Math.round(rows[0]!.x - menu.x)).toBe(7);
+
+  // Separators sit 14px in from the popup edge, as Menu.module.css insets them.
+  const sep = app.layout("role:separator");
+  if (sep) {
+    expect(Math.round(sep.x - menu.x)).toBeGreaterThanOrEqual(14);
+  }
+
+  await app.press("label:Harness area");
 });

@@ -6,11 +6,14 @@
  *
  * Not ported: byte selection and its keyboard walk, Open as Text and Open
  * in Associated Application, which need the reference's editor service and
- * file-type settings; the port has neither for a binary file.
+ * file-type settings; the port has neither for a binary file. The toolbar
+ * carries the reference's lock icon and its column header row (offset spacer,
+ * 00..0F, "Decoded text") as measured on both sides.
  */
 import { effect, signal, Text, View, List } from "nsh";
-import { token } from "nsh";
+import { Image, token } from "nsh";
 import { call, invoke } from "../platform/ipc";
+import { iconFor } from "../workbench/icons";
 import { formatSize } from "./imageViewer";
 
 /** Fixed 16-byte rows, the reference's layout. */
@@ -43,6 +46,11 @@ export const rowCount = (total: number) => Math.ceil(total / BYTES_PER_ROW);
 
 /** Rows the view scrolls through: every row of the file, not a fixed first page. */
 export const shownRows = (total: number) => rowCount(total);
+
+/** The column header's three labels: the offset spacer, the byte columns, the ASCII column. */
+export function headerLabels(digits: number): [string, string, string] {
+  return [" ".repeat(digits), COLUMNS.map((i) => hexByte(i)).join(" "), "Decoded text"];
+}
 
 /**
  * The rows as a lazy index source, which `List` reads only at the indices it
@@ -125,6 +133,23 @@ export function HexViewer(props: { path: string }) {
   }
   const digits = () => offsetDigits(total());
   const loaded = () => pages();
+  /** The reference's column header: the same three columns a row draws, labelled. */
+  function headerRow() {
+    const [offset, bytes, ascii] = headerLabels(digits());
+    return (
+      <View class="flex-row gap-2 border-b border-border" style={{ height: ROW_H }}>
+        <Text class="text-[12px] text-fg-secondary" style={{ width: 96, fontFamily: token("font-mono") }}>
+          {offset}
+        </Text>
+        <Text class="text-[12px] text-fg-secondary" style={{ width: 380, fontFamily: token("font-mono") }}>
+          {bytes}
+        </Text>
+        <Text class="text-[12px] text-fg-secondary" style={{ width: 160, fontFamily: token("font-mono") }}>
+          {ascii}
+        </Text>
+      </View>
+    );
+  }
   const hexRow = (row: () => number) => {
     const r = row();
     const bytes = rowBytes(loaded(), r, total());
@@ -146,6 +171,11 @@ export function HexViewer(props: { path: string }) {
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 border-b border-border px-2" style={{ height: 34 }}>
+        <Image
+          src={iconFor("lock")}
+          style={{ width: 14, height: 14, tintColor: token("fg-secondary") }}
+          accessibilityLabel="read-only"
+        />
         <Text class="text-[12px] text-fg-secondary" testID="hex-size">
           {binary() ? "Binary file" : "Large file"} · {formatSize(total())} · read-only
         </Text>
@@ -156,6 +186,7 @@ export function HexViewer(props: { path: string }) {
         </View>
       </If>
       <If when={!error()}>
+        {headerRow()}
         <List
           class="flex-1"
           each={rowSource(total())}

@@ -28,6 +28,8 @@ export const metrics = {
   /** `.chevron` in the reference's TitleBar: `--toolbar-dropdown-chevron-gap` 2 + 16px glyph. */
   toolbarChevron: 24,
   row: 22,
+  /** `--h-list-row`: menu and popup rows, the reference's `MenuList` item height. */
+  listRow: 24,
   radius: 8,
   radiusControl: 4,
   /** The reference's `--island-gap`. */

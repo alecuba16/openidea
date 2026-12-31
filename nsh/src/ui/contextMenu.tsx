@@ -9,10 +9,14 @@
  * `{x, y}`), the only native primitive that places content at a point without
  * a trigger; its rows are `nsh/base`'s `MenuItem`s, so disabled, checked and
  * keyboard behaviour come native. One submenu level, where the reference's
- * deeper cascades have no nsh equivalent yet.
+ * deeper cascades have no nsh equivalent yet. The row chrome matches the
+ * reference's measured popup: 24px rows (`--h-list-row`), a 6px inset rounded
+ * selection and separators inset 14px from the popup edge
+ * (`Menu.module.css`: `.item` margin `0 6px`, `.separator` margin `4px 14px`).
  */
-import { computed, signal, Overlay, Text, View } from "nsh";
+import { computed, signal, Overlay, Scroll, Text, View, windowSize } from "nsh";
 import { MenuItem, MenuSeparator, Submenu } from "nsh/base";
+import { metrics } from "./metrics";
 
 export type ContextMenuItem<T> =
   | { kind: "separator" }
@@ -88,7 +92,8 @@ function ItemRow(props: { item: ContextMenuChoice<unknown> }) {
           disabled={row().disabled}
           checked={row().checked ?? null}
           onSelect={() => close(row().value)}
-          class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+          class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 hover:bg-bg-tree-hover"
+          style={{ height: metrics.listRow }}
           indicator={<View style={{ width: 12, height: 12 }} />}
         >
           <Text class="text-[12px] text-fg disabled:text-fg-secondary">{row().label}</Text>
@@ -98,7 +103,8 @@ function ItemRow(props: { item: ContextMenuChoice<unknown> }) {
       <Submenu
         trigger={
           <MenuItem
-            class="flex-row items-center gap-2 rounded-sm px-2 hover:bg-bg-tree-hover"
+            class="flex-row items-center gap-2 rounded-sm px-2 mx-1.5 hover:bg-bg-tree-hover"
+            style={{ height: metrics.listRow }}
             indicator={<View style={{ width: 12, height: 12 }} />}
           >
             <Text class="text-[12px] text-fg">{row().label}</Text>
@@ -116,6 +122,12 @@ function ItemRow(props: { item: ContextMenuChoice<unknown> }) {
 export function ContextMenuHost() {
   const open = computed(() => pending() !== null);
   const view = () => pending();
+  // The reference caps its popup at the space the screen leaves below the
+  // anchor and scrolls what overflows (`Popup.tsx`: maxHeight = available
+  // height, `overflow-y: scroll`); an uncapped menu would run past the window
+  // and its tail rows would be unreachable, as the More Tool Windows list does
+  // on a short window. 120 is the reference's floor for that space.
+  const maxHeight = () => Math.max(120, windowSize().height - (view()?.y ?? 0) - 8);
   return (
     <If when={open()}>
       <Overlay
@@ -126,15 +138,17 @@ export function ContextMenuHost() {
         <View
           role="menu"
           class="rounded-md bg-bg-tooltip border border-border-tooltip shadow-lg py-1"
-          style={{ minWidth: 180 }}
+          style={{ minWidth: 180, maxHeight: maxHeight() }}
         >
-          <Each of={view()?.items ?? []}>
-            {(item) => (
-              <If when={item().kind === "separator"} else={<ItemRow item={item() as ContextMenuChoice<unknown>} />}>
-                <MenuSeparator class="my-1 h-px bg-border" />
-              </If>
-            )}
-          </Each>
+          <Scroll class="max-h-full" focusable={false}>
+            <Each of={view()?.items ?? []}>
+              {(item) => (
+                <If when={item().kind === "separator"} else={<ItemRow item={item() as ContextMenuChoice<unknown>} />}>
+                  <MenuSeparator class="my-1 mx-3.5 h-px bg-border" />
+                </If>
+              )}
+            </Each>
+          </Scroll>
         </View>
       </Overlay>
     </If>
