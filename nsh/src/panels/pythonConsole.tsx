@@ -24,7 +24,7 @@
  * interpreter retry from Settings (there is no Settings here), and the Show
  * Variables toggle (the pane is always drawn).
  */
-import { Storage, cleanup, effect, signal, List, Text, View } from "nsh";
+import { Storage, cleanup, effect, signal, untracked, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
@@ -436,7 +436,11 @@ function NoInterpreter() {
 function PythonConsolePanel() {
   effect(() => {
     loadHistory();
-    void startConsole();
+    // Untracked: `startConsole` reads `status()`, so without this a Stop would re-run this
+    // effect and start a fresh driver at once instead of leaving the console stopped.
+    // Untracked: `startConsole` reads `status()`, so without this a Stop would re-run this
+    // effect and start a fresh driver at once instead of leaving the console stopped.
+    untracked(() => void startConsole());
     const off = onEvent("runExited", (event) => {
       const e = event as RunExitedEvent;
       if (e.run !== runId) return;
