@@ -30,7 +30,10 @@
       "source": "nsh/src/panels/bookmarks.tsx",
       "title": "Bookmarks",
       "anchor": "left",
-      "function": "line bookmarks with text, description and mnemonic letters, kept in nsh Storage under a per-project-root key as the reference keeps them in localStorage; not ported yet: named lists and path bookmarks, which need project-tree and editor-tab context menus this port has not built (nsh/src/panels/bookmarks.tsx)",
+      "function": {
+        "state": "source",
+        "note": "line bookmarks, named lists and path bookmarks, kept in nsh Storage under the reference's own per-project keys openidea.bookmarks.v1:<root> and openidea.bookmarkLists.v1:<root> as the reference keeps them in localStorage (src/features/search/bookmarks/store.ts): lists with New/Rename/Make Default/Delete and their confirmations, path bookmarks added from the project tree's and the editor tabs' context menus, Move to Another List, Bookmark Open Tabs (nsh/src/panels/bookmarks.tsx, project.tsx, EditorArea.tsx)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-fg, text-fg-icon, bg-bg-field, bg-bg-tree-hover), Tree rows at metrics.row 22 with paddingLeft 4 + 12*depth, header at metrics.toolwindowHeader 41, gap-2/px-2 spacing on the 4px grid (nsh/src/panels/bookmarks.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:715-745), while the body styling above is still read from source"
@@ -45,7 +48,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "nsh measured live (1200x800, 2026-12-31): opened from the More menu, Add bookmarked the caret's line (main.rs line 1, mnemonic 1), the tree grouped it under main.rs and the row carries the mnemonic, the line number, the line text and a remove X; persistence is nsh Storage under openidea.bookmarks:<root>, the reference's own per-project key shape. The reference side of the comparison is the wave31 capture (ref-bookmarks.png, geometry in ref3/ref-css.json: 240 wide, 13px title), not re-measured with bookmarks present this pass. Left out, not faked: named lists and path bookmarks, which need context menus this port has not built (nsh/src/panels/bookmarks.tsx header)"
+        "note": "named lists and path bookmarks ported (nsh/src/panels/bookmarks.tsx): the tree shows one root per list with its count and default mark, its file and folder bookmarks and each file's line marks; the list row's menu carries New List…, Rename List…, Make Default, Delete List (the reference's BookmarksView.tsx), a bookmark's row menu carries Jump to Source, Rename…, Move to Another List, Copy Path, Delete Bookmark, and the project tree's and the editor tab's menus carry the reference's bookmark entries (Add/Remove Bookmark per row state, Bookmark Open Tabs…); list-name validation and the path toggle are asserted in nsh/src/panels/bookmarksLists.test.ts. The ListNameDialog is the shell's promptText rather than the reference's own popup, nsh having no popup form primitive; the live look with lists present is not re-measured this pass"
       }
     },
     {
@@ -322,7 +325,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the file mask is ported, following the reference buildQuery (src/features/search/find/store.ts:245): a File mask checkbox enables an input whose non-empty trimmed value rides the query include as one entry, and Include ignored files rides the query own includeExcluded, which the backend search_start already takes (crates/ide-host/src/ops/search.rs FileMask/rebase_masks); maskInclude is asserted in nsh/src/panels/findMask.test.ts. Left out, not faked and named in the panel header: the search context filter (its own scope menu), recent masks (the reference keeps them in localStorage keyed by project root; this port has no per-project Storage key to reuse) and the project mask suggestions (index_file_extensions, which this panel does not answer). The results still live in the header per-search tabs as the reference does"
+        "note": "the file mask, the search context filter and the recent masks are ported, following the reference: the context filter is its own menu over SEARCH_CONTEXTS (src/platform/search.ts:14-19, labels verbatim) whose pick rides search_start's context (crates/ide-search/src/lib.rs:71-79 SearchContext) with the checked row and the accent label showing the current one; the recent masks live in nsh Storage under the reference's own key openidea.search.fileMasks.v1 (src/features/search/find/store.ts:197), remembered on search and Replace All, capped at 10, offered in the mask menu with the project's own extensions suggested through index_file_extensions (crates/ide-host/src/ops/nav.rs:117); the per-search tab title now carries the mask parenthetical and the context note as the reference's describeQuery does, asserted in nsh/src/panels/findTabs.test.ts and findMask.test.ts. Left out, not faked and named in the panel header: nothing of the wave5 claim remains out; the results still live in the header per-search tabs as the reference does (nsh/src/panels/find.tsx, findMasks.ts)"
       }
     },
     {
@@ -417,7 +420,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "runs, jobs and the job log ported over gh_api; left out, not faked: re-run failed jobs and the per-job re-run (only the run-level rerun is wired), the run's annotation list (nsh/src/panels/githubActions.tsx header)"
+        "note": "runs, jobs and the job log ported over gh_api as before; this wave adds the per-job re-run (github.actions.rerunJob, POST actions/jobs/<id>/rerun, the reference's store.ts:119) behind a Re-run job toolbar button gated on the selected job being finished, and the failed-jobs re-run now carries the reference's own gate (model.ts:55 canRerunFailed: a finished run whose conclusion failed, cancelled, timed out or startup_failure) instead of any finished run. The wave5 header claim that the reference shows \"the run's annotation list\" was false: src/features/github/actions/ at the reference commit de43714b98 has no annotation surface (git grep -c annotation: zero matches), so nothing was ported for it and the header no longer claims it. Still out, not faked: the 15 s poll while a run is active and opening a run in the browser (nsh/src/panels/githubActions.tsx)"
       }
     },
     {
@@ -442,7 +445,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "search history and the last-search restore are ported over nsh Storage with the reference's own key strings openidea.github.issueSearchHistory.v1:<root> and openidea.github.issueLastSearch.v1:<root>, so a desktop install's data is reused: the last search restores on open, a committed search is remembered (empty and default-equal skipped, deduped, capped at 10) and the history is pickable from a button beside the field (nsh/src/panels/issueSearchHistory.test.ts, githubIssues.test.tsx, 6 tests); the picker is a context menu at that button rather than the reference's combobox because nsh has no combobox primitive; still out, named in the header: the context menu entries and New Issue, the account badge and the double-click to open"
+        "note": "search history and the last-search restore stay ported (nsh/src/panels/issueSearchHistory.test.ts); this wave adds the row's context menu with the reference's own entries and titles (IssuesToolWindow.tsx:55 contextMenu, features/github/index.ts:73-106): View Issue, Create Branch from Issue…, View Issue in Browser, Copy Issue URL, Refresh List; Create Branch from Issue picks the base branch from vcs_branches, suggests the reference's issueBranchName (src/features/github/issues/input.ts:27) and creates it through vcs_create_branch with checkout; the header carries the New Issue (+) button opening ${repo}/issues/new/choose (the reference's newIssue) and the account badge (PullRequestsToolWindow.tsx:143 GithubAccountBadge) over gh_project_account_status / gh_set_project_account (crates/ide-host/src/ops/project.rs:1008,1025), its menu offering the suggested account, Automatic and each account; the row opens on a double press only (PressEvent.clickCount, the reference's detail !== 2 guard at IssuesToolWindow.tsx:266). View Issue opens the browser: the reference's in-editor issue view has no editor kind in this shell. Not run live this pass, so no verified state (nsh/src/panels/githubIssues.tsx)"
       }
     },
     {
