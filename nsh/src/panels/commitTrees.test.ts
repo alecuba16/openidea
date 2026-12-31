@@ -5,7 +5,17 @@
  * details the rows draw.
  */
 import { expect, test } from "nsh/test";
-import { baseName, dirName, fileDetail, fileLabel, shelfNodes, stashNodes } from "./commitTrees";
+import {
+  baseName,
+  changeRows,
+  dirName,
+  fileDetail,
+  fileLabel,
+  moduleOf,
+  shelfNodes,
+  stashNodes,
+  type ChangeFile,
+} from "./commitTrees";
 
 test("baseName and dirName split a path as the reference's model does", () => {
   expect(baseName("a.txt")).toBe("a.txt");
@@ -63,4 +73,75 @@ test("stashNodes roots each stash with its tracked files and an untracked group"
     path: "untracked\u0000new.txt",
     kind: "added",
   });
+});
+
+const file = (over: Partial<ChangeFile> = {}): ChangeFile => ({
+  path: "/p/a.txt",
+  relPath: "a.txt",
+  staged: null,
+  unstaged: null,
+  renamedFrom: null,
+  ...over,
+});
+
+test("changeRows groups each side by directory, compacting single-directory chains", () => {
+  const rows = changeRows(
+    [
+      file({ path: "/p/src/lib/a.ts", relPath: "src/lib/a.ts", staged: "modified" }),
+      file({ path: "/p/src/main.rs", relPath: "src/main.rs", staged: "modified" }),
+      file({ path: "/p/x/y/z.ts", relPath: "x/y/z.ts", staged: "modified" }),
+      file({ path: "/p/b.txt", relPath: "b.txt", unstaged: "modified" }),
+    ],
+    true,
+  );
+  const labels = rows.flatMap((r) => (r.type === "group" || r.type === "dir" ? [r.label] : []));
+  expect(labels).toEqual(["Staged Changes", "src", "lib", "x/y", "Unstaged Changes"]);
+  const b = rows.find((r) => r.type === "file" && r.label === "b.txt");
+  expect(b && b.type === "file" ? b.side : null).toBe("unstaged");
+});
+
+test("changeRows lists flat files with their directory as detail when grouping is off", () => {
+  const rows = changeRows([file({ path: "/p/src/lib/a.ts", relPath: "src/lib/a.ts", staged: "modified" })], false);
+  const staged = rows.find((r) => r.type === "file");
+  expect(staged && staged.type === "file" ? staged.detail : null).toBe("src/lib");
+  expect(staged && staged.type === "file" ? staged.label : null).toBe("a.ts");
+});
+
+test("changeRows lists a partially staged file under both sides", () => {
+  const rows = changeRows(
+    [file({ path: "/p/a.txt", relPath: "a.txt", staged: "modified", unstaged: "modified" })],
+    true,
+  );
+  const files = rows.filter((r) => r.type === "file");
+  expect(files.length).toBe(2);
+  expect(files.some((f) => f.type === "file" && f.side === "staged")).toBe(true);
+  expect(files.some((f) => f.type === "file" && f.side === "unstaged")).toBe(true);
+});
+
+test("changeRows nests one row per module above the directory rows, loose files after", () => {
+  const modules = [
+    { path: "/p", name: "project" },
+    { path: "/p/core", name: "core" },
+  ];
+  const rows = changeRows(
+    [
+      file({ path: "/p/core/src/a.ts", relPath: "core/src/a.ts", staged: "modified" }),
+      file({ path: "/p/outside.txt", relPath: "outside.txt", staged: "modified" }),
+    ],
+    true,
+    modules,
+    true,
+  );
+  const labels = rows.map((r) => (r.type === "file" ? `f:${r.label}` : r.label));
+  expect(labels).toEqual(["Staged Changes", "core", "src", "f:a.ts", "project", "f:outside.txt"]);
+});
+
+test("moduleOf picks the innermost module holding the path", () => {
+  const modules = [
+    { path: "/p", name: "project" },
+    { path: "/p/core", name: "core" },
+  ];
+  expect(moduleOf("/p/core/src/a.ts", modules)?.name).toBe("core");
+  expect(moduleOf("/p/outside.txt", modules)?.name).toBe("project");
+  expect(moduleOf("/elsewhere/a.ts", modules)).toBe(null);
 });

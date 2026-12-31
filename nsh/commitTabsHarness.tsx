@@ -10,6 +10,7 @@
  */
 import { mount, signal, Text, View } from "nsh";
 import { connect } from "./src/platform/ipc";
+import { projectRoot } from "./src/panels/projectRoot";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
@@ -39,7 +40,22 @@ const STASH_TEXT = "alpha changed\nbeta\n";
 const rows = signal<readonly string[]>([]);
 
 const answers: Record<string, (args?: Record<string, unknown>) => { data?: unknown }> = {
-  vcs_status: () => ({ data: [] }),
+  vcs_status: () => ({
+    data: [
+      { path: "fixture/a.txt", relPath: "a.txt", staged: "modified", unstaged: null, renamedFrom: null },
+      { path: "fixture/src/lib/b.ts", relPath: "src/lib/b.ts", staged: null, unstaged: "modified", renamedFrom: null },
+      { path: "fixture/src/c.ts", relPath: "src/c.ts", staged: null, unstaged: "modified", renamedFrom: null },
+      { path: "fixture/newdir", relPath: "newdir", staged: null, unstaged: "untracked", renamedFrom: null, dir: true },
+      { path: "fixture/d.txt", relPath: "d.txt", staged: null, unstaged: "untracked", renamedFrom: null },
+    ],
+  }),
+  project_roots: () => ({
+    data: {
+      roots: [{ path: "fixture", detectedFrom: "Cargo.toml" }],
+      detected: [{ path: "fixture", detectedFrom: "Cargo.toml" }],
+      linkedModules: [],
+    },
+  }),
   vcs_stashes: () => ({ data: [STASH] }),
   vcs_commit_files: () => ({ data: [{ path: "a.txt", kind: "modified", oldPath: null }] }),
   vcs_shelves: () => ({ data: [SHELF] }),
@@ -101,6 +117,9 @@ void connect("main");
 
 active.update((a) => ({ ...a, left: "commit" }));
 shown.update((s) => ({ ...s, left: true }));
+// The real shell's launch opens the project, which sets the root; the
+// harness's scripted server has no open_project, so the panels read it here.
+projectRoot.set("fixture");
 
 function Harness() {
   return (

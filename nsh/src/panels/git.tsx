@@ -44,16 +44,19 @@
  * Delete. Favorites are kept in this shell's own `Storage` key, as the
  * reference keeps its own in `localStorage` (branchOps.ts:1902) rather than a
  * wire command. Not ported: the reference's Checkout and Update, Checkout and
- * Rebase, Compare with '<current>', Rebase / Merge into current (the reference
- * confirms each with a dialog this port has no surface for; the actions are
- * destructive and the reference's `vcs_merge_with` / `vcs_rebase` accept them
- * but the confirmation flow is part of the surface), New Worktree from
- * '<name>'… (the Worktrees tab's New Worktree covers the same flow), remote
- * branch rows (Pull into '<current>' entries need a pull dialog; the wire's
- * `vcs_remote` pullFrom needs an explicit remote and branch), tracked branch
- * and multi-selection entries (single-row selection only). Show History
- * switches to the Log tab with that branch's filter set, as the reference's
- * `vcs.showLog` opens the branch's log.
+ * Rebase, Rebase / Merge into current (the reference confirms each with a
+ * dialog this port has no surface for; the actions are destructive and the
+ * reference's `vcs_merge_with` / `vcs_rebase` accept them but the
+ * confirmation flow is part of the surface), remote branch rows (Pull into
+ * '<current>' entries need a pull dialog; the wire's `vcs_remote` pullFrom
+ * needs an explicit remote and branch), tracked branch and multi-selection
+ * entries (single-row selection only). New Worktree from '<name>'… runs the
+ * Worktrees tab's own New Worktree flow with the branch's ref as its source;
+ * Compare with '<current>' opens the Compare window's two-revision tab over
+ * `vcs_diff_revisions`, current first, where the reference opens its branch
+ * comparison editor. Show History switches to the Log tab with that
+ * branch's filter set, as the reference's `vcs.showLog` opens the branch's
+ * log.
  *
  * The Log tab carries the reference's Branches pane (`BranchesPanel.tsx`):
  * the branch tree beside the commits with its own toolbar (Hide Branches, New
@@ -74,9 +77,11 @@
  * Not ported: the Date filter's custom range dialog (the presets are kept;
  * the reference's `chooseDateRange` has no counterpart here) and the paths
  * filter's tree picker (Paths offers the reference's Select… text editor flow).
- * Cherry-Pick, Graph Options and View Options stay out: the first needs a
- * commit selection the log rows do not keep, the others need option stores
- * (graph drawing, columns, highlighting) this port has no surface for.
+ * The Cherry-Pick toolbar button sits after Refresh as the reference's does,
+ * gated on the selected commit (`canApplyCommits`: no merge commit) and
+ * running the same `vcs_operation` cherry-pick the commit menu's entry runs;
+ * Graph Options and View Options stay out: they need option stores (graph
+ * drawing, columns, highlighting) this port has no surface for.
  *
  * The window's header carries the reference's content tabs (`GitTabs` over
  * `gitTabs.ts`, here in `gitTabs.ts`): Local Changes, Log, Worktrees, in
@@ -143,6 +148,7 @@ import {
   FILE_BADGE,
   recentFiltersLabel,
   signatureText,
+  branchRef,
   type Branch,
   type BranchPick,
   type CommitDetails,
@@ -1131,6 +1137,40 @@ function BrowserRowView(props: { row: TreeEntry }) {
 
 // --- the commit context menu ------------------------------------------------------
 
+/**
+ * The commits the log's selection holds, in the log's own order, as the
+ * reference's `commitsArg` reads its selection. The tree keeps one row,
+ * so the selection is the one commit its details pane holds, else none.
+ */
+function selectedCommits(): Commit[] {
+  const id = detailsFor();
+  const commit = id ? commitOf(id) : undefined;
+  return commit ? [commit] : [];
+}
+
+/** `canApplyCommits`: at least one commit, none a merge commit (multiRoot.ts:17). */
+function canApplyCommits(list: readonly Commit[]): boolean {
+  return list.length > 0 && !list.some((c) => c.parents.length > 1);
+}
+
+/** The Cherry-Pick toolbar button's gate, the FilterBar's `canCherryPick`. */
+function canCherryPick(): boolean {
+  return canApplyCommits(selectedCommits());
+}
+
+/**
+ * Cherry-Pick of the selection, as the reference's `vcs.log.cherryPick`
+ * runs it: `vcs_operation` cherry-pick, commits oldest first
+ * (`applyCommitSelection` reverses its newest-first selection).
+ */
+async function cherryPickSelection() {
+  const selection = selectedCommits();
+  if (!canApplyCommits(selection)) return;
+  for (const commit of [...selection].reverse()) {
+    await runOperation({ op: "cherryPick", commits: [commit.id] }, `Cherry-picked ${commit.shortId}`);
+  }
+}
+
 /** A commit row's menu, as the reference's log has, reduced to the commands nsh can run. */
 function showCommitMenu(id: string, at: { x: number; y: number }) {
   const commit = commitOf(id);
@@ -1573,11 +1613,13 @@ async function showBranchHistory(node: BranchTreeNode) {
  */
 function showBranchMenu(node: BranchTreeNode, at: { x: number; y: number }) {
   if (!node.branch) return;
-  const items = branchMenuItems(node.branch);
+  const items = branchMenuItems(node.branch, currentBranch());
   void showContextMenu<BranchPick>({ x: at.x, y: at.y, items }).then((picked) => {
     if (picked === null) return;
     if (picked === "checkout" && node.branch && !node.branch.current) void checkoutBranch(node.branch.name);
     else if (typeof picked === "object") void newBranchFrom(node);
+    else if (picked === "worktree" && node.branch) void newWorktree(branchRef(node.branch.name, node.branch.remote));
+    else if (picked === "compare") compareBranchWith(node);
     else if (picked === "show-diff" && node.ref) {
       void import("./compare").then(({ showWorktreeComparison }) => showWorktreeComparison(node.ref!, node.ref!));
     } else if (picked === "update" && node.branch?.upstream) void updateBranchRow(node.branch.name);
@@ -1710,8 +1752,13 @@ async function pruneWorktrees() {
   }
 }
 
-/** New Worktree, the path and branch asked for as the reference's dialog does. */
-async function newWorktree() {
+/**
+ * New Worktree, the path and branch asked for as the reference's dialog does.
+ * `source` names the ref the worktree checks out, as the branch menu's New
+ * Worktree from '<name>'… passes its `branchRef`; the tab's own button
+ * starts at HEAD, as the toolbar's New Worktree… does.
+ */
+async function newWorktree(source = "HEAD") {
   const path = await askText("New Worktree", "New worktree's absolute path", "absolute path");
   if (!path) return;
   const branch = await askText("New Worktree", "New branch name, empty for detached", "branch name");
@@ -1721,7 +1768,7 @@ async function newWorktree() {
       invoke("vcs_add_worktree", {
         repo: null,
         path,
-        commitish: "HEAD",
+        commitish: source,
         newBranch: branch || null,
         copyConfig: null,
         setup: null,
@@ -1732,6 +1779,25 @@ async function newWorktree() {
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * Compare with '<current>', as the reference's `vcs.log.compareBranches`
+ * does: the branch against the current branch, a revisions tab of the
+ * Compare window over `vcs_diff_revisions` (the reference opens a branch
+ * comparison editor; this shell's Compare tab draws the same two-revision
+ * diff, current first as the reference's `showCompareRevisions` passes it).
+ */
+function compareBranchWith(branch: BranchTreeNode) {
+  if (!branch.branch) return;
+  void import("./compare").then(({ showRevisionsComparison }) =>
+    showRevisionsComparison(
+      currentBranch() ?? "",
+      currentBranch() ?? "",
+      branchRef(branch.branch!.name, branch.branch!.remote),
+      branch.branch!.name,
+    ),
+  );
 }
 
 type WorktreePick = "remove" | "move" | "lock" | "prune" | "copy-name" | "copy-branch" | "copy-path";
@@ -2334,6 +2400,16 @@ function LogFilters() {
       />
       <HeaderButton label="Recent Filters" title="Recent Filters" onPress={(e) => void pickRecentFilters(e)} />
       <HeaderButton label="Refresh" title="Refresh" onPress={() => void refresh()} />
+      {/* The reference's cherry-pick toolbar button: enabled while the
+         selection holds commits it can apply (`canApplyCommits`: at least
+         one, none a merge commit), as the FilterBar's own gate recomputes
+         the commit menu's rule per selection. */}
+      <ToolWindowIconButton
+        label="Cherry-Pick"
+        icon={iconFor("cherry-pick")!}
+        disabled={!canCherryPick()}
+        onPress={() => void cherryPickSelection()}
+      />
       <HeaderButton label="Go to Hash/Branch/Tag" title="Go to Hash/Branch/Tag" onPress={() => void goToRef()} />
     </View>
   );

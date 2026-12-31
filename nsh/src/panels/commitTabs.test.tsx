@@ -66,3 +66,51 @@ test("the Stash tab expands a stash into its tracked files and selects load both
   await a.waitFor("text:alpha changed");
   expect(a.shows("text:alpha changed")).toBe(true);
 });
+
+test("the Commit tab groups the changes by directory by default", async () => {
+  const a = await app();
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "vcs_status"));
+  await a.waitFor("text:Staged Changes");
+  // The staged file sits under its group, the unstaged under theirs with
+  // one row per directory and single-directory chains compacted.
+  const texts = a.texts();
+  const order = ["Staged Changes", "a.txt", "Unstaged Changes", "newdir", "src", "lib", "b.ts", "c.ts", "d.txt"];
+  let at = 0;
+  for (const label of order) {
+    const found = texts.indexOf(label, at);
+    expect(found).toBeGreaterThan(at - 1);
+    at = found + 1;
+  }
+});
+
+test("View Options turns the directory nesting off, the staging groups stay", async () => {
+  const a = await app();
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "vcs_status"));
+  await a.waitFor("text:Staged Changes");
+  await a.press("label:View Options");
+  await a.waitFor("text:Directory");
+  await a.press("text:Directory");
+  await a.waitUntil(() => !a.shows("text:lib"));
+  // The staging groups stay; the directory rows go, the files flatten.
+  expect(a.shows("text:Staged Changes")).toBe(true);
+  expect(a.shows("text:Unstaged Changes")).toBe(true);
+  expect(a.shows("text:src")).toBe(false);
+  expect(a.shows("text:newdir")).toBe(true);
+  expect(a.shows("text:b.ts")).toBe(true);
+});
+
+test("View Options groups by module above the directories", async () => {
+  const a = await app();
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "vcs_status"));
+  await a.waitFor("text:Staged Changes");
+  await a.press("label:View Options");
+  // The module item shows once project_roots reported the roots.
+  await a.waitFor("text:Module");
+  await a.press("text:Module");
+  await a.waitUntil(() => {
+    const texts = a.texts();
+    const staged = texts.indexOf("Staged Changes");
+    const module = texts.indexOf("fixture", staged);
+    return module > staged && module < texts.indexOf("a.txt", staged);
+  });
+});

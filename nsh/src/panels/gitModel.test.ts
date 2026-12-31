@@ -140,12 +140,14 @@ test("branchPickItems sorts local first and marks the current branch", () => {
 });
 
 test("branchMenuItems for another branch follows the reference's order", () => {
-  const labels = branchMenuItems(branch("feature", false, false, "origin/feature")).flatMap((item) =>
+  const labels = branchMenuItems(branch("feature", false, false, "origin/feature"), "main").flatMap((item) =>
     item.kind === "separator" ? [] : [item.label],
   );
   expect(labels).toEqual([
     "Checkout",
     "New Branch from 'feature'…",
+    "New Worktree from 'feature'…",
+    "Compare with 'main'",
     "Show Diff with Working Tree",
     "Show History",
     "Update",
@@ -157,12 +159,26 @@ test("branchMenuItems for another branch follows the reference's order", () => {
   ]);
 });
 
+test("branchMenuItems compares against the named current branch and waits without one", () => {
+  const items = branchMenuItems(branch("feature"), "release/2x");
+  const compare = items.find((item) => "value" in item && item.value === "compare") as {
+    label?: string;
+    disabled?: boolean;
+  };
+  expect(compare.label).toBe("Compare with 'release/2x'");
+  const none = branchMenuItems(branch("feature"), null).find((item) => "value" in item && item.value === "compare") as {
+    disabled?: boolean;
+  };
+  expect(none.disabled).toBe(true);
+});
+
 test("branchMenuItems for the current branch drops Checkout and Delete, and removes a favorite", () => {
-  const labels = branchMenuItems(branch("main", false, true)).flatMap((item) =>
+  const labels = branchMenuItems(branch("main", false, true), "main").flatMap((item) =>
     item.kind === "separator" ? [] : [item.label],
   );
   expect(labels).toEqual([
     "New Branch from 'main'…",
+    "New Worktree from 'main'…",
     "Show Diff with Working Tree",
     "Update",
     "Push…",
@@ -171,13 +187,13 @@ test("branchMenuItems for the current branch drops Checkout and Delete, and remo
     "Remove from Favorites",
     "Show History",
   ]);
-  const items = branchMenuItems(branch("main", false, true));
+  const items = branchMenuItems(branch("main", false, true), "main");
   const update = items.find((item) => "value" in item && item.value === "update") as { disabled?: boolean };
   expect(update.disabled).toBe(true);
 });
 
 test("branchMenuItems disables Update without an upstream", () => {
-  const items = branchMenuItems(branch("feature"));
+  const items = branchMenuItems(branch("feature"), "main");
   const update = items.find((item) => "value" in item && item.value === "update") as { disabled?: boolean };
   expect(update.disabled).toBe(true);
 });

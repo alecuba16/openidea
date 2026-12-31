@@ -225,12 +225,23 @@ export function branchPickItems(branches: Branch[]) {
 }
 
 /**
+ * The full ref of a branch, so a tag of the same name isn't taken instead
+ * (`branchRef`, branchOps.ts:705).
+ */
+export function branchRef(name: string, remote: boolean): string {
+  return remote ? `refs/remotes/${name}` : `refs/heads/${name}`;
+}
+
+/**
  * The branch rows' menu, in `branchMenu`'s order for a local branch the wire
  * can act on, named as the reference names them (src/features/vcs/branchMenu.ts).
+ * `current` names the branch Compare with '<current>' reads.
  */
 export type BranchPick =
   | "checkout"
   | { kind: "new-branch"; name: string }
+  | "worktree"
+  | "compare"
   | "show-diff"
   | "update"
   | "push"
@@ -240,11 +251,12 @@ export type BranchPick =
   | "history"
   | "delete";
 
-export function branchMenuItems(branch: Branch): Array<ContextMenuItem<BranchPick>> {
+export function branchMenuItems(branch: Branch, current: string | null): Array<ContextMenuItem<BranchPick>> {
   const ref = branch.name;
   if (branch.current) {
     return [
       { label: `New Branch from '${ref}'…`, value: { kind: "new-branch", name: ref } },
+      { value: "worktree", label: `New Worktree from '${ref}'…` },
       { kind: "separator" },
       { value: "show-diff", label: "Show Diff with Working Tree" },
       { kind: "separator" },
@@ -260,7 +272,11 @@ export function branchMenuItems(branch: Branch): Array<ContextMenuItem<BranchPic
   return [
     { value: "checkout", label: "Checkout" },
     { label: `New Branch from '${ref}'…`, value: { kind: "new-branch", name: ref } },
+    { value: "worktree", label: `New Worktree from '${ref}'…` },
     { kind: "separator" },
+    // The reference's `cur` falls back to HEAD; a missing current branch
+    // leaves nothing to name, so the entry waits disabled.
+    { value: "compare", label: `Compare with '${current ?? "HEAD"}'`, disabled: !current },
     { value: "show-diff", label: "Show Diff with Working Tree" },
     { value: "history", label: "Show History" },
     { kind: "separator" },

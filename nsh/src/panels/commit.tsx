@@ -27,6 +27,15 @@
  * and the stash's unshelve-as changelist are not ported: they need the patch
  * editor and the changelist surfaces this shell has not built.
  *
+ * The change rows carry the reference's Group By view options (its View
+ * Options menu's Group By section, CommitView.tsx:1304): Group By Directory
+ * (on by default, the reference's `groupByDir`) nests one row per directory
+ * with single-directory chains compacted, off lists the files flat with
+ * their directory as a detail; Group By Module (off by default) adds a row
+ * per module above them, its modules the wire's `project_roots` detected
+ * folders name plus the project root, as the reference's `useChangeModules`
+ * resolves them. Both persist per project in this shell's `Storage`.
+ *
  * Not ported: AI commit message generation (the reference runs it as an agent
  * task over the agent wire, `src/features/agents/commitMessage.ts`, which needs
  * the agent composer this panel has no surface for), hooks UI and author/date
@@ -42,17 +51,28 @@
  * schema-driven Settings dialog (`vcs.git.combineStashAndShelf`), but the two
  * tabs' bodies are separate panes there, so Shelf and Stash stay separate tabs.
  */
-import { computed, effect, signal, List, Text, View } from "nsh";
+import { computed, effect, signal, Image, List, Storage, Text, View } from "nsh";
 import { AlertDialog, Button, Checkbox, Input, Tab, Tabs, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { promptText } from "../editor/promptText";
-import { showContextMenu } from "../ui/contextMenu";
+import { showContextMenu, type ContextMenuItem } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
+import { baseName } from "./commitTrees";
+import { folderIcon, iconFor } from "../workbench/icons";
+import { ToolWindowIconButton } from "./toolWindowChrome";
 import { projectRoot } from "./projectRoot";
 import { stashTabs, type CommitTab } from "./commitTabs";
 import { unifiedLines, unstageEdit, type DiffHunk, type UnifiedLine } from "./commitHunks";
-import { fileDetail, shelfNodes, stashNodes, type StashNode } from "./commitTrees";
+import {
+  changeRows,
+  fileDetail,
+  shelfNodes,
+  stashNodes,
+  type ChangeModule,
+  type ChangeRow,
+  type StashNode,
+} from "./commitTrees";
 import type { Panel } from "./types";
 
 type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
@@ -86,9 +106,7 @@ const KIND_CLASS: Record<ChangeKind, string> = {
   conflicted: "text-vcs-conflict",
 };
 
-type Row =
-  | { type: "section"; label: string; key: string }
-  | { type: "file"; file: FileStatus; side: "staged" | "unstaged"; kind: ChangeKind; key: string };
+type Row = ChangeRow;
 
 const files = signal<FileStatus[]>([]);
 const selected = signal<string | null>(null);
@@ -293,18 +311,18 @@ async function loadUnstagedSide(path: string) {
   unstagedLines.set(unifiedLines(hunks, work.split("\n"), index.split("\n")));
 }
 
-async function stage(file: FileStatus) {
+async function stage(path: string) {
   try {
-    await call(invoke("vcs_stage", { paths: [file.path] }));
+    await call(invoke("vcs_stage", { paths: [path] }));
     await refresh();
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
   }
 }
 
-async function unstage(file: FileStatus) {
+async function unstage(path: string) {
   try {
-    await call(invoke("vcs_unstage", { paths: [file.path] }));
+    await call(invoke("vcs_unstage", { paths: [path] }));
     await refresh();
   } catch (e) {
     error.set(e instanceof Error ? e.message : String(e));
@@ -359,58 +377,146 @@ async function commit() {
   }
 }
 
-function fileRow(file: FileStatus, side: "staged" | "unstaged"): Row | null {
-  const kind = file[side];
-  if (!kind || file.dir) return null;
-  return { type: "file", file, side, kind, key: `${side}:${file.path}` };
+/**
+ * Group By Directory, the reference's `groupByDir` (commitStore.ts:127): on
+ * by default, kept per project in this shell's `Storage` as the reference
+ * keeps it in its own `localStorage`.
+ */
+const groupByDir = signal(true);
+const groupByDirKey = () => `openidea.vcs.groupByDir:${projectRoot() ?? ""}`;
+
+/** Group By Module, the reference's `groupByModule` (off by default). */
+const groupByModule = signal(false);
+const groupByModuleKey = () => `openidea.vcs.groupByModule:${projectRoot() ?? ""}`;
+
+let viewOptionsLoaded = false;
+async function loadViewOptions() {
+  if (viewOptionsLoaded) return;
+  viewOptionsLoaded = true;
+  try {
+    const dir = await Storage.getItem(groupByDirKey());
+    if (dir !== null) groupByDir.set(dir !== "false");
+    const mod = await Storage.getItem(groupByModuleKey());
+    if (mod !== null) groupByModule.set(mod === "true");
+  } catch {
+    // The defaults hold for the session when storage refuses.
+  }
 }
 
-const rows = computed<Row[]>(() => {
-  const out: Row[] = [];
-  const staged = files()
-    .map((f) => fileRow(f, "staged"))
-    .filter((r): r is Row & { type: "file" } => !!r);
-  const unstaged = files()
-    .map((f) => fileRow(f, "unstaged"))
-    .filter((r): r is Row & { type: "file" } => !!r);
-  out.push({ type: "section", label: "Staged Changes", key: "staged" });
-  out.push(...staged);
-  out.push({ type: "section", label: "Unstaged Changes", key: "unstaged" });
-  out.push(...unstaged);
-  return out;
-});
+async function setGroupByDir(value: boolean) {
+  groupByDir.set(value);
+  try {
+    await Storage.setItem(groupByDirKey(), String(value));
+  } catch {
+    // The signal keeps the change for this session.
+  }
+}
 
-function RowView(props: { row: Row }) {
-  const row = props.row;
-  if (row.type === "section") {
+async function setGroupByModule(value: boolean) {
+  groupByModule.set(value);
+  try {
+    await Storage.setItem(groupByModuleKey(), String(value));
+  } catch {
+    // Same as above.
+  }
+}
+
+/**
+ * The project's modules, the reference's `useChangeModules` reduced to the
+ * roots the wire reports: one per auto-detected root folder's module (its
+ * `detectedFrom` directory), plus the project root itself, as the reference
+ * adds it with the project's name. The root module holds every file, so the
+ * reference's tree nests the directory rows under it, exactly as its own
+ * root module does.
+ */
+const modules = signal<readonly ChangeModule[]>([]);
+
+async function loadModules() {
+  const root = projectRoot();
+  if (!root) return;
+  try {
+    const roots = await call(invoke<{ detected: { path: string; detectedFrom: string | null }[] }>("project_roots"));
+    const byPath = new Map<string, ChangeModule>();
+    const add = (path: string, name?: string) => {
+      if (!path || byPath.has(path)) return;
+      byPath.set(path, { path, name: name ?? baseName(path) });
+    };
+    add(root);
+    for (const folder of roots.detected) {
+      if (!folder.detectedFrom) continue;
+      const cut = folder.detectedFrom.lastIndexOf("/");
+      const dir = cut < 0 ? "" : folder.detectedFrom.slice(0, cut);
+      add(dir ? `${root}/${dir}` : root);
+    }
+    modules.set([...byPath.values()].sort((a, b) => a.path.localeCompare(b.path)));
+  } catch {
+    // Without roots the tree groups by directory alone.
+  }
+}
+
+const rows = computed<Row[]>(() => changeRows(files(), groupByDir(), modules(), groupByModule()));
+
+/** One changes row, drawn in place in the List's children: a cell reused for
+ * another item must read the item it now holds, which a separate component's
+ * one-shot props cannot do, so the branches live in the render function
+ * itself, re-run per item as the List recycles cells. */
+function renderRow(row: Row) {
+  if (row.type === "group") {
     // A changelist title is a regular tree row: 13px, --fg-strong, semibold
     // only for the staging groups (CommitView.module.css:104-114; the row
     // itself inherits Tree's --fs-ui, Tree.module.css:303).
-    return <Text class="px-2 pt-1 text-[13px] font-semibold text-fg">{row.label}</Text>;
+    return (
+      <View class="flex-row items-center px-2" style={{ height: metrics.row }}>
+        <Text class="text-[13px] font-semibold text-fg">{row.label}</Text>
+      </View>
+    );
   }
-  const checked = () => row.side === "staged";
-  const active = () => selected() === row.file.path;
-  const label = row.file.renamedFrom ? `${row.file.relPath} (from ${row.file.renamedFrom})` : row.file.relPath;
+  if (row.type === "dir") {
+    // Directory rows carry the reference's folder presentation: the base
+    // name, the directory detail beside it (CommitView.tsx:1672).
+    return (
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 20 }}>
+        <Image src={folderIcon()} style={{ width: 13, height: 13 }} />
+        <Text class="text-[13px] text-fg">{row.label}</Text>
+      </View>
+    );
+  }
+  if (row.type === "module") {
+    return (
+      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row, paddingLeft: 20 }}>
+        <Image src={folderIcon()} style={{ width: 13, height: 13 }} />
+        <Text class="text-[13px] font-semibold text-fg">{row.label}</Text>
+      </View>
+    );
+  }
+  const checked = row.side === "staged";
+  const active = selected() === row.path;
+  const label = row.renamedFrom ? `${row.label} (from ${row.renamedFrom})` : row.label;
   return (
     <View
       role="button"
       accessibilityLabel={label}
-      accessibilityState={{ selected: active() }}
+      accessibilityState={{ selected: active }}
       onPress={() => {
-        selected.set(row.file.path);
+        selected.set(row.path);
         void loadDiff();
       }}
       class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover active:bg-bg-selected"
-      style={{ height: metrics.row }}
+      style={{ height: metrics.row, paddingLeft: 20 }}
     >
       <Checkbox
-        checked={checked()}
+        checked={checked}
         accessibilityLabel={`Stage ${label}`}
-        onChange={() => void (checked() ? unstage(row.file) : stage(row.file))}
+        onChange={() => void (checked ? unstage(row.path) : stage(row.path))}
         indicatorClass="border border-border rounded-sm"
       />
-      <Text class={`w-3 text-[13px] font-semibold ${KIND_CLASS[row.kind]}`}>{KIND_BADGE[row.kind]}</Text>
-      <Text class={`flex-1 text-[13px] truncate ${active() ? "text-fg-strong" : "text-fg"}`}>{label}</Text>
+      <Text class={`w-3 text-[13px] font-semibold ${KIND_CLASS[row.kind as ChangeKind]}`}>
+        {KIND_BADGE[row.kind as ChangeKind]}
+      </Text>
+      <Text class={`flex-1 text-[13px] truncate ${active ? "text-fg-strong" : "text-fg"}`}>{label}</Text>
+      <If when={!!row.detail}>
+        <Text class="text-[13px] text-fg-subtle truncate">{row.detail}</Text>
+      </If>
     </View>
   );
 }
@@ -582,14 +688,38 @@ function CommitTabs() {
   );
 }
 
+/** The View Options menu's items, the reference's Group By section (CommitView.tsx:1304). */
+function viewOptionsItems(): Array<ContextMenuItem<string>> {
+  const items: Array<ContextMenuItem<string>> = [{ value: "dir", label: "Directory", checked: groupByDir() }];
+  // The reference offers Module once the project has modules to show.
+  if (modules().length) items.push({ value: "module", label: "Module", checked: groupByModule() });
+  return items;
+}
+
+/** Opens the View Options menu below its button, as the reference's `bottomLeft` places it. */
+async function showViewOptions(at: { x: number; y: number }) {
+  const picked = await showContextMenu<string>({ x: at.x, y: at.y, items: viewOptionsItems() });
+  if (picked === "dir") await setGroupByDir(!groupByDir());
+  else if (picked === "module") await setGroupByModule(!groupByModule());
+}
+
 function CommitPanel() {
   void refresh();
   void refreshStashes();
   void refreshShelves();
+  void loadViewOptions();
+  void loadModules();
   effect(() => onEvent("vcsChanged", () => void refresh()));
   return (
     <View class="flex-1 gap-2 bg-card p-2">
       <If when={tab() === "changes"} else={<StashContent />}>
+        <View class="flex-none flex-row items-center gap-1">
+          <ToolWindowIconButton
+            label="View Options"
+            icon={iconFor("eye")!}
+            onPress={(at) => void showViewOptions(at)}
+          />
+        </View>
         <List
           each={rows()}
           keyExtractor={(row) => row.key}
@@ -598,7 +728,7 @@ function CommitPanel() {
           empty={<EmptyChanges />}
           accessibilityLabel="Changed files"
         >
-          {(row) => <RowView row={row()} />}
+          {(row) => renderRow(row())}
         </List>
         <CommitBox />
         <DiffView />

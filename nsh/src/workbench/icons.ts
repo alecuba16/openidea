@@ -132,6 +132,8 @@ import pin from "../../assets/icons/pin.svg";
 import copy from "../../assets/icons/copy.svg";
 import download from "../../assets/icons/download.svg";
 import diff from "../../assets/icons/diff.svg";
+import cherryPick from "../../assets/icons/cherryPick.svg";
+import eye from "../../assets/icons/eye.svg";
 import edit from "../../assets/icons/edit.svg";
 import error from "../../assets/icons/error.svg";
 import external_link from "../../assets/icons/external-link.svg";
@@ -218,6 +220,8 @@ const icons: Record<string, ImageAsset> = {
   copy,
   download,
   diff,
+  "cherry-pick": cherryPick,
+  eye,
   edit,
   error,
   "external-link": external_link,
