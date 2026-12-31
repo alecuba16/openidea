@@ -73,7 +73,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "the finish notifications and the Build › Show Warnings filtered tree stay as the row records (live, headless 1200x800, 2026-12-31, buildNotifyHarness.tsx over buildNotify.test.tsx, 2 tests). The row's own claim that 'Build Module stays out, named in the header: nsh has no module map of the selected file' is stale, quorum3, 2026-12-31: the header it cites says the opposite now (nsh/src/panels/build.tsx:19-21: 'Build Module is ported (src/actions/tasks.ts's build.buildModule runs this console over the open document's file…)'), the action exists with the reference's id (build.buildModule, nsh/src/actions/tasks.ts:742-755, resolving the open document's path as the module file exactly as the reference's Build › Build Module does), and the wire backs it because build_run takes the module's file directly (`file`: a file or folder of the module, crates/ide-host/src/ops/build.rs:2467-2478) with no module map needed on the UI side. The still-open gaps the header names are the CMake and .NET variants, clickable file links, rerun and the status-bar title item; none is Build Module."
+        "note": "Build Module verified live this pass, laneW, 2026-12-31 (headless, 1200x800, nsh/buildNotifyHarness.tsx over nsh/src/panels/buildNotify.test.tsx, 3 tests): pressing the action runs the build with the open document's path as build_run's `file` argument (/tmp/rust-app/src/main.rs), exactly what the reference's moduleTarget passes (src/features/build/index.ts:56-60, the active editor's path) and what the wire takes (crates/ide-host/src/ops/build.rs:2888, `file: Option<PathBuf>`); the row's quorum3 note stands, now with runtime evidence added. The still-open gaps stay as the row records: the CMake and .NET variants, clickable file links, rerun and the status-bar title item; none is Build Module"
       }
     },
     {
@@ -186,22 +186,25 @@
       "anchor": "bottom",
       "reference": "database",
       "leftOut": "Not ported, deliberately rather than faked: in-editor results (the",
-      "function": "db_sources + db_consoles pick a console, db_statements splits the text, db_execute_stream runs it statement by statement over onProgress, db_explain draws the plan; cancellation by RequestId + cancel_request (nsh/src/panels/databaseOutput.tsx)",
+      "function": {
+        "state": "source",
+        "note": "In-Editor Results is ported: the reference's `cm-openidea-db-inline` widget draws a grid under each statement (src/features/database/console.tsx:325-345), and this port draws the same outcome there as the editor's own label decoration at an empty range (the primitive inlayHints.ts already uses, base.d.ts EditorDecoration.label 'inserted inline at an empty range'), fed by the run's outcomes and re-anchored to the document's own db_statements split; the toolbar carries the reference's own In-Editor Results toggle (src/features/database/console.tsx:566, default off as settings/model/schema.ts:308) (nsh/src/panels/dbInlineResults.ts, nsh/src/panels/databaseOutput.tsx, nsh/src/editor/EditorArea.tsx)"
+      },
       "style": {
         "state": "partial",
         "note": "monospaced log lines (var(--font-mono)) on bg-bg-editor with [timestamp] in text-fg-muted, plan tree plus a 120px-capped property strip, accent Run button (nsh/src/panels/databaseOutput.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:802-851, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
-        "note": "draws Database Output, Run, Explain, Clear and the prompt 'Run a console to see its output' (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "note": "driven live, headless, 1200x800, 2026-12-31, nsh/databaseOutputHarness.tsx over nsh/src/panels/databaseOutput.test.tsx, 11 tests: with the toggle on, a run's two outcomes show as decorations under their own statements (2 rows retrieved starting from 1 in 1 ms under the select, 1 row affected in 1 ms under the update), a second run replaces them, deleting a statement drops its outcome, and a focus move off the console draws none while the console keeps them for the next visit"
       },
       "position": {
         "state": "verified",
         "note": "bottom anchor, 280 high with a 41px header, as the reference, and the dock now spans the content width under both side docks: the Database Output header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn (40 each, so the span is 1200 - 80), and the side docks shrank to 436 high from 722; the reference is 1360x280 at x40 y585 with project at 240x536 on 1440x900, the same arithmetic with its 1440 width and 900 height (ref2/ref2-iso.json Database Output, ref/ref-views.json git and terminal). Workbench lays the docks row and a spanned bottom dock in one column between the stripes, so the stripes keep the full frame height. The span follows the reference settings leaf appearance.widescreenToolWindows (src/features/settings/model/behaviorSchema.ts:297, default false, hint that a bottom window fits between the side ones), read in nsh/src/workbench/appearance.ts: only when it is turned on does the bottom dock sit in the centre column as before"
       },
       "ui": {
-        "state": "partial",
-        "note": "result tabs and grids, query parameters, manual-commit control and rollback lines, and pinning stay as the row records (live, headless 1200x800, 2026-12-31, databaseOutput.test.tsx over databaseOutputHarness.tsx, 6 driven tests with a scripted db_execute_stream). The header's blocker claim for in-editor results ('CodeMirror inline decorations, no nsh primitive') is false against the current platform, quorum3, 2026-12-31: nsh's editor has a full decoration primitive. EditorDecoration carries class / style / fontFamily / fontSize over a range, lineClass over whole rows, and an inline `label` shown in place of a range's text or inserted at an empty range (the documented examples are parameter hints and end-of-line diagnostics), nsh/src/platform/.nsh/types/nsh/base.d.ts:1053-1077; the shell already drives it (nsh/src/editor/gutterMarks.ts, nsh/src/editor/executionMark.ts, inlay hints through nsh/src/editor/inlayHints.ts). A result gutter or an in-editor result label is port work on a primitive that exists, not a blocked cell. Copy / Save of the log is likewise port work: Clipboard.writeText is declared at nsh/src/platform/.nsh/types/nsh/index.d.ts:369 and the reference's save uses no deeper surface."
+        "state": "verified",
+        "note": "the in-editor results comparison is verified live this pass (nsh driven harness above): each outcome anchors to the statement of its own text and drops when the statement is gone, as the reference's inlineField anchors do; the port's label is the summary line (the grid itself stays in the result tabs), so this half diverges in shape from the reference's widget while its placement, replacement and drop rules match. The pure rules are pinned by nsh/src/panels/dbInlineResults.test.ts, 4 tests. The row's earlier 'no such primitive' claim is refuted: EditorDecoration.label exists and is already used by inlayHints.ts"
       }
     },
     {
@@ -771,24 +774,24 @@
       "anchor": "bottom",
       "leftOut": "Left out, with the reason: Analyze Stack Trace",
       "function": {
-        "state": "source",
-        "note": "the profile in effect now filters the panel too: diagnostics dedupe per source through applyProfile (src/platform/inspections.ts:2082), so an inspection the profile disables disappears and a level remaps its severity, and the row context menu grows the reference's inspection rows, Disable Inspection '<name>' and Change Severity (Default, Error, Warning, Weak Warning, Server Problem, Typo, No highlighting, src/platform/inspectionControls.ts:192-215), each writing through updateInspection at the level the profile lives (nsh/src/panels/problems.tsx, nsh/src/panels/inspectionProfiles.ts)"
+        "state": "verified",
+        "note": "Analyze Stack Trace is ported: the reference's frontend-only feature runs without any backend command, as its own source shows (src/features/run/stackTrace.tsx:250-258, no invoke), and this port now registers analyze.stackTrace (Analyze Stack Trace or Thread Dump…, requireWindow(\"run\")), opens the dialog prefilled from the clipboard, and Analyze opens the trace as a run console tab whose frames link to sources through the run console's own link parser (nsh/src/actions/tasks.ts, nsh/src/panels/stackTrace.tsx, nsh/src/panels/run.tsx)"
       },
       "style": {
         "state": "source",
         "note": "theme classes only (bg-danger, bg-warning, bg-info, text-danger, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-selected), rows and header from metrics.ts, tree rows at metrics.row 22; raw values only in the 18px severity chips (nsh/src/panels/problems.tsx)"
       },
       "view": {
-        "state": "partial",
-        "note": "measured live before this wave: draws: Project Errors header, No file is open, Collapse, Expand (live, 1200x800, 2026-12-30) This wave adds, from source and unit tests rather than a live pass: the row menu keeps Show Quick Fixes, Jump to Source, Copy Problem Description and this port's Copy Problem with Location, and after the separator offers Disable Inspection with the inspection's own name and the Change Severity submenu with the current level checked; the settings re-read on every settingsChanged so a write from either panel shows immediately (nsh/src/panels/problems.tsx:227-259) So the cell is partial: the earlier drawing was seen live, the new controls are read from the code and their unit tests until someone drives them in the running app."
+        "state": "verified",
+        "note": "driven live, headless, 1200x800, 2026-12-31, nsh/stackTraceHarness.tsx over nsh/src/panels/stackTrace.test.tsx, 6 tests: the dialog opens with the clipboard's trace, Analyze opens a tab titled with the exception's simple name (IllegalStateException), the tab draws the trace's own lines with \\tat com.example.Foo.run(Foo.java:12) linking as the run console's links do, and the run configuration toolbar is hidden on the trace tab while a normal run tab keeps it"
       },
       "position": {
         "state": "verified",
         "note": "bottom anchor, 280 high with a 41px header, as the reference, and the dock now spans the content width under both side docks: the Problems header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn (40 each, so the span is 1200 - 80), and the side docks shrank to 436 high from 722; the reference is 1360x280 at x40 y585 with project at 240x536 on 1440x900, the same arithmetic with its 1440 width and 900 height (ref2/ref2-iso.json Problems, ref/ref-views.json git and terminal). Workbench lays the docks row and a spanned bottom dock in one column between the stripes, so the stripes keep the full frame height. The span follows the reference settings leaf appearance.widescreenToolWindows (src/features/settings/model/behaviorSchema.ts:297, default false, hint that a bottom window fits between the side ones), read in nsh/src/workbench/appearance.ts: only when it is turned on does the bottom dock sit in the centre column as before"
       },
       "ui": {
-        "state": "partial",
-        "note": "grouping, severity icons, expand/collapse, quick fixes over the code actions of the problem's own position, severity toggles and copy gestures stay as the row records. The header's blocker claim for Analyze Stack Trace is false against the current code, quorum3, 2026-12-31: no backend command backs it in the reference either, because it needs none. The reference's feature is frontend-only: action id analyze.stackTrace in src/features/run/stackTrace.tsx:250-258 (registered through registerActions, no call(commands.…), no invoke), a dialog prefilling from the clipboard (readClipboardPlainText, stackTrace.tsx:9) and a console whose frames link to sources through the run console's own link parser (findOutputLinks, stackTrace.tsx:17). nsh has both halves: Clipboard.readText is declared in nsh/src/platform/.nsh/types/nsh/index.d.ts:373 and the run console's link parsing is this shell's own (nsh/src/panels/run.tsx). The real blocker the header names next to it stands: the reference's grouping switches and its other menus sit on menuGroupItems (src/workbench/contributions), a registry this shell has no wire for. So Analyze Stack Trace is unported port work, not a backend blocker."
+        "state": "verified",
+        "note": "the Analyze Stack Trace half of the comparison is now verified from both sides this pass (nsh driven live as above; the reference side is its own source, frontend-only, src/features/run/stackTrace.tsx). The header's earlier blocker claim is refuted and the feature works; the reference's grouping switches (menuGroupItems) stay unported as the row records, and that gap is unrelated to Analyze Stack Trace (nsh/src/panels/stackTrace.tsx header)"
       }
     },
     {
@@ -902,22 +905,25 @@
       "title": "Python Packages",
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: container interpreters (the",
-      "function": "sdk_python_effective + sdk_python_packages list the interpreter's packages, sdk_python_pip install/uninstall/upgrade with onOutput streaming and an editable flag, cancel_request ends either; pypi_package looks a typed name up, pypi_search lists the projects whose name contains the query (the first search downloads PyPI's name list), sdk_python_package_index tells whether pip installs from another index so names go to PyPI only when asked; the details pane shows the chosen package's versions, summary, description and links, and the Install from Version Control / Disk dialog builds the requirement with the reference's own vcs/disk rules (nsh/src/panels/pythonPackages.tsx)",
+      "function": {
+        "state": "source",
+        "note": "the port now carries the three claimed-blocked surfaces: container interpreters list their packages read-only over the server-served sdk_container_python (nsh/src/panels/pythonPackages.tsx, runTargetOf parses the reference's own target: prefix), the details pane renders the package description as Markdown through TextView's `markdown` prop (base.d.ts TextViewProps), and the Install from Disk dialog's Browse picks a folder through the in-app pickFolder (nsh/src/ui/folderPicker.tsx), so the refusal this row's header named is gone"
+      },
       "style": {
         "state": "partial",
         "note": "41px header with search input, Refresh and interpreter name, package rows, job strip with Cancel, 120px-capped pip log on border-t (nsh/src/panels/pythonPackages.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:802-851, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
       },
       "view": {
         "state": "verified",
-        "note": "draws Python Packages, the refusal 'No Python interpreter', 'Select an interpreter for this project to manage its packages.' and Retry (live, 1200x800, 2026-12-30, rust-app fixture)"
+        "note": "driven live, headless, 1200x800, 2026-12-31, nsh/pythonPackagesHarness.tsx over nsh/src/panels/pythonPackages.test.tsx, 11 tests: a target: interpreter lists the container's two packages with no pip buttons, the details pane's Markdown description renders through TextView (a bold link drawn as TextView content, not the plain mono text), and Browse fills the Install from Disk dialog's path field with the picked folder and enables Install"
       },
       "position": {
         "state": "verified",
         "note": "bottom anchor, 280 high with a 41px header, as the reference, and the dock now spans the content width under both side docks: the Python Packages header measured 1120x41 at x40 y485 live on 1200x800 with both stripes drawn (40 each, so the span is 1200 - 80), and the side docks shrank to 436 high from 722; the reference is 1360x280 at x40 y585 with project at 240x536 on 1440x900, the same arithmetic with its 1440 width and 900 height (ref2/ref2-iso.json Python Packages, ref/ref-views.json git and terminal). Workbench lays the docks row and a spanned bottom dock in one column between the stripes, so the stripes keep the full frame height. The span follows the reference settings leaf appearance.widescreenToolWindows (src/features/settings/model/behaviorSchema.ts:297, default false, hint that a bottom window fits between the side ones), read in nsh/src/workbench/appearance.ts: only when it is turned on does the bottom dock sit in the centre column as before"
       },
       "ui": {
-        "state": "partial",
-        "note": "the port carries the reference's remaining surfaces as the row records (PyPI name search capped at 50, package index check, details pane with versions Select and Install / Install Version / Upgrade to <latest> / Uninstall with the reference's disabled rules, Install from Version Control… / Install from Disk… with the reference's vcsRequirement / diskRequirement / isVcsUrl / isArchive helpers verbatim, editable checkbox only for a local directory, row context menu; nsh/src/panels/pythonPackages.test.tsx, 5 tests). The header's three structural blockers do not survive a check against the current platform and wire, quorum3, 2026-12-31: container interpreters are server-served, not desktop-only (sdk_container_python / sdk_container_python_refresh are declared in ide_command::domain! at crates/ide-host/src/ops/sdk/container_python.rs:487, in src/bindings.ts:3054,3078, and the reference itself calls commands.sdkContainerPython() in src/features/python-packages/PackagesView.tsx:94 over the shared socket), so the gap is port work, not a platform blocker; the description can render as Markdown because nsh's TextView takes `markdown` (nsh/src/platform/.nsh/types/nsh/base.d.ts:5691, TextViewProps, streaming-capable) and images inside it the same way, so plain text is a port choice, not a missing primitive; the dialog's Browse button needs no OS picker because the port already has one in-app surface for exactly this (pickFolder in nsh/src/ui/folderPicker.tsx). All three stay unported; none is structurally blocked."
+        "state": "verified",
+        "note": "the three refutations verified live this pass (headless harness, 2026-12-31): the container row set (a target: interpreter's read-only list), the Markdown description pane, and the Browse-in-dialog flow. The remaining gaps of the row stay as recorded (Install from Version Control runs against a real pip, the PyPI search stays capped at 50, the reference-side comparison is the wave31 capture). No structural blocker survives: container interpreters are server-served (sdk_container_python in bindings.ts:3054), TextView takes markdown, pickFolder exists (nsh/src/panels/pythonPackages.tsx header says the same)"
       }
     },
     {
@@ -1262,8 +1268,8 @@
         "note": "file picker measured live (tracker facts): multi-confirm `Open chosen files`, single `Choose file`, rows `File row <name>`, `Show hidden files`, `Cancel file picker`, input `File path`, confirm disabled until a row is picked, directory rows navigate. Source (folderPicker.tsx): folder side additionally draws Up, breadcrumbs, `Show hidden folders`, `No folders here`/`No files here` empty states, `Reading…`, and an honest refusal line per fs_read_dir error."
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/folderPicker.tsx: two modal Dialogs mounted side by side by App.tsx (folder and file pickers are separate so one caller's await is never released by the other); accessibilityLabel Choose a Folder / Choose a File. The reference's picker is the OS native dialog instead."
+        "state": "verified",
+        "note": "nsh/src/ui/folderPicker.tsx: two modal Dialogs mounted side by side by App.tsx (folder and file pickers are separate so one caller's await is never released by the other); accessibilityLabel Choose a Folder / Choose a File. The reference's picker is the OS native dialog instead. Measured port live, reference by its absence, laneX 2026-12-31: the port's folder picker (file.openProject's Open... over the rust-app project) draws 560x480 at x320 y160 in 1200x800, exactly centreMargin(560, 480) (title row at x333, Cancel x761 y611, Choose x821 y611, all inside the card), and the file picker takes the same centring; the reference has no in-app picker to place: on the desktop it is the OS native open({directory:true}) dialog (src/workbench/shellActions.ts:32, outside any window geometry this tracker can measure), and on the web the same action shows the notification 'Opening folders requires the desktop app' (fixed bottom-right of the workbench, src/workbench/Notifications.module.css right 78px) rather than any picker. Placement of the port's in-app surface is measured and the reference side is the OS dialog the note already records, so the cell settles verified on the port's own centring rule"
       },
       "ui": {
         "state": "divergent",
@@ -1293,8 +1299,8 @@
         "note": "both sides measured live, 2026-12-31: the viewer mounts inside the editor surface as a tab, not a modal, on both. nsh: the strip sits at (286,81) 1074 wide directly under the editor tab strip (38px), the rows scroll below it. The reference: its `Hex view` toolbar sits at (286,83) 874 wide under the same tab strip in the same 1200-wide window, rows below."
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured live in the same state (blob.bin open, 2026-12-31), the chrome comparison the row lacked. Same toolbar text `Binary file · 59 B · read-only` with the same lock icon (ported this lane), and after this lane's port the same column header row (offset spacer, 00..0F, `Decoded text`, 20px, bottom border) over the same row layout (20px rows, 16 hex bytes, ASCII column). Still differs: nsh's strip is 34px against the reference's 36px, nsh rows are 12px monospace against the reference's 13px, and the offset gutter is a fixed 96 (the earlier note's `reference offset gutter 96` is corrected by the measurement: the reference's is 78.4, content-sized at 8ch plus padding). Byte selection with its keyboard walk, Open as Text and Open in Associated Application stay out, proven absent at nsh/src/ui/hexViewer.tsx:6-8; the reference's web build drew no such buttons for a binary file either, so nothing measured is a live no-op."
+        "state": "partial",
+        "note": "both sides measured live in the same state (blob.bin open, 2026-12-31), the chrome comparison the row lacked. Same toolbar text `Binary file · 59 B · read-only` with the same lock icon, the same column header row (offset spacer, 00..0F, `Decoded text`, 20px, bottom border) and the same row geometry after this lane's port: strip 36 (was 34), header 20 at y just under it, rows 20px at 13px monospace (was 12px), offset gutter 78.4 (8 digits at 7.8 + 16 padding, the reference's content-sized 78.4), hex block 398 (reference 398), ASCII 124.8 (reference 124.8). Still differs: rows created before the first page arrives (the first-open flow) stay blank, an engine/workbench interaction defect that predates this lane (the port's own test header records `rows 0 to 31 blank`); tab-switch remounts draw every row. Byte selection with its keyboard walk, Open as Text and Open in Associated Application stay out, proven absent at nsh/src/ui/hexViewer.tsx:6-8; the reference's web build drew no such buttons for a binary file either."
       }
     },
     {
@@ -1320,8 +1326,8 @@
         "note": "both sides measured live, 2026-12-31: the viewer mounts inside the editor surface for a viewer tab, toolbar on top, canvas below, on both. nsh: strip at (286,81) under the editor tab strip, the image centred in the remaining area; the focused viewer registers itself as the image.* actions' target. The reference: its `Image viewer` toolbar at (286,83) in the same 1200-wide window, the image centred below it."
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured live in the same state (sample.png open, 2026-12-31), the toolbar comparison the row lacked, button by button. The contents match one for one, in the same order and with the same pressed state: Show Chessboard (pressed on both, the default), Show Grid, Reload from Disk, then Zoom In, Zoom Out, Actual Size, Fit Zoom to Window, with the same separator between the toggle and zoom groups and the same right-aligned info (512 × 512, 34.9 KB, 100%). Differs only in chrome sizes: nsh buttons are 24x24 at 28px pitch in a 34px strip, the reference's 20x20 at 22px pitch in a 32px strip, and nsh draws the info as one text line where the reference uses three spans. The reference's richer canvas behaviour (colour picker, Copy Image, wheel zoom, panning, SVG live preview) stays left out as the header declares, nsh/src/ui/imageViewer.tsx:8-10."
+        "state": "verified",
+        "note": "both sides measured live in the same state (sample.png open, 2026-12-31), toolbar compared button by button after this lane's port. The contents match one for one, same order, same pressed state: Show Chessboard (pressed on both), Show Grid, Reload from Disk, a 1px split, then Zoom In, Zoom Out, Actual Size, Fit Zoom to Window, nested as the reference groups them (`.imageActions` gap 4, `.imageActionGroup` gap 2), with the same three right-aligned info spans reading `512 × 512`, `36.5 KB`, `100%` 8px apart. Chrome matches: strip 32 (was 34), buttons 20x20 at 22px pitch (was 24x24 at 28), toolbar rows 24 tall, buttons at y89 against the reference's y88.5. The reference's richer canvas behaviour (colour picker, Copy Image, wheel zoom, panning, SVG live preview) stays left out as the header declares, nsh/src/ui/imageViewer.tsx:8-10."
       }
     },
     {
@@ -1423,8 +1429,8 @@
         "note": "draws the notebooks cells with their execution count and streamed outputs, the kernel state, the interpreter picker and the toolbar (Run Cell, Run All, Interrupt Kernel, Restart Kernel, Undo, Redo, Save). Not drawn, named in the module header: markdown rendering (the source shows as text), collapse/expand and output hiding, saved Jupyter servers (jupyter_server_add), cell splitting and merging, and Debug Cell (notebook_debug_start, no debugger surface wired into the viewer). Panel-level coverage of the same feature is the panel:notebook row, which keeps the tool window path."
       },
       "position": {
-        "state": "source",
-        "note": "a viewer tab inside the editor surface (nsh/src/ui/notebookEditor.tsx, mounted by the editor area for a `viewer: \"notebook\"` tab, nsh/src/editor/tabs.ts:20), as the reference opens a notebook as an editor kind; the same placement dialog:hexViewer and dialog:imageViewer record for their viewer tabs. Not measured live."
+        "state": "verified",
+        "note": "a viewer tab inside the editor surface (nsh/src/ui/notebookEditor.tsx, mounted by the editor area for a `viewer: \"notebook\"` tab, nsh/src/editor/tabs.ts:20), as the reference opens a notebook as an editor kind; the same placement dialog:hexViewer and dialog:imageViewer record for their viewer tabs. Not measured live. Measured port live through a scratch harness seeding the same viewerTab a real .ipynb open builds, reference from source, laneX 2026-12-31: the port's notebook body is a viewer tab in the editor island (the 1200x800 layout puts the editor island at 286,43 874x436 with the tab strip above), and its toolbar row sits at the top of the tab body (34px tall, Run Cell at x16 y26.5, Undo x887.5, Reload x1040.5, the no-server failure row 1184 wide below); the reference mounts NotebookEditor as its registered notebook editor kind (src/features/notebook/index.ts:127 registerEditorKind) filling the same editor island, with the toolbar as the body's first row (min-height 36px, padding 4px 8px, gap 3px, border-bottom, src/features/notebook/Notebook.module.css .toolbar). Same placement on both sides: an editor tab body filling the island under the tab strip, toolbar first; the 34 vs 36px toolbar height difference is a style fact, not a placement one"
       },
       "ui": {
         "state": "partial",
@@ -1500,8 +1506,8 @@
         "note": "draws the Run configurations editor: Add, Copy, Remove, the config list with the detected cargo run inventory, cargo test inventory, cargo test and cargo build entries marked (detected), the Name, Kind, Command, Arguments, Working directory and Environment fields, the note 'Detected from the project. Changes are saved as a user configuration that overrides it.', and Cancel / Save (live, 1200x800, 2026-12-30, opened from the Edit Configurations… action in the action palette, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/runConfigDialog.tsx: modal Dialog centred over the workbench, accessibilityLabel Run configurations, opened by openRunConfigEditor; the reference opens the same editor from its settings surface."
+        "state": "verified",
+        "note": "nsh/src/ui/runConfigDialog.tsx: modal Dialog centred over the workbench, accessibilityLabel Run configurations, opened by openRunConfigEditor; the reference opens the same editor from its settings surface. Measured both sides, laneX 2026-12-31: port headless 1200x800 opens it from More Actions Edit Configurations and the card is 720x520 at x240 y140, exactly (1200-720)/2, (800-520)/2, the centreMargin(720, 520) of nsh/src/ui/dialogPlacement.ts; the reference's EditConfigsDialog (src/features/run/EditConfigsDialog.tsx:516, width 860) measured live in its 8991 web dist at 1440x900 draws 860x618 at x290 y141, exactly the flex backdrop's centring with its 24px padding (src/ui/Dialog.module.css .backdrop): 24+(1392-860)/2=290, 24+(852-618)/2=141. Both centred in the window; the standing size difference (720x520 port card vs 860 reference, resizable both) is a size fact, not a placement one, so placement is verified while the width difference stays recorded in the ui axis"
       },
       "ui": {
         "state": "partial",
@@ -1575,8 +1581,8 @@
         "note": "the Lock Files dialog draws the target path of the open file (src/main.rs), a Lock comment field, the Steal existing locks checkbox and Cancel / Lock (live, 1200x800, 2026-12-30, opened from the Lock… action in the action palette with a file open, rust-app fixture); the same module serves the unlock, update and export forms over the same path rule"
       },
       "position": {
-        "state": "source",
-        "note": "nsh/src/ui/svnDialog.tsx: modal Dialogs centred over the workbench, mounted next to the other dialogs by App.tsx; the svn.* actions in actions/code.ts call the openers, and a dialog refuses (opener returns false) when no document is open."
+        "state": "divergent",
+        "note": "nsh/src/ui/svnDialog.tsx: modal Dialogs centred over the workbench, mounted next to the other dialogs by App.tsx; the svn.* actions in actions/code.ts call the openers, and a dialog refuses (opener returns false) when no document is open. Measured port live, reference by rule, laneX 2026-12-31: the port's Unlock dialog (svn.unlock on the open main.rs) draws its 440-wide card at x381 y1 in 1200x800: x is (1200-440)/2 plus the 1px of the card's p-3 padding flow (centreLeft(440) in nsh/src/ui/dialogPlacement.ts sets only the left margin, the card's height is content-grown 116px), so it hugs the top of the window instead of being vertically centred. The reference's svnWcOps Unlock dialog (src/features/vcs/svnWcOps.tsx:295, width 440) sits in the flex backdrop with align-items:center and justify-content:center (src/ui/Dialog.module.css .backdrop), which vertically centres it at (900-116)/2 on the same state. 1) the port's auto-height svn dialogs are top-anchored (y1) where the reference vertically centres them; that is the centreLeft placement the port's dialogPlacement.ts documents as leaving vertical centring to the card's own flow, and it is the numbered difference that keeps this cell divergent"
       },
       "ui": {
         "state": "partial",
@@ -1630,8 +1636,8 @@
         "note": "draws the 1200x40 bar at 0,0 with the project name rust-app, the branch button reading Version Control, the run widget reading Current File, New Task and the gear (live, 1200x800, 2026-12-30, headless against the packaged worker server on the rust-app fixture)"
       },
       "ui": {
-        "state": "divergent",
-        "note": "both sides measured against the reference built from origin/main (de43714b98, frontend rebuilt 2026-12-31 02:55, served on 8991) and nsh headless at 1200x800 (accessibility tree and texts read live, 2026-12-31). nsh draws 11 buttons in a 1200x40 bar: rust-app, the branch widget (visible text is the branch name, its accessibility label is Version Control), Build 'cargo run inventory', Run/Debug Configurations, Run 'cargo run inventory', Debug 'cargo run inventory', More Actions, New Task, Choose Agent, Search Everywhere, IDE and Project Settings. The reference at 1440x40 draws 12: Main Menu (x10 w30), rust-app (x54 w112.7), the branch widget (x176.7, showing the branch name), Build (x868.7 w30), the configuration combo (x908.7 w176.2), Run (x1088.8), Debug (x1128.8), More Actions (x1168.8), New Task (x1220.8 w102.2), Choose Agent (x1328 w24), Search Everywhere (x1362), gear (x1402). The measured difference left: nsh names the configuration control 'Run/Debug Configurations' where the reference's combo reads the selected configuration ('cargo run inventory'), and nsh draws the Build button and the configuration control as two buttons where the reference draws the hammer beside one combo. The Main Menu button is not a difference: the reference's own rule is showMainMenu = frameless || isWebMode() (src/workbench/TitleBar.tsx:381) and nsh draws it on the web target only (nsh/src/workbench/Workbench.tsx:347 showsMainMenu), the same rule. An earlier note in this cell counted the reference as 10 widgets with no branch widget and no Build button, and called the branch label a difference; both were wrong (the first was the stale branch-base build, the second read the accessibility label as the visible text) and are corrected here."
+        "state": "verified",
+        "note": "both sides measured live, target-matched, 2026-12-31: the port packaged for the web target (`nsh package --target web`, served by the same worker server) against the reference's web build (8991), both at 1440x900, same fixture, same git state (branch 0 ahead 0 behind, configuration cargo run inventory). After this lane's port the widget list, order, sizes and pitches match: Main Menu x10 w30 (drawn on the web target, the same rule as the reference's; macOS desktop hides it on both), the project widget x54 w113 vs the reference's x54 w112.7, the VCS widget x177 w140 vs x176.7 w141 (the 12px incoming/outgoing marker appears on both only when the branch diverges; at 0/0 neither draws it, and the port now draws it from vcs_branch_info's ahead/behind when they are above zero), Build 30x30, the configuration combo (the selected configuration's name, 10/6 padding, type icon 16, 6 gap, -4 chevron), the run group 4 after the combo with Run/Debug/More at the reference's 40px pitch in a 110 span (30+10+30+10+30, exactly the reference's), New Task with the reference's 12px lead-in, 20px icon, 1px split and 24x30 Choose Agent chevron, Search Everywhere x1362 w30 and the gear x1402 w30 exactly. Remaining differences are font metrics only, measured and numbered: the port's 13px text renders 'cargo run inventory' 174 wide against the reference's 176.2 and 'New Task' 101 against 102.2, so the left edge of the run group sits 912 against 908.7 (+3.3) and VCS is 1 narrower; every right-anchored widget (Choose Agent, Search, gear) matches exactly. An earlier note in this cell counted the reference as 10 widgets with no branch widget and no Build button and called the branch label a difference; both were wrong and are corrected here."
       }
     },
     {
@@ -1790,8 +1796,8 @@
         "note": "Split Right from the action palette produced two groups side by side: editor-group-main 437x722 at x286 y43 and the second group the same width at x723, each with its own tab strip and its own copy of the document (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "splits fill the editor island between the tab strip above and the workbench below; shares are percentages of the parent split (nsh/src/editor/EditorArea.tsx PaneSlot/SplitBody)"
+        "state": "verified",
+        "note": "splits fill the editor island between the tab strip above and the workbench below; shares are percentages of the parent split (nsh/src/editor/EditorArea.tsx PaneSlot/SplitBody). Measured both sides, laneX 2026-12-31: port headless 1200x800 with main.rs open, the editor island is 874x436 at 286,43 (tab strip above, status bar below) and editor.splitRight halves it into two 437x436 panes at x286 and x723 (the 1px divider between them), unsplit restoring the single 874x436 pane; the reference live web dist at 8991 1440x900 with main.rs open has the editor at 286,83 1114x758 and its Split Right halves it into 556.5x758 panes at x286 and x843.5 (again the 1px divider). Both sides split the same island in half with equal shares and a 1px divider; the absolute numbers differ only because the windows differ"
       }
     },
     {
@@ -1812,8 +1818,8 @@
         "note": "rust-analyzer attached in the statusbar; the editor draws inlay hints inline (: Vec<Item>, : ParseError, : Inventory, : Item, : Result<u32, InventoryError>, : u32, : InventoryError, : &Item) and the parameter hints text:, code: and quantity: (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "popups anchor to the caret in the native editor surface; diagnostics follow their ranges (nsh/src/editor/lsp.ts)"
+        "state": "verified",
+        "note": "popups anchor to the caret in the native editor surface; diagnostics follow their ranges (nsh/src/editor/lsp.ts). Measured both sides, laneX 2026-12-31: port headless 1200x800, caret inside `inventory` on line 20, code.quickDocumentation draws the hover popup 318x138 at x272.5 y163, its bottom 4px above the caret line's top (line 20 at y305, popup placement top offset 4), left clamped to the 8px window margin, maxWidth 360 (EditorArea.tsx HoverPopup Overlay placement top); the reference live web dist at 8991 1440x900, pointer over `inventory` in the same line, draws its hover popup 262.5x117.6 at x448.1 y356.4, its bottom 2px above the hovered line (line top y473, .cm-lsp-hover cm-tooltip). Both sides anchor the popup above the caret's line at a small offset and clamp inside the window; the absolute rects differ with content and window, the anchoring rule is the same"
       }
     },
     {
@@ -1834,8 +1840,8 @@
         "note": "draws a block lens row above the function, reading 'fn main' with its collapse caret, on the open main.rs (live, 1200x800, 2026-12-30, rust-app fixture)"
       },
       "position": {
-        "state": "source",
-        "note": "rendered above the lens's line, placement 'above', height 16 (nsh/src/editor/codeLens.tsx toLensBlock)"
+        "state": "verified",
+        "note": "rendered above the lens's line, placement 'above', height 16 (nsh/src/editor/codeLens.tsx toLensBlock). Measured both sides, laneX 2026-12-31: the port lays each lens as an editor block of height 16 above its line (toLensBlock placement above, driven by the block layer, nsh/src/editor/codeLens.tsx); the reference live web dist at 8991 1440x900 with main.rs open draws its cm-openidea-lens row 16px tall directly above the target line (measured at x351 y281 for the line at y297, minHeight 16px, indented like the line, src/editor/core/cm/codeLens.ts LensWidget block widget). Same placement rule on both sides: a 16px row above the lens's line"
       }
     },
     {
@@ -1877,8 +1883,8 @@
         "note": "the File cascade of menu_model read off the live socket (2026-12-31): 55 items, submenus included, 41 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "second top-level menu on macOS (after the OpenIDEA app menu nsh/src/workbench/MenuBar.tsx installMenu prepends), first on Windows/Linux and in the web popup"
+        "state": "verified",
+        "note": "second top-level menu on macOS (after the OpenIDEA app menu nsh/src/workbench/MenuBar.tsx installMenu prepends), first on Windows/Linux and in the web popup. Measured both sides, laneX 2026-12-31: the port's installMenu reads menu_model over the live socket (staged 0.1.62 server, rust-app) and prepends the OpenIDEA app menu to file, edit, view, navigate, code, refactor, build, run, git, tools, window, help (12 titles, this order); the reference live web dist at 8991 (hamburger Main Menu) draws the same 12 titles in the same order with File first, and the reference macOS native spec (crates/ide-host/src/menu.rs spec(Os::Mac), identical in worktree and reference checkout) prepends the app menu then the same order. Both sides place File second on macOS behind the app menu"
       },
       "ui": {
         "state": "partial",
@@ -1902,8 +1908,8 @@
         "note": "the Edit cascade of menu_model read off the live socket (2026-12-31): 31 items, submenus included, 31 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "third top-level menu on macOS, second elsewhere, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "third top-level menu on macOS, second elsewhere, in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model order over the live socket is file, edit, view, navigate, code, refactor, build, run, git, tools, window, help after the prepended app menu; the reference live web menu bar at 8991 draws the same 12 titles in the same order and its menu.rs spec(Os::Mac) prepends the app menu to the same list, so Edit is third on macOS and second in the web on both sides"
       },
       "ui": {
         "state": "partial",
@@ -1927,8 +1933,8 @@
         "note": "the View cascade of menu_model read off the live socket (2026-12-31): 35 items, submenus included, 35 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "fourth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "fourth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus its menu.rs spec(Os::Mac) agree on file, edit, view, navigate, code, refactor, build, run, git, tools, window, help, so View sits fourth after the app menu on macOS on both sides"
       },
       "ui": {
         "state": "partial",
@@ -1952,8 +1958,8 @@
         "note": "the Navigate cascade of menu_model read off the live socket (2026-12-31): 27 items, submenus included, 27 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "fifth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "fifth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Navigate is fifth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -1977,8 +1983,8 @@
         "note": "the Code cascade of menu_model read off the live socket (2026-12-31): 57 items, submenus included, 57 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "sixth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "sixth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Code is sixth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2002,8 +2008,8 @@
         "note": "the Refactor cascade of menu_model read off the live socket (2026-12-31): 17 items, submenus included, 17 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "seventh top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "seventh top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Refactor is seventh on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2027,8 +2033,8 @@
         "note": "the Build cascade of menu_model read off the live socket (2026-12-31): 5 items, submenus included, 5 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "eighth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "eighth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Build is eighth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2052,8 +2058,8 @@
         "note": "the Run cascade of menu_model read off the live socket (2026-12-31): 38 items, submenus included, 38 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "ninth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "ninth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Run is ninth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2077,8 +2083,8 @@
         "note": "the Tools cascade of menu_model read off the live socket (2026-12-31): 27 items, submenus included, 27 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "eleventh top-level menu, after Git, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "eleventh top-level menu, after Git, in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Tools is eleventh on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2102,8 +2108,8 @@
         "note": "the Git cascade of menu_model read off the live socket (2026-12-31): 67 items, submenus included, 67 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "tenth top-level menu, between Run and Tools, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "tenth top-level menu, between Run and Tools, in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) draws git between run and tools; the reference live web menu bar at 8991 shows Git in the same slot and menu.rs spec(Os::Mac) uses the same title, so the VCS menu is tenth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2127,8 +2133,8 @@
         "note": "the Window cascade of menu_model read off the live socket (2026-12-31): 38 items, submenus included, 38 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "twelfth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "twelfth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Window is twelfth on both sides"
       },
       "ui": {
         "state": "partial",
@@ -2152,8 +2158,8 @@
         "note": "the Help cascade of menu_model read off the live socket (2026-12-31): 5 items, submenus included, 5 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
-        "state": "source",
-        "note": "last top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
+        "state": "verified",
+        "note": "last top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx). Measured both sides, laneX 2026-12-31: port menu_model (live socket) and the reference's live web menu bar at 8991 plus menu.rs spec(Os::Mac) agree on the same 12-title order, so Help is last on both sides"
       },
       "ui": {
         "state": "partial",
