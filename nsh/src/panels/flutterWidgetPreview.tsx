@@ -10,12 +10,14 @@
  * starts it on first use, with the project's DevTools for its inspector) and a
  * failed or exited one only starts again on the next request, so Refresh asks
  * for the URL again rather than reloading a dead page. The page's `theme`
- * parameter follows this shell's own appearance.
+ * parameter follows this shell's own appearance, and its query carries only
+ * that, exactly the reference's `widgetPreviewUrl`.
  *
- * Not ported, deliberately rather than faked: the per-window tab strip and the
- * look parameters beyond `theme` (the reference sends the editor background
- * colour too), and any state of the preview server's own page beyond its URL,
- * which lives behind the web view.
+ * Not ported, deliberately rather than faked: the iframe `sandbox`
+ * restriction (this shell's `WebView` has no such prop) and the remote
+ * project message (this shell has no remote-session window to ask), plus
+ * any state of the preview server's own page beyond its URL, which lives
+ * behind the web view.
  */
 import { effect, signal, colorScheme, Text, View, WebView } from "nsh";
 import { Button } from "nsh/base";
@@ -33,6 +35,18 @@ const url = signal("");
 const failure = signal("");
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The reference's `widgetPreviewUrl`: the page's query carries only the theme. */
+export function widgetPreviewUrl(server: string, theme: string): string {
+  return `${server}/?${new URLSearchParams({ theme })}`;
+}
+
+/** The empty states' message, the reference's `WidgetPreview` texts. */
+export function previewText({ failure, starting }: { failure?: string; starting?: boolean }): string {
+  if (failure) return `Flutter Widget Preview start-up failed: ${failure}`;
+  if (starting) return "Starting Flutter Widget Preview…";
+  return "";
+}
 
 /** Reads the root `pubspec.yaml`, as the reference's registration check does. */
 async function checkProject() {
@@ -65,13 +79,7 @@ async function loadUrl() {
 
 function EmptyPreview() {
   const text = () =>
-    failure()
-      ? `Flutter Widget Preview start-up failed: ${failure()}`
-      : starting()
-        ? "Starting Flutter Widget Preview…"
-        : flutter() === false
-          ? "Not a Flutter project"
-          : "";
+    previewText({ failure: failure(), starting: starting() }) || (flutter() === false ? "Not a Flutter project" : "");
   return (
     <View class="flex-1 items-center justify-center px-4">
       <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
@@ -103,7 +111,7 @@ function PreviewPanel() {
       <If when={flutter() === true && !!url()} else={<EmptyPreview />}>
         <View class="flex-1 rounded-md border border-border bg-bg-editor">
           <WebView
-            src={`${url()}/?${new URLSearchParams({ theme: colorScheme() })}`}
+            src={widgetPreviewUrl(url(), colorScheme())}
             style={{ flex: 1 }}
             accessibilityLabel="Flutter Widget Preview"
           />
