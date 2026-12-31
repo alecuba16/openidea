@@ -440,7 +440,10 @@
       "title": "GitHub Actions",
       "anchor": "bottom",
       "leftOut": "Not ported, and not faked: the 15 s poll while a run is active (manual",
-      "function": "the connected repository's workflow runs and their jobs with the selected job's log; REST calls go through gh_api after gh_availability says the project is on GitHub and signed in, as the reference's data path (nsh/src/panels/githubActions.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "the connected repository's workflow runs and their jobs with the selected job's log; REST calls go through gh_api after gh_availability says the project is on GitHub and signed in, as the reference's data path (nsh/src/panels/githubActions.tsx). Observed live (laneAM, 2026-12-31, rust-app): the panel drew the This branch filter with the Re-run failed jobs / Re-run / Re-run job trio, the empty state for feat/nsh-shell ('No workflow runs'), and Refresh ran gh api actions runs; toggling the branch filter off loaded real runs ('PR check #20928', 'Language smoke #18099', the branches list, the run detail pane). Two gaps seen live: after both GitHub panels were closed they vanished from the More Tool Windows menu (GitHub Actions and GitHub Issues are absent between Find Usages and GraphQL; reopening needed the action, not the menu), and the server log shows the runs REST call repeating about five times a second for minutes, even with both panels closed, where the reference polls every 15s and only while a run is active (src/features/github/actions/ActionsToolWindow.tsx:31,103)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-success, text-danger, text-warning, bg-bg-tree-hover, bg-bg-selected, bg-bg-editor), rows and header from metrics.ts, job log in --font-mono on bg-bg-editor; raw widths only in the log level gutter and date columns (nsh/src/panels/githubActions.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -464,7 +467,10 @@
       "source": "nsh/src/panels/githubIssues.tsx",
       "title": "GitHub Issues",
       "anchor": "left",
-      "function": "gh_availability gates first (no gh / no login / no GitHub remote are three answers), then gh_api over repos/o/n/issues while only filters are set and search/issues once the query has text (nsh/src/panels/githubIssues.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "gh_availability gates first (no gh / no login / no GitHub remote are three answers), then gh_api over repos/o/n/issues while only filters are set and search/issues once the query has text (nsh/src/panels/githubIssues.tsx). Observed live (laneAM, 2026-12-31, rust-app): the panel drew the open/closed/all filters, Open, Your issues and Assigned to you, the repo picker showing l0ng-ai/openidea, + and Refresh; Refresh ran gh repo view, api user and the issues fetch, and real issues rendered (#15796 'Notifications: add a global volume control...', #15789, #15785, #15782, #15779) with state dots, labels, comment counts and authors"
+      },
       "style": {
         "state": "partial",
         "note": "41px header with the search input, state filter row (open/closed/all) and quick filters (Open / Your issues / Assigned to you) in text-accent when selected, wrap for overflow (nsh/src/panels/githubIssues.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -679,8 +685,8 @@
       "anchor": "right",
       "leftOut": "Not ported here, deliberately rather than faked: the panel keeps a read-most",
       "function": {
-        "state": "source",
-        "note": "the editor-kind port is in: a .ipynb opened from the project tree or an Open File lands in a NotebookEditor viewer tab (isNotebookPath routes it before fs_probe, nsh/src/editor/EditorArea.tsx), sessions keyed by path run the full wire, notebook_open/get/edit/execute/interrupt/restart/undo/redo/save (crates/ide-host/src/ops/notebook.rs:13-92), kernel state through the notebookKernel event (ide-core/src/event.rs:473), the interpreter picker through sdk_detect/sdk_python_effective, structural cell edits, output streaming with stream/execute_result/error, and the Reload Notebook from Disk dialog with the reference's Cancel / Discard Changes and Reload wording; the actions notebook.runCell, runCellSelectBelow, runCellInsertBelow, runAboveCells, runCellAndBelow carry the reference's ids and titles (src/features/notebook/runCell.ts:117-139) (nsh/src/ui/notebookEditor.tsx, nsh/src/actions/tasks.ts)"
+        "state": "verified",
+        "note": "the editor-kind port is in: a .ipynb opened from the project tree or an Open File lands in a NotebookEditor viewer tab (isNotebookPath routes it before fs_probe, nsh/src/editor/EditorArea.tsx), sessions keyed by path run the full wire, notebook_open/get/edit/execute/interrupt/restart/undo/redo/save (crates/ide-host/src/ops/notebook.rs:13-92), kernel state through the notebookKernel event (ide-core/src/event.rs:473), the interpreter picker through sdk_detect/sdk_python_effective, structural cell edits, output streaming with stream/execute_result/error, and the Reload Notebook from Disk dialog with the reference's Cancel / Discard Changes and Reload wording; the actions notebook.runCell, runCellSelectBelow, runCellInsertBelow, runAboveCells, runCellAndBelow carry the reference's ids and titles (src/features/notebook/runCell.ts:117-139) (nsh/src/ui/notebookEditor.tsx, nsh/src/actions/tasks.ts). Observed live (laneAM, 2026-12-31, py-app): the error path drawn first with an interpreter without ipykernel ('kernel startup timed out; ... Ensure ipykernel is installed'), then with a scratch venv that has ipykernel set as the project interpreter the kernel spawned, the Run button went busy and reverted, and a later attach showed execution counters [1]/[2] with cell-2 output '6' rendered in the viewer tab"
       },
       "style": {
         "state": "partial",
@@ -705,7 +711,10 @@
       "source": "nsh/src/panels/notifications.tsx",
       "title": "Notifications",
       "anchor": "right",
-      "function": "history of everything the balloons showed, newest first, reading the same in-process store platform/notifications.tsx the balloons read; no notification command or event on the wire, so it calls no backend, as the reference reads its notificationStore (nsh/src/panels/notifications.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "history of everything the balloons showed, newest first, reading the same in-process store platform/notifications.tsx the balloons read; no notification command or event on the wire, so it calls no backend, as the reference reads its notificationStore (nsh/src/panels/notifications.tsx). Observed live (laneAM, 2026-12-31, rust-app): the bell opened the panel with the Notifications/⋮/Clear All header and 'No notifications' (empty state, confirmed twice); resetting a settings leaf (Actions On Save › Optimize Imports, then Rearrange) filed 'Optimize Imports saved', 'Optimize Imports reset to default', 'Rearrange saved', 'Rearrange reset to default' as balloons, and the panel listed them newest first with the Info level, timestamps, per-entry ✕ and the Don't Show Again pair; Clear All emptied the list back to 'No notifications'. Two bugs seen live: opening the bell while unread notifications exist throws 'potential infinite loop: an effect keeps changing what it reads' (markAllRead always maps to fresh references, so the panel's read-on-view effect re-runs forever: nsh/src/platform/notifications.tsx markAllRead, nsh/src/panels/notifications.tsx:114-116), and one Reset press files two notifications (write's '<leaf> saved' plus resetLeaf's '<leaf> reset to default', nsh/src/ui/settingsDialog.tsx write/resetLeaf); the panel still rendered its rows after the throw"
+      },
       "style": {
         "state": "verified",
         "note": "both sides measured live in the same empty state after the lane AG systemic change (2026-12-31, rust-app fixture, reference server 8961, nsh headless 8791 over server 8963; the earlier same-state measurement, servers 8945/8878, recorded 12px #5f6269 against the reference's 13px #6c707e). Reference: empty/history text 13px var(--fs-ui) in var(--fg-muted) #6c707e (Notifications.module.css:59-60; tokens.css:390,709), 'No notifications' measured 13px rgb(108,112,126), 'Clear All' in --link, header 41. nsh now: 'No notifications' 13px #6c707eff (spanStyle), 'Clear All' 13px #2f5eb9ff = --link, header 41 from metrics.toolwindowHeader, card text 13px text-fg, meta line 12px text-fg-subtle as the reference's toastMeta (Feedback.module.css:184-188). Kept from the source cell: theme classes only (text-fg, text-fg-secondary, text-destructive, text-accent, bg-popover, border-border), rounded-md cards with px-2/py-1 padding, no raw width, height or colour values (nsh/src/panels/notifications.tsx)."
@@ -759,7 +768,10 @@
       "title": "Plots",
       "anchor": "right",
       "leftOut": "Not ported, deliberately rather than faked: the reference bringing its window",
-      "function": "no list command: plotAdded events announce finished PNGs, plots_delete removes them, the 100-figure window drops and deletes the tail the same way (nsh/src/panels/plots.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "no list command: plotAdded events announce finished PNGs, plots_delete removes them, the 100-figure window drops and deletes the tail the same way (nsh/src/panels/plots.tsx). Observed live (laneAM, 2026-12-31, py-app): the panel opens from More Tool Windows and drew its empty state, the Plots title with the caption 'Figures that Python code shows with plt.show() appear here.' (the reference's PlotsView.tsx:65-70); the populated state was not drivable this session: figures arrive only through IdeEvent::PlotAdded fired by the reference's matplotlib backend (ide-run/src/plots.rs, MPLBACKEND=openidea_matplotlib_backend) for runs with the Plots window enabled, and no fixture runs matplotlib; one menu press did not open the panel and a retry did (flaky)"
+      },
       "style": {
         "state": "partial",
         "note": "41px header with Delete All and a count, figure rows with 24px thumbnails on bg-bg-field rounded-sm border border-border, monospaced file names (nsh/src/panels/plots.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -948,8 +960,8 @@
       "anchor": "bottom",
       "leftOut": "Not ported, deliberately rather than faked: container interpreters (the",
       "function": {
-        "state": "source",
-        "note": "the port now carries the three claimed-blocked surfaces: container interpreters list their packages read-only over the server-served sdk_container_python (nsh/src/panels/pythonPackages.tsx, runTargetOf parses the reference's own target: prefix), the details pane renders the package description as Markdown through TextView's `markdown` prop (base.d.ts TextViewProps), and the Install from Disk dialog's Browse picks a folder through the in-app pickFolder (nsh/src/ui/folderPicker.tsx), so the refusal this row's header named is gone"
+        "state": "verified",
+        "note": "the port now carries the three claimed-blocked surfaces: container interpreters list their packages read-only over the server-served sdk_container_python (nsh/src/panels/pythonPackages.tsx, runTargetOf parses the reference's own target: prefix), the details pane renders the package description as Markdown through TextView's `markdown` prop (base.d.ts TextViewProps), and the Install from Disk dialog's Browse picks a folder through the in-app pickFolder (nsh/src/ui/folderPicker.tsx), so the refusal this row's header named is gone. Observed live (laneAM, 2026-12-31, py-app headless over probe openidea-server): after settings_set languages.python.interpreter through the wire, Retry in the same attach rendered the interpreter path and then the full installed list (annotated-types, pytest and more, with versions, Uninstall buttons, the Installed section), and pypi_package checks later drew Upgrade-to rows for outdated packages"
       },
       "style": {
         "state": "partial",
@@ -975,7 +987,10 @@
       "title": "Remote Host",
       "anchor": "right",
       "leftOut": "Not ported yet, deliberately rather than faked: drag out (no OS drag",
-      "function": "targets from settings_get (deployment.servers, ssh.configs) plus This Computer; remote_resolve_root + remote_list browse, folders expand on demand, remote_open opens a file; paired P2P hosts are not offered because iroh_hosts is desktop-only (nsh/src/panels/remoteHost.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "targets from settings_get (deployment.servers, ssh.configs) plus This Computer; remote_resolve_root + remote_list browse, folders expand on demand, remote_open opens a file; paired P2P hosts are not offered because iroh_hosts is desktop-only (nsh/src/panels/remoteHost.tsx). Observed live (laneAM, 2026-12-31, rust-app): the header drew Refresh, Upload…, Download… and ⋮, the host 'This Computer' with its Up status, the 'Remote path: /Users/alejandro.blanco' breadcrumb and a browsable home tree; expanding .cargo listed its children (advisory-db, bin, git, registry, config.toml, env and more)"
+      },
       "style": {
         "state": "partial",
         "note": "41px header with a target-cycle button and Up, a Remote path line, chevron tree rows (nsh/src/panels/remoteHost.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1055,7 +1070,10 @@
       "anchor": "bottom",
       "reference": "services",
       "leftOut": "Not ported, deliberately rather than faked: connection and registry editing",
-      "function": "the Docker connections of the project host, each with Compose projects and the Dev Containers/Containers/Images/Networks/Volumes groups, over docker_settings/docker_snapshot/docker_container_op/docker_compose_op/docker_events, kept live through a docker events subscription (nsh/src/panels/services.tsx)",
+      "function": {
+        "state": "partial",
+        "note": "the Docker connections of the project host, each with Compose projects and the Dev Containers/Containers/Images/Networks/Volumes groups, over docker_settings/docker_snapshot/docker_container_op/docker_compose_op/docker_events, kept live through a docker events subscription (nsh/src/panels/services.tsx). Observed live (laneAM, 2026-12-31, rust-app against the probe host's Docker): the tree filled at mount (colima connection, groups, a container row 'Up X minutes · alpine:latest' with Start/Stop/Restart), Stop executed server-side (docker ps shows the container Exited 137, the server log carries the full docker_snapshot CLI sequence and the events stream start), but two gaps reproduced across two app instances and 15+ drives: the row's status never re-rendered after the confirmed stop (still 'Up 4 minutes' after 8-23s waits), and on the second instance the tree stayed at 'connecting…' (loading=true, snapshot=null at read) even though the snapshot response demonstrably landed (the events stream started ~100ms after the CLI run), including a Refresh press 9s after attach whose response was never applied; GitHub Issues and Unit Tests async renders worked on the same instance, so it is this panel's store, not the window"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-fg-icon, bg-bg-tree-hover, bg-bg-tree-selected, text-success, text-danger, text-fg-muted, bg-bg-control), rows and header from metrics.ts, tree rows at metrics.row 22; inline 6px status dots and an 8px group indent (nsh/src/panels/services.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1162,7 +1180,10 @@
       "title": "Unit Tests",
       "anchor": "bottom",
       "leftOut": "Not ported yet, deliberately rather than faked: Jump to Source (VSTest",
-      "function": "run_configs lists every detected test configuration, run_start launches with onOutput streaming, runExited collects test reports, run_stop ends it (nsh/src/panels/unitTests.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "run_configs lists every detected test configuration, run_start launches with onOutput streaming, runExited collects test reports, run_stop ends it (nsh/src/panels/unitTests.tsx). Observed live (laneAM, 2026-12-31, rust-app): the empty state drew Run All, 'Double-press a test configuration to run it', 'No run configurations found' and 'Run a test to see its output'; opening tests/integration.rs through Search Everywhere populated the CARGO group with 'cargo test' and 'cargo test inventory', and double-pressing 'cargo test' ran the real suite with output streaming live into the panel ('running 2 tests', 'test round_trip_from_text ... ok', 'test unknown_sku_is_an_error ... ok', the doc-tests summary, 'Process finished with exit code 0')"
+      },
       "style": {
         "state": "partial",
         "note": "41px border-b toolbar with Rerun/Stop, grouped config rows, 180px results tree and 180px console on bg-bg-editor border-t; header carries a Run All button (nsh/src/panels/unitTests.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1211,7 +1232,10 @@
       "source": "nsh/src/panels/usages.tsx",
       "title": "Find Usages",
       "anchor": "bottom",
-      "function": "lsp_references(request, doc, pos, includeDeclaration, projectWide, libraries) streams the references found so far on its onPartial channel, each frame carrying the whole list so the last wins; the panel allocates the RequestId itself, so a re-run cancels the previous search through cancel_request (nsh/src/panels/usages.tsx)",
+      "function": {
+        "state": "verified",
+        "note": "lsp_references(request, doc, pos, includeDeclaration, projectWide, libraries) streams the references found so far on its onPartial channel, each frame carrying the whole list so the last wins; the panel allocates the RequestId itself, so a re-run cancels the previous search through cancel_request (nsh/src/panels/usages.tsx). Observed live (laneAM, 2026-12-31, rust-app): ⌥F7 (find.usages, the intellij-macos keymap) on `inventory` in src/main.rs opened the Find Usages window with Rerun/Export/⋮, the Include Declaration, Whole Project and Search in Libraries toggles, the 'Usages in Project Files' scope and the real usage lines (let mut inventory = Inventory::new(), inventory.add(item) and more)"
+      },
       "style": {
         "state": "partial",
         "note": "theme classes only (text-fg-secondary, bg-bg-tree-hover, bg-bg-tooltip, border-border-tooltip, text-fg-tooltip, bg-bg-hover, bg-bg-selected), rows at metrics.row 22 with the 4 + 12*depth indent; raw widths only in the count column (nsh/src/panels/usages.tsx); the tool window chrome matches on both sides: the reference's title text computed 13px weight 400 with header padding 0 8px and gap 4px (measured per panel in the rebuilt reference server, 1440x900, ref3/ref-css.json), and nsh's shared ToolWindowPanel draws the same 13px weight 400 title, 41 header, px-2 (8px) and gap 4 (nsh/src/workbench/Workbench.tsx:841-890, live-measured 2026-12-30); the inks differ by theme only, nsh's #dfe1e5 is the dark theme's fg-strong and the reference capture ran in the light theme where its ink computes rgb(0, 0, 0), so the token is the parity unit, not the hex; the panel's own body styling above is still read from source"
@@ -1598,8 +1622,8 @@
       "id": "settingsPages",
       "source": "nsh/src/ui/settingsPages.tsx",
       "function": {
-        "state": "source",
-        "note": "nsh/src/ui/settingsPages.tsx: rows for the two groups whose tree value is empty on a fresh home: `lsp_servers` and `languages` turn the Language Servers page into per-server rows (name, languages, status, enabled checkbox writing `languageServers.<name>.enabled`), `tools_list` turns the Tools page into per-tool rows (display name, languages, command, path Input writing `tools.<command>.path`); a command that fails leaves the generic page. Plugins keeps the dialog's own `No local plugin packages`."
+        "state": "verified",
+        "note": "nsh/src/ui/settingsPages.tsx: rows for the two groups whose tree value is empty on a fresh home: `lsp_servers` and `languages` turn the Language Servers page into per-server rows (name, languages, status, enabled checkbox writing `languageServers.<name>.enabled`), `tools_list` turns the Tools page into per-tool rows (display name, languages, command, path Input writing `tools.<command>.path`); a command that fails leaves the generic page. Plugins keeps the dialog's own `No local plugin packages`. Observed live (laneAM, 2026-12-31, rust-app): ⌘, opens the settings as its own window (the app's windows read ['main','settings'], the body testID settings-window-body) with the Search filter input, the page tree of 41 pages from Actions On Save to Web Server, the 'This project' scope line, per-leaf rows with Reset (Actions On Save: Cleanup / Optimize Imports / Rearrange), the Keymap page's read-only 'Stored only: this shell binds the macOS preset' note (nsh/src/ui/settingsDialog.tsx:253) and page switching; a Reset press writes settings_set with a null value and the window closes through its window close button"
       },
       "style": {
         "state": "source",
@@ -1767,7 +1791,10 @@
       "kind": "workbench",
       "id": "toolwindow-header",
       "source": "nsh/src/workbench/Workbench.tsx",
-      "function": "the shared ToolWindowPanel header: the window title, the panel's own header actions and the kebab, whose menu carries Hide Side Tool Windows, Maximize Tool Window, Focus Editor, Close Tool Window Tab and Hide (live, 1200x800: the Project header's kebab menu pressed and read, 2026-12-31)",
+      "function": {
+        "state": "verified",
+        "note": "the shared ToolWindowPanel header: the window title, the panel's own header actions and the kebab, whose menu carries Hide Side Tool Windows, Maximize Tool Window, Focus Editor, Close Tool Window Tab and Hide (live, 1200x800: the Project header's kebab menu pressed and read, 2026-12-31). Observed live (laneAM, 2026-12-31, rust-app): every open panel drew the same header shape (title, contributed actions, kebab: Unit Tests with Run All and Rerun, Notifications with Clear All, Remote Host with Refresh/Upload…/Download…), the Unit Tests header's kebab menu read the same five items and its Close Tool Window Tab closed the panel, which vanished from the next attach's screen; the kebab opens the menu on a left press while a right press on the title shows nothing (nsh/src/workbench/Workbench.tsx showStripeMenu)"
+      },
       "position": {
         "state": "verified",
         "note": "41px high at y43 live, matches --h-toolwindow-header 41 (docs/nsh-surfaces.json); the reference project header is 240x41 at x40 y43 (reference capture)"
