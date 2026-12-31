@@ -16,7 +16,7 @@ import { Button } from "nsh/base";
 import { connect } from "./src/platform/ipc";
 import { ContextMenuHost } from "./src/ui/contextMenu";
 import { NotificationStack } from "./src/platform/notifications";
-import { appendAndFocus, focusTab, indexOfPath, type DocumentInfo } from "./src/editor/tabs";
+import { appendAndFocus, focusTab, indexOfPath, openDocuments, type DocumentInfo } from "./src/editor/tabs";
 import { panel as databaseOutput, pickConsole, selectedConsole, testHooks } from "./src/panels/databaseOutput";
 import "./src/panels";
 
@@ -29,17 +29,25 @@ const answers: Record<string, { data?: unknown; error?: { kind: string; message:
   db_sources: { data: [{ id: "db:shop", name: "shop", driver: "sqlite" }] },
   db_consoles: { data: ["/proj/consoles/db/shop/console.sql", "/proj/scratch/notes.sql"] },
   db_connected: { data: [] },
-  db_statements: {
-    data: [
-      { from: 0, to: 22, text: "select * from items where id = :id" },
-      { from: 23, to: 44, text: "update items set name = 'x' where id = :id" },
-    ],
-  },
   db_set_console_manual_commit: { data: null },
   db_finish_console_transaction: {
     data: null,
   },
 };
+
+/** Splits SQL text as `db_statements` does, so the console document's own
+ * statements answer the re-anchor In-Editor Results asks for. */
+function splitSql(text: string) {
+  const out: { from: number; to: number; text: string }[] = [];
+  let at = 0;
+  for (const part of text.split(";")) {
+    const start = at + (part.length - part.trimStart().length);
+    const trimmed = part.trim();
+    at += part.length + 1;
+    if (trimmed) out.push({ from: start, to: start + trimmed.length, text: trimmed });
+  }
+  return out;
+}
 
 /** The outcome `db_execute_stream` streams for statement `i` of what the panel
  * sent: the first statement answers two rows, anything else writes one, both
@@ -92,6 +100,16 @@ const socket = {
       return;
     }
     if (frame.type !== "invoke" || !frame.cmd) return;
+    if (frame.cmd === "db_statements") {
+      const id = frame.id!;
+      const text = String(frame.args?.text ?? "");
+      queueMicrotask(() => {
+        socket.onmessage?.({
+          data: JSON.stringify({ type: "response", id, ok: true, data: splitSql(text) }),
+        });
+      });
+      return;
+    }
     if (frame.cmd === "db_execute_stream") {
       const channelId = (frame.args?.onProgress as { $channel?: number } | undefined)?.$channel;
       const id = frame.id!;
@@ -137,12 +155,15 @@ function FakeSocket() {
 globals.WebSocket = FakeSocket;
 void connect("main");
 
-function doc(id: number, path: string, language: string): DocumentInfo {
-  return { id, path, text: "", version: 1, language, dirty: false, readOnly: false };
+function doc(id: number, path: string, language: string, text = ""): DocumentInfo {
+  return { id, path, text, version: 1, language, dirty: false, readOnly: false };
 }
 
+/** The console document's own text, the run's statements as the editor holds them. */
+const CONSOLE_TEXT = "select * from items where id = :id; update items set name = 'x' where id = :id";
+
 const FOCUSED: DocumentInfo[] = [
-  doc(1, "/proj/consoles/db/shop/console.sql", "sql"),
+  doc(1, "/proj/consoles/db/shop/console.sql", "sql", CONSOLE_TEXT),
   doc(2, "/proj/scratch/notes.sql", "sql"),
   doc(3, "/proj/other/query.sql", "sql"),
   doc(4, "/proj/main.rs", "rust"),
@@ -183,6 +204,19 @@ function Harness() {
           class="h-6 rounded-md bg-bg-control px-2"
         >
           <Text class="text-[11px] text-fg-secondary">Pick</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Edit console doc"
+          onPress={() => {
+            // Deletes the update statement, as a user's edit does.
+            openDocuments.update((docs) =>
+              docs.map((d) => (d.id === 1 ? { ...d, text: "select * from items where id = :id" } : d)),
+            );
+            last.set("edited");
+          }}
+          class="h-6 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg-secondary">Edit</Text>
         </Button>
         <Button
           accessibilityLabel="Run query"
@@ -238,6 +272,12 @@ function Harness() {
         {testHooks
           .outputLines()
           .map((l) => l.text)
+          .join(" | ")}
+      </Text>
+      <Text testID="database-output-harness-inline">
+        {testHooks
+          .inlineDecorations()
+          .map((d) => `${d.range.start.line}:${d.range.start.column}:${d.label ?? ""}`)
           .join(" | ")}
       </Text>
     </View>

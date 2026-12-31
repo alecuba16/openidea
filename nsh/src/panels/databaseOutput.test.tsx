@@ -131,3 +131,53 @@ test("leaving manual mode asks whether to commit the pending changes", async () 
   await app.waitUntil(() => app.texts("id:database-output-harness-tx")[0] === "manual/clear");
   await app.waitUntil(() => app.texts("id:database-output-harness-output")[0].includes("Transaction committed"));
 });
+
+test("In-Editor Results shows each outcome under its statement, and follows edits", async () => {
+  const app = await harness();
+  // The console document is the editor's, so its outcomes can anchor in it.
+  await app.press("label:Focus console.sql");
+  await app.waitFor("id:database-output-harness-focused");
+  // The toolbar's own button turns In-Editor Results on, as the reference's
+  // setting does before the run reads it.
+  await app.press("label:In-Editor Results");
+  await app.press("label:Run query");
+  await app.waitFor("label::id");
+  await app.type("label::id", "1");
+  await app.press("label:Execute");
+  await app.waitUntil(() => app.texts("id:database-output-harness-inline")[0].includes("retrieved"));
+  const shown = app.texts("id:database-output-harness-inline")[0];
+  // The console document holds both statements, so the run's two outcomes
+  // sit under them, at each statement's own end.
+  expect(shown).toContain("2 rows retrieved starting from 1 in 1 ms");
+  expect(shown).toContain("1 row affected in 1 ms");
+  // A second run replaces the console's outcomes with the new run's own.
+  await app.press("label:Run query");
+  await app.waitFor("label::id");
+  await app.type("label::id", "2");
+  await app.press("label:Execute");
+  await app.waitUntil(() => app.texts("id:database-output-harness-output")[0].includes("where id = 12"));
+  expect(app.texts("id:database-output-harness-inline")[0]).toBe(shown);
+  // An edit that deletes a statement drops its outcome, as the reference's
+  // anchors do.
+  await app.press("label:Edit console doc");
+  await app.waitUntil(() => !app.texts("id:database-output-harness-inline")[0].includes("affected"));
+  expect(app.texts("id:database-output-harness-inline")[0]).toContain("2 rows retrieved starting from 1 in 1 ms");
+});
+
+test("a focus move off the console keeps its results for the next visit", async () => {
+  const app = await harness();
+  await app.press("label:Focus console.sql");
+  await app.waitFor("id:database-output-harness-focused");
+  await app.press("label:In-Editor Results");
+  await app.press("label:Run query");
+  await app.waitFor("label::id");
+  await app.type("label::id", "1");
+  await app.press("label:Execute");
+  await app.waitUntil(() => app.texts("id:database-output-harness-inline")[0].includes("retrieved"));
+  await app.press("label:Focus main.rs");
+  await app.waitFor("id:database-output-harness-focused");
+  // The console keeps its results; the editor draws none of them.
+  expect(app.texts("id:database-output-harness-inline")).toEqual([""]);
+  await app.press("label:Focus console.sql");
+  await app.waitUntil(() => app.texts("id:database-output-harness-inline")[0].includes("retrieved"));
+});

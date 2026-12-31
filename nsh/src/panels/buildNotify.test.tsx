@@ -32,3 +32,13 @@ test("Show Warnings keeps the warning in the tree until it is turned off", async
   // The summary line stays: only the warning rows are filtered.
   expect(a.texts().some((t) => t.includes("Build completed successfully with 1 warning"))).toBe(true);
 });
+
+test("Build Module runs the build over the open document's file", async () => {
+  const a = await app();
+  // The action resolves the module from the focused document, as the
+  // reference's Build › Build Module does (`moduleTarget`'s active path),
+  // and `build_run` takes that file as its module target argument.
+  await a.press("label:Run build module");
+  await a.waitUntil(() => a.texts("id:build-harness-file")[0] !== "");
+  expect(a.texts("id:build-harness-file")).toEqual(["/tmp/rust-app/src/main.rs"]);
+});

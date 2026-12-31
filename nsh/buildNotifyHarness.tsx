@@ -5,7 +5,7 @@
  * server does, so the panel raises the reference's finish balloon and the
  * tree's Show Warnings filter has a message to filter.
  */
-import { mount, Text, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { connect } from "./src/platform/ipc";
 import { ContextMenuHost } from "./src/ui/contextMenu";
@@ -13,10 +13,28 @@ import { NotificationStack } from "./src/platform/notifications";
 import { active, shown, Workbench } from "./src/workbench/Workbench";
 import { buildProject } from "./src/panels/build";
 import { notifications } from "./src/platform/notifications";
+import { runAction } from "./src/platform/actions";
+import { registerTaskActions } from "./src/actions/tasks";
+import { appendAndFocus, type DocumentInfo } from "./src/editor/tabs";
 import "./src/panels";
 
 active.update((a) => ({ ...a, bottom: "build" }));
 shown.update((s) => ({ ...s, bottom: true }));
+registerTaskActions();
+
+/** The `file` argument `build_run` last received, as the module target. */
+const buildFile = signal("");
+
+const doc: DocumentInfo = {
+  id: 1,
+  path: "/tmp/rust-app/src/main.rs",
+  text: "fn main() {}",
+  version: 1,
+  language: "rust",
+  dirty: false,
+  readOnly: false,
+};
+appendAndFocus(doc);
 
 type Frame = { type: string; id?: number; cmd?: string; args?: Record<string, unknown> };
 
@@ -51,6 +69,7 @@ const socket = {
     if (frame.cmd === "build_run") {
       const channelId = (frame.args?.onEvent as { $channel?: number } | undefined)?.$channel;
       const id = frame.id!;
+      buildFile.set(String(frame.args?.file ?? "none"));
       queueMicrotask(() => {
         socket.onmessage?.({
           data: JSON.stringify({ type: "channel", id: channelId, data: { kind: "out", text: "Compiling app\n" } }),
@@ -94,11 +113,19 @@ function Harness() {
       >
         <Text class="text-[11px] text-fg-secondary">Build</Text>
       </Button>
+      <Button
+        accessibilityLabel="Run build module"
+        onPress={() => void runAction("build.buildModule")}
+        class="h-6 rounded-md bg-bg-control px-2"
+      >
+        <Text class="text-[11px] text-fg-secondary">Module</Text>
+      </Button>
       <Text testID="build-harness-notifications">
         {notifications()
           .map((n) => `${n.kind}:${n.text}:${n.actions?.map((a) => a.label).join(",") ?? ""}`)
           .join(" | ")}
       </Text>
+      <Text testID="build-harness-file">{buildFile()}</Text>
     </View>
   );
 }

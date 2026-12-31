@@ -30,16 +30,15 @@
  * values and `dbSqlParams.ts` binds them before the run, the last values
  * prefilled, as the reference's `withParams` and `ParamsDialog` do.
  *
- * Not ported, deliberately rather than faked: in-editor results (the
- * reference draws them as CodeMirror inline decorations, `cm-openidea-db-inline`;
- * this shell's editor has no such primitive), and Copy / Save of the log.
+ * Not ported, deliberately rather than faked: Copy / Save of the log.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
 import { AlertDialog, Button, Dialog, Input, Select, Tree, type TreeItem, DataTable } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
-import { focusedDocument, type DocumentInfo } from "../editor/tabs";
+import { focusedDocument, openDocuments, type DocumentInfo } from "../editor/tabs";
 import { metrics } from "../ui/metrics";
 import { TabStrip, type HeaderTab } from "./panelTabs";
+import { inEditorResults, inlineDecorations, setInEditorResults, showInlineResults } from "./dbInlineResults";
 import { bindParams, findParams, type DbDriver } from "./dbSqlParams";
 import {
   OUTPUT_TAB,
@@ -208,6 +207,18 @@ export function followedConsole(
 export function pickConsole(path: string) {
   manualPath.set(path);
   selectedPath.set(path);
+  syncQueryFromDocument(path);
+}
+
+/**
+ * Loads the console document's text into the SQL field, the reference's own
+ * model (its console *is* the document): a follow or a pick that lands on an
+ * open console shows its text, so the statements the field runs are the
+ * statements the editor holds and In-Editor Results anchors to.
+ */
+function syncQueryFromDocument(path: string) {
+  const doc = openDocuments().find((d) => d.path === path);
+  if (doc) query.set(doc.text);
 }
 
 /** The console the window shows, for the harness's readout of the follow. */
@@ -226,6 +237,7 @@ export const testHooks = {
   consoleModes: () => consoleModes(),
   consolePendingTx: () => consolePendingTx(),
   outputLines: () => output(),
+  inlineDecorations: () => inlineDecorations(),
   runConsole: () => runConsole(),
   setConsoleMode: (manual: boolean) => setConsoleMode(manual),
   finishTransaction: (commit: boolean) => finishTransaction(commit),
@@ -464,7 +476,11 @@ async function runConsole() {
     const bound = await withParams(statements, driverOf(id));
     if (runRequest !== request) return;
     if (!bound) return;
+    // The pre-binding texts are what the document still carries, so those are
+    // what In-Editor Results anchors to.
+    const documentStatements = statements;
     statements = bound;
+    const inlineOutcomes: { statement: string; text: string }[] = [];
     // "Connected" only when the target was not connected before the run.
     const live = await call(invoke<string[]>("db_connected"));
     let logConnected = !live.includes(id);
@@ -506,6 +522,11 @@ async function runConsole() {
             outcome.error ? "error" : "result",
             outcome.error ? `[${promptOf(id)}] ${outcome.error}` : outcomeSummary(outcome),
           );
+          if (inEditorResults())
+            inlineOutcomes.push({
+              statement: documentStatements[event.index]?.text ?? outcome.statement.text,
+              text: outcome.error ? outcome.error : outcomeSummary(outcome),
+            });
           if (!outcome.result?.columns.length) return;
           gridCount++;
           const titles = resultTitles(runNumber, gridCount);
@@ -535,6 +556,9 @@ async function runConsole() {
       if (result.error.kind !== "cancelled") addLine("error", `[${promptOf(id)}] ${result.error.message}`);
       else addLine("info", "Cancelled");
     }
+    // In-Editor Results records the run's outcomes however it ended, as the
+    // reference's `publish` places every completed statement's outcome.
+    if (inEditorResults()) showInlineResults(path, id, inlineOutcomes);
   } catch (e) {
     if (runRequest === request) addLine("error", `[${promptOf(id ?? "")}] ${msg(e)}`);
   } finally {
@@ -665,6 +689,7 @@ effect(() => {
     lastFollowed = next.lastFollowed;
     manualPath.set(next.manual);
     selectedPath.set(next.selected);
+    if (next.selected) syncQueryFromDocument(next.selected);
   }
 });
 
@@ -910,6 +935,14 @@ function DatabaseOutputPanel() {
             </Button>
           </If>
         </If>
+        <Button
+          accessibilityLabel="In-Editor Results"
+          selected={inEditorResults()}
+          onPress={() => setInEditorResults(!inEditorResults())}
+          class={`h-6 rounded-md px-2 ${inEditorResults() ? "bg-bg-selected" : "bg-bg-control"}`}
+        >
+          <Text class="text-[11px] text-fg-secondary">In-Editor Results</Text>
+        </Button>
         <Button
           accessibilityLabel="Clear All"
           disabled={!output().length}
