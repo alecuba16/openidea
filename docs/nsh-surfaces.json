@@ -823,7 +823,7 @@
       "leftOut": "Left out, with the reason: Analyze Stack Trace",
       "function": {
         "state": "verified",
-        "note": "Analyze Stack Trace is ported: the reference's frontend-only feature runs without any backend command, as its own source shows (src/features/run/stackTrace.tsx:250-258, no invoke), and this port now registers analyze.stackTrace (Analyze Stack Trace or Thread Dump…, requireWindow(\"run\")), opens the dialog prefilled from the clipboard, and Analyze opens the trace as a run console tab whose frames link to sources through the run console's own link parser (nsh/src/actions/tasks.ts, nsh/src/panels/stackTrace.tsx, nsh/src/panels/run.tsx)"
+        "note": "Analyze Stack Trace is ported: the reference's frontend-only feature runs without any backend command, as its own source shows (the reference registers it without a backend command: src/features/run/stackTrace.ts:175-190 registers the analyze.stackTrace action and src/features/run/StackTraceViews.tsx:15-78 the dialog, neither file invokes anything, re-checked against main 932aefcca9 on 2026-12-31 after the old stackTrace.tsx citation went stale), and this port now registers analyze.stackTrace (Analyze Stack Trace or Thread Dump…, requireWindow(\"run\")), opens the dialog prefilled from the clipboard, and Analyze opens the trace as a run console tab whose frames link to sources through the run console's own link parser (nsh/src/actions/tasks.ts, nsh/src/panels/stackTrace.tsx, nsh/src/panels/run.tsx)"
       },
       "style": {
         "state": "verified",
