@@ -16,28 +16,43 @@
  * unstages one chunk at a time. The backend's `vcsChanged` event refreshes
  * the status; no polling.
  *
- * The stash tabs' bodies are the reference's `StashesPanel` and `ShelfPanel`
- * reduced to what the backend answers: the stash list with its per-row actions
- * (`vcs_stash_apply` / `vcs_stash_drop`), the shelf list with Unshelve
- * (`vcs_unshelve`). A stash's file tree and preview, the shelf's file picker
- * and patch dialog have no command this shell exposes a list for yet
- * (`vcs_shelf_diff` needs a diff surface), so each body lists its entries only.
+ * The stash tabs' bodies are the reference's `StashesPanel` and `ShelfPanel`:
+ * each entry expands to its files (the shelf over `vcs_shelves`' own
+ * `files`, the stash over `vcs_commit_files` on the stash commit, its untracked
+ * snapshot the same way), and selecting a file draws its diff in the panel's
+ * own unified hunk rows: the shelved file over `vcs_shelf_diff`'s before and
+ * after texts through `vcs_diff_hunks`, the stash file over `vcs_file_at` at
+ * the stash commit and its base, as the reference's `shelfDiffs` and
+ * `stashDiffData` build theirs. The shelf's patch dialog (Create Patch, import)
+ * and the stash's unshelve-as changelist are not ported: they need the patch
+ * editor and the changelist surfaces this shell has not built.
  *
- * Not ported: AI commit message generation, hooks UI, partial-line staging,
- * change lists, commit checks, author/date override, multi-root grouping,
+ * Not ported: AI commit message generation (the reference runs it as an agent
+ * task over the agent wire, `src/features/agents/commitMessage.ts`, which needs
+ * the agent composer this panel has no surface for), hooks UI and author/date
+ * override (`CommitOptions` on `vcs_commit`'s `options`, a dialog this panel
+ * has not built), partial-line staging (`vcs_staging_line_hunks` needs the
+ * editor's in-line markers), change lists (`vcs_changelists_load` and
+ * `vcs_backend_changelists`, the per-file changelist grouping has no surface),
+ * commit checks (`vcs_commit_crlf_paths` / `vcs_commit_large_files` /
+ * `vcs_preview_partial_commit`, the pre-commit checklist has no dialog),
+ * multi-root grouping (`vcs_stashes` takes a repo, this panel passes null),
  * and the diff editor surface (the diff is plain text). The reference's
- * "Combine stashes and shelves" workflow setting has no settings surface in
- * this shell, so Shelf and Stash stay separate tabs.
+ * "Combine stashes and shelves" workflow setting is editable in this shell's
+ * schema-driven Settings dialog (`vcs.git.combineStashAndShelf`), but the two
+ * tabs' bodies are separate panes there, so Shelf and Stash stay separate tabs.
  */
 import { computed, effect, signal, List, Text, View } from "nsh";
-import { AlertDialog, Button, Checkbox, Input, Tab, Tabs } from "nsh/base";
+import { AlertDialog, Button, Checkbox, Input, Tab, Tabs, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, nextRequestId, onEvent } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { promptText } from "../editor/promptText";
 import { showContextMenu } from "../ui/contextMenu";
 import { metrics } from "../ui/metrics";
-import { stashLabel, stashTabs, type CommitTab } from "./commitTabs";
+import { projectRoot } from "./projectRoot";
+import { stashTabs, type CommitTab } from "./commitTabs";
 import { unifiedLines, unstageEdit, type DiffHunk, type UnifiedLine } from "./commitHunks";
+import { fileDetail, shelfNodes, stashNodes, type StashNode } from "./commitTrees";
 import type { Panel } from "./types";
 
 type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
@@ -104,10 +119,35 @@ export function currentCommitTab(): CommitTab {
 const stashes = signal<readonly Stash[]>([]);
 /** The shelved change lists, the Shelf tab's list (`vcs_shelves`). */
 const shelves = signal<readonly ShelfEntry[]>([]);
+/** Each stash's tracked files, `vcs_commit_files` on the stash commit. */
+const stashFiles = signal<readonly (readonly ChangedFile[])[]>([]);
+/** Each stash's untracked files, the same command on its untracked parent. */
+const stashUntracked = signal<readonly (readonly ChangedFile[])[]>([]);
+/** The Shelf tab's selected shelf id and file path, as the reference's `selectedShelf` keys it. */
+const shelfSelection = signal<string | null>(null);
+/** The Stash tab's selected stash id and file path. */
+const stashSelection = signal<string | null>(null);
+/** The selected stash/shelf file's unified lines, laid like the Commit tab's diff. */
+const stashDiffLines = signal<readonly UnifiedLine[]>([]);
+const stashDiffBusy = signal(false);
+const stashDiffError = signal("");
 
 async function refreshStashes() {
   try {
-    stashes.set(await call(invoke<Stash[]>("vcs_stashes", { repo: null })));
+    const list = await call(invoke<Stash[]>("vcs_stashes", { repo: null }));
+    stashes.set(list);
+    const lists = await Promise.all(
+      list.map((stash) => call(invoke<ChangedFile[]>("vcs_commit_files", { repo: null, commit: stash.id }))),
+    );
+    const untrackedLists = await Promise.all(
+      list.map((stash) =>
+        stash.untracked
+          ? call(invoke<ChangedFile[]>("vcs_commit_files", { repo: null, commit: stash.untracked }))
+          : Promise.resolve([] as ChangedFile[]),
+      ),
+    );
+    stashFiles.set(lists);
+    stashUntracked.set(untrackedLists);
   } catch {
     // A project without git has no stashes; the tab's own refresh reports errors.
   }
@@ -119,6 +159,72 @@ async function refreshShelves() {
   } catch {
     // Same as the stashes: an unavailable backend leaves the list empty.
   }
+}
+
+/** A changed file of a shelf or a stash, `ChangedFile` on the wire. */
+type ChangedFile = { path: string; kind: string; oldPath: string | null; link: unknown };
+
+/** One file of `vcs_shelf_diff`'s answer: its sides' texts and the patch they came from. */
+type ShelfDiffFile = { path: string; patch: string; before: string | null; after: string | null };
+
+/**
+ * Draws a shelved or stashed file's diff, the reference's `shelfDiffs` and
+ * `stashDiffData` reduced to the unified rows: the hunks `vcs_diff_hunks` finds
+ * between the two texts, laid with `unifiedLines` the way the Commit tab's
+ * own diff is. Stale answers for an earlier selection are dropped by key.
+ */
+async function loadListDiff(key: string, path: string | null, load: () => Promise<{ before: string; after: string }>) {
+  if (!path) {
+    stashDiffLines.set([]);
+    return;
+  }
+  stashDiffBusy.set(true);
+  stashDiffError.set("");
+  try {
+    const { before, after } = await load();
+    if (shelfSelection() !== key && stashSelection() !== key) return;
+    const hunks = await call(invoke<DiffHunk[]>("vcs_diff_hunks", { oldText: before, newText: after }));
+    if (shelfSelection() !== key && stashSelection() !== key) return;
+    stashDiffLines.set(unifiedLines(hunks, after.split("\n"), before.split("\n")));
+  } catch (e) {
+    if (shelfSelection() === key || stashSelection() === key)
+      stashDiffError.set(e instanceof Error ? e.message : String(e));
+  } finally {
+    stashDiffBusy.set(false);
+  }
+}
+
+/** A shelved file's diff, `vcs_shelf_diff` on the shelf's id, the file's own section. */
+function loadShelfFileDiff(shelfId: string, path: string) {
+  return loadListDiff(`${shelfId}\u0000${path}`, path, async () => {
+    const files = await call(invoke<ShelfDiffFile[]>("vcs_shelf_diff", { id: shelfId }));
+    const file = files.find((f) => f.path === path);
+    if (!file || file.before === null || file.after === null) throw new Error("No diff available for this file");
+    return { before: file.before, after: file.after };
+  });
+}
+
+/** The separator that joins a stash/shelf id and its file path in one selection key. */
+const KEY_SEP = "\u0000";
+
+/**
+ * A stash file's diff, the reference's default "local" target: the stash's
+ * saved text against the base the stash was made on (`vcs_file_at` at the
+ * stash commit and its first parent), the way `stashFileDiff` pairs them.
+ * The untracked group's files have no base: their saved text reads as added.
+ */
+function loadStashFileDiff(stash: Stash, path: string, untracked: boolean) {
+  return loadListDiff(`${stash.id}${KEY_SEP}${path}`, path, async () => {
+    const root = projectRoot() ?? "";
+    const rel = untracked ? path.slice(path.indexOf(KEY_SEP) + KEY_SEP.length) : path;
+    const abs = `${root}/${rel}`;
+    let before = "";
+    if (!untracked && stash.base) {
+      before = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: stash.base }))) ?? "";
+    }
+    const after = (await call(invoke<string | null>("vcs_file_at", { path: abs, rev: stash.id }))) ?? "";
+    return { before, after };
+  });
 }
 
 async function refresh() {
@@ -504,6 +610,10 @@ type Stash = {
   message: string;
   timeMs: number;
   id: string;
+  /** The commit the stash was made on, its base for the file diff. */
+  base: string | null;
+  /** The stash's third parent, when untracked files were included. */
+  untracked?: string | null;
 };
 
 /** One shelved change list, `vcs_shelves`' `ShelvedChangeList`. */
@@ -512,8 +622,122 @@ type ShelfEntry = {
   name: string;
   timeMs: number;
   branch: string | null;
-  files: { path: string }[];
+  files: { path: string; kind: string; oldPath: string | null }[];
 };
+
+/** The stash tree's roots, one per stash with its files under it. */
+const stashTreeItems = computed((): TreeItem[] =>
+  stashNodes(stashes(), stashFiles(), stashUntracked()).map((group) => ({
+    id: group[0]!.id,
+    label: group[0]!.label,
+    children: group.slice(1).map((n) => ({ id: n.id, label: n.label })),
+  })),
+);
+
+/** Every node of the stash tree, so a selection survives expansion changes. */
+const stashNodeById = computed(() => {
+  const map = new Map<string, StashNode>();
+  stashNodes(stashes(), stashFiles(), stashUntracked()).forEach((group) => group.forEach((n) => map.set(n.id, n)));
+  return map;
+});
+
+/** The shelf tree's roots, one per shelved change list with its files under it. */
+const shelfTreeItems = computed((): TreeItem[] =>
+  shelfNodes(shelves()).map((group) => ({
+    id: group[0]!.id,
+    label: group[0]!.label,
+    children: group.slice(1).map((n) => ({ id: n.id, label: n.label })),
+  })),
+);
+
+const shelfNodeById = computed(() => {
+  const map = new Map<string, StashNode>();
+  shelfNodes(shelves()).forEach((group) => group.forEach((n) => map.set(n.id, n)));
+  return map;
+});
+
+/** The ids the trees keep open: every list root, as the reference opens them by default. */
+const stashExpanded = signal<readonly string[]>([]);
+const shelfExpanded = signal<readonly string[]>([]);
+
+/** One tree row of the Shelf or Stash tab: a list root or one of its files. */
+function ListTreeRow(props: {
+  row: TreeEntry;
+  node: StashNode | undefined;
+  expanded: readonly string[];
+  actions: (node: StashNode, at: { x: number; y: number }) => void;
+}) {
+  const node = props.node;
+  const detail = node?.path && !node.path.startsWith("untracked\u0000") ? fileDetail(node.path) : "";
+  const kind = node?.kind as ChangeKind | undefined;
+  return (
+    <View
+      class="flex-row items-center gap-2"
+      style={{ paddingLeft: 4 + 12 * props.row.depth, height: metrics.row }}
+      onContextMenu={(e) => {
+        if (node) props.actions(node, e.pagePosition);
+      }}
+    >
+      <If when={props.row.folder}>
+        <Chevron open={props.expanded.includes(props.row.id)} />
+      </If>
+      <If when={!!kind}>
+        <Text class={`w-3 text-[11px] font-semibold ${KIND_CLASS[kind!]}`}>{KIND_BADGE[kind!]}</Text>
+      </If>
+      <Text class="text-[12px] text-fg truncate">{props.row.label}</Text>
+      <If when={!!detail}>
+        <Text class="text-[11px] text-fg-secondary truncate">{detail}</Text>
+      </If>
+    </View>
+  );
+}
+
+/** Chevron for a list root, as the Tree draws none on macOS. */
+function Chevron(props: { open: boolean }) {
+  return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
+}
+
+/** The tab bodies' shared preview pane: the selected file's unified diff rows. */
+function ListDiffView() {
+  const label = () => {
+    const id = shelfSelection() ?? stashSelection();
+    if (!id) return "No file selected";
+    const node = shelfNodeById().get(id) ?? stashNodeById().get(id);
+    return node?.path ? node.path.replace("untracked\u0000", "") : (node?.label ?? "No file selected");
+  };
+  return (
+    <View class="flex-1 bg-card rounded-lg border border-border overflow-hidden" style={{ minHeight: 120 }}>
+      <View class="flex-row items-center gap-2 px-2 bg-background" style={{ height: metrics.toolwindowHeader }}>
+        <Text class="text-[11px] text-fg-secondary truncate">{label()}</Text>
+      </View>
+      <View class="flex-1 overflow-x-hidden">
+        <Each of={stashDiffLines()} key={(line: UnifiedLine, i: number) => `${i}:${line.kind}:${line.text}`}>
+          {(line: () => UnifiedLine) => <StashDiffRow line={line()} />}
+        </Each>
+        <If when={stashDiffBusy()}>
+          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Loading diff…</Text>
+        </If>
+        <If when={!!stashDiffError()}>
+          <Text class="px-2 py-1 text-[11px] text-danger">{stashDiffError()}</Text>
+        </If>
+        <If when={!stashDiffBusy() && !stashDiffLines().length && !stashDiffError()}>
+          <Text class="px-2 py-1 text-[11px] text-fg-secondary">Select a file to preview its changes</Text>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** One unified row of a stash or shelf diff, the same drawing as the Commit tab's. */
+function StashDiffRow(props: { line: UnifiedLine }) {
+  const line = () => props.line;
+  const bg = () => (line().kind === "add" ? "bg-diff-inserted" : line().kind === "del" ? "bg-diff-deleted" : "");
+  return (
+    <View class={`flex-row ${bg()}`}>
+      <Text class="flex-1 px-2 text-[11px] font-mono leading-5 text-fg">{line().text || " "}</Text>
+    </View>
+  );
+}
 
 /** The tab shown for `tab`, as the reference's `StashContent` switches. */
 function StashContent() {
@@ -539,8 +763,24 @@ async function askText(title: string, description: string, placeholder: string):
   return result.value?.trim() || null;
 }
 
-/** The stash list with its actions, the reference's `StashesPanel` reduced. */
+/** The stash tree's open ids, every root until the user collapses one. */
+const stashExpandedIds = computed((): string[] =>
+  stashExpanded().length ? [...stashExpanded()] : stashTreeItems().map((n) => n.id),
+);
+
+/** The shelf tree's open ids, every root until the user collapses one. */
+const shelfExpandedIds = computed((): string[] =>
+  shelfExpanded().length ? [...shelfExpanded()] : shelfTreeItems().map((n) => n.id),
+);
+
+/** The stash list as a tree of stashes and their files, with its actions. */
 function StashesBody() {
+  const currentStash = () => {
+    const id = stashSelection();
+    if (!id) return null;
+    const stash = stashes().find((s) => id === s.id || id.startsWith(`${s.id}\u0000`));
+    return stash ?? null;
+  };
   return (
     <View class="flex-1 gap-2">
       <View class="flex-row items-center gap-1">
@@ -558,62 +798,78 @@ function StashesBody() {
         >
           <Text class="text-[11px] text-fg-secondary">Stash Changes…</Text>
         </Button>
+        <If when={!!currentStash()}>
+          <Button
+            accessibilityLabel="Apply Stash"
+            onPress={() => void applyStash(currentStash()!, false)}
+            class="h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Apply</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Pop Stash"
+            onPress={() => void applyStash(currentStash()!, true)}
+            class="h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Pop</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Drop Stash"
+            onPress={() => void dropStash(currentStash()!)}
+            class="h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Drop</Text>
+          </Button>
+        </If>
       </View>
-      <List
-        class="flex-1"
-        each={stashes()}
-        keyExtractor={(s) => `${s.index}:${s.id}`}
-        empty={<EmptyTab text="No stashes" />}
-        accessibilityLabel="Stashes"
-      >
-        {(stash) => <StashRow stash={stash()} />}
-      </List>
+      <View class="flex-1 gap-2" style={{ minHeight: 0 }}>
+        <Tree
+          class="flex-1"
+          items={stashTreeItems()}
+          expanded={stashExpandedIds()}
+          selected={stashSelection()}
+          onExpandedChange={(e) => stashExpanded.set(e.expanded)}
+          onSelectedChange={(e) => void stashSelected(e.selected)}
+          renderItem={(row) => (
+            <ListTreeRow
+              row={row}
+              node={stashNodeById().get(row.id)}
+              expanded={stashExpandedIds()}
+              actions={(n, at) => void stashNodeMenu(n, at)}
+            />
+          )}
+          accessibilityLabel="Stashes"
+          empty={<EmptyTab text="No stashes" />}
+        />
+        <ListDiffView />
+      </View>
     </View>
   );
 }
 
-/** One stash row: the message as the reference's `stashLabel` splits it, with Apply, Pop and Drop. */
-function StashRow(props: { stash: Stash }) {
-  const stash = () => props.stash;
-  const label = () => stashLabel(stash().message);
-  return (
-    <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row }}
-      onContextMenu={(e) => void stashMenu(stash(), e.pagePosition)}
-    >
-      <Text class="w-8 text-[11px] text-fg-secondary">{`stash@{${stash().index}}`}</Text>
-      <Text class="flex-1 text-[12px] text-fg truncate">{label().text}</Text>
-      <If when={!!label().branch}>
-        <Text class="text-[11px] text-fg-secondary truncate">{label().branch ?? ""}</Text>
-      </If>
-      <Button
-        accessibilityLabel={`Apply stash@{${stash().index}}`}
-        onPress={() => void applyStash(stash(), false)}
-        class="h-5 rounded-md px-2 hover:bg-bg-hover"
-      >
-        <Text class="text-[11px] text-fg-secondary">Apply</Text>
-      </Button>
-      <Button
-        accessibilityLabel={`Pop stash@{${stash().index}}`}
-        onPress={() => void applyStash(stash(), true)}
-        class="h-5 rounded-md px-2 hover:bg-bg-hover"
-      >
-        <Text class="text-[11px] text-fg-secondary">Pop</Text>
-      </Button>
-      <Button
-        accessibilityLabel={`Drop stash@{${stash().index}}`}
-        onPress={() => void dropStash(stash())}
-        class="h-5 rounded-md px-2 hover:bg-bg-hover"
-      >
-        <Text class="text-[11px] text-fg-secondary">Drop</Text>
-      </Button>
-    </View>
-  );
+/** Selects a stash tree row: a list root selects the list, a file also loads its diff. */
+async function stashSelected(id: string) {
+  const node = stashNodeById().get(id);
+  if (!node) return;
+  stashSelection.set(id);
+  stashDiffLines.set([]);
+  if (!node.path) return;
+  const stash = stashes().find((s) => node.id === s.id || node.id.startsWith(`${s.id}\u0000`));
+  if (!stash) return;
+  const untracked = node.path.startsWith("untracked\u0000");
+  void loadStashFileDiff(stash, node.path, untracked);
 }
 
-/** The stash row's context menu, as the reference's tree serves its actions. */
-async function stashMenu(stash: Stash, at: { x: number; y: number }) {
+/** The stash tree row's context menu, as the reference's tree serves its actions. */
+async function stashNodeMenu(node: StashNode, at: { x: number; y: number }) {
+  const stash = stashes().find((s) => node.id === s.id || node.id.startsWith(`${s.id}\u0000`));
+  if (!stash) return;
+  if (node.path) {
+    stashSelection.set(node.id);
+    const untracked = node.path.startsWith("untracked\u0000");
+    await loadStashFileDiff(stash, node.path, untracked);
+    return;
+  }
   const picked = await showContextMenu<string>({
     x: at.x,
     y: at.y,
@@ -686,8 +942,14 @@ async function dropStash(stash: Stash) {
   }
 }
 
-/** The shelf list with Unshelve, the reference's `ShelfPanel` reduced. */
+/** The shelf list as a tree of shelves and their files, with Unshelve. */
 function ShelfBody() {
+  const currentShelf = () => {
+    const id = shelfSelection();
+    if (!id) return null;
+    const entry = shelves().find((s) => id === s.id || id.startsWith(`${s.id}\u0000`));
+    return entry ?? null;
+  };
   return (
     <View class="flex-1 gap-2">
       <View class="flex-row items-center gap-1">
@@ -705,44 +967,71 @@ function ShelfBody() {
         >
           <Text class="text-[11px] text-fg-secondary">Shelve Changes…</Text>
         </Button>
+        <If when={!!currentShelf()}>
+          <Button
+            accessibilityLabel="Unshelve"
+            onPress={() => void unshelve(currentShelf()!)}
+            class="h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Unshelve</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Delete"
+            onPress={() => void deleteShelfEntry(currentShelf()!)}
+            class="h-6 rounded-md px-2 hover:bg-bg-hover"
+          >
+            <Text class="text-[11px] text-fg-secondary">Delete</Text>
+          </Button>
+        </If>
       </View>
-      <List
-        class="flex-1"
-        each={shelves()}
-        keyExtractor={(s) => s.id}
-        empty={<EmptyTab text="Nothing is shelved" />}
-        accessibilityLabel="Shelved changes"
-      >
-        {(entry) => <ShelfRow entry={entry()} />}
-      </List>
+      <View class="flex-1 gap-2" style={{ minHeight: 0 }}>
+        <Tree
+          class="flex-1"
+          items={shelfTreeItems()}
+          expanded={shelfExpandedIds()}
+          selected={shelfSelection()}
+          onExpandedChange={(e) => shelfExpanded.set(e.expanded)}
+          onSelectedChange={(e) => void shelfSelected(e.selected)}
+          renderItem={(row) => (
+            <ListTreeRow
+              row={row}
+              node={shelfNodeById().get(row.id)}
+              expanded={shelfExpandedIds()}
+              actions={(n, at) => void shelfNodeMenu(n, at)}
+            />
+          )}
+          accessibilityLabel="Shelved changes"
+          empty={<EmptyTab text="Nothing is shelved" />}
+        />
+        <ListDiffView />
+      </View>
     </View>
   );
 }
 
-/** One shelved change list row, with its file count and Unshelve. */
-function ShelfRow(props: { entry: ShelfEntry }) {
-  const entry = () => props.entry;
-  return (
-    <View
-      class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover"
-      style={{ height: metrics.row }}
-      onContextMenu={(e) => void shelfMenu(entry(), e.pagePosition)}
-    >
-      <Text class="flex-1 text-[12px] text-fg truncate">{entry().name}</Text>
-      <Text class="text-[11px] text-fg-secondary">{`${entry().files.length} file(s)`}</Text>
-      <Button
-        accessibilityLabel={`Unshelve ${entry().name}`}
-        onPress={() => void unshelve(entry())}
-        class="h-5 rounded-md px-2 hover:bg-bg-hover"
-      >
-        <Text class="text-[11px] text-fg-secondary">Unshelve</Text>
-      </Button>
-    </View>
-  );
+/** Selects a shelf tree row: a shelf root selects the list, a file also loads its diff. */
+async function shelfSelected(id: string) {
+  const node = shelfNodeById().get(id);
+  if (!node) return;
+  shelfSelection.set(id);
+  if (!node.path) {
+    stashDiffLines.set([]);
+    return;
+  }
+  const shelfId = node.id.split("\u0000")[0]!;
+  void loadShelfFileDiff(shelfId, node.path);
 }
 
-/** The shelf row's context menu, as the reference's shelf tree serves its own. */
-async function shelfMenu(entry: ShelfEntry, at: { x: number; y: number }) {
+/** The shelf tree row's context menu, as the reference's shelf tree serves its own. */
+async function shelfNodeMenu(node: StashNode, at: { x: number; y: number }) {
+  const shelfId = node.id.split("\u0000")[0]!;
+  const entry = shelves().find((s) => s.id === shelfId);
+  if (!entry) return;
+  if (node.path) {
+    shelfSelection.set(node.id);
+    await loadShelfFileDiff(shelfId, node.path);
+    return;
+  }
   const picked = await showContextMenu<string>({
     x: at.x,
     y: at.y,
