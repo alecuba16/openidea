@@ -157,9 +157,12 @@ function RowView(props: { p: ForwardedPort }) {
   const addr = `localhost:${String(p.localPort)}`;
   return (
     <View class="flex-row items-center gap-2 px-2 rounded-sm hover:bg-bg-tree-hover" style={{ height: metrics.row }}>
-      <Text class="text-[12px] text-fg shrink-0">{`${String(p.remotePort)} → ${addr}`}</Text>
+      <Text
+        class="text-[13px] text-fg shrink-0"
+        style={{ fontFamily: "var(--font-mono)" }}
+      >{`${String(p.remotePort)} → ${addr}`}</Text>
       <If when={showConfig()}>
-        <Text class="flex-1 text-[11px] text-fg-secondary truncate">{nameOf()(p.config)}</Text>
+        <Text class="flex-1 text-[13px] text-fg-muted truncate">{nameOf()(p.config)}</Text>
       </If>
       <View class="flex-row items-center gap-1">
         <Button
@@ -167,7 +170,7 @@ function RowView(props: { p: ForwardedPort }) {
           onPress={() => openInBrowser(p)}
           class="rounded-md px-2 py-0.5 bg-bg-control"
         >
-          <Text class="text-[11px] text-fg">Open</Text>
+          <Text class="text-[13px] text-fg">Open</Text>
         </Button>
         <Button
           accessibilityLabel={`Copy localhost:${String(p.localPort)}`}
@@ -176,14 +179,14 @@ function RowView(props: { p: ForwardedPort }) {
           }}
           class="rounded-md px-2 py-0.5 bg-bg-control"
         >
-          <Text class="text-[11px] text-fg">Copy</Text>
+          <Text class="text-[13px] text-fg">Copy</Text>
         </Button>
         <Button
           accessibilityLabel={`Stop Forwarding Port ${String(p.remotePort)}`}
           onPress={() => void stop(p.remotePort)}
           class="rounded-md px-2 py-0.5 bg-bg-control"
         >
-          <Text class="text-[11px] text-fg">Stop</Text>
+          <Text class="text-[13px] text-fg">Stop</Text>
         </Button>
       </View>
     </View>
@@ -193,8 +196,8 @@ function RowView(props: { p: ForwardedPort }) {
 function EmptyView() {
   return (
     <View class="flex-1 items-center justify-center px-3" accessibilityLabel="No forwarded ports">
-      <Text class="text-[12px] text-fg">No forwarded ports</Text>
-      <Text class="text-[11px] text-fg-secondary text-center">
+      <Text class="text-[13px] text-fg-muted">No forwarded ports</Text>
+      <Text class="text-[13px] text-fg-muted text-center">
         Forward a port of the SSH host to reach it from this machine, e.g. a web server in a browser.
       </Text>
     </View>

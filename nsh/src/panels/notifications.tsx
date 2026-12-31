@@ -78,19 +78,19 @@ function NotificationRow(props: { item: Notification }) {
   return (
     <View class="px-2 py-1.5">
       <View class="flex-row items-center gap-2">
-        <Text class={`text-[11px] font-medium ${LEVEL_CLASS[n.kind]}`}>{LEVEL_LABEL[n.kind]}</Text>
-        <Text class="text-[11px] text-fg-secondary">{timeLabel(n.time)}</Text>
+        <Text class={`text-[13px] font-medium ${LEVEL_CLASS[n.kind]}`}>{LEVEL_LABEL[n.kind]}</Text>
+        <Text class="text-[12px] text-fg-subtle">{timeLabel(n.time)}</Text>
         <View class="flex-1" />
-        {!n.read ? <Text class="text-[11px] text-accent">unread</Text> : null}
+        {!n.read ? <Text class="text-[13px] text-accent">unread</Text> : null}
         <Button
           accessibilityLabel="Dismiss notification"
           onPress={() => removeNotification(n.id)}
           class="rounded-md px-1.5 py-0.5 hover:bg-popover"
         >
-          <Text class="text-[11px] text-fg-secondary">✕</Text>
+          <Text class="text-[13px] text-fg-secondary">✕</Text>
         </Button>
       </View>
-      <Text class="text-[12px] text-fg">{n.text}</Text>
+      <Text class="text-[13px] text-fg">{n.text}</Text>
       {actions.length > 0 ? (
         <View class="flex-row flex-wrap gap-2 pt-1">
           {actions.map((a) => (
@@ -99,7 +99,7 @@ function NotificationRow(props: { item: Notification }) {
               onPress={a.run}
               class="rounded-md bg-popover border border-border px-2 py-0.5"
             >
-              <Text class="text-[11px] text-fg">{a.label}</Text>
+              <Text class="text-[13px] text-fg">{a.label}</Text>
             </Button>
           ))}
         </View>
@@ -118,21 +118,21 @@ function NotificationsPanel() {
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Text class="flex-1 text-[11px] text-fg-secondary">{unreadLabel()}</Text>
+        <Text class="flex-1 text-[13px] text-fg-muted">{unreadLabel()}</Text>
         <Button
           accessibilityLabel="Clear all notifications"
           disabled={empty()}
           onPress={clearNotifications}
           class="rounded-md px-2 py-1 hover:bg-popover disabled:text-fg-secondary"
         >
-          <Text class="text-[11px] text-fg-secondary">Clear All</Text>
+          <Text class="text-[13px] text-link">Clear All</Text>
         </Button>
       </View>
       <List
         class="flex-1"
         each={notifications()}
         keyExtractor={(n) => String(n.id)}
-        empty={<Text class="px-2 py-2 text-[12px] text-fg-secondary">No notifications</Text>}
+        empty={<Text class="px-2 py-2 text-[13px] text-fg-muted">No notifications</Text>}
         accessibilityLabel="Notifications"
       >
         {(n) => <NotificationRow item={n()} />}

@@ -351,11 +351,11 @@ function ExecutePopup() {
         accessibilityLabel="Execute Gradle Task"
       >
         <View class="flex-row items-center gap-2 px-2 py-1">
-          <Text class="text-[12px] font-semibold text-fg">Execute Gradle Task</Text>
-          <Text class="text-[10px] text-fg-muted">Tab to complete, Enter to run</Text>
+          <Text class="text-[13px] font-semibold text-fg">Execute Gradle Task</Text>
+          <Text class="text-[12px] text-fg-muted">Tab to complete, Enter to run</Text>
         </View>
         <View class="flex-row items-center gap-1 px-2">
-          <Text class="text-[12px] text-fg-secondary">gradle</Text>
+          <Text class="text-[13px] text-fg-subtle">gradle</Text>
           <Input
             value={executeLine()}
             placeholder="build --info"
@@ -392,9 +392,7 @@ function ExecutePopup() {
           accessibilityLabel="Completions"
           empty={
             <View class="px-2 py-1">
-              <Text class="text-[11px] text-fg-secondary">
-                {executeLine().trim() ? "No completions" : "Type a task"}
-              </Text>
+              <Text class="text-[12px] text-fg-subtle">{executeLine().trim() ? "No completions" : "Type a task"}</Text>
             </View>
           }
         >
@@ -404,7 +402,7 @@ function ExecutePopup() {
             if (r.kind === "section")
               return (
                 <View class="px-2 py-0.5">
-                  <Text class="text-[10px] font-semibold text-fg-muted">{r.label}</Text>
+                  <Text class="text-[12px] font-semibold text-fg-subtle">{r.label}</Text>
                 </View>
               );
             return (
@@ -416,9 +414,9 @@ function ExecutePopup() {
                   (chosen ? " bg-accent-soft" : " hover:bg-bg-tree-hover")
                 }
               >
-                <Text class="text-[12px] text-fg truncate flex-1">{r.label}</Text>
+                <Text class="text-[13px] text-fg truncate flex-1">{r.label}</Text>
                 <If when={!!r.detail && r.detail !== "recent" && r.detail !== "phase"}>
-                  <Text class="text-[11px] text-fg-muted truncate">{r.detail ?? ""}</Text>
+                  <Text class="text-[13px] text-fg-subtle truncate">{r.detail ?? ""}</Text>
                 </If>
               </Button>
             );
@@ -636,16 +634,16 @@ function RowView(props: { row: TreeEntry }) {
   return (
     <View
       class="flex-row items-center gap-1"
-      style={{ height: metrics.row, paddingLeft: 8 + props.row.depth * 12 }}
+      style={{ height: metrics.row, paddingLeft: props.row.depth * 18 }}
       onContextMenu={(e) => {
         if (node.kind === "project") void rowContextMenu(node, e);
       }}
     >
       {kids ? <Chevron open={open} /> : <View class="w-[10px]" />}
-      <Text class="text-[12px] truncate text-fg">{props.row.label}</Text>
+      <Text class="text-[13px] truncate text-fg">{props.row.label}</Text>
       {node.kind === "task" ? (
         <If when={node.task.description}>
-          <Text class="text-[11px] text-fg-muted truncate flex-1">{node.task.description}</Text>
+          <Text class="text-[13px] text-fg-subtle truncate flex-1">{node.task.description}</Text>
         </If>
       ) : null}
     </View>
@@ -657,7 +655,7 @@ function LineView(props: { line: { kind: OutputChunk["kind"]; text: string } }) 
   const color = line.kind === "stderr" ? "text-danger" : line.kind === "system" ? "text-fg-secondary" : "text-fg";
   return (
     <View class="px-1" style={{ minHeight: metrics.row }}>
-      <Text class={`text-[12px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
+      <Text class={`text-[13px] ${color}`} style={{ fontFamily: "var(--font-mono)" }}>
         {line.text || " "}
       </Text>
     </View>
@@ -692,7 +690,7 @@ function GradlePanel() {
           <Each of={staleBuilds()}>
             {(build: () => GradleModel) => (
               <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-                <Text class="text-[11px] text-fg-secondary flex-1 truncate">
+                <Text class="text-[12px] text-fg-secondary flex-1 truncate">
                   Build files changed since the last reload
                 </Text>
                 <Button
@@ -701,7 +699,7 @@ function GradlePanel() {
                   onPress={() => void reload(build().dir || null)}
                   class="px-2 py-0.5 rounded-md hover:bg-bg-control"
                 >
-                  <Text class="text-[11px] text-fg">Load Gradle Changes</Text>
+                  <Text class="text-[12px] text-fg">Load Gradle Changes</Text>
                 </Button>
               </View>
             )}
@@ -710,16 +708,16 @@ function GradlePanel() {
       </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
+          <Text class="text-[12px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
       <If when={!!syncError()}>
         <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[11px] text-fg-secondary truncate">{syncError()}</Text>
+          <Text class="text-[12px] text-fg-secondary truncate">{syncError()}</Text>
         </View>
       </If>
       <View class="flex-1">
-        <If when={!!builds().length} else={<Text class="p-2 text-[12px] text-fg-secondary">No Gradle project</Text>}>
+        <If when={!!builds().length} else={<Text class="p-2 text-[13px] text-fg-muted">No Gradle project</Text>}>
           <Tree
             class="flex-1"
             items={items()}
@@ -738,7 +736,7 @@ function GradlePanel() {
             accessibilityLabel="Gradle"
             itemClass="rounded-sm hover:bg-bg-tree-hover selected:bg-bg-tree-selected"
             renderItem={(row) => <RowView row={row} />}
-            empty={<Text class="p-2 text-[12px] text-fg-secondary">Loading…</Text>}
+            empty={<Text class="p-2 text-[13px] text-fg-muted">Loading…</Text>}
           />
         </If>
       </View>
@@ -746,7 +744,7 @@ function GradlePanel() {
         style={{ height: metrics.toolwindowHeader }}
         class="flex-row items-center gap-2 px-2 border-t border-border"
       >
-        <Text class="text-[11px] text-fg-secondary truncate flex-1">
+        <Text class="text-[13px] text-fg-muted truncate flex-1">
           {running() ? running()?.name : "Double-press a task or run configuration to run it"}
         </Text>
         {/*
@@ -833,13 +831,13 @@ function GradlePanel() {
         keyExtractor={(line) => String(line.key)}
         estimatedItemSize={metrics.row}
         initialScrollAtEnd
-        style={{ height: 180 }}
+        style={{ height: "40%", minHeight: 96 }}
         class="bg-bg-editor"
         contentClass="p-1"
         accessibilityLabel="Gradle console"
         empty={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-fg-secondary">Gradle output appears here</Text>
+            <Text class="text-[13px] text-fg-muted">Gradle output appears here</Text>
           </View>
         }
       >

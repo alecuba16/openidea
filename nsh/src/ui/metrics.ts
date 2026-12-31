@@ -33,7 +33,11 @@ export const metrics = {
   projectAvatar: 20,
   /** `.chevron` in the reference's TitleBar: `--toolbar-dropdown-chevron-gap` 2 + 16px glyph. */
   toolbarChevron: 24,
-  row: 22,
+  /** `--h-list-row` (tokens.css:432): the reference's regular tree/list row, 24 tall.
+   *  The compact 22 lives under `:root[data-compact]` (tokens.css:1819), which the
+   *  reference's `appearance.compactMode` setting opts into (default off,
+   *  behaviorSchema.ts:278); the port has no compact setting, so it draws the default. */
+  row: 24,
   /** `--h-control` (tokens.css:521): the reference's small `Button` height. */
   control: 24,
   /** `--h-list-row`: menu and popup rows, the reference's `MenuList` item height. */

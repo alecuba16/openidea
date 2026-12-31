@@ -731,7 +731,7 @@ function SessionRow(props: { row: TreeEntry }) {
 function EmptySessions() {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">
+      <Text class="text-[12px] text-fg-muted text-center">
         {providers().length ? "No agent sessions; send a message to start one" : "No agent provider is installed"}
       </Text>
     </View>
@@ -802,7 +802,7 @@ function EntryView(props: { entry: () => AgentEntry }) {
 function EmptyTranscript() {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">
+      <Text class="text-[12px] text-fg-muted text-center">
         {selected() ? "Nothing said yet" : "Pick a session, or send a message to start one"}
       </Text>
     </View>

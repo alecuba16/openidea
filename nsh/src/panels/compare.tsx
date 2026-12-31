@@ -1021,7 +1021,7 @@ function ComparePanel() {
       </If>
       <If when={!activeTab()}>
         <View class="flex-1 items-center justify-center px-4">
-          <Text class="text-[12px] text-fg-secondary text-center">No comparisons</Text>
+          <Text class="text-[13px] text-fg-muted text-center">No comparisons</Text>
         </View>
       </If>
     </View>

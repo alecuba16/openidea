@@ -327,7 +327,7 @@ function NotebookList() {
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Text class="text-[11px] text-fg-secondary truncate">
+        <Text class="text-[13px] text-fg-muted truncate">
           {listing() ? "Finding notebooks…" : notebooks().length ? `${notebooks().length} notebooks` : "No notebooks"}
         </Text>
       </View>
@@ -338,7 +338,7 @@ function NotebookList() {
         accessibilityLabel="Notebooks"
         empty={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class="text-[12px] text-fg-secondary text-center">
+            <Text class="text-[13px] text-fg-muted text-center">
               {listing() ? "" : "The project has no .ipynb files"}
             </Text>
           </View>
@@ -350,7 +350,7 @@ function NotebookList() {
             style={{ height: metrics.row, paddingLeft: 20 }}
             onPress={() => void openNotebook(path())}
           >
-            <Text class="flex-1 text-[12px] text-fg truncate">{fileName(path())}</Text>
+            <Text class="flex-1 text-[13px] text-fg truncate">{fileName(path())}</Text>
           </View>
         )}
       </List>

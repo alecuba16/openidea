@@ -184,8 +184,8 @@ function FileName(props: { file: FileProblems }) {
   const hasError = props.file.items.some((d) => d.severity === "error");
   return (
     <>
-      <Text class={hasError ? "text-[12px] font-medium text-danger" : "text-[12px] font-medium text-fg"}>{name}</Text>
-      <Text class="text-[11px] text-fg-secondary">{String(props.file.items.length)}</Text>
+      <Text class={hasError ? "text-[13px] font-medium text-danger" : "text-[13px] font-medium text-fg"}>{name}</Text>
+      <Text class="text-[13px] text-fg-subtle">{String(props.file.items.length)}</Text>
     </>
   );
 }
@@ -278,10 +278,8 @@ function Row(props: { row: TreeEntry }) {
         {(d) => (
           <>
             <SeverityDot severity={d().severity} />
-            <Text class="flex-1 text-[12px] text-fg">{d().message.split("\n")[0]}</Text>
-            <Text class="text-[11px] text-fg-secondary">
-              {`${d().range.start.line + 1}:${d().range.start.col + 1}`}
-            </Text>
+            <Text class="flex-1 text-[13px] text-fg">{d().message.split("\n")[0]}</Text>
+            <Text class="text-[13px] text-fg-subtle">{`${d().range.start.line + 1}:${d().range.start.col + 1}`}</Text>
             <Button
               accessibilityLabel="Show Quick Fixes"
               tooltip={
@@ -314,7 +312,7 @@ function emptyText(): string {
 function EmptyProblems() {
   return (
     <View class="flex-1 items-center justify-center">
-      <Text class="text-[12px] text-fg-secondary">{emptyText()}</Text>
+      <Text class="text-[13px] text-fg-muted">{emptyText()}</Text>
     </View>
   );
 }
@@ -341,22 +339,22 @@ function ScopeTabs() {
         accessibilityLabel="File"
         selected={tab() === "file"}
         onPress={() => setProblemsTab("file")}
-        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover selected:bg-bg-selected"
+        class="h-[22px] rounded-md px-2 text-[13px] text-fg hover:bg-bg-hover selected:bg-bg-selected"
       >
-        <Text class="text-[11px] text-fg-secondary">{fileTabLabel()}</Text>
+        <Text class="text-[13px] text-fg">{fileTabLabel()}</Text>
         <If when={!!count("file")}>
-          <Text class="text-[11px] text-fg-muted">{count("file")}</Text>
+          <Text class="text-[13px] text-fg-muted">{count("file")}</Text>
         </If>
       </Button>
       <Button
         accessibilityLabel="Project Errors"
         selected={tab() === "project"}
         onPress={() => setProblemsTab("project")}
-        class="h-6 rounded-md px-2 text-[11px] text-fg-secondary hover:bg-bg-hover selected:bg-bg-selected"
+        class="h-[22px] rounded-md px-2 text-[13px] text-fg hover:bg-bg-hover selected:bg-bg-selected"
       >
-        <Text class="text-[11px] text-fg-secondary">Project Errors</Text>
+        <Text class="text-[13px] text-fg">Project Errors</Text>
         <If when={!!count("project")}>
-          <Text class="text-[11px] text-fg-muted">{count("project")}</Text>
+          <Text class="text-[13px] text-fg-muted">{count("project")}</Text>
         </If>
       </Button>
     </View>
