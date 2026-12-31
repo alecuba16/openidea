@@ -20,10 +20,10 @@
  * behind the web view.
  */
 import { effect, signal, colorScheme, Text, View, WebView } from "nsh";
-import { Button } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { projectRoot } from "./project";
-import { metrics } from "../ui/metrics";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import { iconFor } from "../workbench/icons";
 import type { Panel } from "./types";
 
 /** The reference's `isFlutterPubspec`: the run and debug backends' rule too. */
@@ -82,7 +82,7 @@ function EmptyPreview() {
     previewText({ failure: failure(), starting: starting() }) || (flutter() === false ? "Not a Flutter project" : "");
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }
@@ -98,16 +98,6 @@ function PreviewPanel() {
 
   return (
     <View class="flex-1" accessibilityLabel="Flutter Widget Preview">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Button
-          accessibilityLabel="Refresh Flutter Widget Preview"
-          disabled={flutter() !== true || starting()}
-          onPress={() => void loadUrl()}
-          class="px-2 rounded-md bg-bg-field"
-        >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-        </Button>
-      </View>
       <If when={flutter() === true && !!url()} else={<EmptyPreview />}>
         <View class="flex-1 rounded-md border border-border bg-bg-editor">
           <WebView
@@ -124,4 +114,14 @@ function PreviewPanel() {
 export const panel: Panel = {
   id: "flutter-widget-preview",
   render: () => <PreviewPanel />,
+  // The reference's Refresh sits in the tool window's title row, an IconButton
+  // beside the title (FlutterWidgetPreviewRefresh), not a body toolbar.
+  header: () => (
+    <ToolWindowIconButton
+      label="Refresh Flutter Widget Preview"
+      icon={iconFor("refresh")!}
+      disabled={flutter() !== true || starting()}
+      onPress={() => void loadUrl()}
+    />
+  ),
 };

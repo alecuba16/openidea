@@ -637,7 +637,6 @@ function PaneSlot(props: { paneId: PaneId; share: () => number }) {
   };
   const paneView = (
     <View
-      class="bg-card rounded-lg"
       testID={`editor-group-${props.paneId}`}
       style={{ flex: props.share() }}
       onPress={() => activateEditorPane(props.paneId)}
@@ -1159,13 +1158,21 @@ function PaneTree(props: { node: () => LayoutNode; share: () => number }) {
 /** A split node's body: one `PaneTree` per child, keyed by the child itself so reordering re-keys. */
 function SplitBody(props: { node: () => LayoutNode; share: () => number }) {
   const node = () => props.node() as Extract<LayoutNode, { kind: "split" }>;
+  const row = () => node().dir === "row";
   return (
     // The nested split takes its own share of its parent, as a pane does: a
-    // fixed `flex: 1` would overtake a sibling pane's percentage share.
-    <View class={node().dir === "row" ? "flex-row" : undefined} style={{ flex: props.share() }}>
+    // fixed `flex: 1` would overtake a sibling pane's percentage share. The
+    // panes share the editor area's one island, separated by the reference's
+    // 1px --border hairline (Splitter.module.css .handle), not two islands.
+    <View class={row() ? "flex-row" : undefined} style={{ flex: props.share() }}>
       <Each of={node().children} key={(c) => JSON.stringify(c)}>
         {(child: () => LayoutNode, i: () => number) => (
-          <PaneTree node={child} share={() => node().sizes[i()] ?? 100 / node().children.length} />
+          <>
+            <If when={i() > 0}>
+              <View class="bg-border" style={row() ? { width: 1 } : { height: 1 }} />
+            </If>
+            <PaneTree node={child} share={() => node().sizes[i()] ?? 100 / node().children.length} />
+          </>
         )}
       </Each>
     </View>

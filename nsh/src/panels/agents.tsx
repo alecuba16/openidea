@@ -696,7 +696,7 @@ function TaskRow(props: { task: () => AgentTask }) {
         class={"text-[10px] " + (props.task().status === "running" ? "text-accent" : "text-fg-muted")}
         style={{ height: 6, width: 6, borderRadius: 3, backgroundColor: "currentColor" }}
       />
-      <Text class="flex-1 text-[12px] text-fg truncate">{props.task().title || "New task"}</Text>
+      <Text class="flex-1 text-[13px] text-fg truncate">{props.task().title || "New task"}</Text>
       <Text class={"text-[10px] " + statusColor(props.task().status)}>{statusLabel(props.task().status)}</Text>
     </View>
   );
@@ -707,7 +707,7 @@ function GroupRow(props: { label: string; count: number }) {
   return (
     <>
       <Text class="text-[12px] font-medium text-fg">{props.label}</Text>
-      <Text class="text-[11px] text-fg-secondary">{String(props.count)}</Text>
+      <Text class="text-[12px] text-fg-muted">{String(props.count)}</Text>
     </>
   );
 }
@@ -731,7 +731,7 @@ function SessionRow(props: { row: TreeEntry }) {
 function EmptySessions() {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-muted text-center">
+      <Text class="text-[13px] text-fg-muted text-center">
         {providers().length ? "No agent sessions; send a message to start one" : "No agent provider is installed"}
       </Text>
     </View>
@@ -802,7 +802,7 @@ function EntryView(props: { entry: () => AgentEntry }) {
 function EmptyTranscript() {
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-muted text-center">
+      <Text class="text-[13px] text-fg-muted text-center">
         {selected() ? "Nothing said yet" : "Pick a session, or send a message to start one"}
       </Text>
     </View>

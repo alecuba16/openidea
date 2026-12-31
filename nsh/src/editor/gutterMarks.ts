@@ -7,7 +7,7 @@
  * The reference marks no caret line on its ruler (its editor draws none), so
  * none is invented here either.
  */
-import type { Accessor } from "nsh";
+import { token, type Accessor } from "nsh";
 import type { EditorDecoration, EditorDiagnostic } from "nsh/base";
 import { breakpointsOf, type BreakpointEntry, type BreakpointMap } from "../panels/breakpoints";
 import { lineState, type LineCoverage } from "../panels/coverage";
@@ -25,15 +25,23 @@ function lineRange(line: number) {
 }
 
 /**
- * One breakpoint as a gutter mark: a bar the decorations strip's width on its
- * line. A disabled breakpoint is faded rather than solid, as IDEA's hollow
- * dot is the weaker mark of the two.
+ * One breakpoint as a gutter mark: the reference's dot beside its line
+ * (editor.module.css `.bp::before`: 1em, radius 50%, `--danger`, centred on
+ * the line), a disabled one the same hollow circle IDEA draws (transparent
+ * fill, 1.5px `--danger` ring) rather than a faded solid one.
  */
 export function breakpointDecoration(b: BreakpointEntry): EditorDecoration {
   return {
     range: lineRange(b.line),
     gutter: {
-      class: b.enabled ? "bg-danger" : "opacity-30 bg-danger",
+      class: b.enabled ? "bg-danger" : null,
+      style: {
+        width: 13,
+        height: 13,
+        borderRadius: 6.5,
+        marginTop: 3.5,
+        ...(b.enabled ? {} : { borderWidth: 1.5, borderColor: token("danger") }),
+      },
     },
   };
 }

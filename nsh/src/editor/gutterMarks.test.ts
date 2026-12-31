@@ -47,8 +47,11 @@ test("a disabled breakpoint differs from an enabled one", () => {
   const enabled = breakpointDecoration({ line: 3, enabled: true, temporary: false });
   const disabled = breakpointDecoration({ line: 3, enabled: false, temporary: false });
   expect(enabled.gutter!.class).toContain("bg-danger");
+  // The reference's disabled breakpoint is a hollow ring, not a faded solid.
   expect(disabled.gutter!.class).not.toBe(enabled.gutter!.class);
-  expect(disabled.gutter!.class).toContain("opacity");
+  expect(disabled.gutter!.class).not.toContain("bg-danger");
+  const style = disabled.gutter!.style as { borderWidth?: number } | null | undefined;
+  expect(style?.borderWidth).toBe(1.5);
 });
 
 test("diagnostics become ruler marks, error and warning on different colours", () => {

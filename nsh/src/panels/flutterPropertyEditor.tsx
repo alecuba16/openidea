@@ -179,11 +179,11 @@ function Row(props: { pos: Pos; arg: Argument }) {
   return (
     <View class="flex-col gap-1 px-2 py-1">
       <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-[12px] text-fg truncate">
+        <Text class="flex-1 text-[13px] text-fg truncate">
           {a().name}
           {a().isRequired ? "*" : ""}
         </Text>
-        <Text class="text-[11px] text-fg-secondary truncate">{typeLabel(a())}</Text>
+        <Text class="text-[12px] text-fg-muted truncate">{typeLabel(a())}</Text>
       </View>
       {options() ? (
         <Select
@@ -211,7 +211,7 @@ function Row(props: { pos: Pos; arg: Argument }) {
           style={{ fontFamily: "var(--font-mono)" }}
         />
       )}
-      {error() ? <Text class="text-[11px] text-danger">{error()}</Text> : null}
+      {error() ? <Text class="text-[12px] text-danger">{error()}</Text> : null}
     </View>
   );
 }
@@ -231,7 +231,7 @@ function EmptyPropertyEditor() {
               : "";
   return (
     <View class="flex-1 items-center justify-center px-4">
-      <Text class="text-[12px] text-fg-secondary text-center">{text()}</Text>
+      <Text class="text-[13px] text-fg-muted text-center">{text()}</Text>
     </View>
   );
 }
@@ -265,12 +265,12 @@ function PropertyEditorPanel() {
     <View class="flex-1" accessibilityLabel="Flutter Property Editor">
       <If when={!!args()} else={<EmptyPropertyEditor />}>
         <View class="flex-1 gap-1 py-1">
-          {args()!.name ? <Text class="px-2 text-[12px] font-semibold text-fg">{args()!.name}</Text> : null}
+          {args()!.name ? <Text class="px-2 text-[13px] font-semibold text-fg">{args()!.name}</Text> : null}
           {args()!.documentation ? (
-            <Text class="px-2 text-[11px] text-fg-secondary">{(args()!.documentation ?? "").split("\n\n")[0]}</Text>
+            <Text class="px-2 text-[13px] text-fg-muted">{(args()!.documentation ?? "").split("\n\n")[0]}</Text>
           ) : null}
           {shownArguments(args()!.arguments).length === 0 ? (
-            <Text class="px-2 text-[11px] text-fg-secondary">No editable arguments</Text>
+            <Text class="px-2 text-[13px] text-fg-muted">No editable arguments</Text>
           ) : (
             <View class="flex-col gap-1">
               <Each of={shownArguments(args()!.arguments)}>
