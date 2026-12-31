@@ -17,9 +17,15 @@
  * for it.
  */
 import { cleanup, computed, effect, openUrl, signal, List, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { ToolWindowIconButton, ToolWindowRail } from "./toolWindowChrome";
+import branchIcon from "../../assets/icons/branch.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import rerunIcon from "../../assets/icons/action.rerun.svg";
+import runIcon from "../../assets/icons/run.svg";
+import externalLinkIcon from "../../assets/icons/external-link.svg";
 import type { Panel } from "./types";
 
 type GhAvailability =
@@ -563,99 +569,84 @@ function GithubActionsPanel() {
     cleanup(() => clearInterval(timer));
   });
   return (
-    <View class="flex-1">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Input
-          value={branchFilter()}
-          placeholder="Branch filter"
-          onChange={(e) => branchFilter.set(e.value)}
-          onSubmit={() => void refreshRuns()}
-          accessibilityLabel="Filter runs by branch"
-          class="w-36 bg-bg-field border border-border rounded-md px-2 py-1 text-[11px] text-fg"
-        />
-        <Button
-          accessibilityLabel="Refresh workflow runs"
+    <View class="flex-row flex-1 min-h-0 min-w-0">
+      {/*
+       * The reference's 32px icon rail (ActionsToolWindow.tsx:119-138,
+       * Actions.module.css:6-13 composes `toolWindowRail`): Refresh, the
+       * Current Branch Only toggle, the two re-run buttons (the failed-jobs
+       * one with `tone="danger"`'s ink), Re-run Job and Open in Browser,
+       * each gated exactly as its `IconButton` is.
+       */}
+      <ToolWindowRail label="GitHub Actions">
+        <ToolWindowIconButton
+          label="Refresh Workflow Runs"
+          icon={refreshIcon}
           disabled={loadingRuns() || !ready()}
           onPress={() => void refreshRuns()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Refresh</Text>
-        </Button>
-        {/*
-         * The reference's toolbar toggles: Current Branch Only, Re-run Failed
-         * Jobs, per-job re-run and Open in Browser (the last two as its
-         * `github.actions.rerunJob` and `github.actions.openInBrowser`).
-         */}
-        <Button
-          accessibilityLabel="Current Branch Only"
-          selected={branchOnly()}
+        />
+        <ToolWindowIconButton
+          label="Current Branch Only"
+          icon={branchIcon}
+          pressed={branchOnly()}
           disabled={!ready()}
           onPress={() => {
             branchOnly.set(!branchOnly());
             void refreshRuns();
           }}
-          class="px-2 rounded-md hover:bg-bg-hover selected:bg-bg-selected"
-        >
-          <Text class="text-[11px] text-fg-secondary">This branch</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Re-run Failed Jobs"
+        />
+        <ToolWindowIconButton
+          label="Re-run Failed Jobs"
+          icon={rerunIcon}
           disabled={!selectedRun() || (selectedRun() !== null && !canRerunFailed(selectedRun()!)) || rerunning()}
           onPress={() => void rerunFailed()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Re-run failed</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Re-run All Jobs"
+        />
+        <ToolWindowIconButton
+          label="Re-run All Jobs"
+          icon={rerunIcon}
           disabled={!selectedRun() || (selectedRun() !== null && isActive(selectedRun()!)) || rerunning()}
           onPress={() => void rerunRun()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Re-run</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Re-run Job"
+        />
+        <ToolWindowIconButton
+          label="Re-run Job"
+          icon={runIcon}
           disabled={!selectedJob() || (selectedJob() !== null && isActive(selectedJob()!)) || rerunning()}
           onPress={() => void rerunOneJob()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Re-run job</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Open Workflow Run in Browser"
+        />
+        <ToolWindowIconButton
+          label="Open Workflow Run in Browser"
+          icon={externalLinkIcon}
           disabled={!selectedRun()}
           onPress={() => openSelectedInBrowser()}
-          class="px-2 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Open in browser</Text>
-        </Button>
-        <View class="flex-1" />
-        <If when={!!rerunNote()}>
-          <Text class="text-[11px] text-fg-secondary truncate">{rerunNote()}</Text>
-        </If>
-      </View>
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
-        <BranchPicker />
-      </View>
-      <If when={!!failure()}>
-        <View class="px-2">
-          <Text class="text-[11px] text-destructive">{failure()}</Text>
+        />
+      </ToolWindowRail>
+      <View class="flex-col flex-1 min-w-0">
+        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.row }}>
+          <BranchPicker />
         </View>
-      </If>
-      <View class="flex-1">
-        <List
-          class="flex-1"
-          each={runs()}
-          keyExtractor={(run) => String(run.id)}
-          estimatedItemSize={metrics.row * 2}
-          accessibilityLabel="Workflow runs"
-          empty={<EmptyRuns />}
-        >
-          {(run) => <RunRow run={run()} />}
-        </List>
-        <JobsView />
-        <LogView />
+        <If when={!!failure()}>
+          <View class="px-2">
+            <Text class="text-[11px] text-destructive">{failure()}</Text>
+          </View>
+        </If>
+        <If when={!!rerunNote()}>
+          <View class="px-2">
+            <Text class="text-[11px] text-fg-secondary truncate">{rerunNote()}</Text>
+          </View>
+        </If>
+        <View class="flex-1">
+          <List
+            class="flex-1"
+            each={runs()}
+            keyExtractor={(run) => String(run.id)}
+            estimatedItemSize={metrics.row * 2}
+            accessibilityLabel="Workflow runs"
+            empty={<EmptyRuns />}
+          >
+            {(run) => <RunRow run={run()} />}
+          </List>
+          <JobsView />
+          <LogView />
+        </View>
       </View>
     </View>
   );

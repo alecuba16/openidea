@@ -4,7 +4,7 @@
  * labels that are not a size token keep `--fs-ui` 13px (tokens.css:390), and
  * the EmptyState the tool windows draw is a 13px `--fg-muted` title
  * (src/ui/Feedback.module.css:79-93). */
-import { Image, Text, token, View } from "nsh";
+import { Image, Text, View, token, type JSX } from "nsh";
 import { Tooltip } from "nsh/base";
 import type { ImageAsset } from "nsh";
 
@@ -32,7 +32,10 @@ export function ToolWindowIconButton(props: {
     <View
       role="button"
       accessibilityLabel={props.label}
-      accessibilityState={props.pressed === undefined ? undefined : { pressed: props.pressed }}
+      accessibilityState={{
+        disabled: props.disabled,
+        ...(props.pressed === undefined ? {} : { pressed: props.pressed }),
+      }}
       onPress={(e: { pagePosition: { x: number; y: number } }) => {
         if (!props.disabled) props.onPress(e.pagePosition);
       }}
@@ -49,4 +52,24 @@ export function ToolWindowIconButton(props: {
       <Image src={props.icon} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
     </View>
   );
+}
+
+/** The reference's `toolWindowRail` (Toolbar.module.css:11-24): the 32px
+ * vertical rail of small icon buttons on a panel's leading edge, `--space-1`
+ * padding and `--space-0-5` gap, its right edge a border. */
+export function ToolWindowRail(props: { label: string; children?: JSX.Element }) {
+  return (
+    <View
+      class="flex-col items-center gap-0.5 py-1 border-r border-border"
+      style={{ width: 32 }}
+      accessibilityLabel={props.label}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+/** The rail's horizontal separator (GraphQL.module.css:14-18): 16px wide. */
+export function ToolWindowRailSep() {
+  return <View class="bg-border" style={{ width: 16, height: 1, margin: 3 }} />;
 }

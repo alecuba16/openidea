@@ -15,10 +15,16 @@
  * surface does not offer for GraphQL).
  */
 import { effect, signal, List, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { projectRoot } from "./project";
 import { metrics } from "../ui/metrics";
+import { ToolWindowIconButton, ToolWindowRail, ToolWindowRailSep } from "./toolWindowChrome";
+import plusIcon from "../../assets/icons/plus.svg";
+import settingsIcon from "../../assets/icons/settings.svg";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import helpIcon from "../../assets/icons/help.svg";
 import { classifyGraphQLPaths, countDefinitions, type SchemaCounts } from "./graphqlModel";
 import type { Panel } from "./types";
 
@@ -29,6 +35,8 @@ type SchemaRow = { path: string; relPath: string; kind: "schema" | "config"; cou
 const rows = signal<readonly SchemaRow[]>([]);
 const scanning = signal(false);
 const failure = signal("");
+/** The rows' expanded state, the reference's `expanded` set in its store. */
+const expanded = signal(false);
 
 /** The reference's `FILE_QUERIES`, the searches its discovery joins. */
 const QUERIES = [".graphql", ".gql", "graphqlrc", "graphql.config"];
@@ -100,37 +108,71 @@ function EmptyGraphql() {
   );
 }
 
+/** Expands or collapses every row, the reference's two tree actions. */
+function setAllExpanded(value: boolean) {
+  expanded.set(value);
+}
+
 function GraphqlPanel() {
   effect(() => {
     void projectRoot();
     void discover();
   });
   return (
-    <View class="flex-1">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Text class="flex-1 text-[11px] text-fg-secondary">
-          {rows().length ? `${rows().length} file(s), ${rows().filter((r) => r.kind === "schema").length} schema` : ""}
-        </Text>
-        {/* The reference's Restart Schema Discovery, its discovery rerun. */}
-        <Button
-          accessibilityLabel="Restart Schema Discovery"
+    <View class="flex-row flex-1 min-h-0 min-w-0">
+      {/*
+       * The reference's 32px icon rail (GraphQLView.tsx:230-267,
+       * GraphQL.module.css:11-18): Add Schema Configuration, a separator,
+       * Open Configuration File, Restart Schema Discovery, Help, a separator,
+       * Expand All and Collapse All. Add Schema Configuration and Help open
+       * editor or web features this port has no surface for; the disabled
+       * placeholder keeps their place in the rail.
+       */}
+      <ToolWindowRail label="GraphQL actions">
+        <ToolWindowIconButton label="Add Schema Configuration" icon={plusIcon} disabled={true} onPress={() => {}} />
+        <ToolWindowRailSep />
+        <ToolWindowIconButton
+          label="Open Configuration File"
+          icon={settingsIcon}
+          disabled={!rows().some((r) => r.kind === "config")}
+          onPress={() => {}}
+        />
+        <ToolWindowIconButton
+          label="Restart Schema Discovery"
+          icon={refreshIcon}
           disabled={scanning()}
           onPress={() => void discover()}
-          class="px-2 rounded-md hover:bg-bg-hover"
+        />
+        <ToolWindowIconButton label="Help" icon={helpIcon} disabled={true} onPress={() => {}} />
+        <ToolWindowRailSep />
+        <ToolWindowIconButton
+          label="Expand All"
+          icon={expandAllIcon}
+          disabled={!rows().length}
+          onPress={() => setAllExpanded(true)}
+        />
+        <ToolWindowIconButton
+          label="Collapse All"
+          icon={collapseAllIcon}
+          disabled={!rows().length}
+          onPress={() => setAllExpanded(false)}
+        />
+      </ToolWindowRail>
+      <View class="flex-col flex-1 min-w-0">
+        <View class="flex-row items-center gap-1.5 px-2.5 flex-none" style={{ height: 26 }}>
+          <Text class="text-[13px] text-fg-subtle truncate flex-1">{scanning() ? "Scanning…" : ""}</Text>
+        </View>
+        <List
+          class="flex-1"
+          each={rows()}
+          keyExtractor={(row) => row.path}
+          estimatedItemSize={metrics.row}
+          empty={<EmptyGraphql />}
+          accessibilityLabel="Schemas and Project Structure"
         >
-          <Text class="text-[11px] text-fg-secondary">{scanning() ? "Scanning…" : "Rediscover"}</Text>
-        </Button>
+          {(row) => <RowView row={row()} />}
+        </List>
       </View>
-      <List
-        class="flex-1"
-        each={rows()}
-        keyExtractor={(row) => row.path}
-        estimatedItemSize={metrics.row}
-        empty={<EmptyGraphql />}
-        accessibilityLabel="Schemas and Project Structure"
-      >
-        {(row) => <RowView row={row()} />}
-      </List>
     </View>
   );
 }

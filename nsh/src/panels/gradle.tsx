@@ -26,7 +26,7 @@
  * `gradle_*` commands are editor or settings features of the desktop app, not
  * this window.
  */
-import { computed, effect, signal, List, Overlay, Text, View } from "nsh";
+import { computed, effect, signal, Image, token, List, Overlay, Text, View } from "nsh";
 import { AlertDialog, Button, Input, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import {
@@ -54,6 +54,16 @@ import { showContextMenu } from "../ui/contextMenu";
 import { notify } from "../platform/notifications";
 import { openFile } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
+import { ToolWindowIconButton } from "./toolWindowChrome";
+import refreshIcon from "../../assets/icons/refresh.svg";
+import stopIcon from "../../assets/icons/action.stop.svg";
+import runIcon from "../../assets/icons/run.svg";
+import plusIcon from "../../assets/icons/plus.svg";
+import toggleOfflineModeIcon from "../../assets/icons/toggleOfflineMode.svg";
+import skipTestsIcon from "../../assets/icons/skipTests.svg";
+import expandAllIcon from "../../assets/icons/expandAll.svg";
+import collapseAllIcon from "../../assets/icons/collapseAll.svg";
+import warningIcon from "../../assets/icons/warning.svg";
 import type { Panel } from "./types";
 
 type GradleTask = { name: string; group: string; description: string | null };
@@ -450,6 +460,17 @@ function load() {
 const syncing = signal(false);
 let syncRequest: number | null = null;
 
+/** Cancels the running reload, the reference's `gradle.cancelReload`. */
+async function cancelReload() {
+  const id = syncRequest;
+  if (id === null) return;
+  try {
+    await call(invoke<null>("cancel_request", { id }));
+  } catch {
+    // The reload's own answer reports what failed; nothing to add here.
+  }
+}
+
 /** The reference's `gradle.reload`: `build_sync`, its progress ignored (it streams a summary this port needs no live view of). `buildDir` scopes it to one linked build. */
 async function reload(buildDir: string | null = null) {
   if (syncing()) return;
@@ -613,6 +634,20 @@ function Chevron(props: { open: boolean }) {
   return <Text class={"text-[10px] text-fg-icon" + (props.open ? " rotate-90" : "")}>›</Text>;
 }
 
+/** The task or run configuration the reference's Run Gradle Task starts on a
+ * selection (`nodeConfig`), the selected row's own node. */
+function selectedConfig(): RunConfig | null {
+  const node = nodeOf(selected() ?? "");
+  if (!node) return null;
+  if (node.kind === "task") return taskConfig(node.build, node.project, [node.task.name]);
+  if (node.kind === "run") return node.config;
+  return null;
+}
+
+function runnableSelected(): boolean {
+  return selectedConfig() !== null;
+}
+
 /** The node a row's key names, for the row renderer and the activation. */
 function nodeOf(key: string): Node | null {
   const found: Node[] = [];
@@ -685,35 +720,134 @@ function GradlePanel() {
   const staleBuilds = () => builds().filter((b) => b.stale && b.syncedAt !== null);
   return (
     <View class="flex-1">
+      {/*
+       * The reference's 32px toolbar (BuildTools.module.css:6-13,
+       * BuildToolView.tsx:281-306): Reload, Link Gradle Projects, a
+       * separator, Run Gradle Task, Execute Gradle Task…, the Offline /
+       * Skip Tests toggles, a separator, Expand All and Collapse All, then
+       * Rerun or Stop. The status line lives in the banner below, not here.
+       */}
+      <View class="flex-row items-center gap-0.5 flex-none px-1.5" style={{ height: 32 }}>
+        {syncing() ? (
+          <ToolWindowIconButton
+            label="Stop Reloading Gradle Projects"
+            icon={stopIcon}
+            onPress={() => void cancelReload()}
+          />
+        ) : (
+          <ToolWindowIconButton label={"Reload All Gradle Projects"} icon={refreshIcon} onPress={() => void reload()} />
+        )}
+        <ToolWindowIconButton
+          label="Link Gradle Projects"
+          icon={plusIcon}
+          disabled={syncing()}
+          onPress={() => void linkGradleBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
+        />
+        <View class="bg-border mx-1" style={{ width: 1, height: 16 }} />
+        <ToolWindowIconButton
+          label="Run Gradle Task"
+          icon={runIcon}
+          disabled={!runnableSelected()}
+          onPress={() => {
+            const config = selectedConfig();
+            if (config) void start(config);
+          }}
+        />
+        <ToolWindowIconButton
+          label="Execute Gradle Task…"
+          icon={runIcon}
+          disabled={!builds().length}
+          onPress={() => executeOpen.set(!executeOpen())}
+        />
+        <ToolWindowIconButton
+          label="Toggle Offline Mode"
+          icon={toggleOfflineModeIcon}
+          pressed={gradleOptions().offline}
+          onPress={() => toggleGradleOffline()}
+        />
+        <ToolWindowIconButton
+          label="Toggle 'Skip Tests' Mode"
+          icon={skipTestsIcon}
+          pressed={gradleOptions().skipTests}
+          onPress={() => toggleGradleSkipTests()}
+        />
+        <View class="bg-border mx-1" style={{ width: 1, height: 16 }} />
+        <ToolWindowIconButton
+          label="Expand All"
+          icon={expandAllIcon}
+          disabled={!builds().length}
+          onPress={() => setAllExpanded(true)}
+        />
+        <ToolWindowIconButton
+          label="Collapse All"
+          icon={collapseAllIcon}
+          disabled={!builds().length}
+          onPress={() => setAllExpanded(false)}
+        />
+        <View class="flex-1" />
+        <If
+          when={!!running()}
+          else={
+            <ToolWindowIconButton
+              label="Rerun"
+              icon={runIcon}
+              disabled={!lastStarted()}
+              onPress={() => void start(lastStarted()!)}
+            />
+          }
+        >
+          <ToolWindowIconButton label="Stop" icon={stopIcon} onPress={() => void stop()} />
+        </If>
+      </View>
+      {/*
+       * The reference's banners (BuildTools.module.css:22-33,
+       * BuildToolView.tsx:332-377): the stale build notice, the sync failure's
+       * first line as the warning banner, the running task's name as the
+       * status line.
+       */}
       <If when={!!staleBuilds().length}>
-        <View class="px-2 py-1 border-b border-border bg-bg-hover">
-          <Each of={staleBuilds()}>
-            {(build: () => GradleModel) => (
-              <View class="flex-row items-center gap-2" style={{ height: metrics.row }}>
-                <Text class="text-[12px] text-fg-secondary flex-1 truncate">
-                  Build files changed since the last reload
-                </Text>
-                <Button
-                  accessibilityLabel="Load Gradle Changes"
-                  disabled={syncing()}
-                  onPress={() => void reload(build().dir || null)}
-                  class="px-2 py-0.5 rounded-md hover:bg-bg-control"
-                >
-                  <Text class="text-[12px] text-fg">Load Gradle Changes</Text>
-                </Button>
-              </View>
-            )}
-          </Each>
+        <View
+          class="flex-row items-center gap-1.5 flex-none px-2.5 py-0.5 border-b border-border"
+          style={{ minHeight: 28 }}
+        >
+          <Image src={warningIcon} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
+          <Text class="text-[12px] text-fg-secondary flex-1 truncate">Build files changed since the last reload</Text>
+          <Button
+            accessibilityLabel="Load Gradle Changes"
+            disabled={syncing()}
+            onPress={() => void reload()}
+            class="px-2 py-0.5 rounded-md hover:bg-bg-control"
+          >
+            <Text class="text-[12px] text-fg">Load Gradle Changes</Text>
+          </Button>
         </View>
       </If>
       <If when={!!failure()}>
-        <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[12px] text-destructive truncate">{failure()}</Text>
+        {/* The sync failure's banner carries `bannerWarning`'s ink. */}
+        <View
+          class="flex-row items-center gap-1.5 flex-none px-2.5 py-0.5 border-b border-border"
+          style={{ minHeight: 28 }}
+        >
+          <Image src={warningIcon} style={{ width: 16, height: 16, tintColor: token("warning") }} />
+          <Text class="text-[12px] text-warning flex-1 truncate">{failure()}</Text>
         </View>
       </If>
       <If when={!!syncError()}>
-        <View class="px-2" style={{ height: metrics.row }}>
-          <Text class="text-[12px] text-fg-secondary truncate">{syncError()}</Text>
+        <View
+          class="flex-row items-center gap-1.5 flex-none px-2.5 py-0.5 border-b border-border"
+          style={{ minHeight: 28 }}
+        >
+          <Image src={warningIcon} style={{ width: 16, height: 16, tintColor: token("warning") }} />
+          <Text class="text-[12px] text-warning flex-1 truncate">{syncError()}</Text>
+        </View>
+      </If>
+      <If when={!!running()}>
+        <View
+          class="flex-row items-center gap-1.5 flex-none px-2.5 py-0.5 border-b border-border"
+          style={{ minHeight: 28 }}
+        >
+          <Image src={runIcon} style={{ width: 16, height: 16, tintColor: token("fg-muted") }} />
+          <Text class="text-[12px] text-fg-secondary flex-1 truncate">{running()?.name ?? ""}</Text>
         </View>
       </If>
       <View class="flex-1">
@@ -738,92 +872,6 @@ function GradlePanel() {
             renderItem={(row) => <RowView row={row} />}
             empty={<Text class="p-2 text-[13px] text-fg-muted">Loading…</Text>}
           />
-        </If>
-      </View>
-      <View
-        style={{ height: metrics.toolwindowHeader }}
-        class="flex-row items-center gap-2 px-2 border-t border-border"
-      >
-        <Text class="text-[13px] text-fg-muted truncate flex-1">
-          {running() ? running()?.name : "Double-press a task or run configuration to run it"}
-        </Text>
-        {/*
-         * The reference's build toolbar: Reload (`build_sync`), the Offline /
-         * Skip Tests toggles, Link Gradle Projects, Execute Task and
-         * expand/collapse all. Analyze Dependencies is its own view.
-         */}
-        <Button
-          accessibilityLabel="Link Gradle Projects"
-          disabled={syncing()}
-          onPress={() => void linkGradleBuilds().catch((e) => failure.set(e instanceof Error ? e.message : String(e)))}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Link</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Execute Gradle Task…"
-          disabled={!builds().length}
-          onPress={() => executeOpen.set(!executeOpen())}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Execute Task</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Toggle Offline Mode"
-          accessibilityState={{ pressed: gradleOptions().offline }}
-          onPress={() => toggleGradleOffline()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Offline</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Toggle 'Skip Tests' Mode"
-          accessibilityState={{ pressed: gradleOptions().skipTests }}
-          onPress={() => toggleGradleSkipTests()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Skip Tests</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Reload Gradle projects"
-          disabled={syncing() || !builds().length}
-          onPress={() => void reload()}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">{syncing() ? "Syncing…" : "Reload"}</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Expand All"
-          disabled={!builds().length}
-          onPress={() => setAllExpanded(true)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Expand</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Collapse All"
-          disabled={!builds().length}
-          onPress={() => setAllExpanded(false)}
-          class="px-2 py-1 rounded-md hover:bg-bg-hover"
-        >
-          <Text class="text-[11px] text-fg-secondary">Collapse</Text>
-        </Button>
-        <If
-          when={!!running()}
-          else={
-            <Button
-              accessibilityLabel="Rerun"
-              disabled={!lastStarted()}
-              onPress={() => void start(lastStarted()!)}
-              class="px-2 py-1 rounded-md bg-accent"
-            >
-              <Text class="text-[11px] text-fg-on-accent">Rerun</Text>
-            </Button>
-          }
-        >
-          <Button accessibilityLabel="Stop" onPress={() => void stop()} class="px-2 py-1 rounded-md bg-bg-control">
-            <Text class="text-[11px] text-danger">Stop</Text>
-          </Button>
         </If>
       </View>
       <List
