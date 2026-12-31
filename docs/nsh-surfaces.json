@@ -1783,23 +1783,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 55 items in this cascade, 41 distinct action ids, 25 of them resolve to a registered action and 16 warn-and-nothing (`file.exportSettings`, `file.exportToHtml`, `file.importJetBrainsRecentProjects`, `file.importJetBrainsSettings`, `file.importSettings`, `file.invalidateCaches`, `file.newProject`, `file.openInNewWindow`, `file.projectStructure`, `file.syncSettings`, `remote.connect`, `remote.disconnect`, `remote.reopenInContainer`, `remote.stopBackend`, `templates.saveFileAsTemplate`, `workspace.manage`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 55 items in the File cascade, 41 distinct action ids, 25 resolve to a registered action and 16 warn-and-nothing (`file.exportSettings`, `file.exportToHtml`, `file.importJetBrainsRecentProjects`, `file.importJetBrainsSettings`, `file.importSettings`, `file.invalidateCaches`, `file.newProject`, `file.openInNewWindow`, `file.projectStructure`, `file.syncSettings`, `remote.connect`, `remote.disconnect`, `remote.reopenInContainer`, `remote.stopBackend`, `templates.saveFileAsTemplate`, `workspace.manage`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "not a styled surface: nsh renders the model as native menu items via Menu.setApplicationMenu, so the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 40 action ids on the served Windows/Linux shape, incl. Settings… and Exit, which macOS moves to the app menu (crates/ide-host/src/menu.rs:234-319, 315-318), plus New, Open Recent, File Properties (with nested Line Separators), Manage IDE Settings and New Projects Setup submenus; Open Recent fills from the recent list (remote projects grouped by host) or draws the 'No Recent Projects' placeholder (crates/ide-host/src/menu.rs:1269-1335, 1471-1473); no dynamic slots; consumed via menu_model (crates/ide-host/src/web_server/commands.rs:377-381) by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the File cascade of menu_model read off the live socket (2026-12-31): 55 items, submenus included, 41 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "second top-level menu on macOS (after the OpenIDEA app menu nsh/src/workbench/MenuBar.tsx installMenu prepends), first on Windows/Linux and in the web popup"
       },
       "ui": {
-        "state": "source",
-        "note": "nsh consumes the same menu_model wire the reference renders into its macOS menu and its cascade (~/Documents/projects/openidea/src/workbench/MainMenu.tsx); one backend spec feeds both, so parity is by construction, not measured (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the File cascade's items, labels and order are the same backend spec, and the 16 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1808,23 +1808,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 31 items in this cascade, 31 distinct action ids, 24 of them resolve to a registered action and 7 warn-and-nothing (`code.pasteFromHistory`, `editor.toggleColumnSelection`, `macro.edit`, `macro.playBack`, `macro.playSaved`, `macro.startRecording`, `macro.stopRecording`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 31 items in the Edit cascade, 31 distinct action ids, 24 resolve to a registered action and 7 warn-and-nothing (`code.pasteFromHistory`, `editor.toggleColumnSelection`, `macro.edit`, `macro.playBack`, `macro.playSaved`, `macro.startRecording`, `macro.stopRecording`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 13 action ids with Ctrl hints plus Find (8 ids), Macros (5) and Bookmarks (5) submenus on the served Windows/Linux shape (crates/ide-host/src/menu.rs:390-417); the macOS branch swaps Undo/Redo/Cut/Copy/Paste/SelectAll for native roles, which the served model drops entirely (crates/ide-host/src/menu.rs:365-389, model() at 1469); each action node dispatches through runAction, the platform supplies the chrome (nsh/src/workbench/MenuBar.tsx:35-54)"
+        "state": "verified",
+        "note": "the Edit cascade of menu_model read off the live socket (2026-12-31): 31 items, submenus included, 31 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "third top-level menu on macOS, second elsewhere, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Edit cascade (~/Documents/projects/openidea/src/workbench/MainMenu.tsx); native roles versus the reference's per-platform dispatch is the only difference (nsh/src/workbench/MenuBar.tsx toItem)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Edit cascade's items, labels and order are the same backend spec, and the 7 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1833,15 +1833,15 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 35 items in this cascade, 35 distinct action ids, 31 of them resolve to a registered action and 4 warn-and-nothing (`editor.toggleLocalGutterIcons`, `editor.toggleRenderedDocs`, `view.toggleCompactMode`, `view.togglePresentationMode`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 35 items in the View cascade, 35 distinct action ids, 31 resolve to a registered action and 4 warn-and-nothing (`editor.toggleLocalGutterIcons`, `editor.toggleRenderedDocs`, `view.toggleCompactMode`, `view.togglePresentationMode`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 35 action ids plus Tool Windows (dynamic toolWindows slot + hideAll), Appearance (17 ids, incl. the Navigation Bar 3-way and the dynamic statusBarWidgets slot) and Active Editor (6 ids) submenus (crates/ide-host/src/menu.rs:420-493); both dynamic slots arrive empty over this wire because menu_model builds the model with MenuConfig::default() (crates/ide-host/src/web_server/commands.rs:377-381, crates/ide-host/src/menu.rs:1401-1404); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the View cascade of menu_model read off the live socket (2026-12-31): 35 items, submenus included, 35 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
@@ -1849,7 +1849,7 @@
       },
       "ui": {
         "state": "partial",
-        "note": "served from the same spec as the reference (nsh/src/workbench/MenuBar.tsx); the nsh gear menu mirrors its Appearance entries (nsh/src/workbench/Workbench.tsx SettingsMenu) but the popup cascade itself was not compared against the reference capture"
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the View cascade's items, labels and order are the same backend spec, and the 4 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1858,23 +1858,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in this cascade, 27 distinct action ids, 27 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in the Navigate cascade, 27 distinct action ids, 27 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 27 action ids, no submenus and no dynamic slots (crates/ide-host/src/menu.rs:495-533); nsh dispatches each id through runAction, ids whose action is not registered warn and do nothing (nsh/src/workbench/MenuBar.tsx:46, nsh/src/platform/actions.ts)"
+        "state": "verified",
+        "note": "the Navigate cascade of menu_model read off the live socket (2026-12-31): 27 items, submenus included, 27 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "fifth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Navigate cascade (~/Documents/projects/openidea/src/workbench/MainMenu.tsx); behaviour lands only when the shell registers the action, otherwise runAction warns and does nothing (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Navigate cascade's items, labels and order are the same backend spec, and the 0 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1883,23 +1883,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 57 items in this cascade, 57 distinct action ids, 52 of them resolve to a registered action and 5 warn-and-nothing (`analyze.runInspectionByName`, `analyze.stackTrace`, `code.externalDocumentation`, `code.insertLiveTemplate`, `code.surroundWithLiveTemplate`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 57 items in the Code cascade, 57 distinct action ids, 52 resolve to a registered action and 5 warn-and-nothing (`analyze.runInspectionByName`, `analyze.stackTrace`, `code.externalDocumentation`, `code.insertLiveTemplate`, `code.surroundWithLiveTemplate`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 57 action ids plus Code Completion (4 ids), Folding (Expand/Collapse All, Expand to Level 1-5, Expand All to Level 1-5 as nested submenus, doc comments and block folding) and Analyze Code (3 ids) submenus (crates/ide-host/src/menu.rs:535-636); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Code cascade of menu_model read off the live socket (2026-12-31): 57 items, submenus included, 57 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "sixth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Code cascade; the folding ids are registered in nsh/src/actions/folding.ts, the rest warn-and-nothing until their action exists (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Code cascade's items, labels and order are the same backend spec, and the 5 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1908,23 +1908,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 17 items in this cascade, 17 distinct action ids, 12 of them resolve to a registered action and 5 warn-and-nothing (`refactor.extractInterface`, `refactor.extractTypeAlias`, `refactor.invertBoolean`, `refactor.pullMembersUp`, `refactor.pushMembersDown`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 17 items in the Refactor cascade, 17 distinct action ids, 12 resolve to a registered action and 5 warn-and-nothing (`refactor.extractInterface`, `refactor.extractTypeAlias`, `refactor.invertBoolean`, `refactor.pullMembersUp`, `refactor.pushMembersDown`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 17 action ids, no submenus and no dynamic slots (crates/ide-host/src/menu.rs:638-664); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Refactor cascade of menu_model read off the live socket (2026-12-31): 17 items, submenus included, 17 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "seventh top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Refactor cascade; safeDelete and rename have shell actions (nsh/src/editor/safeDelete.ts, nsh/src/editor/refactorCatalog.ts), the rest warn until registered (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Refactor cascade's items, labels and order are the same backend spec, and the 5 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1933,23 +1933,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in this cascade, 5 distinct action ids, 5 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in the Build cascade, 5 distinct action ids, 5 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 5 static ids (Build Project, Build Module, Recompile, Rebuild Project, Build Artifacts) plus the flutterBuild / xcodeBuild / cmakeBuild dynamic slots, shown as Flutter / Xcode / CMake submenus only when filled (crates/ide-host/src/menu.rs:666-680, dynamic_submenu 190-197); all three arrive empty over this wire because menu_model takes no MenuConfig (crates/ide-host/src/menu.rs:1401-1404), so the menu shows only the static ids; consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Build cascade of menu_model read off the live socket (2026-12-31): 5 items, submenus included, 5 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "eighth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Build cascade; on this workbench's fixture the dynamic slots are empty so the menu shows only the 5 static ids (nsh/src/workbench/MenuBar.tsx, crates/ide-host/src/menu.rs)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Build cascade's items, labels and order are the same backend spec, and the 0 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1958,23 +1958,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in this cascade, 38 distinct action ids, 33 of them resolve to a registered action and 5 warn-and-nothing (`coverage.generateReport`, `coverage.hide`, `debug.openCoreDump`, `debug.setNextStatement`, `runAnything.show`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in the Run cascade, 38 distinct action ids, 33 resolve to a registered action and 5 warn-and-nothing (`coverage.generateReport`, `coverage.hide`, `debug.openCoreDump`, `debug.setNextStatement`, `runAnything.show`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 38 action ids (run/debug/coverage/profile, Run Anything, Edit Configurations, the debug stepping family, breakpoint toggles, View Breakpoints) plus the Debugging Actions submenu (crates/ide-host/src/menu.rs:682-733); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Run cascade of menu_model read off the live socket (2026-12-31): 38 items, submenus included, 38 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "ninth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Run cascade; run/debug/step and breakpoint ids are registered in nsh/src/actions/debug.ts and nsh/src/actions/debugExtra.ts, the coverage/profile tail warns until registered (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Run cascade's items, labels and order are the same backend spec, and the 5 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -1983,23 +1983,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in this cascade, 27 distinct action ids, 17 of them resolve to a registered action and 10 warn-and-nothing (`app.installCli`, `app.uninstallCli`, `code.saveAsLiveTemplate`, `db.newDataSource`, `java.generateJavadoc`, `java.jshellConsole`, `markdown.exportHtml`, `ssh.startSession`, `vim.toggle`, `xml.generateDtd`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 27 items in the Tools cascade, 27 distinct action ids, 17 resolve to a registered action and 10 warn-and-nothing (`app.installCli`, `app.uninstallCli`, `code.saveAsLiveTemplate`, `db.newDataSource`, `java.generateJavadoc`, `java.jshellConsole`, `markdown.exportHtml`, `ssh.startSession`, `vim.toggle`, `xml.generateDtd`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 27 action ids on the served Windows/Linux shape (incl. Install/Uninstall 'openidea' Command, which macOS keeps in the app menu) plus the Deployment submenu (13 ids) and the dynamic pluginTools slot for [[contributes.menus]] entries (crates/ide-host/src/menu.rs:858-907, 900-906); the pluginTools slot arrives empty over this wire because menu_model takes no MenuConfig (crates/ide-host/src/menu.rs:1401-1404); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Tools cascade of menu_model read off the live socket (2026-12-31): 27 items, submenus included, 27 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "eleventh top-level menu, after Git, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Tools cascade; most ids are server-workbench features this shell does not register, so they warn-and-nothing (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Tools cascade's items, labels and order are the same backend spec, and the 10 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -2008,23 +2008,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 67 items in this cascade, 67 distinct action ids, 56 of them resolve to a registered action and 11 warn-and-nothing (`github.createGist`, `github.createPullRequest`, `github.shareProject`, `svn.browseRepository`, `svn.compareWithBranch`, `svn.configureBranches`, `svn.merge`, `svn.properties`, `vcs.localHistory`, `vcs.manageRemotes`, `vcs.resolveConflicts`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 67 items in the Git cascade, 67 distinct action ids, 56 resolve to a registered action and 11 warn-and-nothing (`github.createGist`, `github.createPullRequest`, `github.shareProject`, `svn.browseRepository`, `svn.compareWithBranch`, `svn.configureBranches`, `svn.merge`, `svn.properties`, `vcs.localHistory`, `vcs.manageRemotes`, `vcs.resolveConflicts`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "served as the Git menu: 67 action ids plus Submodules, Subversion, Patch, Uncommitted Changes, Current File and GitHub submenus (crates/ide-host/src/menu.rs:735-856); the mid-operation items (Abort Merge, Continue Rebase…) are plain ids in the spec with no enabled state, the served model carries no disabled items, so enabling them mid-operation is the host's job; consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Git cascade of menu_model read off the live socket (2026-12-31): 67 items, submenus included, 67 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "tenth top-level menu, between Run and Tools, in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Git cascade; commit/push/pull/fetch/branches/annotate/showDiff ids have shell actions (nsh/src/actions/applyPatch.ts and the panels), the rest warn until registered (nsh/src/platform/actions.ts)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Git cascade's items, labels and order are the same backend spec, and the 11 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -2033,23 +2033,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in this cascade, 38 distinct action ids, 31 of them resolve to a registered action and 7 warn-and-nothing (`window.detachTab`, `window.mergeAllWindows`, `window.new`, `window.next`, `window.nextTab`, `window.previous`, `window.previousTab`); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 38 items in the Window cascade, 38 distinct action ids, 31 resolve to a registered action and 7 warn-and-nothing (`window.detachTab`, `window.mergeAllWindows`, `window.new`, `window.next`, `window.nextTab`, `window.previous`, `window.previousTab`); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves 39 action ids per platform: Tool Window Layouts (3 static ids plus the dynamic toolWindowLayouts slot, empty over this wire, crates/ide-host/src/menu.rs:1401-1404), Active Tool Window with the Resize submenu, Editor Tabs with the 13 split ids, New Window and project-window cycling (crates/ide-host/src/menu.rs:909-995); macOS adds native Minimize/Zoom/Bring All to Front, which the served model drops (crates/ide-host/src/menu.rs:1469); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Window cascade of menu_model read off the live socket (2026-12-31): 38 items, submenus included, 38 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "twelfth top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Window cascade; the split and tab ids are registered in nsh/src/actions/editorSplits.ts and nsh/src/actions/editorTabs.ts, window.new and native roles stay with the platform (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Window cascade's items, labels and order are the same backend spec, and the 7 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     },
     {
@@ -2058,23 +2058,23 @@
       "source": "crates/ide-host/src/menu.rs served menu_model",
       "function": {
         "state": "verified",
-        "note": "menu_model over the live socket (probe on the staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in this cascade, 5 distinct action ids, 5 of them resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette, which lists 350 ids, and cross-checked against a runtime dump of registeredActions after the App.tsx boot registrations (same 350)"
+        "note": "menu_model over the live socket (staged 0.1.62 server, rust-app fixture, 2026-12-31): 5 items in the Help cascade, 5 distinct action ids, 5 resolve to a registered action and 0 warn-and-nothing (every id in this cascade answers); the registered set was read from the app's own Find Action palette (350 ids) and cross-checked against a runtime registeredActions() dump after the App.tsx registrations (same 350)"
       },
       "style": {
         "state": "source",
         "note": "native items, no shell styling (nsh/src/workbench/MenuBar.tsx)"
       },
       "view": {
-        "state": "source",
-        "note": "serves Find Action, Keymap Reference, What's New, Show Log (in Files on the served Linux shape) and About; the served model drops Check for Updates because updates are managed with the host (crates/ide-host/src/menu.rs:997-1007, 1399-1404, test at 1369-1382); consumed by nsh/src/workbench/MenuBar.tsx"
+        "state": "verified",
+        "note": "the Help cascade of menu_model read off the live socket (2026-12-31): 5 items, submenus included, 5 distinct action ids. The reference renders the same wire into its macOS menu bar and its in-page cascade (src/workbench/MainMenu.tsx:145 calls commands.menuModel()), so the item list is one backend spec on both sides; its menu bar measured live on the rebuilt reference at 1440 reads File | Edit | View | Navigate | Code | Refactor | Build | Run | Git | Tools | Window | Help (12 titles, the same twelve this tracker lists)"
       },
       "position": {
         "state": "source",
         "note": "last top-level menu in the installMenu order (nsh/src/workbench/MenuBar.tsx)"
       },
       "ui": {
-        "state": "source",
-        "note": "same menu_model wire as the reference's Help cascade; findAction and keymapReference have shell actions (nsh/src/actions/keymapReference.ts), the app.* ids stay app-level (nsh/src/workbench/MenuBar.tsx)"
+        "state": "partial",
+        "note": "both sides consume the same menu_model wire (nsh: nsh/src/workbench/MenuBar.tsx; reference: src/workbench/MainMenu.tsx:145), so the Help cascade's items, labels and order are the same backend spec, and the 0 dead ids in this cascade are dead on both sides for the same reason (no registered action behind them). Measured live this round: the reference's in-page menu bar at 1440 reads the twelve titles above, and nsh's in-page cascade draws only on the web target (showsMainMenu(platform.os) is os === \"web\", nsh/src/workbench/Workbench.tsx:344) while its macOS target uses the native menu bar built from the same model; the nsh in-page cascade itself was NOT measured in this pass, so this cell stays partial rather than verified"
       }
     }
   ]
