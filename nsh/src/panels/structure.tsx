@@ -31,10 +31,19 @@ import {
   type Pos,
   type SortMode,
 } from "./structureView";
-import { inheritedMembers, typesIn, typeKey, type InheritedMember } from "./structureInherited";
+import {
+  inheritedMembers,
+  pythonGraph,
+  pythonSupertypes,
+  typesIn,
+  typeKey,
+  type InheritedMember,
+  type PythonClass,
+} from "./structureInherited";
 import type { HierarchyItem } from "./hierarchy";
 import { openFile } from "../editor/EditorArea";
 import { caret } from "../workbench/statusBar";
+import { projectRoot } from "./projectRoot";
 import type { Panel } from "./types";
 
 /** A visible row: one symbol and its stable tree id. */
@@ -57,6 +66,21 @@ const inheritedSupported = signal(false);
 let inheritedPath: string | null = null;
 /** The load in flight, so a document switch drops a late answer. */
 let inheritedSeq = 0;
+
+/*
+ * Python's inheritance graph, fetched once per project visit as the reference
+ * caches its whole-project graph (inheritanceGraph.ts:24-28). The port keeps
+ * it until the project's root changes; the reference invalidates on file and
+ * index events, which this shell's panel does not hear.
+ */
+const isPythonPath = (path: string) => /\.pyi?$/.test(path);
+let pythonClasses: { root: string; classes: PythonClass[] } | null = null;
+async function pythonInheritance(root: string): Promise<PythonClass[]> {
+  if (pythonClasses?.root === root) return pythonClasses.classes;
+  const classes = await call(invoke<PythonClass[]>("nav_inheritance"));
+  pythonClasses = { root, classes };
+  return classes;
+}
 
 /** One letter per symbol kind, as the reference's outline marks them. */
 const SYMBOL_GLYPH: Record<string, string> = {
@@ -286,6 +310,37 @@ async function loadInherited() {
   if (!types.length) {
     inherited.set(null);
     inheritedSupported.set(false);
+    return;
+  }
+  /*
+   * Python needs no probe: its servers declare no type hierarchy, and the
+   * reference marks the option supported from the outline alone
+   * (`store.ts:213-216`). Every other language probes the first type, as the
+   * reference's `probeHierarchy` does.
+   */
+  if (isPythonPath(path)) {
+    if (!showInherited()) {
+      inherited.set(null);
+      return;
+    }
+    inheritedSupported.set(true);
+    const graph = pythonGraph(await pythonInheritance(projectRoot() ?? "").catch(() => []));
+    if (my !== inheritedSeq || openDocument()?.path !== path) return;
+    const entries = await Promise.all(
+      types.map(
+        async (t) =>
+          [
+            typeKey(t),
+            await inheritedMembers(path, t, {
+              supertypes: (p, pos) => Promise.resolve(pythonSupertypes(graph, p, pos)),
+              outline: outlineOf,
+            }).catch(() => []),
+          ] as const,
+      ),
+    );
+    if (my !== inheritedSeq || openDocument()?.path !== path) return;
+    inherited.set(new Map(entries.filter(([, m]) => m.length)));
+    inheritedPath = path;
     return;
   }
   try {

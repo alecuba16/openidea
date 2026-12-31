@@ -1,10 +1,15 @@
 /** The Find Usages view's pure helpers: the option-to-flag mapping and the export report. */
 import { expect, test } from "nsh/test";
 import {
+  ALL_ACCESS,
   DEFAULT_OPTIONS,
   exportFileName,
+  filterUsageAccess,
+  hasImportStatements,
+  isImportStatement,
   keepsHandedUsages,
   referenceArgs,
+  supportsUsageAccess,
   usagesReportText,
   type Location,
 } from "./usagesView";
@@ -71,4 +76,46 @@ test("keepsHandedUsages holds only for the file the list was computed for", () =
   // No handoff, and no focus to match it against, both search for the caret.
   expect(keepsHandedUsages(null, "/p/lib.rs")).toBe(false);
   expect(keepsHandedUsages("/p/lib.rs", null)).toBe(false);
+});
+
+// The reference's `filterUsageAccess` (UsageAccessFilter.tsx:101-116): each
+// rule of what stays and what the toggles drop.
+test("filterUsageAccess keeps unclassified usages and follows the read/write toggles", () => {
+  const read = { location: usage("/p/a.rs", 1, 1), access: "read" };
+  const write = { location: usage("/p/a.rs", 2, 1), access: "write" };
+  const readWrite = { location: usage("/p/a.rs", 3, 1), access: "readWrite" };
+  const unknown = { location: usage("/p/a.rs", 4, 1), access: "unknown" };
+  const bare = { location: usage("/p/a.rs", 5, 1) };
+  const all = [read, write, readWrite, unknown, bare];
+  // Everything on: the whole list.
+  expect(filterUsageAccess(all, ALL_ACCESS).length).toBe(5);
+  // Writes off: only reads, and the ones the rule never drops.
+  const noWrite = filterUsageAccess(all, { read: true, write: false, imports: true });
+  expect(noWrite).toEqual([read, readWrite, unknown, bare]);
+  // Reads off: writes and the never-dropped ones.
+  const noRead = filterUsageAccess(all, { read: false, write: true, imports: true });
+  expect(noRead).toEqual([write, readWrite, unknown, bare]);
+});
+
+test("filterUsageAccess drops import lines only while imports are off, and isImportStatement matches the reference's line shapes", () => {
+  const plain = { location: usage("/p/a.py", 1, 1), text: "value = take(x)" };
+  const pyImport = { location: usage("/p/a.py", 2, 1), text: "from lib import take" };
+  const jsImport = { location: usage("/p/b.ts", 3, 1), text: 'import { take } from "./lib";' };
+  const indented = { location: usage("/p/b.ts", 4, 1), text: "    importThing()" };
+  expect(isImportStatement(pyImport)).toBe(true);
+  expect(isImportStatement(jsImport)).toBe(true);
+  expect(isImportStatement(plain)).toBe(false);
+  // `import(` and `important` are not import statements: the reference's negative lookahead.
+  expect(isImportStatement(indented)).toBe(false);
+  const all = [plain, pyImport, jsImport];
+  expect(filterUsageAccess(all, { read: true, write: true, imports: false })).toEqual([plain]);
+  expect(filterUsageAccess(all, ALL_ACCESS).length).toBe(3);
+});
+
+test("supportsUsageAccess and hasImportStatements gate the filter as the reference's toolbar does", () => {
+  expect(supportsUsageAccess([{ location: usage("/p/a.rs", 1, 1) }])).toBe(false);
+  expect(supportsUsageAccess([{ location: usage("/p/a.rs", 1, 1), access: "unknown" }])).toBe(false);
+  expect(supportsUsageAccess([{ location: usage("/p/a.rs", 1, 1), access: "read" }])).toBe(true);
+  expect(hasImportStatements([{ location: usage("/p/a.py", 1, 1), text: "from lib import take" }])).toBe(true);
+  expect(hasImportStatements([{ location: usage("/p/a.py", 1, 1), text: "take(x)" }])).toBe(false);
 });

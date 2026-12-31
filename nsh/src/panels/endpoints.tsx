@@ -499,9 +499,10 @@ function EndpointsPanel() {
           accessibilityLabel="Endpoints"
           empty={
             <View class="flex-1 items-center justify-center">
-              {/* Empty states: fs-ui 13px fg-muted (Feedback.module.css:79-93). */}
               <Text class="text-[13px] text-fg-muted">
-                {files().length ? "No endpoints match the filters" : "No .http files found"}
+                {/* The reference's own two empty states (EndpointsView.tsx:489-492): a
+                     project with no endpoints, or one whose endpoints the filter removed. */}
+                {files().length ? "No endpoints match the filters" : "No endpoints found"}
               </Text>
             </View>
           }

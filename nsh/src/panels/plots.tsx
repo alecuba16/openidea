@@ -7,8 +7,9 @@
  * once. `plots_delete` removes figures, and the dropped tail of the reference's
  * 100-figure window is deleted the same way.
  *
- * Not ported, deliberately rather than faked: the reference bringing its window
- * up without focus when a figure arrives (the shell owns the stripes).
+ * The reference brings its window up without focus when a figure arrives; the
+ * shell's `showToolWindowById` has no focus control, so it just reveals the
+ * window (the reference's `show(ID, false)` with no focus to steal).
  */
 import { cleanup, effect, signal, Clipboard, Image, List, Text, View, token, type Accessor } from "nsh";
 import { Button, Tooltip } from "nsh/base";
@@ -19,6 +20,7 @@ import { joinPath } from "../ui/folderBrowse";
 import { pickFolder } from "../ui/folderPicker";
 import { metrics } from "../ui/metrics";
 import { iconFor } from "../workbench/icons";
+import { showToolWindowById } from "../workbench/Workbench";
 import type { Panel } from "./types";
 
 /** The reference's `MAX_PLOTS`: the oldest figure is dropped (and deleted) past it. */
@@ -128,9 +130,15 @@ function EmptyPlots() {
 /** The reference's `PlotsView`: the selected figure in the image viewer beside a column of thumbnails. */
 function PlotsPanel() {
   // The subscription is the panel's own, so an unopened panel costs nothing;
-  // the running one unsubscribes when the panel goes away.
+  // the running one unsubscribes when the panel goes away. A new figure also
+  // brings the tool window up, as the reference's activation does
+  // (`src/features/plots/index.ts:25-27`).
   effect(() => {
-    cleanup(onEvent("plotAdded", (event) => addPlot((event as { path: string }).path)));
+    cleanup(
+      onEvent("plotAdded", (event) => {
+        if (addPlot((event as { path: string }).path)) showToolWindowById("plots");
+      }),
+    );
   });
   return (
     <View class="flex-1 flex-row">

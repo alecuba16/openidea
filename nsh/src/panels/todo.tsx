@@ -9,13 +9,14 @@
  * files, as the reference's `changedPathsOf` collects them. Matches are
  * filtered by the same comment-marker rules as `itemsFromMatches`.
  *
- * Not ported yet, deliberately rather than faked: the live rescans on file
- * events. The panel scans on demand, with the reference's default patterns
- * and settings.
+ * Not ported, deliberately rather than faked: the incremental per-file
+ * refresh the reference does on save (its `rescanFiles` merges one file's
+ * rows into the scan it already has); this port rescans the tab's whole
+ * scope instead, with the same event and the same debounce.
  */
 import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Button, Select, Tree, type TreeEntry, type TreeItem } from "nsh/base";
-import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
+import { call, invoke, invokeStream, nextRequestId, onEvent } from "../platform/ipc";
 import { openDocument, openFile } from "../editor/EditorArea";
 import { openDocuments } from "../editor/tabs";
 import { metrics } from "../ui/metrics";
@@ -168,6 +169,39 @@ type TodoScopeChoice = "projectFiles" | "productionFiles" | "testFiles" | "openF
 
 /** The request this panel may cancel; the backend keys cancellation by it. */
 let request: number | null = null;
+
+/*
+ * The reference's live rescan (`store.ts:308-312`): `fsChanged` with a path
+ * its `IGNORED` keeps re-scans, debounced as its `queueRefresh` does
+ * (store.ts:248). Its 200-file cutoff between an incremental refresh and a
+ * whole-project scan does not apply here: this port always rescans the tab's
+ * own scope, so one path and a thousand take the same request.
+ */
+const IGNORED = /\/(\.git|node_modules|target|dist|build|\.idea|\.gradle|__pycache__)\//;
+
+/** The paths a `fsChanged` event worth a rescan: the reference's filter over its three lists. */
+export function rescanWorthyPaths(event: {
+  created: readonly string[];
+  modified: readonly string[];
+  removed: readonly string[];
+}): readonly string[] {
+  const changed = [...event.created, ...event.modified].filter((p) => !IGNORED.test(p));
+  const removed = event.removed.filter((p) => !IGNORED.test(p));
+  return [...changed, ...removed];
+}
+
+let rescanTimer: ReturnType<typeof setTimeout> | null = null;
+function onFsChanged(event: unknown) {
+  if (!rescanWorthyPaths(event as { created: string[]; modified: string[]; removed: string[] }).length) return;
+  if (rescanTimer !== null) clearTimeout(rescanTimer);
+  rescanTimer = setTimeout(() => {
+    rescanTimer = null;
+    // A scan still running belongs to an older tree state; the newest wins.
+    stop();
+    void scan();
+  }, 600);
+}
+
 async function scan() {
   if (scanning()) return;
   const doc = openDocument();
@@ -447,7 +481,16 @@ function ScopeBar() {
 function TodoPanel() {
   // The scan is the panel's own, so an unopened panel costs nothing; the
   // running one dies with the panel.
-  effect(() => cleanup(stop));
+  effect(() => {
+    cleanup(stop);
+    // Live rescans on external file changes, as the reference's index does
+    // (`installTodoIndex`, store.ts:307-312). IndexState events say the project
+    // index moved; its own scan is the file events this panel already reads.
+    cleanup(onEvent("fsChanged", onFsChanged));
+    cleanup(() => {
+      if (rescanTimer !== null) clearTimeout(rescanTimer);
+    });
+  });
   const active = () => scope();
   return (
     <View class="flex-1">

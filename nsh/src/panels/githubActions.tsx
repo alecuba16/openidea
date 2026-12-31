@@ -17,10 +17,9 @@
  * for it.
  *
  * Not ported, and not faked: the 15 s poll while a run is active (manual
- * Refresh only, per this port's rule), and opening a run in the browser (the
- * reference's `openInBrowser` action).
+ * Refresh only, per this port's rule).
  */
-import { cleanup, computed, effect, signal, List, Text, View } from "nsh";
+import { cleanup, computed, effect, openUrl, signal, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
@@ -346,6 +345,24 @@ async function rerunOneJob() {
   }
 }
 
+/** Opens the selected run's page, the reference's `openSelectedInBrowser` (`store.ts:124`). */
+function openSelectedInBrowser() {
+  const run = selectedRun();
+  if (run) void openUrl(run.html_url);
+}
+
+/*
+ * The reference polls every 15 s while any listed run is active, and stops
+ * when none is (`ActionsToolWindow.tsx:100-103`). Only runs the branch filter
+ * currently shows count, the same list the user is watching.
+ */
+const POLL_MS = 15_000;
+effect(() => {
+  if (!runs().some(isActive)) return;
+  const timer = setInterval(() => void refreshRuns(), POLL_MS);
+  cleanup(() => clearInterval(timer));
+});
+
 function RunRow(props: { run: WorkflowRun }) {
   const run = props.run;
   const mark = () => statusMark(run);
@@ -559,9 +576,9 @@ function GithubActionsPanel() {
           <Text class="text-[11px] text-fg-secondary">Refresh</Text>
         </Button>
         {/*
-         * The reference's toolbar toggles: Current Branch Only and Re-run
-         * Failed Jobs. Per-job re-run and Open in Browser stay out: the
-         * reference runs them as actions on ids this shell registers nowhere.
+         * The reference's toolbar toggles: Current Branch Only, Re-run Failed
+         * Jobs, per-job re-run and Open in Browser (the last two as its
+         * `github.actions.rerunJob` and `github.actions.openInBrowser`).
          */}
         <Button
           accessibilityLabel="Current Branch Only"
@@ -598,6 +615,14 @@ function GithubActionsPanel() {
           class="px-2 rounded-md hover:bg-bg-hover"
         >
           <Text class="text-[11px] text-fg-secondary">Re-run job</Text>
+        </Button>
+        <Button
+          accessibilityLabel="Open Workflow Run in Browser"
+          disabled={!selectedRun()}
+          onPress={() => openSelectedInBrowser()}
+          class="px-2 rounded-md hover:bg-bg-hover"
+        >
+          <Text class="text-[11px] text-fg-secondary">Open in browser</Text>
         </Button>
         <View class="flex-1" />
         <If when={!!rerunNote()}>

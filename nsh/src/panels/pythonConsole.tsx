@@ -19,15 +19,14 @@
  * `ConsoleView.tsx:379-390` does.
  *
  * Not ported, deliberately rather than faked: the Django console environment
- * (`findManage`, `fs_read_text`), running the editor's selection, input()
- * answer lines while code runs (the input box always queues code),
- * interpreter retry from Settings (there is no Settings here), and the Show
+ * (`findManage`, `fs_read_text`), running the editor's selection, and the Show
  * Variables toggle (the pane is always drawn).
  */
 import { Storage, cleanup, effect, signal, untracked, List, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { call, invoke, invokeStream, onEvent } from "../platform/ipc";
 import { metrics } from "../ui/metrics";
+import { openSettings } from "../ui/settingsDialog";
 import { AnsiStream, appendSpans, spanStyle, type Span } from "../ui/ansi";
 import { segmentSpans } from "../ui/spanSegments";
 import { findOutputLinks, type OutputLink } from "../ui/outputLinks";
@@ -201,6 +200,13 @@ function next() {
   void call(invoke("run_stdin", { id: runId, data: request(code) })).catch((e) => note(`${msg(e)}\n`));
 }
 
+/** A line typed while code runs: what its `input()` reads (`store.ts:311-315`). */
+function sendInput(line: string) {
+  if (runId === null) return;
+  append("out", `${line}\n`);
+  void call(invoke("run_stdin", { id: runId, data: `${line}\n` })).catch(() => {});
+}
+
 async function startConsole() {
   if (status() !== "stopped") return;
   const mine = ++generation;
@@ -341,6 +347,13 @@ async function rememberCode(code: string): Promise<void> {
 function submit(text: string) {
   const code = text.trim();
   if (!code) return;
+  // While code runs the line is what its `input()` reads, not a queued
+  // statement, as the reference's keydown decides (`ConsoleView.tsx:362-368`).
+  if (status() === "busy") {
+    sendInput(text);
+    draft.set("");
+    return;
+  }
   void rememberCode(code);
   queue.push(code);
   draft.set("");
@@ -426,9 +439,17 @@ function NoInterpreter() {
       <Text class="text-[12px] text-fg-secondary text-center">
         Select an interpreter for this project to use the Python Console.
       </Text>
-      <Button onPress={() => void startConsole()} class="h-6 rounded-md bg-bg-control px-2">
-        <Text class="text-[11px] text-fg">Retry</Text>
-      </Button>
+      {/* The reference's two actions (`ConsoleView.tsx:42-48`): its interpreter
+       * settings page, and Retry. The tree's `languages` group is where the
+       * project's interpreter leaf lives here. */}
+      <View class="flex-row gap-2">
+        <Button onPress={() => void openSettings("languages")} class="h-6 rounded-md bg-bg-control px-2">
+          <Text class="text-[11px] text-fg">Interpreter Settings…</Text>
+        </Button>
+        <Button onPress={() => void startConsole()} class="h-6 rounded-md bg-bg-control px-2">
+          <Text class="text-[11px] text-fg">Retry</Text>
+        </Button>
+      </View>
     </View>
   );
 }
@@ -452,17 +473,16 @@ function PythonConsolePanel() {
     return off;
   });
   cleanup(stopConsole);
-  const busy = () => status() === "busy" || status() === "starting";
   return (
     <View class="flex-1">
-      <If when={noInterpreter() && status() === "stopped"} else={<ConsoleBody busy={busy()} />}>
+      <If when={noInterpreter() && status() === "stopped"} else={<ConsoleBody />}>
         <NoInterpreter />
       </If>
     </View>
   );
 }
 
-function ConsoleBody(props: { busy: boolean }) {
+function ConsoleBody() {
   return (
     <View class="flex-1">
       <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
@@ -513,7 +533,7 @@ function ConsoleBody(props: { busy: boolean }) {
             <Input
               value={draft()}
               accessibilityLabel="Python Console input"
-              placeholder={props.busy ? "Waiting for the console…" : ">>>"}
+              placeholder={status() === "busy" ? "Input for the running code" : ">>>"}
               onChange={(e) => {
                 draft.set(e.value);
                 browseAt = null;
@@ -524,7 +544,7 @@ function ConsoleBody(props: { busy: boolean }) {
                  * between the caret and the edge the arrow leaves from, as the
                  * reference's keydown (ConsoleView.tsx:379-390); the draft is
                  * where browsing starts, and ArrowDown past the newest returns to it. */
-                if (props.busy) return;
+                if (status() === "busy") return;
                 const up = e.key === "ArrowUp";
                 const down = e.key === "ArrowDown";
                 if ((!up && !down) || !history().length) return;

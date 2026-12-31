@@ -23,8 +23,11 @@
  * dialog), and sbt Settings opens Settings on the sbt page the backend's
  * settings tree carries (`languages.sbt`, the reference's build.sbt page).
  *
- * Not ported yet, deliberately rather than faked: the per-project test tasks a
- * sync reports (`SbtProject.testTasks`). sbt has no offline / skip-tests
+ * Not ported, deliberately rather than faked: the per-project test tasks a
+ * sync reports (`SbtProject.testTasks`). The reference never draws them
+ * either: its only `testTasks` consumers are Gradle's
+ * (`gradleModuleTests.ts`, `androidVariantRun.ts`), so the wire field exists
+ * and nothing on either side renders it. sbt has no offline / skip-tests
  * toggles in the reference, so none are faked here.
  */
 import { computed, effect, signal, Clipboard, List, Text, View } from "nsh";

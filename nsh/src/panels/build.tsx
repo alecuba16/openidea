@@ -15,25 +15,30 @@
  * `cancel_request(request)` stops it mid-run.
  *
  * Not ported, deliberately rather than faked: the CMake and .NET variants,
- * clickable file links, rerun and the status-bar title item. Build Module is
- * ported (`src/actions/tasks.ts`'s `build.buildModule` runs this console over
- * the open document's file, as the reference's Build › Build Module builds the
- * module of the active file). The message tree is ported: `build_run`
- * streams full `BuildMessage`s (path and range included) and the finished
- * `BuildResult` carries them, so the panel draws the reference's root > file >
- * message tree beside the console, and the reference's Build › Show Warnings
- * filters it (warnings and files with only warnings left out), kept across
- * restarts under the reference's own storage key. The build's finish reaches
- * the notifications the reference's `store.ts` sends: the `finishSummary`
- * text as a balloon with a Show Build action. The Sync body's split preview of
- * a step's file is left out: this shell has no editor preview primitive the
- * reference's `SourcePreview` is.
+ * and the Sync body's split preview of a step's file (this shell has no editor
+ * preview primitive the reference's `SourcePreview` is). The reference's
+ * title-bar hammer lives in this shell's `BuildWidget` (`runWidget.tsx`),
+ * outside this panel. Build Module is ported (`src/actions/tasks.ts`'s
+ * `build.buildModule` runs this console over the open document's file, as the
+ * reference's Build › Build Module builds the module of the active file). The
+ * message tree is ported: `build_run` streams full `BuildMessage`s (path and
+ * range included) and the finished `BuildResult` carries them, so the panel
+ * draws the reference's root > file > message tree beside the console, and the
+ * reference's Build › Show Warnings filters it (warnings and files with only
+ * warnings left out), kept across restarts under the reference's own storage
+ * key. A message row's double press opens its source at the message's line
+ * and column, as the reference's `navigateToMessage` does (store.ts:702-708),
+ * and the rerun button repeats the last build as its `rerunBuild` does
+ * (store.ts:735). The build's finish reaches the notifications the reference's
+ * `store.ts` sends: the `finishSummary` text as a balloon with a Show Build
+ * action.
  */
 import { cleanup, computed, effect, signal, List, Storage, Text, View } from "nsh";
 import { Button, Tree, type TreeEntry, type TreeItem } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { notify } from "../platform/notifications";
 import { showToolWindowById } from "../workbench/Workbench";
+import { openFile, revealPlace } from "../editor/EditorArea";
 import { metrics } from "../ui/metrics";
 import { TabStrip, type HeaderTab } from "./panelTabs";
 import { ROOT_ID, buildItems, fileGroups, messageId, type BuildMessage } from "./buildTree";
@@ -375,9 +380,19 @@ function stop() {
   void call(invoke<null>("cancel_request", { id })).catch(() => {});
 }
 
-/** The menu's Build / Rebuild / Artifacts entry points, feeding this console. */
+/** The menu's Build / Rebuild / Artifacts entry points, feeding this console. What the last build ran is kept as the reference's state its `rerunBuild` reads. */
+let lastRun: { kind: "build" | "rebuild" | "artifacts"; file: string | null } | null = null;
+
 export function buildProject(kind: "build" | "rebuild" | "artifacts", file: string | null): void {
+  lastRun = { kind, file };
   void build(kind, file);
+}
+
+/** Runs the last build again (the reference's `rerunBuild`, store.ts:735). */
+export function rerunBuild(): void {
+  const last = lastRun;
+  if (!last) return;
+  void build(last.kind, last.file);
 }
 
 /**
@@ -514,6 +529,16 @@ const expandedIds = computed(() => {
 
 /** The selected row of the tree, owned here and set as the keyboard moves. */
 const selectedRow = signal<string | null>(null);
+
+/** Opens a build message's source, as the reference's `navigateToMessage` (store.ts:702-708). */
+function navigateToMessage(m: BuildMessage) {
+  if (!m.path) return;
+  const path = m.path;
+  const start = m.range?.start;
+  void openFile(path).then(() => {
+    if (start) revealPlace({ path, line: start.line, col: start.col });
+  });
+}
 
 function TreeRowView(props: { row: TreeEntry }) {
   const message = messageById().get(props.row.id);
@@ -752,6 +777,14 @@ function BuildRunView() {
             <Text class="text-[11px] text-danger">Stop</Text>
           </Button>
         </If>
+        <Button
+          accessibilityLabel="Rebuild Last"
+          disabled={running()}
+          onPress={() => rerunBuild()}
+          class="px-2 py-1 rounded-md bg-bg-control"
+        >
+          <Text class="text-[11px] text-fg-secondary">Rerun</Text>
+        </Button>
         <View class="flex-1" />
         <Button
           accessibilityLabel="Show Warnings"
@@ -779,6 +812,12 @@ function BuildRunView() {
           selected={selectedRow()}
           onSelectedChange={(e) => selectedRow.set(e.selected)}
           onExpandedChange={(e) => collapsed.set(new Set([...expandedIds()].filter((id) => !e.expanded.includes(id))))}
+          onAction={(e) => {
+            /* The reference's `navigate` opens the message's source (a file row
+             * opens its first located message, `BuildView.tsx:198-201`). */
+            const message = messageById().get(e.id);
+            if (message) navigateToMessage(message);
+          }}
           accessibilityLabel="Build messages"
           itemClass="rounded-md hover:bg-bg-hover selected:bg-bg-selected"
           renderItem={(row) => <TreeRowView row={row} />}
