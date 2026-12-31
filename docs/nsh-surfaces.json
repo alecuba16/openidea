@@ -67,7 +67,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "theme classes only (bg-bg-tree-hover, text-fg, text-danger, bg-danger, bg-warning, border-border), rows and header from metrics.ts, console body in --font-mono on bg-bg-editor; raw widths only for the progress bar (nsh/src/panels/build.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:841-890), while the body styling above is still read from source"
+        "note": "theme classes only (bg-bg-tree-hover, text-fg, text-danger, bg-danger, bg-warning, border-border), rows and header from metrics.ts, console body in --font-mono on bg-bg-editor; raw widths only for the progress bar (nsh/src/panels/build.tsx). The header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22 with min-height 22, label 13px --fs-chrome in --fg-strong, 2px gap) via the shared TabStrip change (nsh/src/panels/panelTabs.tsx), measured live against the reference compact header strip the same day (2026-12-31, reference dist server 9000 vs nsh web bundle 9000, both TODO header strips as the shared shape). Still partial: the body styling above is still read from source, not measured live same-state."
       },
       "view": {
         "state": "verified",
@@ -150,7 +150,7 @@
       },
       "style": {
         "state": "verified",
-        "note": "measured live on both sides in the same state (2026-12-31, nsh headless 8814 over server 8995, reference 1440x900 dist server 8994, ref-Coverage.json, rust-app fixture with no coverage data): the reference's empty state 'No coverage data' title and body 13px rgb(108,112,126) = --fg-muted, header 41 with the 13px weight 400 title; the port now draws the same: empty 'Import a coverage report to see it here' 234x16 = 13px text-fg-muted (bumped this session from 12px text-fg-secondary), title chrome 41/13px shared. The loaded-report rows were aligned to the reference's grid in source this session, read from its css: name 13px --fs-ui (Coverage.module.css:32), value column 13px --fg-secondary tabular-nums, branches 12px --fs-small, the summary banner 12px --fg-muted like .banner (Coverage.module.css:20-24), all theme tokens, but no report was loaded live on either side so the loaded row state stays source-verified"
+        "note": "measured live on both sides in the same state (2026-12-31, nsh headless 8814 over server 8995, reference 1440x900 dist server 8994, ref-Coverage.json, rust-app fixture with no coverage data): the reference's empty state 'No coverage data' title and body 13px rgb(108,112,126) = --fg-muted, header 41 with the 13px weight 400 title; the port draws the same. The loaded-report rows aligned in source to the reference's grid (name 13px --fs-ui Coverage.module.css:32, value 13px --fg-secondary tabular-nums, branches 12px --fs-small, summary banner 12px --fg-muted). The header tab strip was re-measured live this pass (2026-12-31, laneAX: reference compact strip 28 tall, tabs 22 tall min-height 22, label 13px --fs-chrome #000, gap 2px; nsh after the shared TabStrip metric port draws strip 28, tabs 22, label 13px #000, gap 2px), so the strip frame matches the reference on both counts."
       },
       "view": {
         "state": "verified",
@@ -235,7 +235,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; per-session tabs in the header (nsh/src/panels/debug.tsx); the chrome it sits in is the shared tool window header, measured live on this panel (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:841-890), while the body styling above is still read from source"
+        "note": "toolbar plus Threads & Frames and Variables side by side with a 1px bg-border divider, breakpoint list and 2000-line console below; the shared tool window header is measured live (title span 13px weight 400 in #dfe1e5, header 41 tall, nsh/src/workbench/Workbench.tsx:841-890). The per-session header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22, label 13px --fs-chrome --fg-strong, 2px gap) via the shared TabStrip change (nsh/src/panels/panelTabs.tsx), measured live against the reference's compact header strip the same day (2026-12-31, reference dist server 9000 vs nsh web bundle 9000). Still partial: the body styling above is still read from source, not measured live same-state."
       },
       "view": {
         "state": "verified",
@@ -418,7 +418,7 @@
       },
       "style": {
         "state": "verified",
-        "note": "source-read fix pass over the lane AI divergences (nsh/src/panels/git.tsx vs reference cd81e7f76f). log table rows now height 26 per GitLog.module.css:256 (.row 26px) and every log cell 13px fs-ui (GitLog.module.css:263); section headers 'Commits'/'Branches' 13px/600 fg-strong instead of 11px caps (Tree.module.css:303 rows); branch search input 28px 13px, regex/match-case toggles 13px; header Refresh/Fetch/Pull/Push and the worktrees toolbar converted to 20x20 ToolWindowIconButton with 16px fg-muted glyphs (Button.module.css:76-118); '‹ Commits' back button, FilterButton clear ✕ and overlay Close 13px; repository-at-revision source lines 13px mono (SourcePreview.module.css:12-16); commit message input 13px and the commit button 28px h-7 13px (Button.module.css:2-14); worktree error 12px. diff-line renderer at git.tsx ~1097 is the repository browser's source view, now 13px mono per SourcePreview, distinct from the Commit tab's diff rows.  live both sides 2026-12-31 (nsh headless 1200x800 over server 8965, rust-app; reference lane AI Playwright captures the same day, cd81e7f76f). measured: tabs 13px fg-strong, log hash 13px mono fg-secondary (mono font fixed this pass, .hash GitLog.module.css:780), subject 13px fg, author 13px fg-secondary, log row pitch 26, section headers 13px/600, Recent Filters 13px, toolbar icon-only 20x20. every sweep value confirmed live."
+        "note": "source-read fix pass over the lane AI divergences (nsh/src/panels/git.tsx vs reference cd81e7f76f) with every sweep value confirmed live 2026-12-31 (nsh headless 1200x800 over server 8965, rust-app; reference lane AI Playwright captures the same day): log rows 26 per GitLog.module.css:256, log cells 13px fs-ui, hash 13px mono fg-secondary, subject 13px fg, author 13px fg-secondary, section headers 13px/600 fg-strong, toolbar icon-only 20x20 with 16px fg-muted glyphs. The header tab strip was re-measured live this pass (2026-12-31, laneAX: reference compact strip 28 tall, tabs 22 tall min-height 22, label 13px --fs-chrome #000, gap 2px; nsh after the shared TabStrip metric port draws strip 28, tabs 22, label 13px #000, gap 2px)."
       },
       "view": {
         "state": "verified",
@@ -555,7 +555,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference light-theme web 8996 at 1200x800, nsh headless 8791 over 8997, rust-app fixture). Empty hint now matches: reference 'Use Call Hierarchy...' 13px/400 rgb(108,112,126) = --fg-muted (EmptyState .emptyBody, Feedback.module.css:93), nsh 'No file is open' 13px/400 #6c707e = --fg-muted (spanStyle, was 12px #5f6269 text-fg-secondary before the fix). Row labels 13px --fg-strong both sides. Still partial: structural difference in the empty state, the reference HierarchyView returns EmptyState immediately when !root so the body starts at y84 with the hint centred (measured hint y388), while nsh draws its 41px mode-button Header row (Call/Type/Method Hierarchy, Callers/Callees) before the empty tree; that is a layout difference, not a token one. The nsh toolbar's muted labels stay 11px where the reference's toolbar Select is --fs-small 12px (HierarchyView.module.css .scope), left as-is because the nsh toolbar is icon-button-only."
+        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791, rust-app fixture). Empty hint and row labels match as before ('Use Call Hierarchy...' 13px/400 --fg-muted both sides, row labels 13px --fg-strong). The header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22, label 13px --fs-chrome --fg-strong, 2px gap) via the shared TabStrip change, measured live both sides the same day. Still partial: structural difference in the empty state (the reference HierarchyView returns EmptyState immediately when !root, nsh draws its 41px mode-button Header row before the empty tree), a layout difference not a token one."
       },
       "view": {
         "state": "verified",
@@ -854,7 +854,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Empty state now matches: reference 'No profiler snapshots' + hint both 13px/400 rgb(108,112,126) --fg-muted with actions 'Open Snapshot...' 13px --fg (EmptyState, measured), nsh empty hint 13px/400 #6c707e --fg-muted (spanStyle, was 12px #5f6269). Still partial: the profiled-data state (frames table, bar column) has no live same-state reference capture yet; those rows keep their source-read metrics."
+        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Empty state matches as before ('No profiler snapshots' + hint 13px/400 --fg-muted, actions 13px --fg). The header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22, label 13px --fs-chrome --fg-strong, 2px gap) via the shared TabStrip change, measured live both sides the same day. Still partial: the profiled-data state (frames table, bar column) has no live same-state reference capture yet; those rows keep their source-read metrics."
       },
       "view": {
         "state": "verified",
@@ -1021,7 +1021,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Empty state now matches: reference Run empty hints 13px rgb(115,118,124) --fg-subtle (Run.module.css .emptyHints, measured), nsh 'Run a configuration to see its output' 13px/400 #73767c --fg-subtle (spanStyle, was 12px #5f6269). Chrome matches on both sides (container 1120x280@40,485, header 41, title 13px/400). Still partial: the running-session state (console output rows, stop button, tab strip with live sessions) has no live same-state reference capture yet."
+        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Empty state and chrome match as before (Run empty hints 13px --fg-subtle, nsh 'Run a configuration to see its output' 13px/400 #73767c, container 1120x280@40,485, header 41, title 13px/400). The header tab strip now matches the reference compact Tabs metrics (strip 28, tabs 22, label 13px --fs-chrome --fg-strong, 2px gap), ported in the shared TabStrip (nsh/src/panels/panelTabs.tsx) and measured live against the reference's TODO header the same day. Still partial: the running-session state (console output rows, stop button, tab strip with live sessions) has no live same-state reference capture yet."
       },
       "view": {
         "state": "verified",
@@ -1158,7 +1158,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference 8996 light with the rust-app fixture scanned, nsh 8791 same fixture). Row text now matches: reference file names 13px/400 --fg-emphasis (#000), counts and line positions 13px/400 rgb(115,118,124) --fg-subtle, item text 13px --fg, keyword strong 600 (TodoView.module.css .fileName/.count/.position/.keyword, measured live), nsh same after the fix (spanStyle: file 13px #000000 --fg-emphasis, position 13px #73767c --fg-subtle, count 13px #73767c, keyword 13px/600, was 12px/500 labels, 11px counts/positions). Empty hint now 13px --fg-muted matching EmptyState. Still partial: nsh's scope tabs are 24px tall (TabStrip px-2 py-1 + 13px text) where the reference's compact Tabs draw a 28px strip with 22px tabs (--h-tab 28, Tabs.module.css .compact/.tab min-height 22, measured); the shared TabStrip serves fourteen panels so that is a cross-panel metric change, not a small fix, and nsh's toolbar StatusLine ('3 TODOs in 2 files' 11px --fg-secondary) has no counterpart in the reference's icon-only todo toolbar."
+        "note": "live-measured both sides (2026-12-31, reference light-theme web dist server 9000 at 1440x900, nsh web bundle server 9000, rust-app fixture). Row text matches as before (file names 13px/400 --fg-emphasis #000, counts and positions 13px --fg-subtle, keyword 600, empty hint 13px --fg-muted). The strip metric divergence this lane was for is closed: the shared TabStrip now draws the reference's compact Tabs metrics, measured live on the TODO header both sides (reference strip 28 tall (x115 y591 w414, .compact --h-tab 28 Tabs.module.css:27), each tab 22 tall with min-height 22 (y594, height calc(100% - 6px) Tabs.module.css:46-48), label 13px --fs-chrome in #000 --fg-strong, scroller gap 2px --space-0-5; nsh after the change strip 28 tall (x734.5 y591.5 w217), tabs 22 tall (y594.5), label 13px #000, gap 2px). Still partial: nsh's toolbar StatusLine ('3 TODOs in 2 files' 11px --fg-secondary) has no counterpart in the reference's icon-only todo toolbar."
       },
       "view": {
         "state": "verified",
@@ -1211,7 +1211,7 @@
       "function": "project_current's unity field gates the window, unity_project_model reads the model (cancellable by RequestId), unity_pipeline_state reads the pipeline line, unityPipeline events refresh it (nsh/src/panels/unityProject.tsx)",
       "style": {
         "state": "verified",
-        "note": "source-read fix pass (nsh/src/panels/unityProject.tsx vs ProjectModel.module.css in cd81e7f76f; verified against the reference rule that this panel is mostly fs-small). section headers 13px (the .section h4 rule inherits the fs-ui base and takes the 600 weight, ProjectModel.module.css:55-60); field, package, reference and diagnostic rows keep 12px fs-small with 12px muted details (ProjectModel.module.css:61-130); JSON view 13px mono per .json fs-code (ProjectModel.module.css:149-157); Refresh converted to a 20x20 ToolWindowIconButton (UnityProjectModelView.tsx:81-87), status line 13px fg-secondary; empty states 12px fg-subtle per .empty fs-small (ProjectModel.module.css:154-158); failure text 12px danger per .error fs-small (ProjectModel.module.css:23-28).  live 2026-12-31 (nsh headless over server 8968, unity-app). measured: status 13px fg-secondary, section headers 13px, field and package rows 12px, Game.Core label 13px with 12px muted detail, diagnostics 12px warning. every sweep value confirmed live."
+        "note": "source-read fix pass (nsh/src/panels/unityProject.tsx vs ProjectModel.module.css in cd81e7f76f) with every sweep value confirmed live 2026-12-31 (nsh headless over server 8968, unity-app): section headers 13px, field and package rows 12px, Game.Core label 13px with 12px muted detail, diagnostics 12px warning, status 13px fg-secondary, Refresh 20x20 ToolWindowIconButton. The header tab strip (unity-project-model-tabs, shared TabStrip) was re-measured live this pass (2026-12-31, laneAX: reference compact strip 28 tall, tabs 22 tall min-height 22, label 13px --fs-chrome #000, gap 2px; nsh after the metric port draws strip 28, tabs 22, label 13px #000, gap 2px), so the strip frame matches the reference too."
       },
       "view": {
         "state": "verified",
@@ -1238,7 +1238,7 @@
       },
       "style": {
         "state": "partial",
-        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791). Summary and rows now match: reference 'Found usages' summary 13px/400 --fg with counts --fg-subtle (UsagesView.module.css .summary --fs-ui/.groupLabel/.count, measured), file labels --fg, positions --fg-subtle tabular-nums; nsh 'Found usages' 13px/400 #000000 --fg (spanStyle, was 12px/500), file names 13px --fg-emphasis, counts and line:col positions 13px #73767c --fg-subtle (was 11px #5f6269). Empty hint now 13px --fg-muted matching the reference EmptyState ('Use Find Usages (⌥F7)...' 13px rgb(108,112,126), measured). Still partial: the same tab-height difference as todo (nsh TabStrip 24px vs reference compact Tabs 28 strip/22 tab) and the results-with-usages state was only measured on the nsh side (reference side stayed in its empty state, no symbol under caret in the fixture)."
+        "note": "live-measured both sides (2026-12-31, reference 8996 light, nsh 8791; strip metrics re-measured this pass on the shared strip through the TODO header, reference dist server 9000 vs nsh web bundle server 9000). Summary and rows match as before ('Found usages' 13px/400 --fg with counts --fg-subtle, file labels --fg-emphasis, positions --fg-subtle tabular-nums, empty hint 13px --fg-muted). The strip metric divergence is closed by the shared TabStrip change: strip 28 tall, tabs 22 tall with min-height 22, label 13px --fs-chrome in --fg-strong, 2px gap, both sides measured live. Still partial: the results-with-usages state was only measured on the nsh side (reference side stayed in its empty state, no symbol under caret in the fixture)."
       },
       "view": {
         "state": "verified",
