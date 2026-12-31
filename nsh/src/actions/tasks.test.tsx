@@ -18,6 +18,7 @@ test("registers the task-family menu actions", () => {
     "analyze.inspectCode",
     "analyze.inspectFile",
     "analyze.locateDuplicates",
+    "analyze.stackTrace",
     "code.cleanup",
     "code.reformat",
     "code.commentLine",
@@ -64,13 +65,7 @@ test("registers the task-family menu actions", () => {
   // The ids with no real surface stay unregistered rather than stubbed
   // (`deployment.configure` moved to the shell's registration: it opens the
   // settings dialog's deployment page).
-  const unregistered = [
-    "build.cmake",
-    "analyze.stackTrace",
-    "code.expandToLevel1",
-    "code.insertLiveTemplate",
-    "code.quickDocumentation",
-  ];
+  const unregistered = ["build.cmake", "code.expandToLevel1", "code.insertLiveTemplate", "code.quickDocumentation"];
   for (const id of unregistered) expect(getAction(id)).toBeUndefined();
   undo();
   for (const id of registered) expect(getAction(id)).toBeUndefined();

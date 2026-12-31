@@ -14,8 +14,7 @@
  * build at a time through `build_run`; these menu entries run their own kind,
  * which `BuildKind` does not carry),
  * `run.updateApplication` (HotSwap of a running JVM app) lives in
- * `applicationUpdate.ts`, `analyze.stackTrace` (a dialog; the
- * folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
+ * `applicationUpdate.ts`, the folding-level ids `code.expandToLevel1-5` / `code.expandAllToLevel1-5`
  * live in `folding.ts`, which `doc_folding` drives),
  * `code.smartTypeCompletion` (the native editor's `showCompletions`
  * takes no kind), `code.pasteFromHistory`
@@ -51,6 +50,7 @@ import { buildProject, compileFile } from "../panels/build";
 import { chooseConfig, reloadConfigs, selectedConfig, startSelected as startRun, startConfig } from "../panels/run";
 import { openRunConfigEditor } from "../ui/runConfigDialog";
 import { chooseDebugConfig, startSelected as startDebug, startConfigDebug } from "../panels/debug";
+import { openStackTraceDialog } from "../panels/stackTrace";
 import { projectRoot } from "../panels/project";
 import { chooseContext, debuggable, type CargoTargetLookup, type ContextRunConfig } from "../editor/contextRun";
 import { startSelected as startProfile } from "../panels/profiler";
@@ -928,6 +928,14 @@ export function registerTaskActions(): () => void {
       run: () => {
         requireWindow("duplicates");
         locateDuplicates();
+      },
+    },
+    {
+      id: "analyze.stackTrace",
+      title: "Analyze Stack Trace or Thread Dump…",
+      run: () => {
+        requireWindow("run");
+        void openStackTraceDialog();
       },
     },
     {

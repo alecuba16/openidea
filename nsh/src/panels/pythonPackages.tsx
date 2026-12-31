@@ -18,17 +18,23 @@
  *
  * Backend commands used (verified in `ide-host/src/ops/` and `bindings.ts`):
  * `sdk_python_effective`, `sdk_python_packages`, `sdk_python_pip`,
- * `pypi_package`, `pypi_search`, `sdk_python_package_index`, `cancel_request`.
+ * `pypi_package`, `pypi_search`, `sdk_python_package_index`,
+ * `sdk_container_python`, `settings_get`, `cancel_request`.
  *
- * Not ported, deliberately rather than faked: container interpreters (the
- * desktop's container snapshot is a desktop surface), markdown rendering of a
- * description (plain text instead) and images in it, and the dialog's Browse
- * button (nsh has no OS directory picker).
+ * Container interpreters (`target:<id>` in `languages.python.interpreter`, the
+ * reference's `useInterpreter` gate) list their snapshot's packages read-only
+ * through `sdk_container_python`, polled while a snapshot is being taken, as
+ * the reference polls its 2 s timer. A description that PyPI says is Markdown
+ * renders through `TextView`'s markdown; the reference holds its images back
+ * until Load Images, and `TextView` loads none, so the button has no work left.
+ * The dialog's Browse button opens the in-app folder picker (`pickFolder`),
+ * the same surface the reference's remote chooser is.
  */
 import { computed, effect, openUrl, signal, List, Text, View } from "nsh";
-import { Button, Checkbox, Dialog, Input, Select } from "nsh/base";
+import { Button, Checkbox, Dialog, Input, Select, TextView } from "nsh/base";
 import { call, invoke, invokeStream, nextRequestId } from "../platform/ipc";
 import { showContextMenu } from "../ui/contextMenu";
+import { pickFolder } from "../ui/folderPicker";
 import { metrics } from "../ui/metrics";
 let listSeq = 0;
 let pypiSeq = 0;
@@ -95,6 +101,27 @@ export function newerMap(outdated: readonly PythonPackage[]): Map<string, string
   return new Map(outdated.map((p) => [p.name, p.latestVersion ?? p.version]));
 }
 
+/** A run target named by the interpreter setting (`target:<id>`), as the reference's `run_target` (ide-core/src/settings.rs:2511). */
+export function runTargetOf(interpreter: string | null | undefined): string | null {
+  const id = (interpreter ?? "").trim().startsWith("target:")
+    ? (interpreter ?? "").trim().slice("target:".length).trim()
+    : "";
+  return id || null;
+}
+
+/** `sdk_container_python`'s answer, as `bindings.ts` serialises it. */
+export type ContainerPython = {
+  target: string;
+  name: string;
+  version: string | null;
+  image: string | null;
+  executable: string | null;
+  folders: string[];
+  packages: PythonPackage[];
+  stubsPython: string | null;
+  updating: boolean;
+} | null;
+
 /** The release an installed package can upgrade to, as the reference's `listRows`: newer only. */
 export function rowLatest(
   p: { name: string; version: string },
@@ -110,6 +137,14 @@ const failure = signal("");
 const query = signal("");
 const installed = signal<readonly PythonPackage[]>([]);
 const loading = signal(false);
+/** The container snapshot's answer while the interpreter names a run target, else null. */
+const container = signal<ContainerPython>(null);
+/** A container snapshot read that failed, so the panel says so; the reference's `snapshot.error`. */
+const containerError = signal("");
+/** A container read in flight, so a superseding one drops its timer, as the reference's `live` flag. */
+let containerGeneration = 0;
+/** Whether the project interpreter names a run target; `null` until the setting is read. */
+const targetInterpreter = signal<string | null | undefined>(undefined);
 const pypiFound = signal<PypiPackage | null>(null);
 const pypiLoading = signal(false);
 const pypiError = signal("");
@@ -144,7 +179,22 @@ let checkRequest: number | null = null;
 /** The interpreter runs and the console use for the active file; None: the project root here. */
 async function loadInterpreter() {
   failure.set("");
+  containerError.set("");
   try {
+    // The project's interpreter setting first: a run target (`target:<id>`) is
+    // read-only, its packages come from the snapshot, as the reference's
+    // `useInterpreter` reads `settings.languages.python.interpreter`.
+    const settings = await call(
+      invoke<{ languages?: { python?: { interpreter?: unknown } } }>("settings_get", { scope: "project" }),
+    );
+    const setting = settings?.languages?.python?.interpreter;
+    const target = typeof setting === "string" ? runTargetOf(setting) : null;
+    targetInterpreter.set(target);
+    if (target !== null) {
+      python.set(null);
+      await loadContainer();
+      return;
+    }
     const effective = await call<string | null>(invoke("sdk_python_effective", { near: null }));
     python.set(effective);
     if (!effective) {
@@ -156,6 +206,32 @@ async function loadInterpreter() {
   } catch (e) {
     resolved.set(true);
     failure.set(msg(e));
+  }
+}
+
+/**
+ * The container's package snapshot (`sdk_container_python`), polled every 2 s
+ * while one is being taken, as the reference's `load` reschedules itself on
+ * `info?.updating`.
+ */
+async function loadContainer() {
+  const mine = ++containerGeneration;
+  try {
+    const info = await call(invoke<ContainerPython>("sdk_container_python"));
+    if (mine !== containerGeneration) return;
+    container.set(info);
+    containerError.set("");
+    resolved.set(true);
+    if (info?.updating) {
+      setTimeout(() => {
+        if (mine === containerGeneration) void loadContainer();
+      }, 2000);
+    }
+  } catch (e) {
+    if (mine !== containerGeneration) return;
+    container.set(null);
+    containerError.set(msg(e));
+    resolved.set(true);
   }
 }
 
@@ -263,7 +339,7 @@ async function searchNames(name: string) {
     call(invoke<string[]>("pypi_search", { query: name, request: mine }))
       .then((list) => {
         if (namesSeq !== mine) return;
-        names.set({ query: name, list, failed: false, downloading: false });
+        names.set({ query: name, list: list ?? [], failed: false, downloading: false });
       })
       .catch(() => {
         if (namesSeq !== mine) return;
@@ -309,6 +385,8 @@ async function loadIndex(interpreter: string) {
 
 const searched = computed(() => {
   const name = query().trim();
+  // A container's packages are local and read-only: nothing goes to PyPI, as the reference's `searchable` gate.
+  if (typeof targetInterpreter() === "string") return null;
   // With another package index names go to PyPI only when asked for.
   if (name && isPackageName(name)) {
     const auto = customIndex() === null;
@@ -317,8 +395,9 @@ const searched = computed(() => {
   return null;
 });
 
-/** Whether the query is worth sending to the name search: at least two characters, same index rule. */
+/** Whether the query is worth sending to the name search: at least two characters, same index rule, no container. */
 const searchedNames = computed(() => {
+  if (typeof targetInterpreter() === "string") return null;
   const name = query().trim();
   if (name.length < 2) return null;
   const auto = customIndex() === null;
@@ -326,15 +405,18 @@ const searchedNames = computed(() => {
 });
 
 /**
- * The rows: installed packages matching the query, then the PyPI projects that
+ * The rows: the packages matching the query (the container's when the
+ * interpreter names a run target, read-only), then the PyPI projects that
  * are not installed (the found one first, then the search's names), as the
  * reference's `listRows`.
  */
 const rows = computed<Row[]>(() => {
+  const isContainer = typeof targetInterpreter() === "string";
+  const all = isContainer ? (container()?.packages ?? []) : installed();
   const q = normalize(query().trim());
   const out: Row[] = [];
-  const versions = newer();
-  const matching = installed().filter((p) => !q || normalize(p.name).includes(q));
+  const versions = isContainer ? null : newer();
+  const matching = all.filter((p) => !q || normalize(p.name).includes(q));
   if (matching.length) {
     out.push({ kind: "section", key: "section:installed", label: "Installed" });
     for (const p of matching)
@@ -346,7 +428,7 @@ const rows = computed<Row[]>(() => {
         latest: rowLatest(p, versions),
       });
   }
-  const listed = new Set(installed().map((p) => normalize(p.name)));
+  const listed = new Set(all.map((p) => normalize(p.name)));
   const found = pypiFound();
   const foundName = found ? normalize(found.name) : null;
   const searchNames = names()?.query === query().trim() ? (names()?.list ?? []) : [];
@@ -421,11 +503,12 @@ function cancelJob() {
 }
 
 /** The row's context menu, the reference's own (PackagesView.tsx:409-434): upgrade and uninstall for an
- * installed row, install for a PyPI one. */
+ * installed row, install for a PyPI one. A container's rows offer none, as the reference's `container` gate. */
 async function rowContextMenu(
   row: Extract<Row, { kind: "installed" | "pypi" }>,
   e: { pagePosition: { x: number; y: number } },
 ) {
+  if (typeof targetInterpreter() === "string") return;
   const busy = !!job() || loading();
   const items: Array<{ kind: "item"; value: string; label: string }> = [];
   if (row.kind === "installed") {
@@ -443,54 +526,88 @@ async function rowContextMenu(
   else if (picked === "install" && row.kind === "pypi") void run("install", row.name);
 }
 
-function RowView(props: { row: Row }) {
+/** A section row, its label fixed by its key, so a recycled cell needs no accessor. */
+function SectionRowView(props: { row: Row }) {
   const row = props.row;
-  if (row.kind === "section")
-    return (
-      <View class="px-2 border-b border-border bg-bg-hover" style={{ height: metrics.row }}>
-        <Text class="text-[11px] font-semibold text-fg-secondary">{row.label}</Text>
-      </View>
-    );
-  const highlighted = selected() === normalize(row.name);
+  return (
+    <View class="px-2 border-b border-border bg-bg-hover" style={{ height: metrics.row }}>
+      <Text class="text-[11px] font-semibold text-fg-secondary">{row.kind === "section" ? row.label : ""}</Text>
+    </View>
+  );
+}
+
+/** The package half of `Row`, what a pip-acted row holds. */
+function packOf(
+  row: Row,
+): {
+  kind: "installed" | "pypi";
+  key: string;
+  name: string;
+  latest: string | null;
+  version?: string;
+  summary?: string | null;
+} | null {
+  return row.kind === "installed" || row.kind === "pypi" ? row : null;
+}
+
+function RowView(props: { row: () => Exclude<Row, { kind: "section" }> }) {
+  // The row comes as an accessor: a recycled cell is reused for another row and
+  // a component body runs once, so the row is read where it is drawn, as
+  // database.tsx's SchemaRow reads its `node`.
+  const pack = () => packOf(props.row());
+  const name = () => pack()?.name ?? "";
+  const version = () => (pack()?.kind === "installed" ? (pack()?.version ?? "") : "");
+  const summary = () => (pack()?.kind === "pypi" ? (pack()?.summary ?? "") : "");
+  const isInstalled = () => pack()?.kind === "installed";
+  const isPypi = () => pack()?.kind === "pypi";
+  const latest = () => pack()?.latest ?? null;
+  const highlighted = () => pack() !== null && selected() === normalize(pack()!.name);
+  // Read-only rows (a container's) draw no pip action, as the reference's `readOnly`.
+  const readOnly = () => typeof targetInterpreter() === "string";
   return (
     <View
-      class={`flex-row items-center gap-1 px-2 border-b border-border hover:bg-bg-tree-hover${highlighted ? " bg-bg-selected" : ""}`}
+      class={`flex-row items-center gap-1 px-2 border-b border-border hover:bg-bg-tree-hover${highlighted() ? " bg-bg-selected" : ""}`}
       style={{ height: metrics.row }}
       onPress={() => {
-        selected.set(normalize(row.name));
+        const p = pack();
+        if (!p) return;
+        selected.set(normalize(p.name));
         chosenVersion.set(null);
       }}
       onContextMenu={(e) => {
+        const row = props.row();
         selected.set(normalize(row.name));
         void rowContextMenu(row, e);
       }}
     >
-      <Text class="text-[12px] text-fg truncate">{row.name}</Text>
-      <If when={row.kind === "installed"}>
-        <Text class="text-[11px] text-fg-secondary truncate">{row.kind === "installed" ? row.version : ""}</Text>
+      <Text class="text-[12px] text-fg truncate">{name()}</Text>
+      <If when={isInstalled()}>
+        <Text class="text-[11px] text-fg-secondary truncate">{version()}</Text>
       </If>
       <View class="flex-1" />
-      <If when={row.kind === "pypi" && !!row.summary}>
-        <Text class="text-[11px] text-fg-muted truncate">{row.kind === "pypi" ? (row.summary ?? "") : ""}</Text>
+      <If when={isPypi() && !!summary()}>
+        <Text class="text-[11px] text-fg-muted truncate">{summary()}</Text>
       </If>
-      <If when={row.kind === "installed" && !!row.latest}>
+      <If when={isInstalled() && !!latest() && !readOnly()}>
         <Button
-          accessibilityLabel={`Upgrade ${row.name} to ${row.kind === "installed" ? (row.latest ?? "") : ""}`}
+          accessibilityLabel={`Upgrade ${name()} to ${latest() ?? ""}`}
           disabled={!!job()}
-          onPress={() => row.kind === "installed" && void run("upgrade", row.name)}
+          onPress={() => isInstalled() && void run("upgrade", name())}
           class="h-5 rounded-md bg-bg-control px-2"
         >
-          <Text class="text-[11px] text-fg">Upgrade to {row.kind === "installed" ? (row.latest ?? "") : ""}</Text>
+          <Text class="text-[11px] text-fg">Upgrade to {latest()}</Text>
         </Button>
       </If>
-      <Button
-        accessibilityLabel={row.kind === "installed" ? `Uninstall ${row.name}` : `Install ${row.name}`}
-        disabled={!!job()}
-        onPress={() => void run(row.kind === "installed" ? "uninstall" : "install", row.name)}
-        class="h-5 rounded-md bg-bg-control px-2"
-      >
-        <Text class="text-[11px] text-fg">{row.kind === "installed" ? "Uninstall" : "Install"}</Text>
-      </Button>
+      <If when={!readOnly()}>
+        <Button
+          accessibilityLabel={isInstalled() ? `Uninstall ${name()}` : `Install ${name()}`}
+          disabled={!!job()}
+          onPress={() => void run(isInstalled() ? "uninstall" : "install", name())}
+          class="h-5 rounded-md bg-bg-control px-2"
+        >
+          <Text class="text-[11px] text-fg">{isInstalled() ? "Uninstall" : "Install"}</Text>
+        </Button>
+      </If>
     </View>
   );
 }
@@ -536,60 +653,64 @@ async function installFromMenu(at: { x: number; y: number }) {
 const toolbarMouse = signal({ x: 0, y: 0 });
 
 /**
- * The chosen row's details, the reference's `Details` reduced to this port:
- * the versions PyPI knows with a picker and the reference's own action
- * buttons, the summary, the description as plain text and the project links.
- * An installed package is asked about only when Show PyPI Details is pressed.
+ * The chosen row's details, the reference's `Details`: the versions PyPI
+ * knows with a picker and the reference's own action buttons, the summary,
+ * the description (Markdown rendered through `TextView`, else plain text) and
+ * the project links. An installed package is asked about only when Show PyPI
+ * Details is pressed. A container's rows are read-only: no ask, no actions.
  */
-function DetailsPane() {
-  const picked = computed(
-    () =>
-      rows().find((r) => r.kind !== "section" && normalize(r.name) === selected()) as
-        | { kind: "installed"; name: string; version: string; latest: string | null }
-        | { kind: "pypi"; name: string; latest: string | null; summary: string | null }
-        | undefined,
-  );
-  const row = picked();
-  if (!row) return null;
+/** The row the details pane shows: the selected package, as the reference's `selectedRow`. */
+const pickedRow = computed(
+  () =>
+    rows().find((r) => r.kind !== "section" && normalize(r.name) === selected()) as
+      | { kind: "installed"; name: string; version: string; latest: string | null }
+      | { kind: "pypi"; name: string; latest: string | null; summary: string | null }
+      | undefined,
+);
+
+function DetailsPane(props: { row: () => NonNullable<ReturnType<typeof pickedRow>> }) {
+  // A container's rows are read-only: no ask, no actions.
+  const readOnly = computed(() => typeof targetInterpreter() === "string");
   // The search already asked PyPI about the package it found.
-  const fromSearch = !!pypiFound() && normalize(pypiFound()!.name) === normalize(row.name);
-  const wanted = row.kind === "pypi" || detailsAsked() === normalize(row.name);
-  const askedPypi = fromSearch || wanted;
-  const info = pypiFound();
-  const busy = !!job() || loading();
-  const installedVersion = row.kind === "installed" ? row.version : null;
-  const versions = info?.versions ?? [];
-  const preset = chosenVersion() ?? installedVersion ?? info?.latest ?? versions[0] ?? null;
-  const choice = chosenVersion();
+  const fromSearch = computed(() => !!pypiFound() && normalize(pypiFound()!.name) === normalize(props.row().name));
+  const wanted = computed(() => props.row().kind === "pypi" || detailsAsked() === normalize(props.row().name));
+  const askedPypi = computed(() => fromSearch() || wanted());
+  const busy = computed(() => !!job() || loading());
+  const installedVersion = computed(() => {
+    const row = props.row();
+    return row.kind === "installed" ? row.version : null;
+  });
+  const versions = computed(() => pypiFound()?.versions ?? []);
+  const preset = computed(() => chosenVersion() ?? installedVersion() ?? pypiFound()?.latest ?? versions()[0] ?? null);
   return (
     <View class="border-t border-border px-2 py-1 gap-1">
       <View class="flex-row items-center gap-2">
-        <Text class="text-[12px] font-semibold text-fg truncate">{row.name}</Text>
-        <Text class="text-[11px] text-fg-secondary truncate">{installedVersion ?? "Not installed"}</Text>
+        <Text class="text-[12px] font-semibold text-fg truncate">{props.row().name}</Text>
+        <Text class="text-[11px] text-fg-secondary truncate">{installedVersion() ?? "Not installed"}</Text>
       </View>
-      <If when={!!info?.summary}>
-        <Text class="text-[11px] text-fg-secondary">{info?.summary}</Text>
+      <If when={!!pypiFound()?.summary}>
+        <Text class="text-[11px] text-fg-secondary">{pypiFound()?.summary}</Text>
       </If>
-      {!askedPypi && (
+      {!readOnly() && !askedPypi() && (
         <Button
-          accessibilityLabel={`Show PyPI Details for ${row.name}`}
-          onPress={() => detailsAsked.set(normalize(row.name))}
+          accessibilityLabel={`Show PyPI Details for ${props.row().name}`}
+          onPress={() => detailsAsked.set(normalize(props.row().name))}
           class="self-start h-5 rounded-md bg-bg-control px-2"
         >
           <Text class="text-[11px] text-fg">Show PyPI Details</Text>
         </Button>
       )}
-      {askedPypi && pypiLoading() && (
+      {askedPypi() && pypiLoading() && (
         <Text class="text-[11px] text-fg-secondary">Loading package information from PyPI…</Text>
       )}
-      {askedPypi && !!pypiError() && (
+      {askedPypi() && !!pypiError() && (
         <View class="flex-row items-center gap-2">
           <Text class="text-[11px] text-danger truncate">Could not load package information from PyPI.</Text>
           <Button
             accessibilityLabel="Retry loading package information"
             onPress={() => {
-              pypiCache.delete(normalize(row.name));
-              void loadPypi(row.name);
+              pypiCache.delete(normalize(props.row().name));
+              void loadPypi(props.row().name);
             }}
             class="h-5 rounded-md hover:bg-bg-hover px-2"
           >
@@ -597,70 +718,74 @@ function DetailsPane() {
           </Button>
         </View>
       )}
-      {askedPypi && !pypiLoading() && !pypiError() && !info && (
+      {askedPypi() && !pypiLoading() && !pypiError() && !pypiFound() && !readOnly() && (
         <Text class="text-[11px] text-fg-secondary">This package is not on PyPI.</Text>
       )}
       <View class="flex-row items-center gap-2 flex-wrap">
-        <If when={versions.length > 0 && !!preset}>
-          <Select
-            items={versions.map((v) => ({ value: v, title: v }))}
-            value={preset}
-            onChange={(e) => chosenVersion.set(e.value)}
-            disabled={busy}
-            accessibilityLabel="Version"
-            class="h-6 rounded-md bg-bg-field border border-border px-2 text-[11px] text-fg"
-          />
-        </If>
-        {installedVersion === null ? (
-          <Button
-            accessibilityLabel={`Install ${row.name}`}
-            disabled={busy || pypiLoading()}
-            onPress={() => void run("install", requirementOf(row.name, choice))}
-            class="h-5 rounded-md bg-accent px-2"
-          >
-            <Text class="text-[11px] text-fg-on-accent">Install</Text>
-          </Button>
-        ) : (
+        {!readOnly() && (
           <>
-            <Button
-              accessibilityLabel={`Install version of ${row.name}`}
-              disabled={busy || !choice || choice === installedVersion}
-              onPress={() => void run("install", requirementOf(row.name, choice))}
-              class="h-5 rounded-md bg-bg-control px-2"
-            >
-              <Text class="text-[11px] text-fg">Install Version</Text>
-            </Button>
-            <If when={!!row.latest}>
-              <Button
-                accessibilityLabel={`Upgrade ${row.name} to ${row.latest ?? ""}`}
-                disabled={busy}
-                onPress={() => void run("upgrade", row.name)}
-                class="h-5 rounded-md bg-bg-control px-2"
-              >
-                <Text class="text-[11px] text-fg">Upgrade to {row.latest}</Text>
-              </Button>
+            <If when={versions().length > 0 && !!preset()}>
+              <Select
+                items={versions().map((v) => ({ value: v, title: v }))}
+                value={preset()}
+                onChange={(e) => chosenVersion.set(e.value)}
+                disabled={busy()}
+                accessibilityLabel="Version"
+                class="h-6 rounded-md bg-bg-field border border-border px-2 text-[11px] text-fg"
+              />
             </If>
-            <Button
-              accessibilityLabel={`Uninstall ${row.name}`}
-              disabled={busy}
-              onPress={() => void run("uninstall", row.name)}
-              class="h-5 rounded-md bg-bg-control px-2"
-            >
-              <Text class="text-[11px] text-fg">Uninstall</Text>
-            </Button>
+            {installedVersion() === null ? (
+              <Button
+                accessibilityLabel={`Install ${props.row().name}`}
+                disabled={busy() || pypiLoading()}
+                onPress={() => void run("install", requirementOf(props.row().name, chosenVersion()))}
+                class="h-5 rounded-md bg-accent px-2"
+              >
+                <Text class="text-[11px] text-fg-on-accent">Install</Text>
+              </Button>
+            ) : (
+              <>
+                <Button
+                  accessibilityLabel={`Install version of ${props.row().name}`}
+                  disabled={busy() || !chosenVersion() || chosenVersion() === installedVersion()}
+                  onPress={() => void run("install", requirementOf(props.row().name, chosenVersion()))}
+                  class="h-5 rounded-md bg-bg-control px-2"
+                >
+                  <Text class="text-[11px] text-fg">Install Version</Text>
+                </Button>
+                <If when={!!props.row().latest}>
+                  <Button
+                    accessibilityLabel={`Upgrade ${props.row().name} to ${props.row().latest ?? ""}`}
+                    disabled={busy()}
+                    onPress={() => void run("upgrade", props.row().name)}
+                    class="h-5 rounded-md bg-bg-control px-2"
+                  >
+                    <Text class="text-[11px] text-fg">Upgrade to {props.row().latest}</Text>
+                  </Button>
+                </If>
+                <Button
+                  accessibilityLabel={`Uninstall ${props.row().name}`}
+                  disabled={busy()}
+                  onPress={() => void run("uninstall", props.row().name)}
+                  class="h-5 rounded-md bg-bg-control px-2"
+                >
+                  <Text class="text-[11px] text-fg">Uninstall</Text>
+                </Button>
+              </>
+            )}
           </>
         )}
       </View>
-      <If when={askedPypi && !!info}>
+      <If when={askedPypi() && !!pypiFound()}>
         <View class="flex-row flex-wrap gap-2">
           <Button
             accessibilityLabel="Open PyPI project page"
-            onPress={() => void openLink(`https://pypi.org/project/${info!.name}/`)}
+            onPress={() => void openLink(`https://pypi.org/project/${pypiFound()!.name}/`)}
             class="h-5 rounded-md hover:bg-bg-hover px-2"
           >
             <Text class="text-[11px] text-fg-secondary">PyPI</Text>
           </Button>
-          <Each of={info!.links.filter((l) => !isPypiPage(l.url, info!.name))}>
+          <Each of={pypiFound()!.links.filter((l) => !isPypiPage(l.url, pypiFound()!.name))}>
             {(link) => (
               <Button
                 accessibilityLabel={`Open ${link().label}`}
@@ -673,11 +798,20 @@ function DetailsPane() {
           </Each>
         </View>
       </If>
-      <If when={askedPypi && !!info?.description.trim()}>
-        <Text class="text-[11px] text-fg-muted" style={{ fontFamily: "var(--font-mono)" }}>
-          {info?.description}
+      {askedPypi() &&
+        !!pypiFound()?.description.trim() &&
+        (pypiFound()?.markdown ? (
+          <TextView markdown={pypiFound()!.description} class="text-[11px]" accessibilityLabel="Package description" />
+        ) : (
+          <Text class="text-[11px] text-fg-muted" style={{ fontFamily: "var(--font-mono)" }}>
+            {pypiFound()?.description}
+          </Text>
+        ))}
+      {readOnly() && (
+        <Text class="text-[11px] text-fg-secondary">
+          Packages come from the container image and are read-only here.
         </Text>
-      </If>
+      )}
     </View>
   );
 }
@@ -708,7 +842,8 @@ async function openLink(url: string) {
 /**
  * The reference's Advanced Package Install dialog (PackagesView.tsx:526-579):
  * a repository URL or a local directory or archive, editable only for a
- * directory. The reference's Browse needs an OS directory picker nsh lacks.
+ * directory. Browse opens the in-app folder picker (`pickFolder`), the
+ * surface the reference's remote chooser is, titled as its dialog is.
  */
 function InstallFromDialog() {
   const source = installFrom();
@@ -717,6 +852,14 @@ function InstallFromDialog() {
   const requirement = computed(() => (source === "vcs" ? vcsRequirement(text()) : diskRequirement(text())));
   const valid = computed(() => !!text() && !text().startsWith("-") && (source === "disk" || isVcsUrl(requirement())));
   const canEdit = computed(() => source === "disk" && !isArchive(text()));
+  const browse = () => {
+    void pickFolder("Project Directory").then((path) => {
+      if (path) {
+        installValue.set(path);
+        if (isArchive(path)) installEditable.set(false);
+      }
+    });
+  };
   const install = () => {
     if (!valid()) return;
     installFrom.set(null);
@@ -733,20 +876,27 @@ function InstallFromDialog() {
       <Text class="text-[13px] font-semibold text-fg">
         {source === "vcs" ? "Install from Version Control" : "Install from Disk"}
       </Text>
-      <Input
-        value={installValue()}
-        placeholder={source === "vcs" ? "git+https://github.com/owner/project.git" : "Project directory or archive"}
-        accessibilityLabel={source === "vcs" ? "Repository URL" : "Path"}
-        onChange={(e) => {
-          installValue.set(e.value);
-          // An archive can't be editable; a directory typed after it starts unticked.
-          if (isArchive(e.value)) installEditable.set(false);
-        }}
-        onKeyPress={(e) => {
-          if (e.key === "Enter") install();
-        }}
-        class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
-      />
+      <View class="flex-row items-center gap-2">
+        <Input
+          value={installValue()}
+          placeholder={source === "vcs" ? "git+https://github.com/owner/project.git" : "Project directory or archive"}
+          accessibilityLabel={source === "vcs" ? "Repository URL" : "Path"}
+          onChange={(e) => {
+            installValue.set(e.value);
+            // An archive can't be editable; a directory typed after it starts unticked.
+            if (isArchive(e.value)) installEditable.set(false);
+          }}
+          onKeyPress={(e) => {
+            if (e.key === "Enter") install();
+          }}
+          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
+        />
+        {source === "disk" && (
+          <Button accessibilityLabel="Browse" onPress={browse} class="h-7 rounded-md bg-bg-control px-3">
+            <Text class="text-[12px] text-fg">Browse</Text>
+          </Button>
+        )}
+      </View>
       {source === "disk" && (
         <Checkbox
           checked={installEditable()}
@@ -787,9 +937,9 @@ function PythonPackagesPanel() {
     const interpreter = python();
     if (interpreter) void loadIndex(interpreter);
   });
-  const name = searched();
   // Ask PyPI for the typed exact name, as the reference's usePypi does after its delay.
   effect(() => {
+    const name = searched();
     if (name) void loadPypi(name);
     else cancelPypi();
     if (!name) {
@@ -797,14 +947,14 @@ function PythonPackagesPanel() {
       pypiError.set("");
     }
   });
-  const searchName = searchedNames();
   effect(() => {
+    const searchName = searchedNames();
     if (searchName) void searchNames(searchName);
     else cancelNames();
   });
   return (
     <View class="flex-1">
-      <If when={resolved() && !python()} else={<PackagesBody name={name} />}>
+      <If when={resolved() && !python() && targetInterpreter() === null} else={<PackagesBody />}>
         <NoInterpreter />
       </If>
       <If when={!!installFrom()}>
@@ -814,15 +964,24 @@ function PythonPackagesPanel() {
   );
 }
 
-function PackagesBody(props: { name: string | null }) {
+function PackagesBody() {
+  // Live: `undefined` is the not-yet-read setting, not the absence of a target,
+  // so only a read setting decides, as it changes after the first answer.
+  const isContainer = computed(() => typeof targetInterpreter() === "string");
   const emptyText = () =>
-    loading()
+    loading() || (isContainer() && !resolved())
       ? "Loading packages…"
-      : props.name
-        ? pypiLoading()
-          ? "Searching PyPI…"
-          : "No packages match"
-        : "No packages installed";
+      : isContainer() && container()?.updating
+        ? "Taking the container's package snapshot…"
+        : searched()
+          ? pypiLoading()
+            ? "Searching PyPI…"
+            : "No packages match"
+          : "No packages installed";
+  const reload = () => {
+    if (isContainer()) void loadContainer();
+    else if (python()) void loadPackages(python()!);
+  };
   return (
     <View class="flex-1">
       <View
@@ -835,31 +994,49 @@ function PackagesBody(props: { name: string | null }) {
         <Input
           value={query()}
           placeholder="Search packages"
+          accessibilityLabel="Search packages"
           onChange={(e) => query.set(e.value)}
           class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
         />
         <Button
           accessibilityLabel="Reload List of Packages"
-          disabled={loading() || !!job()}
-          onPress={() => python() && void loadPackages(python()!)}
+          disabled={loading() || !!job() || (isContainer() && !resolved())}
+          onPress={reload}
           class="h-6 rounded-md bg-bg-control px-2"
         >
           <Text class="text-[11px] text-fg">Refresh</Text>
         </Button>
-        <Button
-          accessibilityLabel="Install from Version Control or Disk"
-          disabled={!python() || !!job()}
-          onPress={() => {
-            void installFromMenu(toolbarMouse());
-          }}
-          class="h-6 rounded-md bg-bg-control px-2"
-        >
-          <Text class="text-[11px] text-fg">Install</Text>
-        </Button>
+        {!isContainer() && (
+          <Button
+            accessibilityLabel="Install from Version Control or Disk"
+            disabled={!python() || !!job()}
+            onPress={() => {
+              void installFromMenu(toolbarMouse());
+            }}
+            class="h-6 rounded-md bg-bg-control px-2"
+          >
+            <Text class="text-[11px] text-fg">Install</Text>
+          </Button>
+        )}
         <If when={!!python()}>
           <Text class="max-w-[200px] text-[11px] text-fg-secondary truncate">{python()}</Text>
         </If>
+        <If when={isContainer()}>
+          <Text class="max-w-[200px] text-[11px] text-fg-secondary truncate">
+            {container()?.name || `target:${targetInterpreter()}`}
+          </Text>
+        </If>
       </View>
+      <If when={isContainer() && !!container()?.updating}>
+        <View class="px-2" style={{ minHeight: metrics.row }}>
+          <Text class="text-[11px] text-fg-secondary truncate">Taking the container's package snapshot…</Text>
+        </View>
+      </If>
+      <If when={isContainer() && !!containerError()}>
+        <View class="px-2" style={{ minHeight: metrics.row }}>
+          <Text class="text-[11px] text-danger truncate">{containerError()}</Text>
+        </View>
+      </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ minHeight: metrics.row }}>
           <Text class="text-[11px] text-danger truncate">{failure()}</Text>
@@ -910,7 +1087,7 @@ function PackagesBody(props: { name: string | null }) {
           </Text>
         </View>
       </If>
-      <If when={(names()?.list.length ?? 0) > SHOWN_NAMES}>
+      <If when={(names()?.list?.length ?? 0) > SHOWN_NAMES}>
         <View class="px-2" style={{ minHeight: metrics.row }}>
           <Text class="text-[11px] text-fg-secondary truncate">
             Only the first {SHOWN_NAMES} PyPI matches are listed. Type more of the name to narrow them.
@@ -929,9 +1106,15 @@ function PackagesBody(props: { name: string | null }) {
           </View>
         }
       >
-        {(row) => <RowView row={row()} />}
+        {(row) =>
+          row().kind === "section" ? (
+            <SectionRowView row={row()} />
+          ) : (
+            <RowView row={row as () => Exclude<Row, { kind: "section" }>} />
+          )
+        }
       </List>
-      <DetailsPane />
+      <If when={pickedRow()}>{(row) => <DetailsPane row={row} />}</If>
       <If when={!!pypiLoading()}>
         <View class="px-2" style={{ minHeight: metrics.row }}>
           <Text class="text-[11px] text-fg-secondary truncate">Searching PyPI…</Text>

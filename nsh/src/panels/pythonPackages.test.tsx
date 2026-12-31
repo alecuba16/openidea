@@ -9,12 +9,16 @@
  * smoke tests prove.
  */
 import { expect, open, test } from "nsh/test";
-import { newerMap, rowLatest } from "./pythonPackages";
+import { newerMap, rowLatest, runTargetOf } from "./pythonPackages";
 
 type Call = { cmd: string; args: Record<string, unknown> };
 
-async function app() {
-  const a = await open("../../pythonPackagesHarness.tsx", { width: 1200, height: 800 });
+async function app(mode?: "container" | "markdown" | "browse") {
+  const a = await open("../../pythonPackagesHarness.tsx", {
+    width: 1200,
+    height: 800,
+    ...(mode ? { storage: { "python-packages-harness-mode": mode } } : {}),
+  });
   await a.waitFor("id:python-packages-harness-ready");
   return a;
 }
@@ -151,4 +155,62 @@ test("Install from Disk takes a directory, editable only when it is one", async 
   const pip = wire(a).find((c) => c.cmd === "sdk_python_pip");
   expect(pip?.args.requirement).toBe("/tmp/pkg");
   expect(pip?.args.editable).toBe(true);
+});
+
+test("runTargetOf names the target of a target:-prefixed setting, as the reference's run_target", () => {
+  expect(runTargetOf("target:web")).toBe("web");
+  expect(runTargetOf(" target: web ")).toBe("web");
+  // The reference's own not-a-target list: a blank after the prefix, a path,
+  // a target-looking directory and an unset setting are all local.
+  for (const local of ["", "target:", "/usr/bin/python3", ".venv/bin/python", "targets/python", null, undefined])
+    expect(runTargetOf(local)).toBe(null);
+});
+
+test("a target: interpreter lists the container's packages read-only, no pip", async () => {
+  const a = await app("container");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "sdk_container_python"));
+  // The snapshot's packages, from the container answer, not sdk_python_packages.
+  await a.waitFor("text:requests");
+  await a.waitFor("text:Dev Container");
+  expect(wire(a).some((c) => c.cmd === "sdk_python_packages")).toBe(false);
+  expect(wire(a).some((c) => c.cmd === "sdk_python_effective")).toBe(false);
+  // Read-only: no Install toolbar button, no pip action on a row.
+  expect(a.shows("label:Install from Version Control or Disk")).toBe(false);
+  await a.press("text:requests");
+  expect(a.shows("label:Uninstall requests")).toBe(false);
+  // The reference's own note.
+  expect(a.shows("text:Packages come from the container image and are read-only here.")).toBe(true);
+});
+
+test("Browse picks a folder into the Install from Disk dialog", async () => {
+  const a = await app("browse");
+  await a.waitFor("label:Install from Version Control or Disk");
+  await a.press("label:Install from Version Control or Disk");
+  await a.waitFor("text:Install from Disk…");
+  await a.press("text:Install from Disk…");
+  await a.waitFor("label:Path");
+  await a.press("label:Browse");
+  // The picker lists the directory the fake server answers; opening the pkg
+  // folder and choosing it puts its path in the dialog's input.
+  await a.waitFor("text:pkg");
+  await a.press("text:pkg");
+  await a.press("label:Choose folder");
+  await a.waitFor("text:/pkg");
+  await a.press("label:Install");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "sdk_python_pip"));
+  const pip = wire(a).find((c) => c.cmd === "sdk_python_pip");
+  expect(pip?.args.requirement).toBe("/pkg");
+});
+
+test("a Markdown description renders through TextView, not the plain mono text", async () => {
+  const a = await app("markdown");
+  // The harness's interpreter lists requests, whose pypi_package answer is
+  // the markdown-render package only when typed by name.
+  await a.type("label:Search packages", "markdown-render");
+  await a.waitUntil(() => wire(a).some((c) => c.cmd === "pypi_package"));
+  await a.waitFor("text:markdown-render");
+  await a.press("text:markdown-render");
+  // The description renders as Markdown: its heading, drawn by TextView.
+  await a.waitFor("text:Title");
+  expect(a.shows("text:Plain text description.")).toBe(false);
 });

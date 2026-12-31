@@ -26,9 +26,11 @@ import { AnsiStream, appendSpans, spanStyle, spanText, type Span } from "../ui/a
 import { segmentSpans } from "../ui/spanSegments";
 import { findOutputLinks, type OutputLink } from "../ui/outputLinks";
 import { openOutputLink, runDirectory } from "../ui/runNavigate";
+import { projectRoot } from "./projectRoot";
 import { TabStrip } from "./panelTabs";
 import { createRunTabs, type Line } from "./runTabs";
 import { classStatus, groupByClass, testResultItems, type TestCaseReport } from "./runTree";
+import { dialog as traceDialogOpen, StackTraceDialog, traceLines, traceTitle } from "./stackTrace";
 import type { Panel } from "./types";
 
 type RunConfig = {
@@ -271,6 +273,35 @@ async function editConfigs() {
   await openRunConfigEditor(selectedId() ?? undefined);
 }
 
+/** The next id a trace tab takes; run sessions take the wire's own ids, so
+ * traces count down from a negative range the server never hands out. */
+let nextTraceId = -1;
+
+/** The project's root, which a trace's relative frames resolve against (the reference's `cwd`). */
+function traceCwd(): string | null {
+  return projectRoot();
+}
+
+/**
+ * A pasted trace as a tab of this window, as the reference's `addTrace`: a
+ * fresh id, the exception line for its title, its lines already parsed for
+ * links, the project root as the directory its frames resolve against.
+ */
+export function addStackTraceTab(raw: string): number {
+  const id = nextTraceId--;
+  tabs.openTab({
+    id,
+    name: traceTitle(raw),
+    running: false,
+    lines: traceLines(raw),
+    cwd: traceCwd(),
+    reports: [],
+    isTest: false,
+    trace: raw,
+  });
+  return id;
+}
+
 /** The menu's Run entry point: the selected configuration, as the panel's Run button. */
 export async function startSelected(): Promise<void> {
   await loadConfigs();
@@ -476,50 +507,55 @@ function RunPanel() {
     return off;
   });
   const active = tabs.activeTab;
+  // A trace tab owns the body the way a session's console does: the reference's
+  // `StackTracePanel` draws the trace console alone, no configuration picker.
+  const isTrace = computed(() => !!active()?.trace);
   // The directory the run started in, which its console's printed relative paths resolve against.
   const cwd = runDirectory(active()?.cwd ?? null);
   return (
     <View class="flex-1">
-      <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
-        <Select
-          items={items()}
-          value={selectedId()}
-          placeholder="Run configuration"
-          onChange={(e) => selectedId.set(e.value)}
-          class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
-        />
-        <Button
-          accessibilityLabel="Edit configurations"
-          onPress={() => void editConfigs()}
-          class="px-2 py-1 rounded-md bg-bg-control"
-        >
-          <Text class="text-[11px] text-fg">Edit</Text>
-        </Button>
-        {/* A run opens its own tab, so Run stays available; Stop acts on the
-            console's own session only, as the reference's toolbar does. */}
-        <Button
-          accessibilityLabel="Run"
-          disabled={!selected()}
-          onPress={() => void start(selected())}
-          class="px-2 py-1 rounded-md bg-accent"
-        >
-          <Text class="text-[11px] text-fg-on-accent">Run</Text>
-        </Button>
-        <Button
-          accessibilityLabel="Stop"
-          disabled={!active()?.running}
-          onPress={() => void stop()}
-          class="px-2 py-1 rounded-md bg-bg-control"
-        >
-          <Text class="text-[11px] text-danger">Stop</Text>
-        </Button>
-      </View>
+      <If when={!isTrace()}>
+        <View class="flex-row items-center gap-2 px-2" style={{ height: metrics.toolwindowHeader }}>
+          <Select
+            items={items()}
+            value={selectedId()}
+            placeholder="Run configuration"
+            onChange={(e) => selectedId.set(e.value)}
+            class="flex-1 bg-bg-field border border-border rounded-md px-2 py-1"
+          />
+          <Button
+            accessibilityLabel="Edit configurations"
+            onPress={() => void editConfigs()}
+            class="px-2 py-1 rounded-md bg-bg-control"
+          >
+            <Text class="text-[11px] text-fg">Edit</Text>
+          </Button>
+          {/* A run opens its own tab, so Run stays available; Stop acts on the
+              console's own session only, as the reference's toolbar does. */}
+          <Button
+            accessibilityLabel="Run"
+            disabled={!selected()}
+            onPress={() => void start(selected())}
+            class="px-2 py-1 rounded-md bg-accent"
+          >
+            <Text class="text-[11px] text-fg-on-accent">Run</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Stop"
+            disabled={!active()?.running}
+            onPress={() => void stop()}
+            class="px-2 py-1 rounded-md bg-bg-control"
+          >
+            <Text class="text-[11px] text-danger">Stop</Text>
+          </Button>
+        </View>
+      </If>
       <If when={!!failure()}>
         <View class="px-2" style={{ height: metrics.row }}>
           <Text class="text-[11px] text-destructive truncate">{failure()}</Text>
         </View>
       </If>
-      <If when={!!resultItems().length}>
+      <If when={!!resultItems().length && !isTrace()}>
         <Tree
           style={{ height: 180 }}
           items={resultItems()}
@@ -539,7 +575,7 @@ function RunPanel() {
         initialScrollAtEnd
         class="flex-1 bg-bg-editor"
         contentClass="p-1"
-        accessibilityLabel="Run console"
+        accessibilityLabel={isTrace() ? "Stack trace" : "Run console"}
         empty={<EmptyConsole />}
       >
         {(line) => <LineView line={line()} cwd={cwd} />}
@@ -563,6 +599,12 @@ function RunPanel() {
             class="bg-bg-field border border-border rounded-md px-2 py-1 text-[12px] text-fg"
           />
         </View>
+      </If>
+      {/* A stack trace opened from Analyze Stack Trace, as the reference's
+          dialog: its Analyze opens this window's trace tab and shows it. The
+          gate re-runs the dialog's body, which reads the clipboard only open. */}
+      <If when={traceDialogOpen() !== null}>
+        <StackTraceDialog onAnalyze={(text) => addStackTraceTab(text)} />
       </If>
     </View>
   );

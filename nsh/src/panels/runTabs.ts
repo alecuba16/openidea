@@ -42,6 +42,8 @@ export type RunTab = {
   reports: readonly unknown[];
   isTest: boolean;
   pinned?: boolean;
+  /** A stack trace pasted into Analyze Stack Trace, shown as this tab's console instead of a run's. */
+  trace?: string;
 };
 
 const MAX_TABS = 12;
