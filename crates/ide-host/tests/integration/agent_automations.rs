@@ -4117,5 +4117,5 @@ async fn session_preview_reads_tail_and_rejects_unknown_task() {
     let lines = serde_json::to_value(&preview).unwrap()["lines"].as_array().unwrap().clone();
     assert_eq!(lines.len(), 1);
 
-    host.automations.stop();
+    host.automations.stop(ide_agent::AgentShutdownReason::Quit);
 }
