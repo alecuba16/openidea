@@ -103,6 +103,7 @@ import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskAct
 import { notifyTaskListSelectionChanged, setFocusedTaskList } from "./taskListFocus";
 import { useTaskList } from "./useTaskList";
 import { highlightRangesToIndices, hitKindLabel, jumpToHistoryHit, useHistorySearch } from "./historySearch";
+import { AllProjectsSection } from "./AllProjectsSection";
 import { SessionEditor } from "./SessionEditor";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { SessionPreview } from "./SessionPreview";
@@ -1402,6 +1403,11 @@ function AgentsDesktopView() {
   return (
     <div ref={viewRef} className={clsx(styles.view, tabOver && styles.dropTarget)}>
       <div className={styles.content}>
+        {!inline && (
+          <div className={styles.allProjectsWrap}>
+            <AllProjectsSection />
+          </div>
+        )}
         {inline && (
           <div className={styles.docked}>
             <div ref={tabBarRef} className={styles.dockedBar} data-agent-tabs>
