@@ -127,6 +127,8 @@ pub struct AgentSettings {
     pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
     pub dictation_button: bool,
+    /// Lines of a past session a session-list preview shows.
+    pub preview_lines: u32,
     /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
     pub read_aloud_voice: String,
     #[serde(deserialize_with = "or_default")]
@@ -250,6 +252,7 @@ impl Default for AgentSettings {
             conversation_width: ConversationWidth::Normal,
             optimize_prompt_button: true,
             dictation_button: true,
+            preview_lines: 20,
             read_aloud_voice: String::new(),
             read_aloud_speed: ReadAloudSpeed::Normal,
             read_replies_aloud: false,
@@ -3834,6 +3837,15 @@ mod tests {
         assert!(old.agents.show_context_usage && old.agents.show_work_time && old.agents.show_usage_limits);
         assert_eq!(old.agents.conversation_width, ConversationWidth::Normal);
         assert!(!Settings::default().agents.show_cost);
+        assert_eq!(Settings::default().agents.preview_lines, 20);
+        let old: Settings = serde_json::from_str(r#"{"agents":{"previewLines":5}}"#).unwrap();
+        assert_eq!(old.agents.preview_lines, 5);
+        let mut settings = Settings::default();
+        settings.agents.preview_lines = 50;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["agents"]["previewLines"], 50);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.agents.preview_lines, 50);
         let mut settings = Settings::default();
         settings.agents.show_usage_limits = false;
         settings.agents.conversation_width = ConversationWidth::Wide;

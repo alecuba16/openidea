@@ -105,6 +105,7 @@ import { useTaskList } from "./useTaskList";
 import { highlightRangesToIndices, hitKindLabel, jumpToHistoryHit, useHistorySearch } from "./historySearch";
 import { SessionEditor } from "./SessionEditor";
 import { TaskStatusMark } from "./TaskStatusMark";
+import { SessionPreview } from "./SessionPreview";
 import { HomeEditor } from "./HomeEditor";
 import { AgentsPhone } from "./AgentsPhone";
 import { useFormFactor } from "@/platform/formFactor";
@@ -437,6 +438,8 @@ function AgentsDesktopView() {
   const [externalShown, setExternalShown] = useState(EXTERNAL_PAGE);
   const listedExternal = useAgents((s) => s.external);
   const external = useMemo(() => ownSessions(listedExternal), [listedExternal]);
+  // The session preview popup anchors to the row button that opened it.
+  const [preview, setPreview] = useState<{ task: string; x: number; y: number } | null>(null);
   const externalError = useAgents((s) => s.externalError);
   const importing = useAgents((s) => s.importing);
   const firstNewRow = useRef<HTMLDivElement>(null);
@@ -595,7 +598,11 @@ function AgentsDesktopView() {
   useEffect(() => {
     if (!tasksEl) return;
     let frame = 0;
-    let pointer: { data: { type: string; payload: string }; x: number; y: number } | null = null;
+    let pointer: {
+      data: { type: string; payload: string };
+      x: number;
+      y: number;
+    } | null = null;
     const resolveDrop = (data: { type: string; payload: string }, x: number, y: number) => {
       const rowEl = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-tree-key]");
       if (!rowEl || !tasksEl.contains(rowEl)) return null;
@@ -837,12 +844,18 @@ function AgentsDesktopView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "archive" | "agent-resume" | "clock" | "scale", run: () => void) => (
+  const rowButton = (
+    label: string,
+    icon: "archive" | "agent-resume" | "clock" | "scale" | "eye",
+    run: () => void,
+    hasPopup?: "dialog",
+  ) => (
     <button
       type="button"
       className={styles.rowAction}
       aria-label={tx(label)}
       title={tx(label)}
+      aria-haspopup={hasPopup}
       // The row selects on mouse down and opens on double click; these buttons do neither.
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -1278,6 +1291,27 @@ function AgentsDesktopView() {
                       {!n.inComparison &&
                         n.task.batch &&
                         rowButton("Open Model Comparison", "scale", () => openComparison(n.task.batch!.id))}
+                      <button
+                        type="button"
+                        className={styles.rowAction}
+                        aria-label={tx("Preview")}
+                        title={tx("Preview")}
+                        aria-haspopup="dialog"
+                        aria-expanded={preview?.task === n.task.id}
+                        // The row selects on mouse down and opens on double click; these buttons do neither.
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPreview((prev) =>
+                            prev?.task === n.task.id ? null : { task: n.task.id, x: rect.left, y: rect.bottom },
+                          );
+                        }}
+                      >
+                        <Icon name="eye" size={14} />
+                      </button>
                       {(interrupted || isWaitingForNetwork(n.task)) &&
                         rowButton(
                           "Resume",
@@ -1519,6 +1553,17 @@ function AgentsDesktopView() {
             )}
           </Popup>
         )}
+        <Popup
+          open={preview !== null}
+          anchor={preview ? { x: preview.x, y: preview.y } : null}
+          placement="right"
+          offset={4}
+          onClose={() => setPreview(null)}
+          aria-label={tx("Session preview")}
+          className={styles.previewPopup}
+        >
+          {preview && <SessionPreview task={preview.task} />}
+        </Popup>
       </div>
     </div>
   );
